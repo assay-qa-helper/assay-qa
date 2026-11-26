@@ -34,3 +34,8 @@ def tmp_dir() -> Path:
     return home() / "tmp"
 def marker_file() -> Path:
     return home() / "state" / "active-agent.json"
+
+
+def browser_state_dir() -> Path:
+    """Saved browser sessions (Playwright storage state) per project, environment and role. Secrets."""
+    return home() / "state" / "browser"

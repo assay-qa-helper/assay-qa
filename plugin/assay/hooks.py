@@ -144,6 +144,9 @@ def _qa_home_access(tool: str, ti: dict) -> str | None:
     if tool == "Read":
         if target == paths.secrets_file().expanduser().resolve():
             return "secrets are never readable by agents."
+        browser = paths.browser_state_dir().expanduser().resolve()
+        if target == browser or browser in target.parents:
+            return "saved browser sessions are never readable by agents; the browser driver loads them itself."
         return None
     if target == home or home in target.parents:
         return f"Assay's own files under {home} are written only through assay commands from the main session."

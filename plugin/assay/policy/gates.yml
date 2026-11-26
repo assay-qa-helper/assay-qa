@@ -43,7 +43,7 @@ tool_groups:
     - mcp__*__browser_*
 
 bash_patterns:
-  approve: '\bassay["'']?\s+(gate\s+(approve|clear)|test\s+approve|kb\s+(confirm|dispute)|bug\s+create)\b'
+  approve: '\bassay["'']?\s+(gate\s+(approve|clear)|test\s+approve|kb\s+(confirm|dispute)|bug\s+create|explore\s+approve|area\s+(policy|confirm)|review\s+confirm|frontier\s+exclude|role\s+forget)\b'
   tracker_write: '\bassay["'']?\s+story\s+(comment|tag)\b'
   browser: '\bplaywright-cli\b'
   repo_write: '\bgit\b[^|;&]*?\s(commit|push|checkout|switch|reset|merge|rebase|clean|stash|apply|am|cherry-pick|revert|restore|rm|mv|add|tag|pull|init|clone)\b'
@@ -67,6 +67,7 @@ profiles:
       - '\bpsql\b'
       - 'active-agent\.json'
       - 'secrets\.yml'
+      - '\b(cat|cp|mv|base64|curl|head|tail|less|more|xxd|od|strings|scp|rsync|zip|tar)\b[^|;&]*state/browser'
 
   subagent-unknown:
     deny_tools: [$browser]
