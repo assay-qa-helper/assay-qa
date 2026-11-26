@@ -79,6 +79,8 @@ class KnowledgeRevision(Record):
     citations: list[Citation]
     author: str
     created_at: datetime
+    structured: dict = field(default_factory=dict)
+    area_key: str | None = None
 
 
 @dataclass(frozen=True)

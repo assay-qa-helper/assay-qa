@@ -101,3 +101,73 @@ def test_cli_kb_roundtrip(run_cli, tmp_path):
     assert run_cli("question", "list")["questions"][0]["id"] == q["id"]
     run_cli("question", "resolve", q["id"], "--resolution", "No.")
     assert run_cli("kb", "history", rev["item_id"])["revisions"][1]["status"] == "confirmed"
+
+
+def _obs(svc, text="Menu › Notebooks shows a New notebook button"):
+    return svc.add_source("ACME", "observation", "Notebooks page", text, "https://app.local/notebooks")
+
+
+def test_page_knowledge_keeps_structure(svc, project):
+    src = _obs(svc)
+    s = {"how_to_reach": "Menu › Notebooks", "main_elements": ["New notebook"]}
+    rev = svc.propose_knowledge("ACME", "page", "Notebooks page", "Lists notebooks",
+                                [Citation(src.id, "New notebook button")], structured=s)
+    assert rev.structured == s
+    assert svc.knowledge_history(rev.item_id)[0].structured == s
+
+
+def test_unknown_structured_key_rejected(svc, project):
+    src = _obs(svc)
+    with pytest.raises(Invalid, match="colour"):
+        svc.propose_knowledge("ACME", "page", "P", "b", [Citation(src.id, "New notebook")], structured={"colour": 1})
+
+
+def test_structured_only_for_map_types(svc, project):
+    src = _obs(svc)
+    with pytest.raises(Invalid):
+        svc.propose_knowledge("ACME", "domain_rule", "R", "b", [Citation(src.id, "New notebook")],
+                              structured={"how_to_reach": "x"})
+
+
+def test_list_knowledge_by_area(svc, project):
+    src = _obs(svc)
+    area = svc.propose_area("ACME", "Notebooks")
+    svc.propose_knowledge("ACME", "page", "Notebooks page", "b", [Citation(src.id, "New notebook")], area=area.key)
+    svc.propose_knowledge("ACME", "domain_rule", "Other", "b", [Citation(src.id, "New notebook")])
+    in_area = svc.list_knowledge("ACME", area=area.key)
+    assert [k.title for k in in_area] == ["Notebooks page"] and in_area[0].area_key == area.key
+
+
+def test_search_finds_structured_text(svc, project):
+    src = _obs(svc)
+    svc.propose_knowledge("ACME", "page", "Notebooks page", "Lists notebooks", [Citation(src.id, "New notebook")],
+                          structured={"how_to_reach": "Sidebar › Library"})
+    hits = svc.search("ACME", "Sidebar Library")
+    assert any(h.kind == "knowledge" and h.title == "Notebooks page" for h in hits)
+
+
+def test_structure_change_withdraws_confirmation(svc, project):
+    src = _obs(svc)
+    rev = svc.propose_knowledge("ACME", "page", "Notebooks page", "b", [Citation(src.id, "New notebook")],
+                                structured={"how_to_reach": "Menu"})
+    svc.revise_knowledge(rev.item_id, 1, status="confirmed")
+    r3 = svc.revise_knowledge(rev.item_id, 2, structured={"how_to_reach": "Sidebar"})
+    assert r3.status == "proposed" and r3.structured == {"how_to_reach": "Sidebar"}
+
+
+def test_kb_cli_area_and_structure(run_cli, tmp_path):
+    import json as _json
+    run_cli("project", "create", "ACME", "--name", "Acme")
+    src = tmp_path / "o.txt"
+    src.write_text("Menu › Notebooks shows a New notebook button", encoding="utf-8")
+    sid = run_cli("source", "add", "--project", "ACME", "--kind", "observation", "--title", "o",
+                  "--origin", "https://app.local", "--content-file", src)["source"]["id"]
+    run_cli("area", "propose", "Notebooks", "--project", "ACME")
+    body, st = tmp_path / "b.md", tmp_path / "s.json"
+    body.write_text("Lists notebooks", encoding="utf-8")
+    st.write_text(_json.dumps({"how_to_reach": "Menu › Notebooks"}), encoding="utf-8")
+    rev = run_cli("kb", "propose", "--project", "ACME", "--type", "page", "--title", "Notebooks page",
+                  "--body-file", body, "--cite", f"{sid}::New notebook button", "--area", "ACME-A1",
+                  "--structured-file", st)["revision"]
+    assert rev["structured"] == {"how_to_reach": "Menu › Notebooks"} and rev["area_key"] == "ACME-A1"
+    assert len(run_cli("kb", "list", "--project", "ACME", "--area", "ACME-A1")["knowledge"]) == 1

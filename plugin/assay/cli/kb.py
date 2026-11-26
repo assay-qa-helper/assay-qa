@@ -1,3 +1,5 @@
+import json
+
 from assay.cli import arg, command
 from assay.cli._common import PROJECT_ARG, backend, project_key, read_text
 from assay.errors import Invalid
@@ -5,6 +7,15 @@ from assay.models import Citation
 
 CITE = arg("--cite", action="append", default=[], metavar="SOURCE_ID::QUOTE",
            help="exact quote from a source; repeatable")
+
+
+def _structured(path):
+    if not path:
+        return None
+    data = json.loads(read_text(path))
+    if not isinstance(data, dict):
+        raise Invalid("--structured-file must contain a JSON object")
+    return data
 
 
 def _cites(values):
@@ -19,18 +30,21 @@ def _cites(values):
 
 @command("kb", "propose", help="Propose a knowledge item (status proposed)",
          args=[PROJECT_ARG, arg("--type", required=True), arg("--title", required=True),
-               arg("--body-file", required=True), CITE])
+               arg("--body-file", required=True), CITE, arg("--area"), arg("--structured-file")])
 def propose(args):
-    rev = backend().propose_knowledge(project_key(args), args.type, args.title, read_text(args.body_file), _cites(args.cite))
+    rev = backend().propose_knowledge(project_key(args), args.type, args.title, read_text(args.body_file),
+                                      _cites(args.cite), area=args.area, structured=_structured(args.structured_file))
     return {"revision": rev.to_dict()}
 
 
 @command("kb", "revise", help="Create a new revision of a knowledge item",
-         args=[arg("item"), arg("--base-version", type=int, required=True), arg("--title"), arg("--body-file"), CITE])
+         args=[arg("item"), arg("--base-version", type=int, required=True), arg("--title"), arg("--body-file"), CITE,
+               arg("--area"), arg("--structured-file")])
 def revise(args):
     rev = backend().revise_knowledge(args.item, args.base_version, title=args.title,
                                      body=read_text(args.body_file) if args.body_file else None,
-                                     citations=_cites(args.cite) if args.cite else None)
+                                     citations=_cites(args.cite) if args.cite else None,
+                                     structured=_structured(args.structured_file), area=args.area)
     return {"revision": rev.to_dict()}
 
 
@@ -46,9 +60,10 @@ command("kb", "dispute", help="Mark a knowledge item disputed",
         args=[arg("item"), arg("--base-version", type=int, required=True)])(_status("disputed"))
 
 
-@command("kb", "list", help="List current knowledge", args=[PROJECT_ARG, arg("--type"), arg("--status")])
+@command("kb", "list", help="List current knowledge", args=[PROJECT_ARG, arg("--type"), arg("--status"), arg("--area")])
 def list_(args):
-    return {"knowledge": [r.to_dict() for r in backend().list_knowledge(project_key(args), args.type, args.status)]}
+    return {"knowledge": [r.to_dict() for r in backend().list_knowledge(project_key(args), args.type, args.status,
+                                                                         args.area)]}
 
 
 @command("kb", "history", help="All revisions of a knowledge item", args=[arg("item")])

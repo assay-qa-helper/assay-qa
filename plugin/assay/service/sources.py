@@ -58,8 +58,9 @@ class SourcesMixin(ServiceBase):
           from sources s join projects p on p.id = s.project_id, q
           where p.key = %(p)s and s.tsv @@ q.q
         union all
-        select 'knowledge', cur.item_id, cur.title, left(cur.body, 200), ts_rank(cur.tsv, q.q)
-          from cur, q where cur.tsv @@ q.q
+        select 'knowledge', cur.item_id, cur.title, left(cur.body, 200),
+               ts_rank(cur.tsv || to_tsvector('simple', cur.structured::text), q.q)
+          from cur, q where (cur.tsv || to_tsvector('simple', cur.structured::text)) @@ q.q
         order by rank desc, title limit %(n)s"""
         with self.db.connect() as conn:
             self._project_row(conn, project)
