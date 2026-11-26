@@ -9,6 +9,10 @@ KEY = re.compile(r"\b[A-Z][A-Z0-9]{1,15}-T?\d+\b")
 INTENTS: list[tuple[str, list[str]]] = [
     ("knowledge", [r"\bload (?:help )?docs?\b", r"\bingest\b", r"\badd documentation\b", r"\binterview\b",
                    r"\bimport (?:the )?kb\b", r"\bknowledge\b"]),
+    ("tech_analysis", [r"\bimpact analysis\b", r"\btech(?:nical)? analysis\b", r"\bwhat does the code\b",
+                       r"\bcode truth\b", r"\bhow does the code\b"]),
+    ("bug_triage", [r"\btriage\b", r"\b(?:report|file|raise|log) (?:a |the )?bugs?\b", r"\bcreate (?:a )?bug\b"]),
+    ("automation_handoff", [r"\bautomate\b", r"\bautomation\b", r"\bhand ?off\b"]),
     ("review_tests", [r"\breview tests?\b", r"\bqa review\b"]),
     ("design_tests", [r"\bcreate tests?\b", r"\bdesign tests?\b", r"\btest design\b", r"\bwrite tests?\b"]),
     ("execute", [r"\brun tests?\b", r"\bexecute\b", r"\bre-?run\b", r"\bretest\b"]),

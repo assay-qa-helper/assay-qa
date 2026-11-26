@@ -71,3 +71,18 @@ def test_setup_check_reports_state(run_cli):
     run_cli("project", "set", "ACME", "browser_driver", "cli", "--base-version", "1")
     out = run_cli("setup", "check")
     assert out["browser_driver"] == "cli" and isinstance(out["driver_available"], bool)
+
+
+@pytest.mark.parametrize("msg,intent", [
+    ("impact analysis ACME-12", "tech_analysis"),
+    ("what does the code do for ACME-12", "tech_analysis"),
+    ("technical analysis of ACME-12", "tech_analysis"),
+    ("triage the failures of ACME-T3", "bug_triage"),
+    ("report a bug: share button missing for editors", "bug_triage"),
+    ("file a bug for ACME-12", "bug_triage"),
+    ("automate ACME-T1", "automation_handoff"),
+    ("hand off ACME-T1 to automation", "automation_handoff"),
+    ("analyse ACME-12", "analyse"),
+])
+def test_route_new_flows(msg, intent):
+    assert route.route(msg)["intent"] == intent

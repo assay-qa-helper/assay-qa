@@ -1,0 +1,14 @@
+---
+subagent_type: assay:tech-analyst
+description: "Technical analysis for {key}"
+required_params: []
+next_line: "Show the analyst's summary, open questions and proposed knowledge to the user; the user decides what to confirm."
+---
+Establish code truth for {key}: how the affected area works today, and what the change under review does.
+
+Context:
+{params_block}
+
+Follow the assay:tech-analyst skill in `impact` mode. Repositories come from `assay project show`
+(`settings.code.repos`). Read them through refs only and never change them. Save the analysis with
+`assay source add --kind code`, propose knowledge citing it, and return the summary.

@@ -43,9 +43,10 @@ tool_groups:
     - mcp__*__browser_*
 
 bash_patterns:
-  approve: '\bassay["'']?\s+(gate\s+(approve|clear)|test\s+approve|kb\s+(confirm|dispute))\b'
+  approve: '\bassay["'']?\s+(gate\s+(approve|clear)|test\s+approve|kb\s+(confirm|dispute)|bug\s+create)\b'
   tracker_write: '\bassay["'']?\s+story\s+(comment|tag)\b'
   browser: '\bplaywright-cli\b'
+  repo_write: '\bgit\b[^|;&]*?\s(commit|push|checkout|switch|reset|merge|rebase|clean|stash|apply|am|cherry-pick|revert|restore|rm|mv|add|tag|pull|init|clone)\b'
 
 profiles:
   main:
@@ -70,6 +71,10 @@ profiles:
   subagent-unknown:
     deny_tools: [$browser]
     deny_bash: [$browser]
+
+  tech-analyst:
+    deny_tools: [$browser, Agent]
+    deny_bash: [$browser, $repo_write]
 
   test-reviewer:
     deny_tools: [$browser, Agent]

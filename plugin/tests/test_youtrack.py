@@ -116,3 +116,81 @@ def test_live_fetch():
     c = YouTrackConnector(os.environ["ASSAY_LIVE_YOUTRACK_URL"], os.environ["ASSAY_LIVE_YOUTRACK_TOKEN"])
     issue = c.fetch_issue(os.environ["ASSAY_LIVE_YOUTRACK_ISSUE"])
     assert issue.key == os.environ["ASSAY_LIVE_YOUTRACK_ISSUE"]
+
+
+VCS = [
+    {"$type": "VcsChange", "id": "1", "version": "a1b2c3d", "text": "Share dialog: hide for editors",
+     "urls": ["https://github.com/acme/web/commit/a1b2c3d"], "state": 0, "date": 1764000000000,
+     "author": {"login": "dev1"}},
+    {"$type": "PullRequest", "id": "2", "idReadable": "42", "title": "ACME-12 sharing rules", "text": "",
+     "url": "https://github.com/acme/web/pull/42", "state": {"id": "OPEN"}, "date": 1764000100000,
+     "author": {"login": "dev1"}},
+    {"$type": "VcsChange", "id": "3", "version": "dead000", "text": "unrelated", "urls": [], "state": 2,
+     "date": 1764000200000, "author": {"login": "dev2"}},
+]
+
+
+def test_linked_changes_lists_commits_and_pull_requests_not_detached():
+    def handler(request):
+        assert request.url.path == "/api/issues/ACME-12/vcsChanges"
+        assert "$type" in request.url.params["fields"]
+        return httpx.Response(200, json=VCS)
+    changes = yt(handler).linked_changes("ACME-12")
+    assert [c["kind"] for c in changes] == ["commit", "pull_request"]
+    assert changes[0]["commit"] == "a1b2c3d" and changes[0]["urls"] == ["https://github.com/acme/web/commit/a1b2c3d"]
+    assert changes[1]["url"] == "https://github.com/acme/web/pull/42" and changes[1]["state"] == "OPEN"
+
+
+def test_story_changes_cli(tracked, run_cli, monkeypatch):
+    monkeypatch.setattr(connectors, "for_project", lambda p: yt(lambda r: httpx.Response(200, json=VCS)))
+    out = run_cli("story", "changes", "ACME-12", "--project", "ACME")
+    assert len(out["changes"]) == 2
+
+
+def bug_handler(calls):
+    def handler(request: httpx.Request):
+        calls.append((request.method, request.url.path, request.content))
+        if request.method == "GET" and request.url.path == "/api/admin/projects":
+            return httpx.Response(200, json=[{"id": "0-7", "shortName": "ACME"}])
+        if request.method == "POST" and request.url.path == "/api/issues":
+            return httpx.Response(200, json={"idReadable": "ACME-99"})
+        if request.method == "POST" and request.url.path == "/api/commands":
+            return httpx.Response(200, json={})
+        if request.method == "POST" and request.url.path == "/api/issues/ACME-99/attachments":
+            return httpx.Response(200, json=[{"id": "8-1", "name": "shot.png"}])
+        return httpx.Response(500)
+    return handler
+
+
+def test_create_bug_applies_fields_links_and_attachments(tmp_path):
+    shot = tmp_path / "shot.png"
+    shot.write_bytes(b"\x89PNG")
+    calls = []
+    key = yt(bug_handler(calls)).create_issue(
+        "ACME", "Share button shown to editors", "**Steps to reproduce:**\n1. …",
+        fields={"Type": "Bug", "Priority": "Show-stopper"}, links=[("relates to", "ACME-12")], attachments=[shot])
+    assert key == "ACME-99"
+    created = json.loads([c for c in calls if c[1] == "/api/issues"][0][2])
+    assert created == {"project": {"id": "0-7"}, "summary": "Share button shown to editors",
+                       "description": "**Steps to reproduce:**\n1. …"}
+    command = json.loads([c for c in calls if c[1] == "/api/commands"][0][2])
+    assert command == {"query": "Type Bug Priority Show-stopper relates to ACME-12", "issues": [{"idReadable": "ACME-99"}]}
+    assert any(c[1] == "/api/issues/ACME-99/attachments" for c in calls)
+
+
+def test_command_values_with_spaces_are_braced():
+    from assay.connectors.youtrack import build_command
+    assert build_command({"Priority": "Very High", "Type": "Bug"}, [("relates to", "ACME-1")]) == \
+        "Priority {Very High} Type Bug relates to ACME-1"
+    with pytest.raises(Invalid):
+        build_command({"Priority": "a}b"}, [])
+
+
+def test_bug_create_cli(tracked, run_cli, tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(connectors, "for_project", lambda p: yt(bug_handler(calls)))
+    f = tmp_path / "bug.json"
+    f.write_text(json.dumps({"project": "ACME", "summary": "Share button shown to editors", "description": "d",
+                             "fields": {"Type": "Bug"}, "links": [{"type": "relates to", "key": "ACME-12"}]}))
+    out = run_cli("bug", "create", "--file", f, "--project", "ACME")
+    assert out["key"] == "ACME-99"

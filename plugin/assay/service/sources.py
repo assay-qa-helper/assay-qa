@@ -6,7 +6,7 @@ from assay.errors import Invalid, NotFound
 from assay.models import SearchHit, Source
 from assay.service.base import ServiceBase
 
-SOURCE_KINDS = ("document", "issue_snapshot", "observation", "interview_answer")
+SOURCE_KINDS = ("document", "issue_snapshot", "observation", "interview_answer", "code")
 
 SOURCE_SELECT = """select s.*, p.key as project_key, u.name as author
                    from sources s join projects p on p.id = s.project_id join users u on u.id = s.author_id"""

@@ -19,3 +19,9 @@ def show(args):
          args=[arg("query"), PROJECT_ARG, arg("--limit", type=int, default=20)])
 def search(args):
     return {"hits": [h.to_dict() for h in backend().search(project_key(args), args.query, args.limit)]}
+
+
+@command("source", "find", help="Find sources by exact origin, oldest first (e.g. code-analysis:KEY); the last one is the newest",
+         args=[PROJECT_ARG, arg("--origin", required=True)])
+def find(args):
+    return {"sources": [s.to_dict() for s in backend().find_sources(project_key(args), args.origin)]}

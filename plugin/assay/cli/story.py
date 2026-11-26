@@ -47,3 +47,12 @@ def snapshot(args):
     src = svc.add_source(project_key(args), "issue_snapshot", args.title, read_text(args.content_file), args.url,
                          {"key": args.key, "via": "mcp"})
     return {"source_id": str(src.id)}
+
+
+@command("story", "changes", help="Commits and pull requests the tracker links to a story (YouTrack VCS changes)",
+         args=[arg("key"), PROJECT_ARG])
+def changes(args):
+    _, _, conn = _ctx(args)
+    if not hasattr(conn, "linked_changes"):
+        return {"changes": [], "note": "this tracker connector cannot list linked changes"}
+    return {"changes": conn.linked_changes(args.key)}

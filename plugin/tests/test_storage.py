@@ -1,3 +1,4 @@
+from pathlib import Path
 import subprocess
 import sys
 import textwrap
@@ -10,8 +11,9 @@ from assay.storage.db import Database
 
 
 def test_migrate_is_idempotent(db):
-    assert migrate.apply(db) == 1
-    assert migrate.apply(db) == 1
+    latest = len(list((Path(migrate.__file__).parent / "migrations").glob("*.sql")))
+    assert migrate.apply(db) == latest
+    assert migrate.apply(db) == latest
 
 
 def test_core_tables_exist(db):

@@ -18,8 +18,8 @@ from typing import Any, Callable
 from assay import dispatch
 from assay._yaml import yaml
 
-REGISTERED_AGENTS = {"test-reviewer": "test-reviewer", "explorer": "explorer"}
-MARKER_AGENTS = {"test-reviewer", "explorer", "test-executor"}  # names of dispatch templates
+REGISTERED_AGENTS = {"test-reviewer": "test-reviewer", "explorer": "explorer", "tech-analyst": "tech-analyst"}
+MARKER_AGENTS = {"test-reviewer", "explorer", "test-executor", "tech-analyst"}  # names of dispatch templates
 FILE_WRITE_TOOLS = {"Write", "Edit", "NotebookEdit", "MultiEdit"}
 ISSUE_KEY = re.compile(r"\b[A-Z][A-Z0-9]{1,15}-\d+\b")
 POLICY_FILE = Path(__file__).resolve().parent / "policy" / "gates.yml"

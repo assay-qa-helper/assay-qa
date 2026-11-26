@@ -105,3 +105,8 @@ def test_official_youtrack_mcp_write_tools_are_tracker_writes():
         d = decide({"tool_name": f"mcp__youtrack__{tool}", "tool_input": {"issueId": "ACME-12"}, **SUB})
         assert not d.allow, tool
     assert decide({"tool_name": "mcp__youtrack__get_issue", "tool_input": {"issueId": "ACME-12"}, **SUB}).allow
+
+
+def test_only_the_main_session_creates_bugs():
+    assert not decide(bash("assay bug create --file bug.json", **SUB)).allow
+    assert decide(bash("assay bug create --file bug.json")).allow

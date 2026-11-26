@@ -2,11 +2,12 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from pathlib import Path
 
 import httpx
 
 from assay.connectors.base import Issue, IssueSummary
-from assay.errors import NotFound, QAError, Unavailable
+from assay.errors import Invalid, NotFound, QAError, Unavailable
 
 ISSUE_FIELDS = ("idReadable,summary,description,customFields(name,value(name)),"
                 "comments(author(login),created,text),links(direction,linkType(name),issues(idReadable)),"
@@ -22,6 +23,20 @@ def _names(value) -> list[str]:
     if isinstance(value, dict):
         return [value["name"]] if value.get("name") else []
     return [str(value)]
+
+
+def _command_value(value: str) -> str:
+    value = str(value).strip()
+    if not value or "{" in value or "}" in value:
+        raise Invalid(f"YouTrack command value {value!r} is empty or contains braces")
+    return "{" + value + "}" if " " in value else value
+
+
+def build_command(fields: dict, links) -> str:
+    """A YouTrack command like `Type Bug Priority {Very High} relates to ACME-12` (field names as in the project)."""
+    parts = [f"{name} {_command_value(value)}" for name, value in fields.items()]
+    parts += [f"{link_type} {key}" for link_type, key in links]
+    return " ".join(parts)
 
 
 class YouTrackConnector:
@@ -75,6 +90,51 @@ class YouTrackConnector:
         rows = self._request("GET", "/api/issues", "search",
                              params={"query": query, "$top": limit, "fields": "idReadable,summary"})
         return [IssueSummary(r["idReadable"], r.get("summary") or "") for r in rows]
+
+    VCS_FIELDS = "id,$type,date,author(login,name),text,version,urls,state,idReadable,title,url,state(id,name)"
+
+    def linked_changes(self, key: str) -> list[dict]:
+        """Commits and pull requests linked to the issue by YouTrack's VCS integration (detached ones skipped)."""
+        rows = self._request("GET", f"/api/issues/{key}/vcsChanges", f"issue {key}",
+                             params={"fields": self.VCS_FIELDS}) or []
+        out = []
+        for r in rows:
+            author = (r.get("author") or {}).get("login") or (r.get("author") or {}).get("name")
+            if r.get("$type") == "PullRequest":
+                state = r.get("state")
+                out.append({"kind": "pull_request", "id": r.get("idReadable") or r.get("id"), "title": r.get("title"),
+                            "url": r.get("url"), "state": state.get("id") if isinstance(state, dict) else state,
+                            "author": author, "date": r.get("date")})
+            elif r.get("state") != 2:  # 2 = detached from the issue
+                out.append({"kind": "commit", "commit": r.get("version"), "message": r.get("text"),
+                            "urls": r.get("urls") or [], "author": author, "date": r.get("date")})
+        return out
+
+    def create_issue(self, project: str, summary: str, description: str, fields: dict | None = None,
+                     links=(), attachments=()) -> str:
+        """Create an issue, set its fields and links with one command, attach files. Returns its key."""
+        found = [p for p in self._request("GET", "/api/admin/projects", "projects",
+                                          params={"fields": "id,shortName", "query": project}) or []
+                 if p.get("shortName") == project]
+        if not found:
+            raise NotFound(f"YouTrack project {project} not found or not visible to this token")
+        key = self._request("POST", "/api/issues", "new issue", params={"fields": "idReadable"},
+                            json={"project": {"id": found[0]["id"]}, "summary": summary,
+                                  "description": description})["idReadable"]
+        command = build_command(fields or {}, links)
+        if command:
+            try:
+                self._request("POST", "/api/commands", f"command on {key}",
+                              json={"query": command, "issues": [{"idReadable": key}]})
+            except QAError as exc:
+                raise QAError(f"{key} was created, but setting its fields failed ({exc.message}); "
+                              f"command was: {command}", code="unavailable") from exc
+        for path in attachments:
+            path = Path(path)
+            with path.open("rb") as fh:
+                self._request("POST", f"/api/issues/{key}/attachments", f"attachment {path.name}",
+                              params={"fields": "id,name"}, files={"file": (path.name, fh)})
+        return key
 
     def add_comment(self, key: str, text: str) -> str:
         return self._request("POST", f"/api/issues/{key}/comments", f"issue {key}",

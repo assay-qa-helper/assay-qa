@@ -40,6 +40,15 @@ concurrent action is unspecified? Consider permissions (who can and cannot), emp
 invalid inputs, what happens on refresh or back, data created earlier, other features that share
 this data, and what a release changes for existing users. Write down the risks.
 
+Then invoke the assay:story-challenger skill inline with what you gathered: the criteria (as
+extracted, one per bullet), behaviour rules, description, design notes, the knowledge you found
+(with ids), related existing tests (`assay test list`, `assay test show`) and sibling stories. Fold
+its `[BLOCKING]` and `[IMPORTANT]` findings into your questions (steps 4 and 5) and risks; keep
+`[MINOR]` ones in the analysis notes. Each finding keeps the exact story phrase it is about.
+
+For changes to existing behaviour, or when the user asks what the code does, dispatch the
+tech-analyst (`assay dispatch start tech-analyst KEY`) and include its findings.
+
 ## 4. Questions for the user first
 
 Before writing anything, ask the user the questions **they** can answer (environment, test data,
