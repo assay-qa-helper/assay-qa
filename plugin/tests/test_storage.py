@@ -73,3 +73,31 @@ def test_startup_failure_is_unavailable(monkeypatch):
         Database.open({})
     assert exc.value.code == "unavailable"
     assert "setup" in exc.value.message
+
+
+def test_migration_0003_applies_once(db):
+    migrate.apply(db)
+    migrate.apply(db)
+    with db.connect() as conn:
+        rows = conn.execute("select count(*) as n from schema_migrations where version = 3").fetchone()
+        names = {r["tablename"] for r in conn.execute("select tablename from pg_tables where schemaname='public'")}
+    assert rows["n"] == 1
+    assert {"areas", "area_revisions", "explorations", "frontier_entries", "frontier_sources"} <= names
+
+
+def test_run_verdict_matches_kind(svc, project):
+    import psycopg
+    t = svc.draft_test("ACME", "t", "", [{"action": "a", "expected": "e"}], story_ref="ACME-1")
+    with svc.db.connect() as conn:
+        vid = conn.execute("select id from test_versions where test_id = (select id from tests where key=%s)",
+                           (t.key,)).fetchone()["id"]
+        with pytest.raises(psycopg.errors.CheckViolation):
+            conn.execute("""insert into runs (test_version_id, environment, method, kind, status, verdict, author_id)
+                            values (%s,'local','agent_browser','trial','finished','pass',%s)""", (vid, svc.actor.id))
+
+
+def test_gate_approval_needs_a_target(svc, project):
+    import psycopg
+    with svc.db.connect() as conn:
+        with pytest.raises(psycopg.errors.CheckViolation):
+            conn.execute("insert into gate_approvals (gate, approver_id) values ('explore', %s)", (svc.actor.id,))

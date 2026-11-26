@@ -71,5 +71,5 @@ def test_cli_test_lifecycle(run_cli, tmp_path):
     t = run_cli("test", "draft", "--file", f)["test"]
     assert t["key"] == "ACME-T1"
     assert run_cli("test", "approve", "ACME-T1", "--version", "1")["test"]["status"] == "approved"
-    assert run_cli("test", "show", "ACME-T1")["test"]["steps"] == [{"action": "Share", "expected": "Shared"}]
+    assert run_cli("test", "show", "ACME-T1")["test"]["steps"] == [{"action": "Share", "expected": "Shared", "basis": "rule", "citation": None}]
     assert len(run_cli("test", "list")["tests"]) == 1

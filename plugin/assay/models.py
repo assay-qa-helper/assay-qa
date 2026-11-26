@@ -100,6 +100,8 @@ class Question(Record):
 class Step(Record):
     action: str
     expected: str
+    basis: str = "rule"           # rule: backed by knowledge, docs or an answer; observed: current behaviour only
+    citation: str | None = None   # "<source id>::<exact quote>" for a rule-based expected result
 
 
 @dataclass(frozen=True)
@@ -119,6 +121,7 @@ class TestVersion(Record):
     approved_by: str | None
     approved_at: datetime | None
     created_at: datetime
+    area_ref: str | None = None
 
 
 @dataclass(frozen=True)
@@ -148,6 +151,7 @@ class Run(Record):
     author: str
     created_at: datetime
     finished_at: datetime | None
+    kind: str = "official"
 
 
 @dataclass(frozen=True)
@@ -167,3 +171,53 @@ class GateApproval(Record):
     approver: str
     note: str | None
     created_at: datetime
+
+
+@dataclass(frozen=True)
+class Area(Record):
+    id: UUID
+    key: str
+    project_key: str
+    version: int
+    name: str
+    description: str
+    parent_key: str | None
+    status: str
+    action_policy: str
+    exclusions: list[str]
+    author: str
+    created_at: datetime
+
+
+@dataclass(frozen=True)
+class Exploration(Record):
+    id: UUID
+    project_key: str
+    environment: str
+    roles: list[str]
+    area_keys: list[str]
+    budget_minutes: int
+    budget_entries: int
+    status: str
+    safety: dict
+    counts: dict
+    started_by: str
+    approved_by: str | None
+    approved_at: datetime | None
+    created_at: datetime
+    finished_at: datetime | None
+
+
+@dataclass(frozen=True)
+class FrontierEntry(Record):
+    id: UUID
+    project_key: str
+    area_key: str | None
+    environment: str
+    role: str
+    locator: str
+    title: str
+    status: str
+    reason: str | None
+    explored_at: datetime | None
+    source_ids: list[UUID]
