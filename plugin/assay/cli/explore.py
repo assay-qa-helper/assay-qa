@@ -1,0 +1,31 @@
+import json
+
+from assay.cli import arg, command
+from assay.cli._common import PROJECT_ARG, backend, project_key
+
+
+@command("explore", "start", help="Start an exploration (awaits the user's approval)",
+         args=[PROJECT_ARG, arg("--env", required=True), arg("--role", action="append", required=True),
+               arg("--area", action="append", default=[]), arg("--minutes", type=int), arg("--entries", type=int)])
+def start(args):
+    e = backend().start_exploration(project_key(args), args.env, args.role, args.area, args.minutes, args.entries)
+    return {"exploration": e.to_dict()}
+
+
+@command("explore", "approve", help="Approve an exploration (user decision; gate explore)",
+         args=[arg("exploration_id"), arg("--note")])
+def approve(args):
+    return {"exploration": backend().approve_exploration(args.exploration_id, args.note).to_dict()}
+
+
+@command("explore", "status", help="Show an exploration and its remaining budget", args=[arg("exploration_id")])
+def status(args):
+    svc = backend()
+    return {"exploration": svc.get_exploration(args.exploration_id).to_dict(),
+            "budget_left": svc.budget_left(args.exploration_id)}
+
+
+@command("explore", "finish", help="Finish an exploration with its counts (JSON object)",
+         args=[arg("exploration_id"), arg("--counts", default="{}")])
+def finish(args):
+    return {"exploration": backend().finish_exploration(args.exploration_id, json.loads(args.counts)).to_dict()}

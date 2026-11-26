@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from assay.models import User
 from assay.service.areas import AreasMixin
+from assay.service.exploration import ExplorationMixin
 from assay.service.knowledge import KnowledgeMixin
 from assay.service.projects import ProjectsMixin
 from assay.service.questions import QuestionsMixin
@@ -14,7 +15,7 @@ from assay.storage.db import Database
 
 
 class Service(ProjectsMixin, SourcesMixin, KnowledgeMixin, QuestionsMixin, TestsMixin, RunsMixin, SessionsMixin,
-              AreasMixin):
+              AreasMixin, ExplorationMixin):
     @classmethod
     def for_local_user(cls, db: Database, name: str, email: str | None = None) -> "Service":
         with db.connect() as conn:

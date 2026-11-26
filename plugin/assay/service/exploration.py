@@ -1,0 +1,147 @@
+"""Environments' exploration flag, exploration safety settings, and explorations."""
+from __future__ import annotations
+
+import re
+from datetime import datetime, timezone
+from urllib.parse import urlsplit
+
+from psycopg.types.json import Jsonb
+
+from assay.errors import Invalid, NotApproved, NotFound
+from assay.models import Exploration
+from assay.service.base import ServiceBase
+
+EXPLORATION_FLAGS = ("allowed", "disposable", "forbidden")
+SAFE_ENV_NAME = re.compile(r"^(local|localhost|dev|develop|development|test|testing|qa|staging|stage|sandbox)([-_].*)?$",
+                           re.IGNORECASE)
+SAFETY_DEFAULTS = {"sso_origins": [], "exclude_paths": [], "action_policy": "look", "budget_minutes": 20,
+                   "budget_entries": 40, "stale_days": 30}
+
+EXP_SELECT = """select e.*, p.key as project_key, su.name as started_by_name, au.name as approved_by_name,
+                  coalesce((select json_agg(a.key order by a.seq) from areas a
+                            where a.id::text in (select jsonb_array_elements_text(e.area_ids))), '[]'::json) as area_keys
+                from explorations e join projects p on p.id = e.project_id join users su on su.id = e.started_by
+                left join users au on au.id = e.approved_by"""
+
+
+def origin_of(url: str) -> str:
+    parts = urlsplit(url)
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        raise Invalid(f"'{url}' is not an http(s) URL")
+    port = f":{parts.port}" if parts.port and parts.port not in (80, 443) else ""
+    return f"{parts.scheme}://{parts.hostname.lower()}{port}"
+
+
+def _exploration(r) -> Exploration:
+    return Exploration(r["id"], r["project_key"], r["environment"], list(r["roles"]), list(r["area_keys"] or []),
+                       r["budget_minutes"], r["budget_entries"], r["status"], dict(r["safety"]), dict(r["counts"]),
+                       r["started_by_name"], r["approved_by_name"], r["approved_at"], r["created_at"], r["finished_at"])
+
+
+class ExplorationMixin(ServiceBase):
+    @staticmethod
+    def _default_exploration_flag(name: str) -> str:
+        return "allowed" if SAFE_ENV_NAME.match(name or "") else "forbidden"
+
+    def environment_info(self, project: str, name: str) -> dict:
+        envs = (self.get_project(project).settings or {}).get("environments") or {}
+        if name not in envs:
+            raise NotFound(f"environment '{name}' is not set for {project}; known: {', '.join(sorted(envs)) or 'none'}")
+        value = envs[name]
+        url, flag = (value.get("url"), value.get("exploration")) if isinstance(value, dict) else (value, None)
+        if not url:
+            raise Invalid(f"environment '{name}' has no url")
+        flag = flag or self._default_exploration_flag(name)
+        if flag not in EXPLORATION_FLAGS:
+            raise Invalid(f"environment '{name}': exploration must be one of {list(EXPLORATION_FLAGS)}")
+        return {"name": name, "url": url, "origin": origin_of(url), "exploration": flag}
+
+    def exploration_safety(self, project: str, environment: str) -> dict:
+        settings = (self.get_project(project).settings or {}).get("exploration") or {}
+        env = self.environment_info(project, environment)
+        safety = {**SAFETY_DEFAULTS, **{k: v for k, v in settings.items() if k in SAFETY_DEFAULTS}}
+        safety["allowed_origins"] = [env["origin"], *[origin_of(o) for o in settings.get("allowed_origins") or []]]
+        safety["sso_origins"] = [origin_of(o) for o in safety["sso_origins"]]
+        return safety
+
+    def _exp_row(self, conn, exploration_id, lock=False):
+        eid = self._uuid(exploration_id, "exploration id")
+        if lock:
+            conn.execute("select id from explorations where id = %s for update", (eid,))
+        row = conn.execute(EXP_SELECT + " where e.id = %s", (eid,)).fetchone()
+        if not row:
+            raise NotFound(f"exploration {eid} does not exist")
+        return row
+
+    def start_exploration(self, project: str, environment: str, roles: list[str], areas=(),
+                          budget_minutes: int | None = None, budget_entries: int | None = None) -> Exploration:
+        env = self.environment_info(project, environment)
+        if env["exploration"] == "forbidden":
+            raise NotApproved(f"environment {environment} is not open to exploration; mark it allowed or disposable "
+                              f"first (environments.{environment}.exploration)")
+        settings = self.get_project(project).settings or {}
+        known = settings.get("roles") or {}
+        if not roles:
+            raise Invalid("an exploration needs at least one role")
+        unknown = [r for r in roles if r not in known]
+        if unknown:
+            raise Invalid(f"unknown role(s): {', '.join(unknown)}; define them under roles.<name> first")
+        safety = self.exploration_safety(project, environment)
+        minutes = budget_minutes or safety["budget_minutes"]
+        entries = budget_entries or safety["budget_entries"]
+        if minutes <= 0 or entries <= 0:
+            raise Invalid("an exploration budget must be positive")
+        with self.db.connect() as conn:
+            pid = self._project_row(conn, project)["id"]
+            area_ids = []
+            for key in areas or ():
+                a = conn.execute("select id, project_id from areas where key = %s", (key,)).fetchone()
+                if not a or a["project_id"] != pid:
+                    raise Invalid(f"area {key} is not an area of {project}")
+                area_ids.append(str(a["id"]))
+            eid = conn.execute("""insert into explorations (project_id, environment, roles, area_ids, budget_minutes,
+                                                            budget_entries, safety, started_by)
+                                  values (%s,%s,%s,%s,%s,%s,%s,%s) returning id""",
+                               (pid, environment, Jsonb(list(roles)), Jsonb(area_ids), minutes, entries, Jsonb(safety),
+                                self.actor.id)).fetchone()["id"]
+            return _exploration(self._exp_row(conn, eid))
+
+    def approve_exploration(self, exploration_id, note: str | None = None) -> Exploration:
+        """The user's go-ahead for one exploration on one environment (gate `explore`)."""
+        with self.db.connect() as conn:
+            row = self._exp_row(conn, exploration_id, lock=True)
+            if row["status"] == "finished":
+                raise Invalid("this exploration is finished; start a new one")
+            if row["status"] == "awaiting_approval":
+                conn.execute("update explorations set status = 'active', approved_by = %s, approved_at = now() where id = %s",
+                             (self.actor.id, row["id"]))
+                conn.execute("insert into gate_approvals (exploration_id, gate, approver_id, note) values (%s,'explore',%s,%s)",
+                             (row["id"], self.actor.id, note))
+            return _exploration(self._exp_row(conn, row["id"]))
+
+    def get_exploration(self, exploration_id) -> Exploration:
+        with self.db.connect() as conn:
+            return _exploration(self._exp_row(conn, exploration_id))
+
+    def finish_exploration(self, exploration_id, counts: dict) -> Exploration:
+        with self.db.connect() as conn:
+            row = self._exp_row(conn, exploration_id, lock=True)
+            if row["status"] == "finished":
+                raise Invalid("this exploration is already finished")
+            conn.execute("""update explorations set status = 'finished', finished_at = now(), counts = %s where id = %s""",
+                         (Jsonb(dict(counts or {})), row["id"]))
+            conn.execute("update frontier_entries set claimed_by = null, claimed_at = null where claimed_by = %s",
+                         (row["id"],))
+            return _exploration(self._exp_row(conn, row["id"]))
+
+    def budget_left(self, exploration_id) -> dict:
+        with self.db.connect() as conn:
+            row = self._exp_row(conn, exploration_id)
+            used = conn.execute("""select count(*) as n from frontier_entries
+                                   where exploration_id = %s and status = 'explored'
+                                      or claimed_by = %s""", (row["id"], row["id"])).fetchone()["n"]
+        minutes = row["budget_minutes"]
+        if row["approved_at"]:
+            elapsed = (datetime.now(timezone.utc) - row["approved_at"]).total_seconds() / 60
+            minutes = max(0, int(row["budget_minutes"] - elapsed))
+        return {"minutes": minutes, "entries": max(0, row["budget_entries"] - used)}
