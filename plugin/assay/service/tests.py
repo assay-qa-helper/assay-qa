@@ -2,8 +2,8 @@ from __future__ import annotations
 
 from psycopg.types.json import Jsonb
 
-from assay.errors import Conflict, Invalid, NotFound
-from assay.models import Step, TestVersion
+from assay.errors import Conflict, Invalid, NotApproved, NotFound
+from assay.models import Citation, Step, TestVersion
 from assay.service.base import ServiceBase
 
 TV_SELECT = """select v.*, t.key, p.key as project_key, u.name as author,
@@ -13,7 +13,8 @@ TV_SELECT = """select v.*, t.key, p.key as project_key, u.name as author,
                left join lateral (select au.name as approver, a.created_at from approvals a join users au on au.id = a.approver_id
                                   where a.subject_kind = 'test_version' and a.subject_id = v.id
                                   order by a.created_at limit 1) ap on true"""
-FIELDS = ("title", "preconditions", "steps", "story_ref", "knowledge_revision_ids")
+FIELDS = ("title", "preconditions", "steps", "story_ref", "knowledge_revision_ids", "area_ref")
+BASES = ("rule", "observed")
 
 
 def _steps(steps) -> list[Step]:
@@ -22,6 +23,8 @@ def _steps(steps) -> list[Step]:
         s = s if isinstance(s, Step) else Step(**s)
         if not s.action.strip() or not s.expected.strip():
             raise Invalid("every step needs an action and an expected result")
+        if s.basis not in BASES:
+            raise Invalid(f"step basis must be one of {list(BASES)}")
         out.append(s)
     if not out:
         raise Invalid("a test needs at least one step")
@@ -34,16 +37,32 @@ class TestsMixin(ServiceBase):
             "select knowledge_revision_id from test_version_knowledge where test_version_id = %s order by ctid", (r["id"],))]
         return TestVersion(r["id"], r["key"], r["project_key"], r["version"], r["title"], r["preconditions"],
                            [Step(**s) for s in r["steps"]], r["story_ref"], r["status"], kids, r["author"],
-                           r["approved_by"], r["approved_at"], r["created_at"])
+                           r["approved_by"], r["approved_at"], r["created_at"], r.get("area_ref"))
 
-    def _insert_version(self, conn, test_id, version, title, preconditions, steps, story_ref, knowledge_ids, status="draft"):
+    def _insert_version(self, conn, test_id, version, title, preconditions, steps, story_ref, knowledge_ids, status="draft",
+                        area_ref=None):
         if not title or not title.strip():
             raise Invalid("a test needs a title")
         steps = _steps(steps)
-        vid = conn.execute("""insert into test_versions (test_id, version, title, preconditions, steps, story_ref, status, author_id)
-                              values (%s,%s,%s,%s,%s,%s,%s,%s) returning id""",
+        project_id = conn.execute("select project_id from tests where id = %s", (test_id,)).fetchone()["project_id"]
+        if area_ref:
+            a = conn.execute("select project_id from areas where key = %s", (area_ref,)).fetchone()
+            if not a or a["project_id"] != project_id:
+                raise Invalid(f"area {area_ref} is not an area of this project")
+        cites = []
+        for s in steps:
+            if s.citation:
+                if "::" not in s.citation:
+                    raise Invalid("a step citation is <source id>::<exact quote>")
+                sid, quote = s.citation.split("::", 1)
+                cites.append(Citation(sid.strip(), quote))
+        if cites:
+            self._check_citations(conn, project_id, cites)
+        vid = conn.execute("""insert into test_versions (test_id, version, title, preconditions, steps, story_ref, status, author_id,
+                                                         area_ref)
+                              values (%s,%s,%s,%s,%s,%s,%s,%s,%s) returning id""",
                            (test_id, version, title, preconditions or "", Jsonb([s.to_dict() for s in steps]),
-                            story_ref, status, self.actor.id)).fetchone()["id"]
+                            story_ref, status, self.actor.id, area_ref)).fetchone()["id"]
         for kid in knowledge_ids or []:
             kid = self._uuid(kid, "knowledge revision id")
             if not conn.execute("select 1 from knowledge_revisions where id = %s", (kid,)).fetchone():
@@ -59,7 +78,7 @@ class TestsMixin(ServiceBase):
         return t, row
 
     def draft_test(self, project: str, title: str, preconditions: str, steps, story_ref=None,
-                   knowledge_revision_ids=()) -> TestVersion:
+                   knowledge_revision_ids=(), area_ref=None) -> TestVersion:
         with self.db.connect() as conn:
             proj = conn.execute("select * from projects where key = %s for update", (project,)).fetchone()
             if not proj:
@@ -68,7 +87,8 @@ class TestsMixin(ServiceBase):
                                (proj["id"],)).fetchone()["n"]
             tid = conn.execute("insert into tests (project_id, key, seq) values (%s,%s,%s) returning id",
                                (proj["id"], f"{project}-T{seq}", seq)).fetchone()["id"]
-            return self._insert_version(conn, tid, 1, title, preconditions, steps, story_ref, knowledge_revision_ids)
+            return self._insert_version(conn, tid, 1, title, preconditions, steps, story_ref, knowledge_revision_ids,
+                                        area_ref=area_ref)
 
     def revise_test(self, key: str, base_version: int, **fields) -> TestVersion:
         unknown = set(fields) - set(FIELDS)
@@ -82,19 +102,25 @@ class TestsMixin(ServiceBase):
             merged = {f: getattr(current, f) for f in FIELDS}
             merged.update({k: v for k, v in fields.items() if v is not None})
             return self._insert_version(conn, t["id"], current.version + 1, merged["title"], merged["preconditions"],
-                                        merged["steps"], merged["story_ref"], merged["knowledge_revision_ids"])
+                                        merged["steps"], merged["story_ref"], merged["knowledge_revision_ids"],
+                                        area_ref=merged["area_ref"])
 
-    def approve_test(self, key: str, version: int) -> TestVersion:
+    def approve_test(self, key: str, version: int, accept_observed: bool = False) -> TestVersion:
         with self.db.connect() as conn:
             t, cur = self._latest(conn, key, lock=True)
             if cur["version"] != version:
                 raise Invalid(f"only the latest version of {key} (v{cur['version']}) can be approved")
             if cur["status"] == "retired":
                 raise Invalid(f"{key} v{version} is retired")
+            observed = any((s.get("basis") or "rule") == "observed" for s in cur["steps"])
+            if observed and not accept_observed and cur["status"] != "approved":
+                raise NotApproved(f"{key} v{version} has steps that only describe current behaviour (observed), which "
+                                  "may include bugs; approve with --accept-observed")
             if cur["status"] != "approved":
                 conn.execute("update test_versions set status = 'approved' where id = %s", (cur["id"],))
-                conn.execute("insert into approvals (subject_kind, subject_id, approver_id) values ('test_version', %s, %s)",
-                             (cur["id"], self.actor.id))
+                conn.execute("""insert into approvals (subject_kind, subject_id, approver_id, note)
+                                values ('test_version', %s, %s, %s)""",
+                             (cur["id"], self.actor.id, "accept_observed" if observed else None))
             return self._tv(conn, conn.execute(TV_SELECT + " where v.id = %s", (cur["id"],)).fetchone())
 
     def retire_test(self, key: str, base_version: int) -> TestVersion:
@@ -104,7 +130,8 @@ class TestsMixin(ServiceBase):
             if current.version != base_version:
                 raise Conflict(f"test {key} is at version {current.version}, not {base_version}", current=current.to_dict())
             return self._insert_version(conn, t["id"], current.version + 1, current.title, current.preconditions,
-                                        current.steps, current.story_ref, current.knowledge_revision_ids, status="retired")
+                                        current.steps, current.story_ref, current.knowledge_revision_ids, status="retired",
+                                        area_ref=current.area_ref)
 
     def get_test(self, key: str, version: int | None = None) -> TestVersion:
         with self.db.connect() as conn:
@@ -116,14 +143,14 @@ class TestsMixin(ServiceBase):
                     raise NotFound(f"test {key} has no version {version}")
             return self._tv(conn, row)
 
-    def list_tests(self, project: str, status: str | None = None) -> list[TestVersion]:
+    def list_tests(self, project: str, status: str | None = None, area: str | None = None) -> list[TestVersion]:
         with self.db.connect() as conn:
             self._project_row(conn, project)
             rows = conn.execute(f"""select * from (select distinct on (x.test_id) x.* from ({TV_SELECT}) x
                                     where x.project_key = %s order by x.test_id, x.version desc) cur
-                                    where (%s::text is null or status = %s)
+                                    where (%s::text is null or status = %s) and (%s::text is null or area_ref = %s)
                                     order by (select seq from tests where id = cur.test_id)""",
-                                (project, status, status)).fetchall()
+                                (project, status, status, area, area)).fetchall()
             return [self._tv(conn, r) for r in rows]
 
     def test_history(self, key: str) -> list[TestVersion]:

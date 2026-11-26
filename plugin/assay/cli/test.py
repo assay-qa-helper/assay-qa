@@ -17,12 +17,13 @@ def _load(path):
     return data
 
 
-@command("test", "draft", help="Draft a new test from a JSON file {title, preconditions, steps:[{action,expected}], story_ref, knowledge}",
+@command("test", "draft", help="Draft a new test from a JSON file {title, preconditions, steps:[{action,expected,basis,citation}], "
+                              "story_ref, area_ref, knowledge}",
          args=[PROJECT_ARG, arg("--file", required=True)])
 def draft(args):
     d = _load(args.file)
     t = backend().draft_test(project_key(args), d.get("title"), d.get("preconditions", ""), d.get("steps"),
-                             d.get("story_ref"), d.get("knowledge_revision_ids", ()))
+                             d.get("story_ref"), d.get("knowledge_revision_ids", ()), d.get("area_ref"))
     return {"test": t.to_dict()}
 
 
@@ -33,9 +34,11 @@ def revise(args):
 
 
 @command("test", "approve", help="Approve the latest version of a test (user approval required)",
-         args=[arg("key"), arg("--version", type=int, required=True)])
+         args=[arg("key"), arg("--version", type=int, required=True),
+               arg("--accept-observed", action="store_true",
+                   help="approve although some steps only describe current behaviour (observed)")])
 def approve(args):
-    return {"test": backend().approve_test(args.key, args.version).to_dict()}
+    return {"test": backend().approve_test(args.key, args.version, args.accept_observed).to_dict()}
 
 
 @command("test", "retire", help="Retire a test", args=[arg("key"), arg("--base-version", type=int, required=True)])
@@ -48,9 +51,9 @@ def show(args):
     return {"test": backend().get_test(args.key, args.version).to_dict()}
 
 
-@command("test", "list", help="List tests (latest version of each)", args=[PROJECT_ARG, arg("--status")])
+@command("test", "list", help="List tests (latest version of each)", args=[PROJECT_ARG, arg("--status"), arg("--area")])
 def list_(args):
-    return {"tests": [t.to_dict() for t in backend().list_tests(project_key(args), args.status)]}
+    return {"tests": [t.to_dict() for t in backend().list_tests(project_key(args), args.status, args.area)]}
 
 
 @command("test", "history", help="All versions of a test", args=[arg("key")])

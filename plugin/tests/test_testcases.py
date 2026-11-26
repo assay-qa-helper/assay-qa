@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from assay.errors import Conflict, Invalid
+from assay.errors import Conflict, Invalid, NotApproved
 from assay.models import Step
 
 STEPS = [Step("Open a notebook as its owner", "Share button is visible"),
@@ -73,3 +73,48 @@ def test_cli_test_lifecycle(run_cli, tmp_path):
     assert run_cli("test", "approve", "ACME-T1", "--version", "1")["test"]["status"] == "approved"
     assert run_cli("test", "show", "ACME-T1")["test"]["steps"] == [{"action": "Share", "expected": "Shared", "basis": "rule", "citation": None}]
     assert len(run_cli("test", "list")["tests"]) == 1
+
+
+def test_area_only_test_allowed(svc, project):
+    area = svc.propose_area("ACME", "Sharing")
+    t = svc.draft_test("ACME", "Owner shares", "", STEPS, area_ref=area.key)
+    assert t.area_ref == area.key and t.story_ref is None
+    assert [x.key for x in svc.list_tests("ACME", area=area.key)] == [t.key]
+    with pytest.raises(Invalid):
+        svc.draft_test("ACME", "x", "", STEPS, area_ref="ACME-A99")
+
+
+def test_observed_step_needs_acknowledgement(svc, project):
+    t = svc.draft_test("ACME", "Share list", "", [Step("Open share list", "Shows 'Shared with 1 person'", "observed")])
+    with pytest.raises(NotApproved, match="accept-observed"):
+        svc.approve_test(t.key, 1)
+    a = svc.approve_test(t.key, 1, accept_observed=True)
+    assert a.status == "approved"
+    with svc.db.connect() as conn:
+        assert conn.execute("select note from approvals where subject_id = %s", (a.id,)).fetchone()["note"] == "accept_observed"
+
+
+def test_step_basis_validated(svc, project):
+    with pytest.raises(Invalid, match="basis"):
+        svc.draft_test("ACME", "x", "", [Step("a", "b", "guess")])
+
+
+def test_step_citation_must_match_source(svc, project):
+    src = svc.add_source("ACME", "document", "Sharing", "Only the owner can share a notebook.", "docs/sharing.md")
+    ok = svc.draft_test("ACME", "Owner shares", "", [Step("Share", "Shared", "rule", f"{src.id}::Only the owner can share")])
+    assert ok.steps[0].citation.endswith("Only the owner can share")
+    with pytest.raises(Invalid, match="quote not found"):
+        svc.draft_test("ACME", "x", "", [Step("Share", "Shared", "rule", f"{src.id}::Anyone can share")])
+
+
+def test_cli_area_test_and_accept_observed(run_cli, tmp_path):
+    run_cli("project", "create", "ACME", "--name", "Acme")
+    run_cli("area", "propose", "Sharing", "--project", "ACME")
+    f = tmp_path / "t.json"
+    f.write_text(json.dumps({"title": "Share list", "area_ref": "ACME-A1",
+                             "steps": [{"action": "Open", "expected": "Shows 1 person", "basis": "observed"}]}))
+    t = run_cli("test", "draft", "--file", f, "--project", "ACME")["test"]
+    assert t["area_ref"] == "ACME-A1"
+    assert run_cli("test", "approve", t["key"], "--version", 1, ok=False)["error"]["code"] == "not_approved"
+    assert run_cli("test", "approve", t["key"], "--version", 1, "--accept-observed")["test"]["status"] == "approved"
+    assert len(run_cli("test", "list", "--project", "ACME", "--area", "ACME-A1")["tests"]) == 1
