@@ -1,10 +1,16 @@
 """Grouped review of an area: what exploration proposed, and confirming it in one user decision."""
 from __future__ import annotations
 
+from datetime import datetime
+
 from assay.errors import Conflict
 from assay.service.areas import _area
 from assay.service.base import ServiceBase
 from assay.service.knowledge import REV_SELECT
+
+
+def _as_time(value):
+    return datetime.fromisoformat(value) if isinstance(value, str) else value
 
 
 class ReviewMixin(ServiceBase):
@@ -20,11 +26,21 @@ class ReviewMixin(ServiceBase):
                                  join questions q on q.id = ql.question_id join knowledge_items i on i.id = ql.knowledge_item_id
                                  where q.status = 'open' and i.area_id = %s""", (area_id,)):
             blocked.setdefault(str(r["knowledge_item_id"]), "linked to an open question")
+        # An item that cites a source an open question is about rests on contested evidence.
+        for r in conn.execute("""select distinct cur.item_id from (
+                                   select distinct on (r.item_id) r.id, r.item_id from knowledge_revisions r
+                                   join knowledge_items i on i.id = r.item_id where i.area_id = %s
+                                   order by r.item_id, r.version desc) cur
+                                 join citations c on c.revision_id = cur.id
+                                 join question_links ql on ql.source_id = c.source_id
+                                 join questions q on q.id = ql.question_id where q.status = 'open'""", (area_id,)):
+            blocked.setdefault(str(r["item_id"]), "cites a source an open question is about")
         return blocked
 
     def review_area(self, area_key: str) -> dict:
         area = self.get_area(area_key)
         with self.db.connect() as conn:
+            reviewed_at = conn.execute("select clock_timestamp() as t").fetchone()["t"]
             area_id = conn.execute("select id from areas where key = %s", (area_key,)).fetchone()["id"]
             blocked = self._review_blocked(conn, area_id)
             last = conn.execute("""select max(created_at) as t from approvals
@@ -56,11 +72,11 @@ class ReviewMixin(ServiceBase):
             tests.append({"key": t.key, "version": t.version, "title": t.title, "status": t.status,
                           "bases": sorted({s.basis for s in t.steps}),
                           "latest_trial": trials[0].verdict if trials else None})
-        return {"area": area.to_dict(), "knowledge": grouped, "blocked": blocked_items,
+        return {"area": area.to_dict(), "reviewed_at": reviewed_at.isoformat(), "knowledge": grouped, "blocked": blocked_items,
                 "questions": [{"id": str(q["id"]), "text": q["text"]} for q in questions],
                 "frontier": {"counts": counts, "changed_since_last_review": changed}, "tests": tests}
 
-    def confirm_area_review(self, area_key: str, base_version: int, except_items=()) -> dict:
+    def confirm_area_review(self, area_key: str, base_version: int, except_items=(), reviewed_at=None) -> dict:
         """One user decision: confirm the area and its proposed knowledge, except blocked and excepted items.
         All or nothing: a stale area version changes nothing."""
         excepted = {str(self._uuid(i, "knowledge item id")) for i in except_items or ()}
@@ -84,6 +100,9 @@ class ReviewMixin(ServiceBase):
                     continue
                 if iid in excepted:
                     skipped.append({"id": iid, "reason": "excepted by the user"})
+                    continue
+                if reviewed_at is not None and r["created_at"] > _as_time(reviewed_at):
+                    skipped.append({"id": iid, "reason": "added or changed after the review"})
                     continue
                 conn.execute("select id from knowledge_items where id = %s for update", (r["item_id"],))
                 rev = self._revision(conn, conn.execute(REV_SELECT + " where r.id = %s", (r["id"],)).fetchone())

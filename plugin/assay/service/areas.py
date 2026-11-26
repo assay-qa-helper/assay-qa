@@ -74,11 +74,17 @@ class AreasMixin(ServiceBase):
                 raise Conflict(f"area {key} is at version {current.version}, not {base_version}",
                                current=current.to_dict())
             parent_id = cur["parent_area_id"] if parent is None else self._parent_id(conn, area["project_id"], parent)
+            content_changed = ((name is not None and name.strip() != current.name)
+                               or (description is not None and description != current.description)
+                               or parent_id != cur["parent_area_id"])
+            if status is None:
+                # Changing what an area is withdraws its confirmation: only the user re-confirms it.
+                status = "proposed" if content_changed and current.status == "confirmed" else current.status
             return self._insert_area_revision(
                 conn, area["id"], current.version + 1,
                 current.name if name is None else name,
                 current.description if description is None else description,
-                parent_id, current.status if status is None else status,
+                parent_id, status,
                 current.action_policy if action_policy is None else action_policy,
                 current.exclusions if exclusions is None else exclusions)
 

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import fnmatch
+import re
 from uuid import UUID
 from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
 
@@ -15,11 +16,26 @@ FRONTIER_SELECT = """select f.*, p.key as project_key, a.key as area_key,
                          as source_ids
                      from frontier_entries f join projects p on p.id = f.project_id left join areas a on a.id = f.area_id"""
 URL_SCHEMES = ("http", "https")
+CLAIM_EXPIRY_MINUTES = 60  # a claim older than this belongs to an interrupted session and is released
+
+
+NON_WEB_SCHEMES = {"mailto", "javascript", "tel", "data", "sms", "about", "file", "ftp", "ftps", "blob", "intent",
+                   "ws", "wss", "chrome", "edge", "market", "itms", "itms-apps", "facetime", "skype", "callto",
+                   "geo", "magnet", "webcal", "view-source", "ssh", "sftp", "smb", "irc", "news", "urn"}
+SCHEME = re.compile(r"^([A-Za-z][A-Za-z0-9+.-]*):")
+
+
+def _scheme(raw: str) -> str | None:
+    m = SCHEME.match(raw.strip())
+    if not m:
+        return None
+    scheme = m.group(1).lower()
+    return scheme if "://" in raw or scheme in NON_WEB_SCHEMES else None
 
 
 def _is_url(raw: str) -> bool:
     raw = raw.strip()
-    return raw.startswith("/") or "://" in raw or raw.split(":", 1)[0].lower() in ("mailto", "javascript", "tel", "data")
+    return raw.startswith("/") or _scheme(raw) is not None
 
 
 def normalise_locator(raw: str, base_url: str) -> str:
@@ -30,10 +46,11 @@ def normalise_locator(raw: str, base_url: str) -> str:
         raise Invalid("a frontier locator cannot be empty")
     if not _is_url(raw):
         return raw
+    scheme = _scheme(raw)
+    if scheme is not None and scheme not in URL_SCHEMES:
+        return f"{scheme}:{raw.split(':', 1)[1]}"  # kept as written; never visited
     parts = urlsplit(urljoin(base_url, raw))
     scheme = parts.scheme.lower()
-    if scheme not in URL_SCHEMES:
-        return f"{scheme}:{parts.path}"
     host = (parts.hostname or "").lower()
     port = f":{parts.port}" if parts.port and parts.port not in (80, 443) else ""
     path = parts.path or "/"
@@ -50,10 +67,11 @@ def _entry(r) -> FrontierEntry:
 
 class FrontierMixin(ServiceBase):
     def _off_limits_reason(self, locator: str, safety: dict, area_exclusions: list[str]) -> str | None:
-        if "://" not in locator:
-            if locator.split(":", 1)[0] in ("mailto", "javascript", "tel", "data"):
-                return f"not a web page ({locator.split(':', 1)[0]})"
+        scheme = _scheme(locator)
+        if scheme is None:
             return None  # a named state inside the app
+        if scheme not in URL_SCHEMES:
+            return f"not a web page ({scheme})"
         origin = origin_of(locator)
         if origin not in safety["allowed_origins"] and origin not in safety.get("sso_origins", []):
             return f"outside the app ({origin})"
@@ -113,14 +131,16 @@ class FrontierMixin(ServiceBase):
             ids = conn.execute(f"""
                 select f.id from frontier_entries f
                 where f.project_id = %(p)s and f.environment = %(env)s and f.role = any(%(roles)s)
-                  and f.claimed_by is null
+                  and (f.claimed_by is null or f.claimed_at < now() - make_interval(mins => %(claim_mins)s)
+                       or f.claimed_by in (select id from explorations where status = 'finished'))
                   and (f.status in ('found', 'stale')
                        or (f.status = 'explored' and f.explored_at < now() - make_interval(days => %(stale)s)))
                   {area_filter}
                 order by case f.status when 'found' then 0 when 'stale' then 1 else 2 end, f.created_at, f.id
                 limit %(n)s for update skip locked""",
                 {"p": exp["project_id"], "env": exp["environment"], "roles": list(exp["roles"]),
-                 "stale": stale_days, "areas": list(exp["area_ids"] or []), "n": limit}).fetchall()
+                 "stale": stale_days, "areas": list(exp["area_ids"] or []), "n": limit,
+                 "claim_mins": CLAIM_EXPIRY_MINUTES}).fetchall()
             ids = [r["id"] for r in ids]
             if ids:
                 conn.execute("update frontier_entries set claimed_by = %s, claimed_at = now() where id = any(%s)",

@@ -49,6 +49,11 @@ class TestsMixin(ServiceBase):
             a = conn.execute("select project_id from areas where key = %s", (area_ref,)).fetchone()
             if not a or a["project_id"] != project_id:
                 raise Invalid(f"area {area_ref} is not an area of this project")
+        if area_ref and not story_ref:
+            uncited = [i for i, s in enumerate(steps, 1) if s.basis == "rule" and not s.citation]
+            if uncited:
+                raise Invalid(f"step(s) {', '.join(map(str, uncited))} of a test without a story claim a rule but cite "
+                              "nothing; cite the source (<source id>::<exact quote>) or mark the step observed")
         cites = []
         for s in steps:
             if s.citation:

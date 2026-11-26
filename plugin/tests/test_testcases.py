@@ -77,11 +77,11 @@ def test_cli_test_lifecycle(run_cli, tmp_path):
 
 def test_area_only_test_allowed(svc, project):
     area = svc.propose_area("ACME", "Sharing")
-    t = svc.draft_test("ACME", "Owner shares", "", STEPS, area_ref=area.key)
+    t = svc.draft_test("ACME", "Owner shares", "", [Step("Share", "Shared", "observed")], area_ref=area.key)
     assert t.area_ref == area.key and t.story_ref is None
     assert [x.key for x in svc.list_tests("ACME", area=area.key)] == [t.key]
     with pytest.raises(Invalid):
-        svc.draft_test("ACME", "x", "", STEPS, area_ref="ACME-A99")
+        svc.draft_test("ACME", "x", "", [Step("Share", "Shared", "observed")], area_ref="ACME-A99")
 
 
 def test_observed_step_needs_acknowledgement(svc, project):

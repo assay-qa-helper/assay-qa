@@ -46,7 +46,8 @@ bash_patterns:
   approve: '\bassay["'']?\s+(gate\s+(approve|clear)|test\s+approve|kb\s+(confirm|dispute)|bug\s+create|explore\s+approve|area\s+(policy|confirm)|review\s+confirm|frontier\s+exclude|role\s+forget)\b'
   tracker_write: '\bassay["'']?\s+story\s+(comment|tag)\b'
   browser: '\bplaywright-cli\b'
-  repo_write: '\bgit\b[^|;&]*?\s(commit|push|checkout|switch|reset|merge|rebase|clean|stash|apply|am|cherry-pick|revert|restore|rm|mv|add|tag|pull|init|clone)\b'
+  repo_write: '\bgit\b[^|;&]*?\s(commit|push|checkout|switch|reset|merge|rebase|clean|stash|apply|am|cherry-pick|revert|restore|rm|mv|add|tag|pull|init|clone|update-ref|config|gc|notes|worktree|submodule|replace|filter-branch|branch\s+-[dDmMcCf])\b'
+  gh_write: '\bgh\s+(?!(pr\s+(view|list|diff|checks|status)|issue\s+(view|list)|repo\s+view|search|auth\s+status|run\s+(view|list))\b)\S+'
 
 profiles:
   main:
@@ -76,7 +77,7 @@ profiles:
 
   tech-analyst:
     deny_tools: [$browser, Agent]
-    deny_bash: [$browser, $repo_write]
+    deny_bash: [$browser, $repo_write, $gh_write]
 
   test-reviewer:
     deny_tools: [$browser, Agent]

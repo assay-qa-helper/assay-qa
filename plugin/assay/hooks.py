@@ -127,26 +127,57 @@ def issue_key(payload: dict) -> str | None:
     return walk(_tool_input(payload))
 
 
-def _qa_home_access(tool: str, ti: dict) -> str | None:
-    """Subagents may not write Assay's own files (config, marker, secrets) or read secrets."""
-    if tool not in FILE_WRITE_TOOLS and tool != "Read":
+READ_TOOLS = {"Read", "Grep", "Glob"}
+STATE_LOAD = re.compile(r"^\s*\S*playwright-cli\b[^|;&<>`$]*\sstate-load\s+\S+\s*$")
+
+
+def _protected(paths_mod) -> list[Path]:
+    return [paths_mod.secrets_file().expanduser().resolve(), paths_mod.browser_state_dir().expanduser().resolve()]
+
+
+def _touches_protected(target: Path, home: Path, protected: list[Path]) -> bool:
+    for p in protected:
+        if target == p or p in target.parents:
+            return True  # the secret itself or inside it
+        if target in p.parents and (target == home or home in target.parents):
+            return True  # a folder of Assay's home that contains it (a recursive search would reach it)
+    return False
+
+
+def _qa_home_access(tool: str, ti: dict, profile: str = "") -> str | None:
+    """Subagents may not write Assay's own files (config, marker, secrets), nor read secrets or saved
+    browser sessions by any means. The tech analyst may write only to temporary folders."""
+    from assay import paths
+
+    home = paths.home().expanduser().resolve()
+    protected = _protected(paths)
+    if tool == "Bash":
+        command = str(ti.get("command") or "")
+        if ("state/browser" in command or "secrets.yml" in command) and not STATE_LOAD.match(command):
+            return "secrets and saved browser sessions are never readable by agents; the browser driver loads them itself."
+        if re.search(r"\b(grep|rg|ag|ack|find|tar|zip|rsync|cp)\b[^|;&]*(\.assay\b|ASSAY_HOME)", command):
+            return "searching or copying Assay's home folder is reserved for the main session."
+        return None
+    if tool not in FILE_WRITE_TOOLS and tool not in READ_TOOLS:
         return None
     raw = ti.get("file_path") or ti.get("notebook_path") or ti.get("path")
     if not isinstance(raw, str) or not raw:
         return None
-    from assay import paths
-
     try:
         target = Path(raw).expanduser().resolve()
-        home = paths.home().expanduser().resolve()
     except OSError:
         return None
-    if tool == "Read":
-        if target == paths.secrets_file().expanduser().resolve():
-            return "secrets are never readable by agents."
-        browser = paths.browser_state_dir().expanduser().resolve()
-        if target == browser or browser in target.parents:
-            return "saved browser sessions are never readable by agents; the browser driver loads them itself."
+    if tool in READ_TOOLS:
+        if _touches_protected(target, home, protected):
+            return "secrets and saved browser sessions are never readable by agents; the browser driver loads them itself."
+        return None
+    if profile == "tech-analyst":
+        import tempfile
+
+        allowed = [paths.tmp_dir().expanduser().resolve(), Path(tempfile.gettempdir()).resolve(),
+                   Path("/tmp").resolve(), Path("/private/tmp")]
+        if not any(target == a or a in target.parents for a in allowed):
+            return "the tech analyst writes only to temporary files (~/.assay/tmp); it never changes repositories."
         return None
     if target == home or home in target.parents:
         return f"Assay's own files under {home} are written only through assay commands from the main session."
@@ -163,7 +194,7 @@ def pre_tool_use(payload: dict, policy: dict, backend_factory: Callable[[], Any]
         return Decision(False, f"[assay gate] profile={profile} tool={tool}: {why}")
 
     if profile != "main":
-        denied = _qa_home_access(tool, _tool_input(payload))
+        denied = _qa_home_access(tool, _tool_input(payload), profile)
         if denied:
             return deny(denied)
     if _matches(names, rules["deny_tools"]):

@@ -113,6 +113,10 @@ class YouTrackConnector:
     def create_issue(self, project: str, summary: str, description: str, fields: dict | None = None,
                      links=(), attachments=()) -> str:
         """Create an issue, set its fields and links with one command, attach files. Returns its key."""
+        attachments = [Path(a) for a in attachments or ()]
+        missing = [str(a) for a in attachments if not a.is_file()]
+        if missing:
+            raise Invalid(f"attachment(s) not found: {', '.join(missing)}; nothing was created")
         found = [p for p in self._request("GET", "/api/admin/projects", "projects",
                                           params={"fields": "id,shortName", "query": project}) or []
                  if p.get("shortName") == project]
@@ -130,10 +134,14 @@ class YouTrackConnector:
                 raise QAError(f"{key} was created, but setting its fields failed ({exc.message}); "
                               f"command was: {command}", code="unavailable") from exc
         for path in attachments:
-            path = Path(path)
-            with path.open("rb") as fh:
-                self._request("POST", f"/api/issues/{key}/attachments", f"attachment {path.name}",
-                              params={"fields": "id,name"}, files={"file": (path.name, fh)})
+            try:
+                with path.open("rb") as fh:
+                    self._request("POST", f"/api/issues/{key}/attachments", f"attachment {path.name}",
+                                  params={"fields": "id,name"}, files={"file": (path.name, fh)})
+            except (QAError, OSError) as exc:
+                raise QAError(f"{key} was created, but attaching {path.name} failed "
+                              f"({getattr(exc, 'message', None) or exc}); attach it by hand or retry the upload only",
+                              code="unavailable") from exc
         return key
 
     def add_comment(self, key: str, text: str) -> str:

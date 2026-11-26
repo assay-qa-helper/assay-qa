@@ -80,11 +80,14 @@ and entities, each cited to what you saw.
    - `flow` — a workflow as steps; `locator` — a stable way to reach an element
    New feature areas: `assay area propose "<name>" --description "..."` (they stay proposed).
 6. Where the app contradicts confirmed knowledge or documentation:
-   `assay question open "<what differs>" --source <observation id> --knowledge <item>`.
+   `assay question open "<what differs>" --source <observation id> --knowledge <confirmed item> --knowledge <new item>`
+   — link both the contradicted item and anything you proposed from that observation, so neither is
+   confirmed until the question is answered.
 
 ## Safety (never break)
 
-- Apply the action policy from `assay explore status` (and the area's own policy, `assay area show`):
+- Apply the action policy from `assay explore status`: `area_action_policies` gives each area's policy
+  as it applies here (the exploration's `safety.action_policy` for places without an area):
   - `look` — fill fields, open dialogs, but never submit a form or press a button whose label or
     role suggests delete, remove, pay, purchase, send, invite, publish, transfer or cancel
     subscription. `submit_safe` — submit forms that are not in that list. `all` — anything (only on

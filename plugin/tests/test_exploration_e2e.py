@@ -64,7 +64,7 @@ def test_story_less_path(db, qa_home, tmp_path):
     review = assay("review", "area", area["key"])
     assert review["knowledge"]["page"][0]["title"] == "Share dialog"
     assert review["tests"][0]["latest_trial"] == "runnable"
-    out = assay("review", "confirm", area["key"], "--base-version", 1)
+    out = assay("review", "confirm", area["key"], "--base-version", 1, "--reviewed-at", review["reviewed_at"])
     assert out["confirmed"] == [page["item_id"]]
     assert assay("area", "show", area["key"])["area"]["status"] == "confirmed"
 

@@ -62,7 +62,20 @@ class ExplorationMixin(ServiceBase):
         safety = {**SAFETY_DEFAULTS, **{k: v for k, v in settings.items() if k in SAFETY_DEFAULTS}}
         safety["allowed_origins"] = [env["origin"], *[origin_of(o) for o in settings.get("allowed_origins") or []]]
         safety["sso_origins"] = [origin_of(o) for o in safety["sso_origins"]]
+        if safety["action_policy"] == "all":
+            safety["action_policy"] = "submit_safe"  # `all` exists only per area, on disposable environments
         return safety
+
+    def effective_action_policies(self, exploration_id) -> dict:
+        """Each area's action policy as it applies in this exploration: `all` only on a disposable environment."""
+        exp = self.get_exploration(exploration_id)
+        disposable = self.environment_info(exp.project_key, exp.environment)["exploration"] == "disposable"
+        keys = exp.area_keys or [a.key for a in self.list_areas(exp.project_key)]
+        out = {}
+        for key in keys:
+            policy = self.get_area(key).action_policy
+            out[key] = "submit_safe" if policy == "all" and not disposable else policy
+        return out
 
     def _exp_row(self, conn, exploration_id, lock=False):
         eid = self._uuid(exploration_id, "exploration id")

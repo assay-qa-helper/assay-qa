@@ -8,12 +8,12 @@ def propose(args):
     return {"area": backend().propose_area(project_key(args), args.name, args.description, args.parent).to_dict()}
 
 
-@command("area", "revise", help="New revision of an area (name, description, parent, status)",
+@command("area", "revise", help="New revision of an area (name, description, parent); a confirmed area becomes proposed",
          args=[arg("key"), arg("--base-version", type=int, required=True), arg("--name"), arg("--description"),
-               arg("--parent"), arg("--status")])
+               arg("--parent")])
 def revise(args):
     a = backend().revise_area(args.key, args.base_version, name=args.name, description=args.description,
-                              parent=args.parent, status=args.status)
+                              parent=args.parent)
     return {"area": a.to_dict()}
 
 

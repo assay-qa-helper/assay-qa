@@ -22,7 +22,8 @@ def approve(args):
 def status(args):
     svc = backend()
     return {"exploration": svc.get_exploration(args.exploration_id).to_dict(),
-            "budget_left": svc.budget_left(args.exploration_id)}
+            "budget_left": svc.budget_left(args.exploration_id),
+            "area_action_policies": svc.effective_action_policies(args.exploration_id)}
 
 
 @command("explore", "finish", help="Finish an exploration with its counts (JSON object)",

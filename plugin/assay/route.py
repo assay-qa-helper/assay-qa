@@ -9,6 +9,8 @@ KEY = re.compile(r"\b[A-Z][A-Z0-9]{1,15}-T?\d+\b")
 INTENTS: list[tuple[str, list[str]]] = [
     ("knowledge", [r"\bload (?:help )?docs?\b", r"\bingest\b", r"\badd documentation\b", r"\binterview\b",
                    r"\bimport (?:the )?kb\b", r"\bknowledge\b"]),
+    ("review_tests", [r"\breview tests?\b", r"\bqa review\b"]),
+    ("design_tests", [r"\bcreate tests?\b", r"\bdesign tests?\b", r"\btest design\b", r"\bwrite tests?\b"]),
     ("tech_analysis", [r"\bimpact analysis\b", r"\btech(?:nical)? analysis\b", r"\bwhat does the code\b",
                        r"\bcode truth\b", r"\bhow does the code\b"]),
     ("bug_triage", [r"\btriage\b", r"\b(?:report|file|raise|log) (?:a |the )?bugs?\b", r"\bcreate (?:a )?bug\b"]),
@@ -17,8 +19,6 @@ INTENTS: list[tuple[str, list[str]]] = [
                           r"\bcover .+ with tests\b"]),
     ("survey", [r"\bexplore the (?:whole )?app\b", r"\bmap (?:the )?app\b", r"\blearn (?:the )?app\b",
                 r"\blearn the .+ area\b", r"\bsurvey\b"]),
-    ("review_tests", [r"\breview tests?\b", r"\bqa review\b"]),
-    ("design_tests", [r"\bcreate tests?\b", r"\bdesign tests?\b", r"\btest design\b", r"\bwrite tests?\b"]),
     ("execute", [r"\brun tests?\b", r"\bexecute\b", r"\bre-?run\b", r"\bretest\b"]),
     ("explore", [r"\bexplore\b", r"\bcrawl\b", r"\blook around\b"]),
     ("reanalyse", [r"\bre-?analy[sz]e\b", r"\bupdate analysis\b", r"\bstory (?:was )?(?:changed|updated)\b"]),
@@ -34,6 +34,8 @@ def route(message: str) -> dict:
     result = {"intent": "ambiguous", "mode": None, "key": keys[0] if keys else None, "keys": keys}
     lowered = text.lower()
     for intent, patterns in INTENTS:
+        if intent in ("survey", "explore_and_test") and keys:
+            continue  # a story key means story work, not story-less exploration
         if any(re.search(p, lowered) for p in patterns):
             result["intent"] = intent
             result["mode"] = MODE_BY_INTENT.get(intent)

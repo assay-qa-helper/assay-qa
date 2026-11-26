@@ -67,4 +67,4 @@ def test_review_cli(run_cli, tmp_path):
     run_cli("area", "propose", "Sharing", "--project", "ACME")
     r = run_cli("review", "area", "ACME-A1")
     assert r["area"]["key"] == "ACME-A1"
-    assert run_cli("review", "confirm", "ACME-A1", "--base-version", 1)["confirmed"] == []
+    assert run_cli("review", "confirm", "ACME-A1", "--base-version", 1, "--reviewed-at", r["reviewed_at"])["confirmed"] == []
