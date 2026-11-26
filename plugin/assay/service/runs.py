@@ -13,7 +13,9 @@ from assay.errors import Invalid, NotApproved, NotFound
 from assay.models import Evidence, Run
 from assay.service.base import ServiceBase
 
-MAX_EVIDENCE_BYTES = 50 * 1024 * 1024
+MAX_EVIDENCE_BYTES = 200 * 1024 * 1024  # room for a video of a long run
+mimetypes.add_type("video/webm", ".webm")
+mimetypes.add_type("application/zip", ".zip")
 VERDICTS = ("pass", "fail", "blocked")
 TRIAL_VERDICTS = ("runnable", "mismatch", "not_runnable")
 RUN_KINDS = ("official", "trial")

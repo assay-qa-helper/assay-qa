@@ -91,3 +91,17 @@ def test_cli_run_flow(run_cli, svc, tmp_path):
     done = run_cli("run", "finish", run["id"], "--verdict", "pass", "--actual-file", actual)["run"]
     assert done["verdict"] == "pass" and done["evidence"][0]["label"] == "after"
     assert run_cli("run", "show", run["id"])["run"]["test_version"] == 1
+
+
+def test_video_and_trace_evidence(svc, project, tmp_path):
+    from assay.service import runs as runs_mod
+    t = svc.draft_test("ACME", "Owner shares", "", [Step("Share", "Shared")])
+    svc.approve_test(t.key, 1)
+    run = svc.start_run(t.key, 1, "local")
+    video = tmp_path / "run.webm"
+    video.write_bytes(b"\x1aE\xdf\xa3" + b"\x00" * 64)
+    trace = tmp_path / "trace.zip"
+    trace.write_bytes(b"PK\x03\x04" + b"\x00" * 32)
+    assert svc.add_evidence(run.id, video, "video of the run").media_type == "video/webm"
+    assert svc.add_evidence(run.id, trace, "playwright trace").media_type == "application/zip"
+    assert runs_mod.MAX_EVIDENCE_BYTES >= 200 * 1024 * 1024

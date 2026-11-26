@@ -32,6 +32,24 @@ reports a different saved path, use that one. Then attach it:
 `assay run evidence <run_id> <path> --label "step 3: share dialog"`. Save a snapshot as evidence
 the same way when text matters more than pixels (write the snapshot text to a `.md` file first).
 
+## Video and failure evidence
+
+Verified with `@playwright/mcp` 0.0.86. Video tools (`browser_start_video`, `browser_video_chapter`,
+`browser_video_show_actions`, `browser_stop_video`) exist only when the MCP server runs with
+`--caps devtools`. If they are not among your tools, tell the user once that video is unavailable with
+this setup (they can add `--caps devtools` to the Playwright MCP server's arguments) and continue with
+the rest. Files go to `~/.assay/tmp/<run_id>/`.
+
+- **Video** (project setting `evidence.video`: `failures` by default, `always` or `off`), when available:
+  start it before step 1 with the action labels on, add a chapter "Step <n>: <action>" before each step,
+  stop it after the last step.
+- **On a failure, mismatch or block** (and for every step when `evidence.video` is `always`): a final
+  screenshot; the page snapshot saved as text (`snapshot.txt`); console errors (the console messages
+  tool, errors only, into `console.txt`); failed network requests (the network requests tool, 4xx/5xx
+  only, into `network.txt`).
+- Attach each file: `assay run evidence <run_id> <file> --label "<what it shows>"`. Keep the video when the
+  verdict is not `pass`/`runnable` or `evidence.video` is `always`; otherwise do not attach it.
+
 ## Saved sessions
 
 Verified with `@playwright/mcp` 0.0.86: a session file can only be loaded when the MCP server starts

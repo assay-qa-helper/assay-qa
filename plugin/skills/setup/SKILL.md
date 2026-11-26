@@ -55,12 +55,17 @@ can be changed with `/plugin configure assay@assay`; Assay applies them on the n
    (stay on the app's own address, look but never delete, pay, send or invite, 20 minutes or 40 pages
    per exploration) and change `exploration.*` only if the user asks. For each role, have the user log
    in once so the session can be saved (driver reference § Saved sessions).
-9. **Code and automation (optional).** If the user wants code-level analysis, ask for local clones
+9. **Evidence (optional).** Every step gets a screenshot, and every failure gets a final screenshot,
+   the page snapshot, console errors and failed network requests. Runs can also be recorded on video:
+   `failures` (default — kept only when something went wrong), `always`, or `off`:
+   `assay project set KEY evidence.video failures --base-version N`. With the Playwright MCP driver,
+   video needs the server started with `--caps devtools`; the Playwright CLI records out of the box.
+10. **Code and automation (optional).** If the user wants code-level analysis, ask for local clones
    of the relevant repositories and save each: `assay project set KEY code.repos.<name>.path <path>
    --base-version N` (plus `code.repos.<name>.remote owner/name` for GitHub pull requests). If they
    hand tests to automation, save the automation code's local path: `assay project set KEY
    automation.repo <path> --base-version N`. Bug fields are learned on the first bug triage.
-10. **Existing knowledge (optional).** If the team has documentation or a Markdown knowledge base,
+11. **Existing knowledge (optional).** If the team has documentation or a Markdown knowledge base,
    offer the assay:knowledge skill to bring it in.
 
 Finish with one line: project, tracker, browser driver and database status.

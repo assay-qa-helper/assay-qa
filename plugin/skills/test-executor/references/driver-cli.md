@@ -37,6 +37,25 @@ file exists (`ls`); if the CLI saved it under `.playwright-cli/` instead, use th
 evidence: `playwright-cli -s=$S snapshot --filename=<absolute path>.yml`. Then attach it:
 `assay run evidence <run_id> <path> --label "step 3: share dialog"`.
 
+## Video and failure evidence
+
+Verified with `@playwright/cli` (`video-start`, `video-chapter`, `video-show-actions`, `video-stop`,
+`tracing-start`, `tracing-stop`, `console`, `requests`). Files go to `~/.assay/tmp/<run_id>/`.
+
+- **Video** (project setting `evidence.video`: `failures` by default, `always` or `off`): before step 1,
+  `playwright-cli -s=<session> video-start ~/.assay/tmp/<run_id>/run.webm` and
+  `playwright-cli -s=<session> video-show-actions` (each action is labelled on screen). Before each step,
+  `playwright-cli -s=<session> video-chapter "Step <n>: <action>"`. After the last step,
+  `playwright-cli -s=<session> video-stop`.
+- **On a failure, mismatch or block** (and for every step when `evidence.video` is `always`): a final
+  screenshot; the page snapshot saved as text (`snapshot` output into `snapshot.txt`); console errors
+  (`playwright-cli -s=<session> console error` into `console.txt`); failed network requests (`requests`,
+  keep 4xx/5xx lines, into `network.txt`).
+- **Trace** (optional, for developers): `tracing-start` before step 1 and `tracing-stop` at the end; attach
+  the trace file only for failures.
+- Attach each file: `assay run evidence <run_id> <file> --label "<what it shows>"`. Keep the video when the
+  verdict is not `pass`/`runnable` or `evidence.video` is `always`; otherwise do not attach it.
+
 ## Saved sessions
 
 Verified with `@playwright/cli` (`state-save`, `state-load`, named sessions `-s=<name>`).

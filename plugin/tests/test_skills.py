@@ -68,7 +68,8 @@ def test_driver_references_cover_same_operations():
     for name in DRIVER_REFS:
         text = (refs / name).read_text(encoding="utf-8")
         headings[name] = [h for h in re.findall(r"^## (.+)$", text, re.M)]
-    expected = ["Open", "Resize", "Snapshot", "Act", "Screenshot to evidence", "Saved sessions", "Close"]
+    expected = ["Open", "Resize", "Snapshot", "Act", "Screenshot to evidence", "Video and failure evidence",
+                "Saved sessions", "Close"]
     assert headings["driver-mcp.md"] == expected
     assert headings["driver-cli.md"] == expected
 

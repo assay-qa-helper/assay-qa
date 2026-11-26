@@ -23,11 +23,17 @@ any observation can never pass (`assay run finish` refuses it).
 2. `assay run start <TEST KEY> --version N --env <environment> --driver <mcp|cli>` → `run.id`.
 3. Read the knowledge the test links (`knowledge_revision_ids`) and any `flow`/`locator` items
    for the page: `assay kb list --type flow`, `assay kb list --type locator`.
-4. Preconditions: establish them, or the run is `blocked` with the reason.
-5. For each step: announce `▶ Step n/total: <action>`, act, verify (browser-judgment), compare with
-   the expected result, and attach a screenshot as evidence (driver reference). Write down every
+4. Preconditions: establish them, or the run is `blocked` with the reason. Start the video now if
+   `assay project show` → `settings.evidence.video` is not `off` (default `failures`), following the
+   driver reference's **Video and failure evidence** section.
+5. For each step: announce `▶ Step n/total: <action>`, add a video chapter, act, verify
+   (browser-judgment), compare with the expected result, and attach a screenshot as evidence (driver
+   reference). **When a step fails, mismatches or blocks, attach the failure evidence before anything
+   else** (final screenshot, page snapshot, console errors, failed network requests). Write down every
    difference, retry, skipped step or locator drift as an observation, in words a tester can check.
-6. Finish:
+6. Stop the video. Attach it when the verdict is not `pass`/`runnable`, or when `evidence.video` is
+   `always`. A failed run without evidence is not finished.
+7. Finish:
    - every step matched and nothing was observed → `pass`;
    - an expected result did not match → `fail`, with each difference as `--observation`;
    - the test could not be carried out (environment down, precondition missing, step blocked)
@@ -36,7 +42,7 @@ any observation can never pass (`assay run finish` refuses it).
 
    Write what actually happened to a file and run
    `assay run finish <run_id> --verdict pass|fail|blocked --actual-file <file> [--observation "…"]…`.
-7. Close the browser after the last test (driver reference).
+8. Close the browser after the last test (driver reference).
 
 ## Return
 

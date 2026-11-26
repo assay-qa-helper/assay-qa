@@ -7,8 +7,10 @@ everything it learns in a versioned knowledge base.
 
 - **Knowledge with sources.** Every rule quotes the document, story snapshot, interview answer or
   observation it rests on. Conflicts become open questions instead of guesses.
-- **Versioned tests and runs.** Tests are approved by a person. A run is pinned to the exact test
-  version it executed, with its evidence, so a teammate can reconstruct any verdict later.
+- **Versioned tests and runs with evidence.** Tests are approved by a person. A run is pinned to the
+  exact test version it executed, with a screenshot per step, and for failures the page snapshot,
+  console errors, failed network requests and a video with a chapter per step, so a teammate can
+  reconstruct any verdict later.
 - **Human approvals, enforced.** Hooks stop agents from approving their own work or writing to the
   tracker before you said yes.
 - **Your browser, your rules.** Execution uses the Playwright MCP plugin or the Playwright CLI,
@@ -45,7 +47,7 @@ walks through the whole path.
 
 Without a story: "explore the app" or "learn the sharing area" builds a map of your app (pages, roles,
 workflows and business objects, each quoting what was on screen) and opens questions where the app
-and your docs disagree; you confirm a whole area in one review. Then it designs tests from what was found ("create tests for the sharing area" — explore if needed, review the
+and your docs disagree; you confirm a whole area in one review. It can then design tests from what was found ("create tests for the sharing area" — explore if needed, review the
 rules, draft tests, you approve; nothing runs), and "test the sharing feature" goes one step further: it
 also trial-runs the drafts and shows the results before you approve. Each expected result says whether
 it rests on a documented rule or only describes what the app does today. Official runs happen only when
