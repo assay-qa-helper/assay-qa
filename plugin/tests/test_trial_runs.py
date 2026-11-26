@@ -1,0 +1,79 @@
+import pytest
+
+from assay.errors import Invalid, NotApproved
+from assay.models import Step
+
+
+@pytest.fixture
+def proj(svc):
+    return svc.create_project("ACME", "Acme", {"environments": {"staging": "https://staging.app.local",
+                                                                 "prod": "https://app.example.test"}})
+
+
+def draft(svc, **kw):
+    return svc.draft_test("ACME", "Share list", "", [Step("Open", "Shows 1 person", "observed")], **kw)
+
+
+def test_trial_run_of_draft(svc, proj):
+    t = draft(svc)
+    r = svc.start_run(t.key, 1, "staging", kind="trial")
+    assert r.kind == "trial"
+    done = svc.finish_run(r.id, "Shows 1 person", "runnable")
+    assert done.verdict == "runnable"
+
+
+def test_trial_run_refuses_approved_version(svc, proj):
+    t = draft(svc)
+    svc.approve_test(t.key, 1, accept_observed=True)
+    with pytest.raises(Invalid, match="officially"):
+        svc.start_run(t.key, 1, "staging", kind="trial")
+
+
+def test_trial_run_refuses_forbidden_environment(svc, proj):
+    t = draft(svc)
+    with pytest.raises(NotApproved, match="not open to exploration"):
+        svc.start_run(t.key, 1, "prod", kind="trial")
+
+
+def test_trial_verdicts_only(svc, proj):
+    t = draft(svc)
+    r = svc.start_run(t.key, 1, "staging", kind="trial")
+    with pytest.raises(Invalid):
+        svc.finish_run(r.id, "x", "pass")
+    svc.approve_test(t.key, 1, accept_observed=True)
+    o = svc.start_run(t.key, 1, "staging")
+    with pytest.raises(Invalid):
+        svc.finish_run(o.id, "x", "runnable")
+
+
+def test_official_results_hide_trials(svc, proj):
+    t = draft(svc)
+    svc.finish_run(svc.start_run(t.key, 1, "staging", kind="trial").id, "x", "runnable")
+    svc.approve_test(t.key, 1, accept_observed=True)
+    svc.finish_run(svc.start_run(t.key, 1, "staging").id, "x", "pass")
+    assert [r.kind for r in svc.list_runs(t.key)] == ["official"]
+    assert sorted(r.kind for r in svc.list_runs(t.key, kind=None)) == ["official", "trial"]
+
+
+def test_area_test_official_run_refuses_forbidden_env(svc, proj):
+    area = svc.propose_area("ACME", "Sharing")
+    t = draft(svc, area_ref=area.key)
+    svc.approve_test(t.key, 1, accept_observed=True)
+    with pytest.raises(NotApproved):
+        svc.start_run(t.key, 1, "prod")
+    s = draft(svc, story_ref="ACME-12")
+    svc.approve_test(s.key, 1, accept_observed=True)
+    assert svc.start_run(s.key, 1, "prod").kind == "official"
+
+
+def test_trial_cli(run_cli, tmp_path):
+    import json
+    run_cli("project", "create", "ACME", "--name", "Acme")
+    run_cli("project", "set", "ACME", "environments.staging", "https://staging.app.local", "--base-version", 1)
+    f = tmp_path / "t.json"
+    f.write_text(json.dumps({"title": "t", "steps": [{"action": "a", "expected": "b"}]}))
+    key = run_cli("test", "draft", "--file", f, "--project", "ACME")["test"]["key"]
+    r = run_cli("run", "start", key, "--version", 1, "--env", "staging", "--trial")["run"]
+    assert r["kind"] == "trial"
+    assert run_cli("run", "list", "--project", "ACME")["runs"] == []
+    assert len(run_cli("run", "list", "--project", "ACME", "--kind", "all")["runs"]) == 1
