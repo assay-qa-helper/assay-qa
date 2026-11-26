@@ -43,10 +43,20 @@ Say what you want with a story key: "analyse ACME-12", "groom ACME-12", "create 
 "load docs from <file>" or "interview me about sharing". The [Acme Notes example](examples/acme-notes/README.md)
 walks through the whole path.
 
+Without a story: "explore the app" or "learn the sharing area" builds a map of your app (pages, roles,
+workflows and business objects, each quoting what was on screen) and opens questions where the app
+and your docs disagree; you confirm a whole area in one review. "explore and test the sharing feature"
+covers an existing feature: it explores, drafts tests, trial-runs them, and shows you which expected
+results rest on a documented rule and which only describe what the app does today.
+
+Exploration is safe by default: it stays on the app's own address, looks but never deletes, pays,
+sends or invites, refuses production unless you open it, and stops after 20 minutes or 40 pages. Each
+role logs in once; Assay reuses the saved browser session and never sees the password.
+
 ## Status
 
-Stage 1 (solo, end to end) — see the [roadmap](ROADMAP.md) and the
-[design](docs/superpowers/specs/2026-11-24-assay-core-design.md). Supported tracker: YouTrack.
+Stages 1 and 1b (solo, end to end, plus self-exploration) — see the [roadmap](ROADMAP.md) and the
+[design](docs/superpowers/specs/2026-11-24-assay-core-design.md). Trackers: YouTrack (token or MCP), Jira through the Atlassian MCP.
 Tests and runs live in Assay's own database; external test-management connectors are planned.
 
 ## Develop

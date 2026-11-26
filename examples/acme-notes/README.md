@@ -24,3 +24,22 @@ In Claude Code, with the plugin installed and `/assay:setup` done:
 
 Without a YouTrack instance, `plugin/tests/test_end_to_end.py` plays the same path against a local
 stand-in that serves `youtrack-ACME-12.json`.
+
+## Without a story
+
+For a feature that has no story, such as notebook sharing as it already exists:
+
+1. **Roles and sessions.** During setup, add a `member` role and log in once as that member on
+   `staging`; Assay saves the browser session.
+2. **Explore.** "learn the sharing area". Assay shows the environment, role, budget and safety
+   settings and waits for your yes. It then visits the notebook and share pages as the member, records
+   what each shows word for word, and proposes a page ("Share dialog"), a role rule ("members see no
+   Share button") and a question where the docs disagree.
+3. **Review.** It shows the Sharing area's proposals grouped by type; you confirm the area in one step,
+   leaving out anything you are unsure of.
+4. **Explore and test.** "explore and test the sharing feature". It drafts tests from what it saw,
+   trial-runs them, and shows which expected results rest on the sharing document and which only
+   describe today's behaviour. You approve the good ones; observed-only tests need an explicit
+   acknowledgement.
+
+`plugin/tests/test_exploration_e2e.py` plays this path with the CLI alone.
