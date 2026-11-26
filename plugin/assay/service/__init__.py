@@ -8,6 +8,7 @@ from assay.service.frontier import FrontierMixin
 from assay.service.knowledge import KnowledgeMixin
 from assay.service.projects import ProjectsMixin
 from assay.service.questions import QuestionsMixin
+from assay.service.review import ReviewMixin
 from assay.service.runs import RunsMixin
 from assay.service.sessions import SessionsMixin
 from assay.service.sources import SourcesMixin
@@ -16,7 +17,7 @@ from assay.storage.db import Database
 
 
 class Service(ProjectsMixin, SourcesMixin, KnowledgeMixin, QuestionsMixin, TestsMixin, RunsMixin, SessionsMixin,
-              AreasMixin, ExplorationMixin, FrontierMixin):
+              AreasMixin, ExplorationMixin, FrontierMixin, ReviewMixin):
     @classmethod
     def for_local_user(cls, db: Database, name: str, email: str | None = None) -> "Service":
         with db.connect() as conn:

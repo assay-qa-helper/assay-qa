@@ -1,0 +1,14 @@
+from assay.cli import arg, command
+from assay.cli._common import backend
+
+
+@command("review", "area", help="What exploration proposed for an area, grouped for one review", args=[arg("key")])
+def area(args):
+    return backend().review_area(args.key)
+
+
+@command("review", "confirm", help="Confirm an area and its proposed knowledge in one decision (user only)",
+         args=[arg("key"), arg("--base-version", type=int, required=True),
+               arg("--except", dest="except_items", action="append", default=[], metavar="ITEM_ID")])
+def confirm(args):
+    return backend().confirm_area_review(args.key, args.base_version, args.except_items)
