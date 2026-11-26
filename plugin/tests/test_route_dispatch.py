@@ -123,3 +123,9 @@ def test_explorer_template_has_mode():
 ])
 def test_route_three_exploration_requests(msg, intent):
     assert route.route(msg)["intent"] == intent
+
+
+@pytest.mark.parametrize("msg", ["forget everything you learned about the app", "start from scratch",
+                                 "reset the exploration", "forget the exploration of DEMO"])
+def test_route_reset(msg):
+    assert route.route(msg)["intent"] == "reset_exploration"

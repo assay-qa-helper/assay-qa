@@ -7,6 +7,8 @@ KEY = re.compile(r"\b[A-Z][A-Z0-9]{1,15}-T?\d+\b")
 
 # Order matters: more specific phrases first; first match wins.
 INTENTS: list[tuple[str, list[str]]] = [
+    ("reset_exploration", [r"\bforget (?:everything|all|what)\b", r"\bforget the exploration\b",
+                           r"\bstart (?:again )?from scratch\b", r"\breset (?:the )?(?:exploration|app map)\b"]),
     ("knowledge", [r"\bload (?:help )?docs?\b", r"\bingest\b", r"\badd documentation\b", r"\binterview\b",
                    r"\bimport (?:the )?kb\b", r"\bknowledge\b"]),
     ("design_from_exploration", [r"\b(?:create|design|write) tests? (?:from|based on) (?:the )?exploration\b",

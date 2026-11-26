@@ -33,3 +33,11 @@ def use(args):
     backend().get_project(args.key)
     config.set_value("active_project", args.key)
     return {"active_project": args.key}
+
+
+@command("project", "reset", help="Forget what exploration produced (areas, places visited, app-map knowledge, story-less "
+                                  "tests and their runs). Without --yes it only shows what would be deleted.",
+         args=[arg("key"), arg("--exploration", action="store_true", required=True),
+               arg("--yes", action="store_true", help="really delete (user decision, main session only)")])
+def reset(args):
+    return backend().reset_project_exploration(args.key, confirm=args.yes)

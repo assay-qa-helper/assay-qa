@@ -1,0 +1,82 @@
+"""Forget what exploration produced in a project, keeping its settings and story work.
+
+A user decision (main session only). Without confirm it runs every delete inside a transaction and rolls
+it back, so the reported counts are exact and nothing changes."""
+from __future__ import annotations
+
+from assay.service.base import ServiceBase
+
+APP_MAP_TYPES = ("page", "role", "entity")
+
+
+class ResetMixin(ServiceBase):
+    def reset_project_exploration(self, project: str, confirm: bool = False) -> dict:
+        counts = {}
+        with self.db.connect() as conn:
+            pid = self._project_row(conn, project)["id"]
+            conn.execute("select id from projects where id = %s for update", (pid,))
+            p = {"p": pid}
+
+            def run(name, sql):
+                counts[name] = counts.get(name, 0) + conn.execute(sql, p).rowcount
+
+            # What goes: areas, explorations, frontier, knowledge in areas or of app-map types,
+            # tests without a story that belong to an area, and observations the frontier produced.
+            conn.execute("""create temp table r_items on commit drop as
+                select id from knowledge_items where project_id = %(p)s
+                  and (area_id is not null or type = any(%(types)s))""", {**p, "types": list(APP_MAP_TYPES)})
+            conn.execute("""create temp table r_revs on commit drop as
+                select id from knowledge_revisions where item_id in (select id from r_items)""")
+            conn.execute("""create temp table r_tests on commit drop as
+                select t.id from tests t where t.project_id = %(p)s and exists (
+                  select 1 from test_versions v where v.test_id = t.id and v.area_ref is not null)
+                  and not exists (select 1 from test_versions v where v.test_id = t.id and v.story_ref is not null)""", p)
+            conn.execute("""create temp table r_versions on commit drop as
+                select id from test_versions where test_id in (select id from r_tests)""")
+            conn.execute("""create temp table r_runs on commit drop as
+                select id from runs where test_version_id in (select id from r_versions)""")
+            conn.execute("""create temp table r_sources on commit drop as
+                select distinct fs.source_id as id from frontier_sources fs
+                join frontier_entries f on f.id = fs.entry_id where f.project_id = %(p)s""", p)
+            # Keep an observation that knowledge we keep still cites.
+            conn.execute("""delete from r_sources where id in (
+                select c.source_id from citations c where c.revision_id not in (select id from r_revs))""")
+            conn.execute("""create temp table r_questions on commit drop as
+                select q.id from questions q where q.project_id = %(p)s
+                  and exists (select 1 from question_links l where l.question_id = q.id)
+                  and not exists (select 1 from question_links l where l.question_id = q.id
+                                  and coalesce(l.knowledge_item_id not in (select id from r_items), false)
+                                  and coalesce(l.source_id not in (select id from r_sources), true)
+                                  and not (l.source_id is null and l.knowledge_item_id is null))""", p)
+
+            run("evidence", "delete from evidence where run_id in (select id from r_runs)")
+            run("runs", "delete from runs where id in (select id from r_runs)")
+            run("approvals", """delete from approvals where subject_id in (select id from r_versions)
+                                or subject_id in (select id from areas where project_id = %(p)s)""")
+            conn.execute("delete from test_version_knowledge where test_version_id in (select id from r_versions)"
+                         " or knowledge_revision_id in (select id from r_revs)")
+            run("test_versions", "delete from test_versions where id in (select id from r_versions)")
+            run("tests", "delete from tests where id in (select id from r_tests)")
+            conn.execute("delete from question_links where question_id in (select id from r_questions)")
+            conn.execute("delete from question_links where knowledge_item_id in (select id from r_items)"
+                         " or source_id in (select id from r_sources)")
+            conn.execute("update questions set resolved_revision_id = null where resolved_revision_id in (select id from r_revs)")
+            run("questions", "delete from questions where id in (select id from r_questions)")
+            conn.execute("delete from citations where revision_id in (select id from r_revs)")
+            conn.execute("update knowledge_revisions set supersedes = null where id in (select id from r_revs)")
+            run("knowledge_revisions", "delete from knowledge_revisions where id in (select id from r_revs)")
+            run("knowledge_items", "delete from knowledge_items where id in (select id from r_items)")
+            run("frontier_entries", """with gone as (delete from frontier_sources where entry_id in
+                                         (select id from frontier_entries where project_id = %(p)s) returning 1)
+                                       delete from frontier_entries where project_id = %(p)s""")
+            run("sources", "delete from sources where id in (select id from r_sources)")
+            run("gate_approvals", """delete from gate_approvals where exploration_id in
+                                     (select id from explorations where project_id = %(p)s)""")
+            run("explorations", "delete from explorations where project_id = %(p)s")
+            conn.execute("delete from area_revisions where area_id in (select id from areas where project_id = %(p)s)", p)
+            run("areas", "delete from areas where project_id = %(p)s")
+            if not confirm:
+                conn.rollback()
+        return {"project": project, "deleted": confirm, "counts": counts,
+                "kept": "project settings, roles and environments, story snapshots and analyses, story tests and their "
+                        "runs, knowledge outside areas, saved browser sessions"}

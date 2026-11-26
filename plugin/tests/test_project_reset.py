@@ -1,0 +1,69 @@
+import pytest
+
+from assay import hooks
+from assay.models import Citation, Step
+
+
+@pytest.fixture
+def explored(svc):
+    svc.create_project("DEMO", "Demo", {"environments": {"staging": "https://app.local"}, "roles": {"member": {}},
+                                        "tracker": {"type": "youtrack", "base_url": "https://yt"}})
+    story_src = svc.add_source("DEMO", "issue_snapshot", "DEMO-1: Checkout", "Only the owner can pay.", "https://yt/DEMO-1")
+    story_rule = svc.propose_knowledge("DEMO", "domain_rule", "Owner pays", "b", [Citation(story_src.id, "Only the owner")])
+    story_test = svc.draft_test("DEMO", "Owner pays", "", [Step("Pay", "Paid")], story_ref="DEMO-1")
+    svc.approve_test(story_test.key, 1)
+    svc.finish_run(svc.start_run(story_test.key, 1, "staging").id, "ok", "pass")
+
+    area = svc.propose_area("DEMO", "Checkout")
+    e = svc.approve_exploration(svc.start_exploration("DEMO", "staging", ["member"], [area.key]).id)
+    [entry] = svc.add_frontier(e.id, "/checkout", "Checkout", area=area.key)
+    svc.claim_frontier(e.id)
+    obs = svc.add_source("DEMO", "observation", "Checkout", "Delivery: Standard, Express", "https://app.local/checkout")
+    svc.mark_explored(entry.id, e.id, [obs.id])
+    page = svc.propose_knowledge("DEMO", "page", "Checkout", "b", [Citation(obs.id, "Delivery: Standard")], area=area.key,
+                                 structured={"controls": [{"name": "Delivery", "kind": "choice", "options": ["Standard"]}]})
+    svc.open_question("DEMO", "Docs say three options?", source_ids=[obs.id], knowledge_item_ids=[page.item_id])
+    t = svc.draft_test("DEMO", "Standard delivery", "", [Step("Choose Standard", "Fee shows", "observed")], area_ref=area.key)
+    svc.finish_run(svc.start_run(t.key, 1, "staging", kind="trial").id, "ok", "runnable")
+    svc.confirm_area_review(area.key, 1)
+    return {"story_test": story_test.key, "story_rule": story_rule.item_id, "area_test": t.key}
+
+
+def counts(svc):
+    with svc.db.connect() as conn:
+        q = lambda sql: conn.execute(sql).fetchone()["n"]
+        return {"areas": q("select count(*) as n from areas"), "explorations": q("select count(*) as n from explorations"),
+                "frontier": q("select count(*) as n from frontier_entries"),
+                "knowledge": q("select count(*) as n from knowledge_items"), "tests": q("select count(*) as n from tests"),
+                "runs": q("select count(*) as n from runs"), "questions": q("select count(*) as n from questions"),
+                "sources": q("select count(*) as n from sources")}
+
+
+def test_dry_run_reports_and_deletes_nothing(svc, explored):
+    before = counts(svc)
+    out = svc.reset_project_exploration("DEMO", confirm=False)
+    assert out["deleted"] is False
+    assert out["counts"]["areas"] == 1 and out["counts"]["tests"] == 1 and out["counts"]["knowledge_items"] == 1
+    assert counts(svc) == before
+
+
+def test_reset_clears_exploration_and_keeps_story_work(svc, explored):
+    out = svc.reset_project_exploration("DEMO", confirm=True)
+    assert out["deleted"] is True
+    c = counts(svc)
+    assert (c["areas"], c["explorations"], c["frontier"], c["questions"]) == (0, 0, 0, 0)
+    assert c["knowledge"] == 1 and c["tests"] == 1 and c["runs"] == 1 and c["sources"] == 1
+    assert svc.get_test(explored["story_test"]).status == "approved"
+    assert svc.get_project("DEMO").settings["roles"] == {"member": {}}
+    assert svc.propose_area("DEMO", "Checkout").key == "DEMO-A1"
+
+
+def test_reset_cli_and_only_main_session(run_cli):
+    run_cli("project", "create", "DEMO", "--name", "Demo")
+    out = run_cli("project", "reset", "DEMO", "--exploration")
+    assert out["deleted"] is False
+    assert run_cli("project", "reset", "DEMO", "--exploration", "--yes")["deleted"] is True
+    policy = hooks.load_policy()
+    sub = {"tool_name": "Bash", "tool_input": {"command": "assay project reset DEMO --exploration --yes"},
+           "agent_id": "a", "agent_type": "assay:explorer"}
+    assert not hooks.pre_tool_use(sub, policy, lambda: None).allow
