@@ -1,7 +1,7 @@
 ---
 subagent_type: assay:explorer
 description: "Explore the app for {key}"
-required_params: [focus]
+required_params: []
 next_line: "Show the explorer's observations and new questions to the user verbatim."
 ---
 Explore the application for {key} and record what you observe.
@@ -9,4 +9,5 @@ Explore the application for {key} and record what you observe.
 Context:
 {params_block}
 
-Follow the assay:explorer skill. Only one browser agent runs at a time.
+Follow the assay:explorer skill — story mode, or survey mode when `mode: survey` and an `exploration_id`
+are given (then `{key}` is the area or project being surveyed). Only one browser agent runs at a time.

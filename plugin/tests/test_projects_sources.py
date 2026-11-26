@@ -61,3 +61,14 @@ def test_cli_kb_search(run_cli):
     run_cli("project", "create", "ACME", "--name", "Acme")
     run_cli("project", "use", "ACME")
     assert run_cli("kb", "search", "anything")["hits"] == []
+
+
+def test_project_set_accepts_json_objects_and_lists(run_cli):
+    run_cli("project", "create", "ACME", "--name", "Acme")
+    run_cli("project", "set", "ACME", "environments.prod", '{"url": "https://app.example.test", "exploration": "allowed"}',
+            "--base-version", 1)
+    run_cli("project", "set", "ACME", "bugs.priority.values", '["Critical", "Major"]', "--base-version", 2)
+    s = run_cli("project", "show", "ACME")["project"]["settings"]
+    assert s["environments"]["prod"] == {"url": "https://app.example.test", "exploration": "allowed"}
+    assert s["bugs"]["priority"]["values"] == ["Critical", "Major"]
+    run_cli("project", "set", "ACME", "x.note", "{not json", "--base-version", 3, ok=False)

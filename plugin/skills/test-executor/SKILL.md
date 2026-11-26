@@ -49,3 +49,20 @@ session does that with the user.
 - Never run a version that is not approved; never edit a test to make it runnable.
 - Never pass a run that has an observation.
 - Never print, store or log credentials.
+
+## Trial mode (drafts)
+
+Used by the `explore_and_test` flow to check drafts before the user approves them. You are given
+draft test keys and an environment.
+
+- `assay run start <KEY> --version N --env <environment> --trial`. Trial runs never count as results.
+- Apply the area's action policy (`assay area show <area_ref>`): a step the policy does not allow is
+  not performed — stop the run with verdict `not_runnable` and record why.
+- Verdicts: `runnable` (every step could be followed and matched), `mismatch` (the app differed from an
+  expected result), `not_runnable` (a step could not be performed).
+- A `mismatch` on a step whose basis is `rule`: `assay question open "<what differs>" --source <observation>`
+  — the app may be wrong. On a step whose basis is `observed`: report it for the designer to revise.
+- `assay run finish <run id> --verdict runnable|mismatch|not_runnable --actual-file <file> [--observation "…"]`.
+
+**Official runs of tests with observed steps:** a `fail` on an `observed` step is reported as
+"behaviour changed", with a question opened, not as a defect.

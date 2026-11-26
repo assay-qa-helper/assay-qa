@@ -86,3 +86,24 @@ def test_setup_check_reports_state(run_cli):
 ])
 def test_route_new_flows(msg, intent):
     assert route.route(msg)["intent"] == intent
+
+
+@pytest.mark.parametrize("msg,intent", [
+    ("explore the app", "survey"),
+    ("map the app on staging", "survey"),
+    ("learn the sharing area", "survey"),
+    ("survey the billing pages", "survey"),
+    ("explore and test the sharing feature", "explore_and_test"),
+    ("test the existing export function", "explore_and_test"),
+    ("cover the sharing feature with tests", "explore_and_test"),
+    ("explore the sharing dialog for ACME-12", "explore"),
+])
+def test_route_exploration_flows(msg, intent):
+    assert route.route(msg)["intent"] == intent
+
+
+def test_explorer_template_has_mode():
+    out = dispatch.build("explorer", "ACME-A1", "ACME", "survey",
+                         {"exploration_id": "e1", "focus": "Sharing", "environment": "staging"})
+    assert "survey" in out["prompt"] and "e1" in out["prompt"]
+    dispatch.clear_marker()

@@ -33,7 +33,17 @@ def read_text(path: str) -> str:
 
 
 def coerce(value: str):
-    """CLI values: true/false/null/integers become JSON types; everything else stays a string."""
+    """CLI values: true/false/null/integers and JSON objects or lists become JSON types; the rest stays a string."""
+    stripped = value.strip()
+    if stripped[:1] in ("{", "["):
+        import json
+
+        try:
+            return json.loads(stripped)
+        except json.JSONDecodeError as exc:
+            from assay.errors import Invalid
+
+            raise Invalid(f"'{value}' looks like JSON but is not valid: {exc.msg}") from exc
     low = value.lower()
     if low in ("true", "false"):
         return low == "true"

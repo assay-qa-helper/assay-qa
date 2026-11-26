@@ -55,3 +55,20 @@ approve each test. Approved versions are immutable; changes create a new draft v
 
 - Never approve tests (`approve` is the user's decision, recorded by the orchestrator).
 - Never invent expected results that no source supports; open a question instead.
+
+## Area mode (no story)
+
+Used by the `explore_and_test` flow for existing features without stories. You are given an area key.
+
+- Inputs: `assay review area <key>` (what exploration found), `assay kb list --area <key>`,
+  `assay kb search "<area>"` for documentation and confirmed rules, existing tests
+  (`assay test list --area <key>`), open questions.
+- Every test sets `"area_ref": "<key>"` instead of `story_ref`.
+- **Every expected result states its basis:**
+  - `"basis": "rule"` with `"citation": "<source id>::<exact quote>"` when documentation, confirmed
+    knowledge or a user's answer says what should happen;
+  - `"basis": "observed"` when it only describes what the app does today (it may include bugs).
+  Prefer rules. Where only observation is available and it looks wrong, open a question instead of
+  writing it as expected.
+- The scope table (§2) shows the basis of each test so the user sees which tests only describe
+  current behaviour.
