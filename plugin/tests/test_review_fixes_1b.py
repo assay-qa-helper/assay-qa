@@ -178,7 +178,7 @@ def test_stale_claims_are_released(svc, proj):
 @pytest.mark.parametrize("msg,intent", [
     ("create tests for ACME-3 to cover the login area", "design_tests"),
     ("review tests that cover the sharing feature", "review_tests"),
-    ("design tests to automate checkout", "design_tests"),
+    ("design tests to automate checkout", "design_from_exploration"),
     ("explore and test the sharing feature", "explore_and_test"),
 ])
 def test_routing_prefers_story_and_test_verbs(msg, intent):

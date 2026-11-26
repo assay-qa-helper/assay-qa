@@ -107,3 +107,19 @@ def test_explorer_template_has_mode():
                          {"exploration_id": "e1", "focus": "Sharing", "environment": "staging"})
     assert "survey" in out["prompt"] and "e1" in out["prompt"]
     dispatch.clear_marker()
+
+
+@pytest.mark.parametrize("msg,intent", [
+    ("explore the sharing area", "survey"),
+    ("explore the app", "survey"),
+    ("create tests from exploration for sharing", "design_from_exploration"),
+    ("design tests based on the exploration of billing", "design_from_exploration"),
+    ("create tests for the sharing area", "design_from_exploration"),
+    ("create tests for ACME-12", "design_tests"),
+    ("test the sharing feature", "explore_and_test"),
+    ("test the app", "explore_and_test"),
+    ("explore and test the sharing feature", "explore_and_test"),
+    ("explore the sharing dialog for ACME-12", "explore"),
+])
+def test_route_three_exploration_requests(msg, intent):
+    assert route.route(msg)["intent"] == intent

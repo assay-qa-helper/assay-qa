@@ -45,9 +45,11 @@ walks through the whole path.
 
 Without a story: "explore the app" or "learn the sharing area" builds a map of your app (pages, roles,
 workflows and business objects, each quoting what was on screen) and opens questions where the app
-and your docs disagree; you confirm a whole area in one review. "explore and test the sharing feature"
-covers an existing feature: it explores, drafts tests, trial-runs them, and shows you which expected
-results rest on a documented rule and which only describe what the app does today.
+and your docs disagree; you confirm a whole area in one review. Then it designs tests from what was found ("create tests for the sharing area" — explore if needed, review the
+rules, draft tests, you approve; nothing runs), and "test the sharing feature" goes one step further: it
+also trial-runs the drafts and shows the results before you approve. Each expected result says whether
+it rests on a documented rule or only describes what the app does today. Official runs happen only when
+you ask ("run tests …").
 
 Exploration is safe by default: it stays on the app's own address, looks but never deletes, pays,
 sends or invites, refuses production unless you open it, and stops after 20 minutes or 40 pages. Each
