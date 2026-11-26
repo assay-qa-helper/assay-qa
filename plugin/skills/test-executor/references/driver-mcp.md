@@ -32,6 +32,23 @@ reports a different saved path, use that one. Then attach it:
 `assay run evidence <run_id> <path> --label "step 3: share dialog"`. Save a snapshot as evidence
 the same way when text matters more than pixels (write the snapshot text to a `.md` file first).
 
+## Saved sessions
+
+Verified with `@playwright/mcp` 0.0.86: a session file can only be loaded when the MCP server starts
+(`--storage-state <path>` with `--isolated`); otherwise the server keeps one persistent browser
+profile, so a login survives between sessions.
+
+- **This driver cannot switch roles within one session: run one role per exploration.**
+- **Keep a role logged in:** before the exploration, ask the user to log in as that role in the MCP
+  browser window. The persistent profile keeps the login for later sessions.
+- **Another role:** finish the exploration, ask the user to log out and log in as the next role, and
+  start a new exploration for it.
+- **Path for the CLI driver or a server started with `--storage-state`:** `assay role state-path
+  <role> --env <environment>`. Never read that file.
+- **Expired:** a redirect to the login page or a 401 means the login is gone. Stop and report
+  "session expired: <role>"; the user logs in again.
+- Never use a tool that runs arbitrary code in the page to read or change cookies or storage.
+
 ## Close
 
 `browser_close` when the last test is finished.

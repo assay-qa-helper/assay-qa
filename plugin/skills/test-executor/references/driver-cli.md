@@ -37,6 +37,22 @@ file exists (`ls`); if the CLI saved it under `.playwright-cli/` instead, use th
 evidence: `playwright-cli -s=$S snapshot --filename=<absolute path>.yml`. Then attach it:
 `assay run evidence <run_id> <path> --label "step 3: share dialog"`.
 
+## Saved sessions
+
+Verified with `@playwright/cli` (`state-save`, `state-load`, named sessions `-s=<name>`).
+
+- **Path:** `assay role state-path <role> --env <environment>` prints where the role's session lives.
+  Never print, copy or read that file; the CLI loads it itself.
+- **Save (main session, with the user):** open the app, ask the user to log in as the role in the
+  browser window, then `playwright-cli -s=<session> state-save <path>`.
+- **Load:** `playwright-cli -s=<session> open`, then `playwright-cli -s=<session> state-load <path>`,
+  then `goto` the page.
+- **Switch role** inside one exploration: `state-load` the other role's path into the same session,
+  then reload the page; or use one named session per role (`-s=assay-<role>`).
+- **Expired:** a redirect to the login page or a 401 means the saved session no longer works. Stop
+  that role and report "session expired: <role>"; the user logs in again and the session is saved
+  again.
+
 ## Close
 
 `playwright-cli -s=$S close` when the last test is finished.

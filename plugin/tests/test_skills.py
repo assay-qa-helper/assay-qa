@@ -68,7 +68,7 @@ def test_driver_references_cover_same_operations():
     for name in DRIVER_REFS:
         text = (refs / name).read_text(encoding="utf-8")
         headings[name] = [h for h in re.findall(r"^## (.+)$", text, re.M)]
-    expected = ["Open", "Resize", "Snapshot", "Act", "Screenshot to evidence", "Close"]
+    expected = ["Open", "Resize", "Snapshot", "Act", "Screenshot to evidence", "Saved sessions", "Close"]
     assert headings["driver-mcp.md"] == expected
     assert headings["driver-cli.md"] == expected
 
@@ -77,3 +77,11 @@ def test_browser_skills_exist():
     assert (PLUGIN / "skills" / "explorer" / "SKILL.md").is_file()
     assert (PLUGIN / "skills" / "test-executor" / "SKILL.md").is_file()
     assert (PLUGIN / "agents" / "explorer.md").is_file()
+
+
+def test_driver_refs_cover_saved_sessions():
+    refs = PLUGIN / "skills" / "test-executor" / "references"
+    for name in ("driver-cli.md", "driver-mcp.md"):
+        text = (refs / name).read_text(encoding="utf-8")
+        assert "## Saved sessions" in text, name
+        assert "state-path" in text or "one role per exploration" in text, name

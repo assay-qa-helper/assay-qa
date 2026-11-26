@@ -54,3 +54,12 @@ def test_role_cli(run_cli):
     assert roles[0]["name"] == "admin" and roles[0]["sessions"]["staging"]["exists"] is False
     path = run_cli("role", "state-path", "admin", "--env", "staging", "--project", "ACME")["path"]
     assert path.endswith("state/browser/ACME/staging/admin.json")
+
+
+def test_subagent_cannot_print_cookies_or_storage():
+    for cmd in ("playwright-cli -s=x cookie-list", "playwright-cli cookie-get session",
+                "playwright-cli localstorage-list", "playwright-cli -s=x sessionstorage-get token",
+                "playwright-cli state-save /tmp/steal.json"):
+        assert not decide({"tool_name": "Bash", "tool_input": {"command": cmd}, **SUB}).allow, cmd
+    assert not decide({"tool_name": "mcp__plugin_playwright_playwright__browser_run_code_unsafe",
+                       "tool_input": {}, **SUB}).allow
