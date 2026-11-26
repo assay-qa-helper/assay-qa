@@ -1,0 +1,73 @@
+import subprocess
+import sys
+import textwrap
+
+import pytest
+
+from assay.errors import QAError
+from assay.storage import migrate
+from assay.storage.db import Database
+
+
+def test_migrate_is_idempotent(db):
+    assert migrate.apply(db) == 1
+    assert migrate.apply(db) == 1
+
+
+def test_core_tables_exist(db):
+    with db.connect() as conn:
+        names = {r["tablename"] for r in conn.execute("select tablename from pg_tables where schemaname='public'")}
+    assert {"users", "projects", "sources", "knowledge_items", "knowledge_revisions", "citations",
+            "questions", "question_links", "tests", "test_versions", "test_version_knowledge",
+            "approvals", "runs", "evidence", "sessions", "gate_approvals"} <= names
+
+
+def test_concurrent_open_shares_one_server(tmp_path):
+    home = tmp_path / "home"
+    script = textwrap.dedent(f"""
+        import os
+        os.environ["ASSAY_HOME"] = {str(home)!r}
+        from assay.storage.db import Database
+        db = Database.open({{}})
+        with db.connect() as c:
+            assert c.execute("select 1 as one").fetchone()["one"] == 1
+        print("ok")
+    """)
+    procs = [subprocess.Popen([sys.executable, "-c", script], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+             for _ in range(2)]
+    results = [p.communicate(timeout=120) for p in procs]
+    try:
+        for p, (out, err) in zip(procs, results):
+            assert p.returncode == 0, err
+            assert out.strip() == "ok"
+        assert (home / "data" / "pg" / "PG_VERSION").exists()
+    finally:
+        subprocess.run([sys.executable, "-c", textwrap.dedent(f"""
+            import pgserver
+            pgserver.get_server({str(home / 'data' / 'pg')!r}, cleanup_mode='stop').cleanup()
+        """)], timeout=60)
+
+
+def test_database_url_bypasses_pgserver(monkeypatch, pg_uri):
+    import pgserver
+
+    def boom(*a, **k):
+        raise AssertionError("pgserver must not be used when database_url is set")
+
+    monkeypatch.setattr(pgserver, "get_server", boom)
+    db = Database.open({"database_url": pg_uri})
+    with db.connect() as conn:
+        assert conn.execute("select 1 as one").fetchone()["one"] == 1
+
+
+def test_startup_failure_is_unavailable(monkeypatch):
+    import pgserver
+
+    def boom(*a, **k):
+        raise RuntimeError("initdb failed")
+
+    monkeypatch.setattr(pgserver, "get_server", boom)
+    with pytest.raises(QAError) as exc:
+        Database.open({})
+    assert exc.value.code == "unavailable"
+    assert "setup" in exc.value.message

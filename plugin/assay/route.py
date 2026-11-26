@@ -1,0 +1,35 @@
+"""Intent detection for the orchestrator: what does the user want to do with which key?"""
+from __future__ import annotations
+
+import re
+
+KEY = re.compile(r"\b[A-Z][A-Z0-9]{1,15}-T?\d+\b")
+
+# Order matters: more specific phrases first; first match wins.
+INTENTS: list[tuple[str, list[str]]] = [
+    ("knowledge", [r"\bload (?:help )?docs?\b", r"\bingest\b", r"\badd documentation\b", r"\binterview\b",
+                   r"\bimport (?:the )?kb\b", r"\bknowledge\b"]),
+    ("review_tests", [r"\breview tests?\b", r"\bqa review\b"]),
+    ("design_tests", [r"\bcreate tests?\b", r"\bdesign tests?\b", r"\btest design\b", r"\bwrite tests?\b"]),
+    ("execute", [r"\brun tests?\b", r"\bexecute\b", r"\bre-?run\b", r"\bretest\b"]),
+    ("explore", [r"\bexplore\b", r"\bcrawl\b", r"\blook around\b"]),
+    ("reanalyse", [r"\bre-?analy[sz]e\b", r"\bupdate analysis\b", r"\bstory (?:was )?(?:changed|updated)\b"]),
+    ("groom", [r"\bgroom(?:ing)?\b", r"\brefine(?:ment)?\b"]),
+    ("analyse", [r"\banaly[sz]e\b", r"\banalysis\b"]),
+]
+MODE_BY_INTENT = {"groom": "grooming", "analyse": "analysis", "reanalyse": "analysis", "design_tests": "analysis"}
+
+
+def route(message: str) -> dict:
+    text = (message or "").strip()
+    keys = KEY.findall(text)
+    result = {"intent": "ambiguous", "mode": None, "key": keys[0] if keys else None, "keys": keys}
+    lowered = text.lower()
+    for intent, patterns in INTENTS:
+        if any(re.search(p, lowered) for p in patterns):
+            result["intent"] = intent
+            result["mode"] = MODE_BY_INTENT.get(intent)
+            return result
+    if keys and len(text.split()) <= 2:
+        result["intent"] = "auto_route"
+    return result

@@ -1,0 +1,59 @@
+"""Helpers shared by command groups."""
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+from assay import config
+from assay.backend import get_backend
+from assay.cli import arg
+from assay.errors import Invalid
+
+PROJECT_ARG = arg("--project", default=None, help="project key (default: active project)")
+
+
+def backend():
+    return get_backend(config.load())
+
+
+def project_key(args) -> str:
+    key = getattr(args, "project", None) or config.load().get("active_project")
+    if not key:
+        raise Invalid("no project given and no active project; run: assay project use KEY")
+    return key
+
+
+def read_text(path: str) -> str:
+    if path == "-":
+        return sys.stdin.read()
+    p = Path(path)
+    if not p.is_file():
+        raise Invalid(f"file not found: {path}")
+    return p.read_text(encoding="utf-8")
+
+
+def coerce(value: str):
+    """CLI values: true/false/null/integers become JSON types; everything else stays a string."""
+    low = value.lower()
+    if low in ("true", "false"):
+        return low == "true"
+    if low in ("null", "none"):
+        return None
+    if value.lstrip("-").isdigit():
+        return int(value)
+    return value
+
+
+def set_dotted(d: dict, dotted: str, value) -> dict:
+    node = d
+    parts = dotted.split(".")
+    for p in parts[:-1]:
+        nxt = node.get(p)
+        if not isinstance(nxt, dict):
+            nxt = node[p] = {}
+        node = nxt
+    if value is None:
+        node.pop(parts[-1], None)
+    else:
+        node[parts[-1]] = value
+    return d

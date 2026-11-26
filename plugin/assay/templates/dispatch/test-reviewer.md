@@ -1,0 +1,14 @@
+---
+subagent_type: assay:test-reviewer
+description: "Review draft tests for {key}"
+required_params: []
+next_line: "Show the reviewer's findings to the user verbatim, then ask which fixes to apply."
+---
+Review the draft tests for {key}.
+
+Context:
+{params_block}
+
+Use `assay test list --status draft`, `assay test show KEY`, `assay kb list` and `assay question list`.
+Report findings only. You cannot approve tests or write to the tracker; the main session does that
+after the user decides.

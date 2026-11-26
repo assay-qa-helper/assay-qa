@@ -1,0 +1,107 @@
+import ast
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from assay import dispatch, hooks
+from assay.errors import Unavailable
+
+POLICY = hooks.load_policy()
+SUB = {"agent_id": "a1", "agent_type": "general-purpose"}
+
+
+def bash(cmd, **extra):
+    return {"tool_name": "Bash", "tool_input": {"command": cmd}, **extra}
+
+
+def decide(payload, svc=None, unavailable=False):
+    def factory():
+        if unavailable:
+            raise Unavailable("local database could not start")
+        return svc
+    return hooks.pre_tool_use(payload, POLICY, factory)
+
+
+def test_subagent_cannot_approve():
+    for cmd in ['"${CLAUDE_PLUGIN_ROOT}/bin/assay" gate approve ACME-12 analysis',
+                "assay test approve ACME-T1 --version 1", "assay kb confirm abc --base-version 1",
+                "python -m assay gate approve ACME-12 x"]:
+        d = decide(bash(cmd, **SUB))
+        assert not d.allow, cmd
+    assert decide(bash("assay gate approve ACME-12 analysis")).allow  # main session may
+
+
+def test_tracker_write_needs_gate(svc, project):
+    call = {"tool_name": "mcp__youtrack__add_issue_comment", "tool_input": {"issueId": "ACME-12", "text": "hi"}}
+    svc.open_session("ACME", "ACME-12", "A", "analysis")
+    d = decide(call, svc)
+    assert not d.allow and "assay gate approve ACME-12 tracker_write" in d.message
+    svc.approve_gate("ACME-12", "tracker_write")
+    assert decide(call, svc).allow
+    assert not decide({**call, **SUB}, svc).allow  # subagents never write to the tracker
+    assert not decide(bash("assay story comment ACME-12 --body-file q.md", **SUB), svc).allow
+
+
+def test_browser_allowed_for_runner_marker_only(svc):
+    click = {"tool_name": "mcp__plugin_playwright_playwright__browser_click", "tool_input": {}}
+    assert not decide({**click, **SUB}).allow
+    assert not decide(bash("playwright-cli click e12", **SUB)).allow
+    dispatch.write_marker("test-executor", "ACME-12", None)
+    assert decide({**click, **SUB}).allow
+    assert decide(bash("playwright-cli click e12", **SUB)).allow
+    dispatch.clear_marker()
+    reviewer = {"agent_id": "a2", "agent_type": "assay:test-reviewer"}
+    assert not decide({**click, **reviewer}).allow
+    assert decide({**click, "agent_id": "a3", "agent_type": "assay:explorer"}).allow
+
+
+def test_main_browser_is_unrestricted():
+    assert decide({"tool_name": "mcp__playwright__browser_navigate", "tool_input": {"url": "http://x"}}).allow
+
+
+def test_backend_unavailable_blocks_gated_only():
+    d = decide({"tool_name": "mcp__youtrack__update_issue", "tool_input": {"issueId": "ACME-12"}}, unavailable=True)
+    assert not d.allow and "setup" in d.message
+    assert decide({"tool_name": "Read", "tool_input": {"file_path": "/tmp/x"}}, unavailable=True).allow
+    assert decide({"tool_name": "mcp__playwright__browser_click", "tool_input": {}}, unavailable=True).allow
+
+
+def test_hook_module_imports_on_py39_syntax():
+    root = Path(hooks.__file__).parent
+    for name in ("hooks.py", "dispatch.py", "paths.py", "errors.py", "_yaml.py", "__main__.py"):
+        ast.parse((root / name).read_text(), feature_version=(3, 9))
+
+
+def test_hook_cli_exit_codes(tmp_path):
+    plugin = Path(hooks.__file__).parent.parent
+    env = {"ASSAY_HOME": str(tmp_path), "PATH": "/usr/bin:/bin"}
+    allow = subprocess.run([sys.executable, "-m", "assay", "hook", "pre-tool-use"], cwd=plugin, env=env,
+                           input=json.dumps({"tool_name": "Read", "tool_input": {}}), capture_output=True, text=True)
+    assert allow.returncode == 0, allow.stderr
+    deny = subprocess.run([sys.executable, "-m", "assay", "hook", "pre-tool-use"], cwd=plugin, env=env,
+                          input=json.dumps(bash("assay gate approve ACME-12 x", **SUB)), capture_output=True, text=True)
+    assert deny.returncode == 2 and "[assay gate]" in deny.stderr
+
+
+def test_user_prompt_hint():
+    assert "orchestrator" in hooks.user_prompt_submit({"prompt": "ACME-12"})
+    assert hooks.user_prompt_submit({"prompt": "refactor the parser"}) == ""
+
+
+def test_policy_ships_inside_the_package():
+    # A non-editable install copies only the package; the policy must be inside it.
+    import assay
+    pkg = Path(assay.__file__).resolve().parent
+    assert hooks.POLICY_FILE.is_relative_to(pkg) and hooks.POLICY_FILE.is_file()
+
+
+def test_official_youtrack_mcp_write_tools_are_tracker_writes():
+    # Write tools of YouTrack's built-in MCP server (2025.3+), as registered with `claude mcp add ... youtrack`.
+    for tool in ("add_issue_comment", "update_issue", "create_issue", "link_issues", "manage_issue_tags",
+                 "change_issue_assignee", "add_attachment", "log_work", "update_work_item", "publish_draft_issue"):
+        d = decide({"tool_name": f"mcp__youtrack__{tool}", "tool_input": {"issueId": "ACME-12"}, **SUB})
+        assert not d.allow, tool
+    assert decide({"tool_name": "mcp__youtrack__get_issue", "tool_input": {"issueId": "ACME-12"}, **SUB}).allow

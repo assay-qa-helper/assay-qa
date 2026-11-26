@@ -1,0 +1,87 @@
+{
+  "name": "assay",
+  "description": "AI QA assistant that runs where you work: reads stories from your tracker, explores your app with your docs and domain knowledge, designs, approves and executes tests, and keeps versioned evidence.",
+  "license": "FSL-1.1-ALv2",
+  "author": {
+    "name": "Diana Andre"
+  },
+  "userConfig": {
+    "tracker": {
+      "type": "string",
+      "title": "Tracker",
+      "description": "Where your stories live.",
+      "required": false,
+      "options": [
+        "youtrack",
+        "jira"
+      ],
+      "default": "youtrack"
+    },
+    "tracker_access": {
+      "type": "string",
+      "title": "Tracker access",
+      "description": "api: Assay calls the tracker with your token. mcp: Claude reads and writes stories through the tracker's MCP server (YouTrack's built-in MCP, or the Atlassian MCP for Jira) and no token is needed here. Jira works through mcp for now.",
+      "options": [
+        "api",
+        "mcp"
+      ],
+      "default": "api",
+      "required": false
+    },
+    "tracker_url": {
+      "type": "string",
+      "title": "Tracker URL",
+      "description": "Base URL of your tracker, for example https://yourcompany.youtrack.cloud or https://yourcompany.atlassian.net",
+      "required": false
+    },
+    "tracker_email": {
+      "type": "string",
+      "title": "Tracker account email",
+      "description": "Only for trackers that need it with the token (Jira Cloud API, when supported). Leave empty otherwise.",
+      "required": false
+    },
+    "tracker_token": {
+      "type": "string",
+      "title": "Tracker token",
+      "description": "Only for tracker access api. YouTrack permanent token (Profile, Account Security, New token, scope YouTrack). Stored in your system keychain and in Assay's local secrets file; never in the chat or the database.",
+      "sensitive": true,
+      "required": false
+    },
+    "project_key": {
+      "type": "string",
+      "title": "Project key",
+      "description": "Short key for your project in Assay, usually the tracker's project key, for example ACME.",
+      "required": false
+    },
+    "project_name": {
+      "type": "string",
+      "title": "Project name",
+      "description": "Readable project name, for example Acme Notes.",
+      "required": false
+    },
+    "browser_driver": {
+      "type": "string",
+      "title": "Browser driver",
+      "description": "How Assay drives the browser: mcp (Playwright MCP plugin) or cli (Playwright CLI). Use the one your company approves.",
+      "required": false,
+      "options": [
+        "mcp",
+        "cli"
+      ],
+      "default": "mcp"
+    },
+    "environments": {
+      "type": "string",
+      "title": "Test environments",
+      "description": "Where tests run, as name=url pairs separated by commas, for example local=http://localhost:3000, staging=https://staging.example.com",
+      "required": false
+    },
+    "database_url": {
+      "type": "string",
+      "title": "Own PostgreSQL URL (optional)",
+      "description": "Leave empty to use Assay's built-in local database. Otherwise postgresql://user:password@host:5432/db",
+      "sensitive": true,
+      "required": false
+    }
+  }
+}

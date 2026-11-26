@@ -1,0 +1,90 @@
+# Gate policy for the PreToolUse hook ("${CLAUDE_PLUGIN_ROOT}/bin/assay" hook pre-tool-use).
+#
+# Profile = who makes the tool call:
+#   main             — the user's own session (no agent_id in the hook input)
+#   <registered>     — plugin subagents by agent_type (test-reviewer, explorer)
+#   <marker agent>   — the agent named in the active-agent marker written by `assay dispatch`
+#   subagent-unknown — any other subagent (never falls back to main)
+# `_subagent` is merged into every profile except main.
+#
+# Per profile: deny_tools (fnmatch globs; $group expands tool_groups), deny_bash (regexes on the
+# command), require (when `tools` match, the predicate must hold). Tool globs are suffix-based
+# (mcp__*__name) so renaming an MCP server never silently opens a gate.
+#
+# If Assay's database cannot be reached, every call in a gated group (tracker_write, and any
+# tool named by a `require` rule) is blocked; nothing else is affected. No gate state is cached.
+
+tool_groups:
+  tracker_write:
+    - mcp__*__create_issue
+    - mcp__*__update_issue
+    - mcp__*__add_issue_comment
+    - mcp__*__add_comment
+    - mcp__*__apply_command
+    - mcp__*__add_tag*
+    - mcp__*__link_issues
+    - mcp__*__manage_issue_tags
+    - mcp__*__change_issue_assignee
+    - mcp__*__add_attachment
+    - mcp__*__log_work
+    - mcp__*__update_work_item
+    - mcp__*__publish_draft_issue
+    - mcp__*__createJiraIssue
+    - mcp__*__editJiraIssue
+    - mcp__*__transitionJiraIssue
+    - mcp__*__addCommentToJiraIssue
+    - mcp__*__addOrEditJiraIssueComment
+    - mcp__*__createIssueLink
+    - mcp__*__addWorklogToJiraIssue
+    - mcp__*__deleteJiraIssue
+    - mcp__*__executeWrite
+    - mcp__*__executeDestructive
+  browser:
+    - mcp__*__browser_*
+
+bash_patterns:
+  approve: '\bassay["'']?\s+(gate\s+(approve|clear)|test\s+approve|kb\s+(confirm|dispute))\b'
+  tracker_write: '\bassay["'']?\s+story\s+(comment|tag)\b'
+  browser: '\bplaywright-cli\b'
+
+profiles:
+  main:
+    require:
+      - tools: [$tracker_write]
+        predicate: gate_present
+        gate: tracker_write
+        message: "Writing to {key} in the tracker needs the user's approval first: assay gate approve {key} tracker_write"
+
+  _subagent:
+    deny_tools: [$tracker_write]
+    deny_bash:
+      - $approve
+      - $tracker_write
+      - '\bassay["'']?\s+(dispatch|session\s+(init|set))\b'
+      - '\bassay["'']?\s+(project\s+set|config\s+set|secret\s+set|kb\s+revise)\b'
+      - 'python[0-9.]*\s+(-c\b|-\s|-$|<<)'
+      - '\bpsql\b'
+      - 'active-agent\.json'
+      - 'secrets\.yml'
+
+  subagent-unknown:
+    deny_tools: [$browser]
+    deny_bash: [$browser]
+
+  test-reviewer:
+    deny_tools: [$browser, Agent]
+    deny_bash: [$browser]
+
+  analyst:
+    deny_tools: [$browser, Agent]
+    deny_bash: [$browser]
+
+  designer:
+    deny_tools: [$browser, Agent]
+    deny_bash: [$browser]
+
+  explorer:
+    deny_tools: [Agent]
+
+  test-executor:
+    deny_tools: [Agent]

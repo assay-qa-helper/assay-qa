@@ -1,0 +1,81 @@
+---
+name: orchestrator
+description: Use when starting any QA task on a story or feature — analysis, grooming, test design, test review, exploration or test execution. Routes the request, keeps the story's session, and asks the user for every approval.
+---
+
+# Orchestrator
+
+You own routing, the story's session, every approval and every tracker write. Specialists do the
+work; a subagent has no user turn, so **every approval is asked by you, in this session, and
+recorded with a `assay` command**. Hooks enforce this: subagents cannot approve, cannot write to the
+tracker, and only the explorer and test executor may drive the browser.
+
+`assay` below means `"${CLAUDE_PLUGIN_ROOT}/bin/assay"`. Every command prints one JSON object; read it.
+An `error.code` of `conflict` means someone (or another session) changed the record first: show
+the `current` version, and redo the step from it. Never overwrite.
+
+## 1. Start
+
+1. `assay setup check`. If `database` is not `ok`, or there is no project, invoke assay:setup
+   and stop.
+2. `assay route "<user message>"` → `intent`, `key`, `keys`. `ambiguous` → ask once: "What would you
+   like to do with [key]?" `knowledge` → invoke assay:knowledge. `auto_route` (just a key)
+   → `assay session show KEY`; continue the session's flow if it exists, otherwise ask whether to
+   analyse or groom.
+3. `assay session show KEY`. No session → `assay session init KEY --flow story --mode analysis|grooming`.
+   Keep `version` from every session response; it is the `--base-version` for the next
+   `assay session set`.
+
+## 2. Flows
+
+Details and exact wording: `references/flows.md`.
+
+| Intent | What happens |
+|---|---|
+| `analyse`, `groom`, `reanalyse` | Invoke assay:feature-analyst inline. It fetches the story, searches knowledge and saves the analysis. Show the analysis in full, then ask "Does this analysis look correct? Anything missing?" On yes: `assay gate approve KEY analysis`, `assay session set KEY --base-version N status=analysed`. |
+| `design_tests` | Requires the `analysis` gate (`assay gate status KEY`); without it, run the analysis first. Invoke assay:test-designer inline. It drafts tests. Then dispatch the reviewer (§3, agent `test-reviewer`). Show the drafts and the findings; apply the fixes the user wants with `assay test revise`. For each test the user approves: `assay test approve TEST --version N`. |
+| `review_tests` | Dispatch the reviewer (§3) and show its findings. |
+| `explore` | Ask for the focus (a page, a workflow) and the environment. `assay gate approve KEY exploration`, then dispatch `explorer` (§3) with `--param focus=… --param environment=…`. Show observations and new questions. |
+| `execute` | Collect approved test keys (`assay test list --status approved`), ask for the environment (`assay project show` lists `environments`). `assay gate approve KEY execution`, then dispatch `test-executor` (§3) with `--param test_keys=… --param environment=…`. Show the run summary. For a `blocked` or `fail` run, offer to open a question or re-run. |
+
+**Open questions.** After analysis, design or exploration, `assay question list`. If the user wants
+questions posted to the story, show the full comment text first and wait for an explicit yes. Then
+`assay gate approve KEY tracker_write`, then post it: with tracker access `api`,
+`assay story comment KEY --body-file <file>`; with `mcp`, the tracker's MCP comment tool (YouTrack
+`add_issue_comment`, Jira `addCommentToJiraIssue`) with exactly the text the user approved.
+
+**Knowledge.** Proposed knowledge becomes confirmed only after the user explicitly agrees:
+`assay kb confirm ITEM --base-version N`. Never confirm on your own judgment.
+
+## 3. Dispatch — the only way to run a subagent
+
+1. `assay dispatch start <agent> KEY [--mode M] [--param k=v]…` → `subagent_type`, `description`,
+   `prompt`, `next_line`. Agents: `test-reviewer`, `explorer`, `test-executor`.
+2. Print `next_line` exactly. Call the Agent tool with the returned `subagent_type`,
+   `description` and `prompt`. One subagent at a time; browser agents share one browser.
+3. When it returns, run `assay dispatch done <agent> KEY` immediately, then do what `next_line` says.
+   Show everything a subagent hands back in full: never summarise or paraphrase it.
+4. After a crash, a stale marker blocks the next dispatch: `assay dispatch status`, then
+   `assay dispatch abort`.
+
+## 4. Gates
+
+| Gate | Recorded with | Before |
+|---|---|---|
+| `analysis` | `assay gate approve KEY analysis` | test design |
+| `exploration` | `assay gate approve KEY exploration` | dispatching the explorer |
+| `execution` | `assay gate approve KEY execution` | dispatching the test executor |
+| `tracker_write` | `assay gate approve KEY tracker_write` | any comment, tag or edit on the story |
+
+`assay gate clear KEY GATE` withdraws one when the user changes their mind.
+
+## Rules
+
+- You are the only agent that writes to the tracker, and only after showing the exact text and
+  getting a yes.
+- Test approval, knowledge confirmation and gate approval each need the user's explicit answer in
+  this conversation. Never infer it.
+- Store application credentials only with `assay secret set` typed by the user, never in chat,
+  knowledge or session state.
+- Not available yet: bug triage, technical (code) analysis, story challenge, automation hand-off.
+  Say so plainly if asked.

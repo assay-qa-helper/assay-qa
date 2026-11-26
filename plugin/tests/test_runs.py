@@ -1,0 +1,93 @@
+import hashlib
+
+import pytest
+
+from assay import paths
+from assay.errors import Invalid, NotApproved
+from assay.models import Step
+
+PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
+
+
+@pytest.fixture
+def approved(svc, project):
+    t = svc.draft_test("ACME", "Owner shares", "", [Step("Share", "Shared")])
+    return svc.approve_test(t.key, 1)
+
+
+def test_run_requires_approved_version(svc, project):
+    t = svc.draft_test("ACME", "Owner shares", "", [Step("Share", "Shared")])
+    with pytest.raises(NotApproved):
+        svc.start_run(t.key, 1, "local")
+
+
+def test_run_pins_version_after_new_revision(svc, approved):
+    run = svc.start_run(approved.key, 1, "local", driver="cli")
+    svc.revise_test(approved.key, 1, steps=[Step("Share twice", "Still one entry")])
+    svc.approve_test(approved.key, 2)
+    got = svc.get_run(run.id)
+    assert (got.test_key, got.test_version, got.driver) == ("ACME-T1", 1, "cli")
+    assert svc.get_test(got.test_key, got.test_version).steps == [Step("Share", "Shared")]
+
+
+def test_evidence_is_content_addressed(svc, approved, tmp_path):
+    run = svc.start_run(approved.key, 1, "local")
+    f = tmp_path / "shot.png"
+    f.write_bytes(PNG)
+    ev = svc.add_evidence(run.id, f, "after share")
+    sha = hashlib.sha256(PNG).hexdigest()
+    assert ev.sha256 == sha and ev.size_bytes == len(PNG) and ev.media_type == "image/png"
+    stored = paths.evidence_dir() / sha[:2] / sha
+    assert stored.read_bytes() == PNG
+    assert [e.label for e in svc.get_run(run.id).evidence] == ["after share"]
+
+
+def test_missing_evidence_file_invalid(svc, approved, tmp_path):
+    run = svc.start_run(approved.key, 1, "local")
+    with pytest.raises(Invalid):
+        svc.add_evidence(run.id, tmp_path / "nope.png", "x")
+
+
+def test_pass_with_observations_invalid(svc, approved):
+    run = svc.start_run(approved.key, 1, "local")
+    with pytest.raises(Invalid, match="cannot pass"):
+        svc.finish_run(run.id, "Shared", "pass", ["Toast text differs from spec"])
+    done = svc.finish_run(run.id, "Shared, toast differs", "fail", ["Toast text differs from spec"])
+    assert (done.status, done.verdict, done.observations) == ("finished", "fail", ["Toast text differs from spec"])
+
+
+def test_finish_twice_invalid(svc, approved):
+    run = svc.start_run(approved.key, 1, "local")
+    svc.finish_run(run.id, "ok", "pass")
+    with pytest.raises(Invalid):
+        svc.finish_run(run.id, "ok", "pass")
+
+
+def test_evidence_after_finish_invalid(svc, approved, tmp_path):
+    run = svc.start_run(approved.key, 1, "local")
+    svc.finish_run(run.id, "ok", "pass")
+    f = tmp_path / "late.png"
+    f.write_bytes(PNG)
+    with pytest.raises(Invalid):
+        svc.add_evidence(run.id, f, "late")
+
+
+def test_list_runs(svc, approved):
+    a = svc.start_run(approved.key, 1, "local")
+    assert [r.id for r in svc.list_runs(test_key=approved.key)] == [a.id]
+    assert [r.id for r in svc.list_runs(project="ACME")] == [a.id]
+
+
+def test_cli_run_flow(run_cli, svc, tmp_path):
+    svc.create_project("ACME", "Acme", {})
+    t = svc.draft_test("ACME", "Owner shares", "", [Step("Share", "Shared")])
+    svc.approve_test(t.key, 1)
+    run = run_cli("run", "start", "ACME-T1", "--version", "1", "--env", "local")["run"]
+    f = tmp_path / "s.png"
+    f.write_bytes(PNG)
+    run_cli("run", "evidence", run["id"], f, "--label", "after")
+    actual = tmp_path / "actual.md"
+    actual.write_text("Shared as expected", encoding="utf-8")
+    done = run_cli("run", "finish", run["id"], "--verdict", "pass", "--actual-file", actual)["run"]
+    assert done["verdict"] == "pass" and done["evidence"][0]["label"] == "after"
+    assert run_cli("run", "show", run["id"])["run"]["test_version"] == 1

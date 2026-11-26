@@ -1,0 +1,11 @@
+{
+  "name": "assay",
+  "owner": { "name": "Assay contributors" },
+  "plugins": [
+    {
+      "name": "assay",
+      "source": "./plugin",
+      "description": "AI QA assistant: story analysis, test design, browser execution and a shared, source-linked knowledge base."
+    }
+  ]
+}

@@ -1,0 +1,168 @@
+"""Settings from Claude Code's install form (userConfig) and the automatic first-start install."""
+import json
+from pathlib import Path
+
+import pytest
+
+from assay import config, hooks, plugin_config
+from assay.errors import Invalid
+
+PLUGIN = Path(__file__).resolve().parents[1]
+
+
+def opts_env(**values):
+    return {f"CLAUDE_PLUGIN_OPTION_{k.upper()}": v for k, v in values.items()}
+
+
+def test_read_options_lowercases_and_drops_empty():
+    env = {**opts_env(tracker="youtrack", tracker_url=" https://yt.example.test ", database_url=""), "PATH": "/bin"}
+    assert plugin_config.read_options(env) == {"tracker": "youtrack", "tracker_url": "https://yt.example.test"}
+
+
+def test_parse_environments():
+    assert plugin_config.parse_environments("local=http://localhost:3000, staging = https://staging.example.test") == {
+        "local": "http://localhost:3000", "staging": "https://staging.example.test"}
+    with pytest.raises(Invalid, match="name=url"):
+        plugin_config.parse_environments("http://localhost:3000")
+    with pytest.raises(Invalid, match="http"):
+        plugin_config.parse_environments("local=localhost:3000")
+
+
+def test_unsupported_tracker_rejected(qa_home, svc):
+    with pytest.raises(Invalid, match="linear.*not supported"):
+        plugin_config.apply({"tracker": "linear", "project_key": "ACME"}, lambda: svc)
+
+
+def test_jira_needs_mcp_access_for_now(qa_home, svc):
+    with pytest.raises(Invalid, match="Jira.*MCP"):
+        plugin_config.apply({"tracker": "jira", "tracker_access": "api", "project_key": "ACME"}, lambda: svc)
+    out = plugin_config.apply({"tracker": "jira", "tracker_access": "mcp", "project_key": "ACME",
+                               "tracker_url": "https://acme.atlassian.net"}, lambda: svc)
+    assert svc.get_project("ACME").settings["tracker"] == {
+        "type": "jira", "access": "mcp", "base_url": "https://acme.atlassian.net"}
+    assert out["missing"] == []
+
+
+def test_mcp_access_needs_no_token(qa_home, svc):
+    out = plugin_config.apply({"tracker": "youtrack", "tracker_access": "mcp", "project_key": "ACME"}, lambda: svc)
+    assert out["missing"] == []
+    assert svc.get_project("ACME").settings["tracker"]["access"] == "mcp"
+
+
+def test_apply_creates_project_and_stores_token(qa_home, svc):
+    out = plugin_config.apply({"tracker": "youtrack", "tracker_url": "https://yt.example.test",
+                               "tracker_token": "perm:abc", "project_key": "ACME", "project_name": "Acme Notes",
+                               "browser_driver": "cli", "environments": "local=http://localhost:3000"}, lambda: svc)
+    p = svc.get_project("ACME")
+    assert p.settings["tracker"] == {"type": "youtrack", "access": "api", "base_url": "https://yt.example.test",
+                                     "token_alias": "youtrack"}
+    assert p.settings["environments"] == {"local": "http://localhost:3000"}
+    assert config.secret("youtrack") == "perm:abc"
+    cfg = config.load()
+    assert cfg["active_project"] == "ACME" and cfg["browser_driver"] == "cli"
+    assert out["missing"] == []
+    assert "perm:abc" not in json.dumps(out)
+
+
+def test_apply_updates_existing_project_keeping_other_settings(qa_home, svc):
+    svc.create_project("ACME", "Acme Notes", {"environments": {"staging": "https://s.example.test"}, "roles": {"x": {}}})
+    plugin_config.apply({"tracker_url": "https://yt2.example.test", "project_key": "ACME",
+                         "environments": "local=http://localhost:3000"}, lambda: svc)
+    s = svc.get_project("ACME").settings
+    assert s["tracker"]["base_url"] == "https://yt2.example.test"
+    assert s["environments"] == {"staging": "https://s.example.test", "local": "http://localhost:3000"}
+    assert s["roles"] == {"x": {}}
+
+
+def test_apply_reports_what_is_missing(qa_home, svc):
+    out = plugin_config.apply({"tracker_url": "https://yt.example.test"}, lambda: svc)
+    assert set(out["missing"]) == {"project_key", "tracker_token"}
+
+
+def test_session_start_installs_in_background_when_venv_missing(qa_home, monkeypatch):
+    started = []
+    monkeypatch.setattr(plugin_config, "_spawn_setup", lambda log: started.append(log))
+    msg = hooks.session_start(env={})
+    assert started and "installing" in msg.lower()
+    # A second start while the install is still running does not start another one.
+    msg2 = hooks.session_start(env={})
+    assert len(started) == 1 and "installing" in msg2.lower()
+
+
+def test_bootstrap_needed_follows_plugin_version(qa_home):
+    venv_py = config.paths.venv_dir() / "bin" / "python"
+    venv_py.parent.mkdir(parents=True)
+    venv_py.write_text("")
+    assert plugin_config.bootstrap_needed()
+    plugin_config.write_stamp()
+    assert not plugin_config.bootstrap_needed()
+    (config.paths.venv_dir() / ".assay-stamp").write_text("old")
+    assert plugin_config.bootstrap_needed()
+
+
+def test_session_start_applies_changed_options_once(qa_home, svc, monkeypatch):
+    monkeypatch.setattr(plugin_config, "bootstrap_needed", lambda: False)
+    monkeypatch.setattr(hooks, "_default_backend", lambda: svc)
+    env = opts_env(tracker_url="https://yt.example.test", tracker_token="perm:abc", project_key="ACME")
+    calls = []
+    real = plugin_config.apply
+    monkeypatch.setattr(plugin_config, "apply", lambda o, f: calls.append(o) or real(o, f))
+    hooks.session_start(env=env)
+    hooks.session_start(env=env)
+    assert len(calls) == 1
+    assert svc.get_project("ACME").settings["tracker"]["base_url"] == "https://yt.example.test"
+
+
+def test_manifest_asks_for_tracker_settings():
+    manifest = json.loads((PLUGIN / ".claude-plugin" / "plugin.json").read_text())
+    fields = manifest["userConfig"]
+    assert {"tracker", "tracker_access", "tracker_url", "tracker_email", "tracker_token", "project_key",
+            "project_name", "browser_driver", "environments", "database_url"} <= set(fields)
+    assert fields["tracker"]["options"] == ["youtrack", "jira"]
+    assert fields["tracker_access"]["options"] == ["api", "mcp"]
+    assert fields["browser_driver"]["options"] == ["mcp", "cli"]
+    assert fields["tracker_token"]["sensitive"] and fields["database_url"]["sensitive"]
+    assert all(f["title"] and f["description"] for f in fields.values())
+
+
+def test_failed_install_is_reported_not_retried(qa_home, monkeypatch):
+    started = []
+    monkeypatch.setattr(plugin_config, "_spawn_setup", lambda log: started.append(log))
+    failed = qa_home / "state" / "setup.failed"
+    failed.parent.mkdir(parents=True)
+    failed.write_text("Assay needs Python 3.11 or 3.12. Install uv (brew install uv) and run setup again.")
+    msg = hooks.session_start(env={})
+    assert not started
+    assert "brew install uv" in msg and "/assay:setup" in msg
+
+
+def test_setup_finish_writes_stamp_and_applies_options(qa_home, run_cli, monkeypatch):
+    venv_py = config.paths.venv_dir() / "bin" / "python"
+    venv_py.parent.mkdir(parents=True)
+    venv_py.write_text("")
+    for k, v in opts_env(project_key="ACME", tracker_url="https://yt.example.test", tracker_token="t").items():
+        monkeypatch.setenv(k, v)
+    out = run_cli("setup", "finish")
+    assert out["ok"] and not plugin_config.bootstrap_needed()
+    assert out["plugin_config"]["missing"] == []
+    assert not plugin_config.options_changed(plugin_config.read_options(__import__("os").environ))
+
+
+def test_story_commands_point_to_mcp_when_access_is_mcp(run_cli):
+    run_cli("project", "create", "ACME", "--name", "Acme")
+    run_cli("project", "set", "ACME", "tracker.type", "youtrack", "--base-version", 1)
+    run_cli("project", "set", "ACME", "tracker.access", "mcp", "--base-version", 2)
+    out = run_cli("story", "fetch", "ACME-12", "--project", "ACME", ok=False)
+    assert out["error"]["code"] == "invalid" and "MCP" in out["error"]["message"]
+    assert "story snapshot" in out["error"]["message"]
+
+
+def test_story_snapshot_stores_issue_source(run_cli, tmp_path):
+    run_cli("project", "create", "ACME", "--name", "Acme")
+    f = tmp_path / "ACME-12.md"
+    f.write_text("# ACME-12: Share a notebook\n\nOnly the owner can share.", encoding="utf-8")
+    out = run_cli("story", "snapshot", "ACME-12", "--title", "ACME-12: Share a notebook",
+                  "--url", "https://yt.example.test/issue/ACME-12", "--content-file", f, "--project", "ACME")
+    src = run_cli("source", "show", out["source_id"])["source"]
+    assert src["kind"] == "issue_snapshot" and "Only the owner can share." in src["content"]
+    assert src["metadata"] == {"key": "ACME-12", "via": "mcp"}

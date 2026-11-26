@@ -1,0 +1,35 @@
+import copy
+
+from assay import config
+from assay.cli import arg, command
+from assay.cli._common import backend, coerce, set_dotted
+
+
+@command("project", "create", help="Create a project", args=[arg("key"), arg("--name", required=True)])
+def create(args):
+    return {"project": backend().create_project(args.key, args.name, {}).to_dict()}
+
+
+@command("project", "show", help="Show a project (default: active project)", args=[arg("key", nargs="?")])
+def show(args):
+    key = args.key or config.load().get("active_project")
+    svc = backend()
+    if not key:
+        return {"projects": [p.to_dict() for p in svc.list_projects()]}
+    return {"project": svc.get_project(key).to_dict()}
+
+
+@command("project", "set", help="Set a project setting, e.g. tracker.base_url or browser_driver",
+         args=[arg("key"), arg("path"), arg("value"), arg("--base-version", type=int, required=True)])
+def set_(args):
+    svc = backend()
+    current = svc.get_project(args.key)
+    settings = set_dotted(copy.deepcopy(current.settings), args.path, coerce(args.value))
+    return {"project": svc.update_project_settings(args.key, args.base_version, settings).to_dict()}
+
+
+@command("project", "use", help="Make a project the active one", args=[arg("key")])
+def use(args):
+    backend().get_project(args.key)
+    config.set_value("active_project", args.key)
+    return {"active_project": args.key}

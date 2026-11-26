@@ -1,0 +1,7 @@
+{
+  "hooks": {
+    "SessionStart": [{"matcher": "", "hooks": [{"type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/assay\" hook session-start"}]}],
+    "UserPromptSubmit": [{"matcher": "", "hooks": [{"type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/assay\" hook user-prompt-submit"}]}],
+    "PreToolUse": [{"matcher": "", "hooks": [{"type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/assay\" hook pre-tool-use"}]}]
+  }
+}

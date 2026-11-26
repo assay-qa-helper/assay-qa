@@ -1,0 +1,12 @@
+# Roadmap
+
+The [core design](docs/superpowers/specs/2026-11-24-assay-core-design.md) describes the whole product. Work is delivered in stages, each usable on its own.
+
+| Stage | What it delivers | Status |
+|---|---|---|
+| 1. Solo, end to end | Local Postgres (`pgserver`), YouTrack connector, analysis → test design → approval → browser execution (Playwright MCP or CLI) → run with evidence, knowledge ingest, interview and exploration | In progress — [plan](docs/superpowers/plans/2026-11-24-assay-stage1-solo.md), first release tagged before 1 December 2026 |
+| 1b. Remaining workflow skills | Story challenger, bug triage, tech analyst, automation hand-off (tool-neutral scenario spec) | After the first release |
+| 2. Team server | Deployable server (Docker Compose), personal tokens and roles, optional "review by someone else", move solo data to a team server, Jira connector | Planned |
+| 3. Paid features | Web UI and full test tracking; cloud-billed agents | Decided after outside teams have used stages 1–2 |
+
+Later connectors: Xray, TestRail and other test-management systems. Semantic search once an embedding provider is chosen.

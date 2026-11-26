@@ -1,0 +1,19 @@
+{
+  "idReadable": "ACME-12",
+  "summary": "Share a notebook with a teammate",
+  "description": "As an owner I want to share a notebook.\n\n**Acceptance criteria**\n- Only the owner sees the Share button\n- A shared member gets read access",
+  "customFields": [
+    {"name": "State", "value": {"name": "In Progress"}},
+    {"name": "Sprint", "value": [{"name": "Sprint 14"}]},
+    {"name": "Fix versions", "value": [{"name": "2.4"}]},
+    {"name": "Priority", "value": {"name": "Major"}}
+  ],
+  "comments": [
+    {"author": {"login": "pm"}, "created": 1763985600000, "text": "Editors should **not** be able to share."}
+  ],
+  "links": [
+    {"direction": "OUTWARD", "linkType": {"name": "Relates"}, "issues": [{"idReadable": "ACME-7"}]},
+    {"direction": "BOTH", "linkType": {"name": "Duplicate"}, "issues": []}
+  ],
+  "attachments": [{"name": "mock.png", "url": "/api/files/1-2?sign=x"}]
+}

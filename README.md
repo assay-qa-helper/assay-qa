@@ -1,0 +1,63 @@
+# Assay
+
+Assay is an AI QA assistant that runs where the tester works. It reads stories from your
+tracker, explores your application — including internal and local builds a cloud tool cannot
+reach — using your documentation and domain knowledge, designs and executes tests, and keeps
+everything it learns in a versioned knowledge base.
+
+- **Knowledge with sources.** Every rule quotes the document, story snapshot, interview answer or
+  observation it rests on. Conflicts become open questions instead of guesses.
+- **Versioned tests and runs.** Tests are approved by a person. A run is pinned to the exact test
+  version it executed, with its evidence, so a teammate can reconstruct any verdict later.
+- **Human approvals, enforced.** Hooks stop agents from approving their own work or writing to the
+  tracker before you said yes.
+- **Your browser, your rules.** Execution uses the Playwright MCP plugin or the Playwright CLI,
+  whichever your company approves.
+
+## Install
+
+Prerequisites: Claude Code, Python 3.11 or 3.12 (on macOS: `brew install uv` and setup finds or
+installs one), and Node.js 20+ for the browser driver.
+
+```
+/plugin marketplace add <this repository URL or a local clone>
+/plugin install assay@assay
+```
+
+Claude Code asks for your tracker (YouTrack, or Jira through its MCP server), whether Assay reaches it
+with a token or through the tracker's MCP server, its URL and token, your project, your browser
+driver (Playwright MCP or Playwright CLI, whichever your company approves) and your test environments.
+On the next start Assay installs itself in the background: a private Python environment and a local
+PostgreSQL database (`pgserver`) under `~/.assay/`. Run `/assay:setup` to finish anything still
+missing, such as the browser driver install. Change your answers with `/plugin configure assay@assay`.
+
+Tokens stay on your machine (the system keychain and `~/.assay/secrets.yml`, mode 0600) and never
+enter the chat or the database. To use your own PostgreSQL, enter its URL in the install form.
+
+## Use
+
+Say what you want with a story key: "analyse ACME-12", "groom ACME-12", "create tests for ACME-12",
+"explore the sharing dialog for ACME-12", "run tests ACME-T1 on staging". To teach it the product:
+"load docs from <file>" or "interview me about sharing". The [Acme Notes example](examples/acme-notes/README.md)
+walks through the whole path.
+
+## Status
+
+Stage 1 (solo, end to end) — see the [roadmap](ROADMAP.md) and the
+[design](docs/superpowers/specs/2026-11-24-assay-core-design.md). Supported tracker: YouTrack.
+Tests and runs live in Assay's own database; external test-management connectors are planned.
+
+## Develop
+
+```
+python3.12 -m venv .venv && .venv/bin/pip install -e './plugin[dev]'
+cd plugin && ../.venv/bin/python -m pytest
+```
+
+## License
+
+Assay is fair source under the [Functional Source License 1.1, Apache 2.0 future license](LICENSE)
+(FSL-1.1-ALv2). You may use, modify and share it, including at work and inside your company, for
+any purpose except offering a competing commercial product or service. Each release becomes
+available under the Apache License 2.0 two years after it is published. The bundled copy of PyYAML
+in `plugin/assay/_vendor/yaml` keeps its own MIT license.

@@ -1,0 +1,73 @@
+import pytest
+
+from assay import dispatch, route
+
+
+@pytest.mark.parametrize("message,intent", [
+    ("analyse ACME-12", "analyse"),
+    ("prepare grooming for ACME-12", "groom"),
+    ("create tests for ACME-12", "design_tests"),
+    ("run tests ACME-T1 ACME-T2", "execute"),
+    ("load docs from ./docs/sharing.md", "knowledge"),
+    ("explore the sharing dialog", "explore"),
+    ("review tests for ACME-12", "review_tests"),
+    ("ACME-12", "auto_route"),
+    ("hello there", "ambiguous"),
+])
+def test_route_intents(message, intent):
+    assert route.route(message)["intent"] == intent
+
+
+def test_route_extracts_keys():
+    r = route.route("run tests ACME-T1, ACME-T2 on staging")
+    assert r["key"] == "ACME-T1" and r["keys"] == ["ACME-T1", "ACME-T2"]
+
+
+def test_dispatch_writes_marker_and_prompt(run_cli):
+    run_cli("project", "create", "ACME", "--name", "Acme")
+    run_cli("project", "use", "ACME")
+    run_cli("session", "init", "ACME-12", "--flow", "A", "--mode", "analysis")
+    out = run_cli("dispatch", "start", "test-executor", "ACME-12", "--param", "test_keys=ACME-T1",
+                  "--param", "environment=local")
+    assert out["subagent_type"] == "general-purpose"
+    assert "assay:test-executor" in out["prompt"] and "ACME-T1" in out["prompt"]
+    assert dispatch.read_marker()["agent"] == "test-executor"
+    assert run_cli("dispatch", "status")["active"]["key"] == "ACME-12"
+    run_cli("dispatch", "done", "test-executor", "ACME-12")
+    assert dispatch.read_marker() is None
+
+
+def test_dispatch_missing_param(run_cli):
+    run_cli("project", "create", "ACME", "--name", "Acme")
+    run_cli("project", "use", "ACME")
+    run_cli("session", "init", "ACME-12", "--flow", "A", "--mode", "analysis")
+    err = run_cli("dispatch", "start", "test-executor", "ACME-12", ok=False)
+    assert err["error"]["code"] == "invalid" and "test_keys" in err["error"]["message"]
+    assert dispatch.read_marker() is None
+
+
+def test_dispatch_refuses_second_agent(run_cli):
+    run_cli("project", "create", "ACME", "--name", "Acme")
+    run_cli("project", "use", "ACME")
+    run_cli("session", "init", "ACME-12", "--flow", "A", "--mode", "analysis")
+    run_cli("dispatch", "start", "test-reviewer", "ACME-12")
+    err = run_cli("dispatch", "start", "explorer", "ACME-12", "--param", "focus=sharing", ok=False)
+    assert err["error"]["code"] == "conflict"
+    run_cli("dispatch", "abort")
+    assert dispatch.read_marker() is None
+
+
+def test_route_cli_single_level(run_cli):
+    assert run_cli("route", "analyse ACME-12")["intent"] == "analyse"
+
+
+def test_setup_check_reports_state(run_cli):
+    run_cli("project", "create", "ACME", "--name", "Acme")
+    run_cli("project", "use", "ACME")
+    out = run_cli("setup", "check")
+    assert out["database"] == "ok" and out["project"] == "ACME"
+    assert out["tracker"] == "not_configured" and out["browser_driver"] is None
+    assert any("browser_driver" in h for h in out["hints"])
+    run_cli("project", "set", "ACME", "browser_driver", "cli", "--base-version", "1")
+    out = run_cli("setup", "check")
+    assert out["browser_driver"] == "cli" and isinstance(out["driver_available"], bool)

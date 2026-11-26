@@ -1,0 +1,21 @@
+from assay.cli import arg, command
+from assay.cli._common import PROJECT_ARG, backend, project_key, read_text
+
+
+@command("source", "add", help="Store an immutable source (document, observation, interview answer, ...)",
+         args=[PROJECT_ARG, arg("--kind", required=True), arg("--title", required=True),
+               arg("--origin", required=True), arg("--content-file", required=True)])
+def add(args):
+    src = backend().add_source(project_key(args), args.kind, args.title, read_text(args.content_file), args.origin)
+    return {"source": src.to_dict()}
+
+
+@command("source", "show", help="Show a source verbatim", args=[arg("id")])
+def show(args):
+    return {"source": backend().get_source(args.id).to_dict()}
+
+
+@command("kb", "search", help="Full-text search over sources and current knowledge",
+         args=[arg("query"), PROJECT_ARG, arg("--limit", type=int, default=20)])
+def search(args):
+    return {"hits": [h.to_dict() for h in backend().search(project_key(args), args.query, args.limit)]}

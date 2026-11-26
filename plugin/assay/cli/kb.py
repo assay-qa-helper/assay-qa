@@ -1,0 +1,72 @@
+from assay.cli import arg, command
+from assay.cli._common import PROJECT_ARG, backend, project_key, read_text
+from assay.errors import Invalid
+from assay.models import Citation
+
+CITE = arg("--cite", action="append", default=[], metavar="SOURCE_ID::QUOTE",
+           help="exact quote from a source; repeatable")
+
+
+def _cites(values):
+    out = []
+    for v in values:
+        if "::" not in v:
+            raise Invalid("--cite must be SOURCE_ID::exact quote")
+        sid, quote = v.split("::", 1)
+        out.append(Citation(sid.strip(), quote))
+    return out
+
+
+@command("kb", "propose", help="Propose a knowledge item (status proposed)",
+         args=[PROJECT_ARG, arg("--type", required=True), arg("--title", required=True),
+               arg("--body-file", required=True), CITE])
+def propose(args):
+    rev = backend().propose_knowledge(project_key(args), args.type, args.title, read_text(args.body_file), _cites(args.cite))
+    return {"revision": rev.to_dict()}
+
+
+@command("kb", "revise", help="Create a new revision of a knowledge item",
+         args=[arg("item"), arg("--base-version", type=int, required=True), arg("--title"), arg("--body-file"), CITE])
+def revise(args):
+    rev = backend().revise_knowledge(args.item, args.base_version, title=args.title,
+                                     body=read_text(args.body_file) if args.body_file else None,
+                                     citations=_cites(args.cite) if args.cite else None)
+    return {"revision": rev.to_dict()}
+
+
+def _status(status):
+    def handler(args):
+        return {"revision": backend().revise_knowledge(args.item, args.base_version, status=status).to_dict()}
+    return handler
+
+
+command("kb", "confirm", help="Confirm a knowledge item (user approval required)",
+        args=[arg("item"), arg("--base-version", type=int, required=True)])(_status("confirmed"))
+command("kb", "dispute", help="Mark a knowledge item disputed",
+        args=[arg("item"), arg("--base-version", type=int, required=True)])(_status("disputed"))
+
+
+@command("kb", "list", help="List current knowledge", args=[PROJECT_ARG, arg("--type"), arg("--status")])
+def list_(args):
+    return {"knowledge": [r.to_dict() for r in backend().list_knowledge(project_key(args), args.type, args.status)]}
+
+
+@command("kb", "history", help="All revisions of a knowledge item", args=[arg("item")])
+def history(args):
+    return {"revisions": [r.to_dict() for r in backend().knowledge_history(args.item)]}
+
+
+@command("kb", "ingest", help="Store a Markdown or plain-text document as a source",
+         args=[arg("path"), PROJECT_ARG, arg("--title"), arg("--origin")])
+def ingest(args):
+    from assay.kbimport import ingest_document
+
+    return {"source": ingest_document(backend(), project_key(args), args.path, args.title, args.origin).to_dict()}
+
+
+@command("kb", "import", help="Import a Markdown KB tree (<category>/...md) as proposed knowledge",
+         args=[arg("dir"), PROJECT_ARG])
+def import_(args):
+    from assay.kbimport import import_tree
+
+    return import_tree(backend(), project_key(args), args.dir)

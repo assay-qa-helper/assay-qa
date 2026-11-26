@@ -1,0 +1,36 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        python: ["3.11", "3.12"]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install
+        run: python -m pip install './plugin[dev]'
+      - name: Test
+        run: python -m pytest plugin/tests -q
+
+  identifiers:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: No blocked identifiers in the repository
+        env:
+          BLOCKED_IDENTIFIERS: ${{ secrets.BLOCKED_IDENTIFIERS }}
+        run: |
+          if [ -n "$BLOCKED_IDENTIFIERS" ]; then
+            printf '%s\n' "$BLOCKED_IDENTIFIERS" | tr ',' '\n' | grep -v '^$' > "$RUNNER_TEMP/blocked"
+            ! git grep -n -i -F -f "$RUNNER_TEMP/blocked" -- . ':!*.lock'
+          fi

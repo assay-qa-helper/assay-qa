@@ -1,0 +1,51 @@
+---
+name: setup
+description: Use on first use of Assay, or when an assay command or hook reports that the database, project, tracker token or browser driver is missing. Installs the local environment and configures the project.
+---
+
+# Assay setup
+
+`assay` below means `"${CLAUDE_PLUGIN_ROOT}/bin/assay"`. Every command prints one JSON object; read it
+and act on `hints`.
+
+Most of setup happens without this skill: when the plugin is installed, Claude Code asks for the
+tracker, its URL and token, the project, the browser driver and the environments, and on the next
+start Assay installs itself in the background and applies those answers. This skill finishes what
+is left. Start with `assay setup check` and skip every step it already shows as done. Install answers
+can be changed with `/plugin configure assay@assay`; Assay applies them on the next start.
+
+1. **Install.** If `assay setup check` fails or reports no venv, look at `~/.assay/state/setup.failed`
+   and `~/.assay/logs/setup.log`, fix the cause with the user (usually: `brew install uv` on macOS, or
+   install Python 3.12), then run `"${CLAUDE_PLUGIN_ROOT}/bin/assay-setup"`. It creates
+   `~/.assay/venv` with Python 3.11 or 3.12, starts the local database and applies the install answers.
+2. **Who is testing.** Ask for the tester's name and email, then
+   `assay config set user.name "<name>"` and `assay config set user.email "<email>"`. Every record they
+   create carries this name.
+3. **Project.** Ask for a short project key (2–16 upper-case letters or digits) and a name.
+   `assay project create KEY --name "<name>"`, then `assay project use KEY`.
+4. **Tracker.** If the install answers chose tracker access `mcp`, there is no token to store: check
+   that `/mcp` lists the tracker's MCP server as connected. If it is missing, show the user how to add
+   it and let them run it themselves (YouTrack:
+   `claude mcp add --transport http youtrack https://<instance>/mcp --header "Authorization: Bearer <token>"`
+   in their own terminal; Jira: install the Atlassian plugin). Skip the rest of this step.
+   Otherwise (access `api`), ask for the YouTrack base URL (for example `https://youtrack.example.com`).
+   Set each value with `assay project set KEY <path> <value> --base-version N`, taking `N` from the
+   previous command's `settings_version`: `tracker.type youtrack`, `tracker.base_url <url>`,
+   `tracker.token_alias youtrack`. If the team renamed the State or Sprint fields, also set
+   `tracker.fields.status` / `tracker.fields.sprint`. Then ask the user to create a permanent token
+   in YouTrack (Profile → Account Security → Tokens) and store it **themselves** so it never enters
+   the chat: tell them to type `! "${CLAUDE_PLUGIN_ROOT}/bin/assay" secret set youtrack` and paste the
+   token. Never ask them to paste a token into the conversation.
+5. **Browser driver.** Explain that Assay drives the browser through either the Playwright MCP
+   plugin or the Playwright CLI, and that companies approve different tools. Ask which one their
+   company allows. Set it for the project with `assay project set KEY browser_driver mcp|cli
+   --base-version N` (a personal override is `assay config set browser_driver mcp|cli`).
+6. **Environments.** Ask which environments tests run against (for example `local`, `staging`) and
+   their base URLs. Set each with `assay project set KEY environments.<name> <url> --base-version N`.
+   Internal and local URLs are fine: the browser runs on this machine.
+7. **Check.** Run `assay setup check` until `database` is `ok`, `tracker` is `ok` and
+   `driver_available` is true. For each remaining hint, tell the user exactly what to do.
+8. **Existing knowledge (optional).** If the team has documentation or a Markdown knowledge base,
+   offer the assay:knowledge skill to bring it in.
+
+Finish with one line: project, tracker, browser driver and database status.

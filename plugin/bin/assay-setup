@@ -1,0 +1,48 @@
+#!/bin/sh
+# Create Assay's venv with Python 3.11 or 3.12 (pgserver ships no wheels for newer
+# versions yet), install the plugin's package into it, and apply the install settings.
+# Runs in the background on the first Claude Code start after install or update, and on
+# demand from /assay:setup. A failure is recorded in $QA_HOME/state/setup.failed.
+PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT:-$(cd "$(dirname "$0")/.." && pwd)}"
+QA_HOME="${ASSAY_HOME:-$HOME/.assay}"
+STATE="$QA_HOME/state"
+mkdir -p "$STATE"
+echo "$$" > "$STATE/setup.lock"
+rm -f "$STATE/setup.failed"
+trap 'rm -f "$STATE/setup.lock"' EXIT
+
+fail() {
+  printf '%s\n' "$1" > "$STATE/setup.failed"
+  printf '{"ok": false, "error": {"code": "unavailable", "message": "%s"}}\n' "$1"
+  exit 1
+}
+step() { echo "[assay-setup $(date '+%H:%M:%S')] $1"; }
+
+ok() { "$1" -c 'import sys; sys.exit(0 if (3, 11) <= sys.version_info[:2] <= (3, 12) else 1)' 2>/dev/null; }
+step "finding Python 3.11 or 3.12"
+PY=""
+# Search from / without VIRTUAL_ENV so a virtualenv of whatever project Claude Code was started in
+# is never picked up; Assay's venv must not depend on another project's environment.
+uvfind() { (cd / && env -u VIRTUAL_ENV uv python find --no-project '>=3.11,<3.13' 2>/dev/null) || true; }
+if command -v uv >/dev/null 2>&1; then
+  PY="$(uvfind)"
+  if [ -z "$PY" ]; then uv python install 3.12 >/dev/null 2>&1 && PY="$(uvfind)"; fi
+fi
+if [ -z "$PY" ]; then
+  for c in python3.12 python3.11 python3; do
+    if command -v "$c" >/dev/null 2>&1 && ok "$(command -v "$c")"; then PY="$(command -v "$c")"; break; fi
+  done
+fi
+[ -n "$PY" ] || fail "Assay needs Python 3.11 or 3.12. Install uv (brew install uv) and run setup again."
+# If what we found is itself inside a virtualenv, use the interpreter that virtualenv was made from.
+PY="$("$PY" -c 'import sys; print(getattr(sys, "_base_executable", None) or sys.executable)')"
+
+step "creating the environment with $PY"
+"$PY" -m venv "$QA_HOME/venv" || fail "Could not create $QA_HOME/venv with $PY."
+step "installing packages"
+"$QA_HOME/venv/bin/python" -m pip install -q --upgrade pip || fail "pip could not upgrade itself; check the network."
+"$QA_HOME/venv/bin/python" -m pip install -q "$PLUGIN_ROOT" || fail "Installing Assay's packages failed; check the network and the log."
+step "starting the database and applying the install settings"
+"$PLUGIN_ROOT/bin/assay" setup finish || fail "Assay is installed, but applying the install settings failed; see the log."
+step "done"
+"$PLUGIN_ROOT/bin/assay" setup check
