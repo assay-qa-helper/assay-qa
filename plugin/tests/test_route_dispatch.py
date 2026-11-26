@@ -129,3 +129,9 @@ def test_route_three_exploration_requests(msg, intent):
                                  "reset the exploration", "forget the exploration of DEMO"])
 def test_route_reset(msg):
     assert route.route(msg)["intent"] == "reset_exploration"
+
+
+@pytest.mark.parametrize("msg", ["show the report for the checkout area", "open the report for DEMO-1",
+                                 "report for run 3f2a", "show me the results page for DEMO-T4"])
+def test_route_report(msg):
+    assert route.route(msg)["intent"] == "report"

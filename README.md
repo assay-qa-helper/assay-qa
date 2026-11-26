@@ -41,7 +41,8 @@ enter the chat or the database. To use your own PostgreSQL, enter its URL in the
 Say what you want with a story key: "analyse ACME-12", "groom ACME-12", "create tests for ACME-12",
 "explore the sharing dialog for ACME-12", "run tests ACME-T1 on staging", "impact analysis ACME-12"
 (reads your code repositories), "triage the failures of ACME-T3" or "report a bug: …", "automate ACME-T1"
-(writes a scenario spec for your automation). To teach it the product:
+(writes a scenario spec for your automation). "Show the report for the checkout area" opens a local page with the tests, every run's
+screenshots, video, console and network evidence, and the coverage table; it never leaves your machine. To teach it the product:
 "load docs from <file>" or "interview me about sharing". The [Acme Notes example](examples/acme-notes/README.md)
 walks through the whole path.
 
