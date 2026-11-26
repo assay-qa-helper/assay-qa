@@ -22,8 +22,11 @@ sources disagree.
    assay:test-executor skill (`references/driver-mcp.md` or `references/driver-cli.md`)
    and its `references/browser-judgment.md`.
 2. `assay project show` → `settings.environments[environment]` for the URL.
-3. Walk the workflow as each relevant role. Try the refusal paths, empty and boundary inputs,
-   refresh and back. Note labels, messages, values and states **verbatim**.
+3. Walk the workflow as each relevant role. On each page, inventory every control and try every
+   option and editable section (as in survey mode, step 2 of the loop), not only the path the story
+   describes. Try the refusal paths, empty and boundary inputs, refresh and back. Note labels,
+   messages, values and states **verbatim**, and save the page's control inventory on its `page`
+   knowledge.
 
 ## 3. Record
 
@@ -65,8 +68,19 @@ and entities, each cited to what you saw.
 
 1. `assay frontier claim <exploration_id> --limit 3`. An empty list means the budget is spent or
    nothing is left: stop.
-2. For each entry, as its role: open the locator, take a snapshot, and record what is there
-   **verbatim** as an observation source (`assay source add --kind observation --title "<page or state>"
+2. For each entry, as its role: open the locator, take a snapshot, and **inventory every control on
+   the page** before moving on — a page seen only in its first state is not explored:
+   - every choice group and **all** its options (each radio, tab, segmented button, delivery or
+     drop-off choice), every dropdown with its values, toggles, inputs, and every editable section
+     behind an "Edit", "Change", "Add" or expand control;
+   - open each editable section and dialog, and select each option one at a time (allowed under
+     `look`: selecting and filling are fine, only the actions the policy forbids are not), noting what
+     changes as a result — fee, total, delivery time, availability, which other fields appear;
+   - switches of context: seller, store, account, address, language — try each with the existing
+     state (for example a non-empty cart) and record what happens to it;
+   - empty and invalid input in each field where the policy allows it, and the messages shown
+     (verbatim).
+   Record each state you reach **verbatim** as an observation source (`assay source add --kind observation --title "<page or state>"
    --origin "<url> (<environment>, <role>, <date>)" --content-file <file>`).
 3. Add every link, menu item, tab, dialog and form you find: `assay frontier add <exploration_id>
    <url or "Page › Dialog"> --title "<label>" [--area <key>]`. Places outside the app are recorded
@@ -74,7 +88,11 @@ and entities, each cited to what you saw.
 4. `assay frontier mark <entry id> --exploration <exploration_id> --source <observation id>`.
 5. Propose knowledge, each citing an exact quote of an observation, with `--area` and, for pages,
    roles and entities, `--structured-file`:
-   - `page` — purpose, main elements; structured `{"how_to_reach": "...", "main_elements": [...]}`
+   - `page` — purpose, main elements and the **control inventory**; structured
+     `{"how_to_reach": "...", "main_elements": [...], "controls": [{"name": "Delivery option", "kind": "choice",
+     "options": ["Standard", "Express", "Scheduled"], "effects": "fee and time change"}, ...]}` — kinds:
+     choice, dropdown, toggle, input, editable_section, switch, button, link, list, other. List every
+     option you saw, including ones you could not select (say why in `notes`).
    - `role` — what the role can and cannot see or do here; structured `{"can": [...], "cannot": [...]}`
    - `entity` — a business object and its states; structured `{"states": [...], "transitions": [...]}`
    - `flow` — a workflow as steps; `locator` — a stable way to reach an element

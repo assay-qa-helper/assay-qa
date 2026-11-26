@@ -23,10 +23,15 @@ text.
 4. **Step quality.** An action joining two actions with "and"; a vague expected result ("page
    updates", "data is shown") with a concrete replacement; inconsistent granularity; the same test
    data reused across tests for the same field.
-5. **Coverage gaps.** Compare against the analysis rules (`artifacts.analysis` in the session) and
+5. **Coverage against the inventory.** For tests of an area, run `assay coverage area <key>`: every
+   inventoried control and option no test mentions is a finding unless the designer's coverage table
+   gives a reason. Also check that each choice group has a test per option, each editable section is
+   edited at least once (valid and invalid), each switch (seller, store) is exercised with existing
+   state (a non-empty cart), and each change's effect is asserted (before/after).
+6. **Coverage gaps.** Compare against the analysis rules (`artifacts.analysis` in the session) and
    confirmed knowledge. What rule, role, refusal path, boundary or error has no test at all? Name
    the rule and propose the missing test in one line.
-6. **Evidence.** Expected results must rest on the story, confirmed knowledge or an answer. An
+7. **Evidence.** Expected results must rest on the story, confirmed knowledge or an answer. An
    expected result that rests on nothing is a finding; so is a test that ignores an open question.
 
 ## Report

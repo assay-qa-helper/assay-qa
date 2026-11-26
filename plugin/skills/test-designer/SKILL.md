@@ -18,13 +18,50 @@ approves. Nothing you create can run until it is approved.
   you made up: either leave it out of scope or design the test with the question in its
   preconditions.
 
-## 2. Scope table (show it, wait for the user)
+## 2. Coverage model first (show it with the scope table)
+
+Before deciding which tests to write, list **everything there is to cover**, then choose tests that
+cover it. A test list that is "the rules I happened to think of" is the failure this step prevents.
+
+1. **Inventory.** Every page the feature touches (`assay kb list --type page --area <key>` or the
+   pages the story names) and, from each page's `structured.controls`, every control and **every
+   option**: each choice in a group, each editable section, each input, toggle, dropdown and switch
+   (seller, store, account, language). Add the rules (analysis rules, confirmed knowledge) and the
+   roles. If the inventory is missing or thin for a page the feature uses, say so and recommend
+   exploring it (`explore the <area> area`) instead of guessing what is there.
+2. **Domain checklist.** Add what a seasoned tester of this kind of feature always checks, as
+   **proposed assumptions** the user confirms: for a checkout, for example — each delivery option and
+   slot, delivery instructions, changing the address (and what it changes: fee, availability, time),
+   address validation, contact details, each payment method and editing it, promo or voucher codes,
+   minimum order value, tips, switching seller or store with a non-empty cart, item availability
+   changes, price and total recalculation, refresh and back, a second tab, session expiry. Keep only
+   what applies; mark each "assumption — confirm". An assumption the user confirms is saved as an
+   interview answer (`assay source add --kind interview_answer`) so a step can cite it as a `rule`;
+   an unconfirmed one can only back an `observed` step or stays out of scope.
+3. **Techniques per row** — name the one you use:
+   - a choice group → one test per option (equivalence classes), plus the default;
+   - an input → valid, invalid, empty, boundary (min/max length, format);
+   - a change that affects something else (address → fee, seller → cart) → before/after state;
+   - a flow with states (cart → checkout → edit → back) → state transitions, including going back;
+   - options that interact (delivery option × drop-off × payment) → the combinations that matter
+     (pairwise; full decision table only for rules that genuinely combine);
+   - each role → what it can and cannot do;
+   - error guessing → what typically breaks here (stale totals, lost edits, double submit).
+4. **Coverage table** — one row per inventory item, option or rule:
+   `# | Page | Control or rule | Option / case | Technique | Test (key or "new: title") | Basis (rule / observed / assumption)`.
+   **Every row has a test or a reason** ("out of scope: payment placed — never in exploration",
+   "blocked by question Q3"). No silent gaps.
+5. Check mechanically: after drafting, `assay coverage area <key>` lists inventoried options no test
+   mentions. Each one gets a test or a reason in the table.
+
+## 2b. Scope table (show it, wait for the user)
 
 One row per test: `# | Key or "new" | Title | Action (Create / Update / Keep / Retire) | Rules
 covered | Overlap`. Overlap is `—`, `Partial: <why>` or `Duplicate of <key>: recommend drop`.
 Check: a new test that duplicates an existing one; two new tests that cover the same rule from
 the same angle; an existing test that already covers a gap. Shared setup steps (log in, open a
-page) are never an overlap. Ask the user to approve or adjust the scope before writing steps.
+page) are never an overlap. Show the coverage table and the scope table together. Ask the user to approve or adjust the scope
+before writing steps.
 
 ## 3. Design
 

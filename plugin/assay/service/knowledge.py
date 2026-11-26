@@ -9,7 +9,8 @@ from assay.service.base import ServiceBase
 KNOWLEDGE_TYPES = ("heuristic", "flow", "locator", "check", "test_data", "environment", "help_doc", "domain_rule",
                    "page", "role", "entity")
 # App-map types carry a small structured part next to the free-text body.
-STRUCTURED_KEYS = {"page": {"how_to_reach", "main_elements"}, "role": {"can", "cannot"},
+CONTROL_KINDS = ("choice", "dropdown", "toggle", "input", "editable_section", "switch", "button", "link", "list", "other")
+STRUCTURED_KEYS = {"page": {"how_to_reach", "main_elements", "controls"}, "role": {"can", "cannot"},
                    "entity": {"states", "transitions"}}
 STATUSES = ("proposed", "confirmed", "disputed")
 
@@ -29,7 +30,26 @@ def _check_structured(type: str, structured) -> dict:
     unknown = set(structured) - allowed
     if unknown:
         raise Invalid(f"unknown structured key(s) for {type}: {', '.join(sorted(unknown))}; allowed: {', '.join(sorted(allowed))}")
+    if "controls" in structured:
+        _check_controls(structured["controls"])
     return structured
+
+
+def _check_controls(controls) -> None:
+    """A page's control inventory: [{name, kind, options?, effects?}] — every interactive thing on the page."""
+    if not isinstance(controls, list):
+        raise Invalid("controls must be a list of {name, kind, options, effects}")
+    for c in controls:
+        if not isinstance(c, dict) or not str(c.get("name") or "").strip():
+            raise Invalid("every entry in controls needs a name")
+        if c.get("kind") not in CONTROL_KINDS:
+            raise Invalid(f"control '{c.get('name')}': kind must be one of {list(CONTROL_KINDS)}")
+        options = c.get("options", [])
+        if not isinstance(options, list) or not all(isinstance(o, str) and o.strip() for o in options):
+            raise Invalid(f"control '{c['name']}': options must be a list of option labels")
+        unknown = set(c) - {"name", "kind", "options", "effects", "notes"}
+        if unknown:
+            raise Invalid(f"control '{c['name']}': unknown field(s) {', '.join(sorted(unknown))}")
 
 
 class KnowledgeMixin(ServiceBase):
