@@ -1,0 +1,14 @@
+#3 [GET] http://127.0.0.1:8766/api/missing
+
+  General
+    status:    [404] Not Found
+    duration:  2ms
+    type:      fetch
+    mimeType:  application/json
+
+  Request headers
+    cookie: sid=abc123; theme=dark
+    accept: */*
+
+  Response headers
+    content-type: application/json

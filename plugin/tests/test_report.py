@@ -65,3 +65,33 @@ def test_story_report_and_unknown_scope(svc, data):
 def test_report_cli(run_cli, svc, data):
     out = run_cli("report", "area", data["area"])
     assert out["path"].endswith("index.html") and out["tests"] == 1
+
+
+def test_report_summary_collapsible_carousel_and_network(svc, data, tmp_path):
+    import json as _json
+    from assay import network
+    import shutil as _sh
+    from pathlib import Path as _P
+    passed = svc.draft_test("DEMO", "Standard delivery", "", [Step("Choose Standard", "Fee shows", "observed")],
+                            area_ref=data["area"])
+    svc.approve_test(passed.key, 1, accept_observed=True)
+    r = svc.start_run(passed.key, 1, "staging")
+    shots = []
+    for i in (1, 2):
+        s = tmp_path / f"p{i}.png"
+        s.write_bytes(b"\x89PNG\r\n\x1a\n" + bytes([i]) * 16)
+        svc.add_evidence(r.id, s, f"step {i}")
+    raw = tmp_path / "net"
+    _sh.copytree(_P(__file__).parent / "fixtures" / "network", raw)
+    nf = tmp_path / "network.json"
+    nf.write_text(_json.dumps(network.build(raw)))
+    svc.add_evidence(r.id, nf, "network: 2 requests, 2 failed")
+    svc.finish_run(r.id, "ok", "pass")
+    html = report.build(svc, "area", data["area"]).read_text(encoding="utf-8")
+    assert "1 passed" in html and "1 failed" in html
+    assert re.search(rf'<details class="test" id="{data["test"]}" open>', html)  # failed test opens
+    assert re.search(rf'<details class="test" id="{passed.key}">', html)         # passed test collapsed
+    assert 'class="carousel"' in html and "1 / 2" in html and "2 / 2" in html
+    assert "POST" in html and "/api/quote" in html and "500" in html
+    assert "&quot;delivery&quot;: &quot;express&quot;" in html  # pretty-printed request body
+    assert "[redacted, 23 chars]" in html and "secret-token-123" not in html

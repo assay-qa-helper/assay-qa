@@ -28,10 +28,12 @@ any observation can never pass (`assay run finish` refuses it).
    driver reference's **Video and failure evidence** section.
 5. For each step: announce `▶ Step n/total: <action>`, add a video chapter, act, verify
    (browser-judgment), compare with the expected result, and attach a screenshot as evidence (driver
-   reference). **When a step fails, mismatches or blocks, attach the failure evidence before anything
-   else** (final screenshot, page snapshot, console errors, failed network requests). Write down every
+   reference), and save the network list for the step (driver reference, **Network**). **When a step
+   fails, mismatches or blocks, attach the failure evidence before anything else** (final screenshot,
+   page snapshot, console errors). Write down every
    difference, retry, skipped step or locator drift as an observation, in words a tester can check.
-6. Stop the video. Attach it when the verdict is not `pass`/`runnable`, or when `evidence.video` is
+6. Capture the network details and run `assay run network <run_id> --dir <folder>` (driver
+   reference). Never read the raw network files. Stop the video. Attach it when the verdict is not `pass`/`runnable`, or when `evidence.video` is
    `always`. A failed run without evidence is not finished.
 7. Finish:
    - every step matched and nothing was observed → `pass`;

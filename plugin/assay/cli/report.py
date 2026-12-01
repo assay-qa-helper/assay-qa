@@ -14,7 +14,7 @@ def _cmd(scope):
             opener = "open" if sys.platform == "darwin" else "xdg-open"
             subprocess.run([opener, str(out)], check=False)
         html = out.read_text(encoding="utf-8")
-        return {"path": str(out), "tests": html.count('<section class="card"')}
+        return {"path": str(out), "tests": html.count('<details class="test"')}
     return handler
 
 

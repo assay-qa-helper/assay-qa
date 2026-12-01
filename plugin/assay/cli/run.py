@@ -35,3 +35,27 @@ def show(args):
 def list_(args):
     kind = None if args.kind == "all" else args.kind
     return {"runs": [r.to_dict() for r in backend().list_runs(args.test, args.project, kind)]}
+
+
+@command("run", "network", help="Turn the driver's raw network files into redacted network evidence (deletes the raw files)",
+         args=[arg("run_id"), arg("--dir", required=True), arg("--keep-raw", action="store_true"),
+               arg("--cli-session", help="Playwright CLI session: Assay fetches each request's details itself")])
+def network_(args):
+    import json
+    import shutil
+    import tempfile
+    from pathlib import Path
+
+    from assay import network
+
+    folder = Path(args.dir).expanduser()
+    if args.cli_session:
+        network.fetch_with_cli(folder, args.cli_session)
+    data = network.build(folder)
+    with tempfile.TemporaryDirectory() as tmp:
+        out = Path(tmp) / "network.json"
+        out.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+        ev = backend().add_evidence(args.run_id, out, f"network: {data['count']} requests, {data['failed']} failed")
+    if not args.keep_raw:
+        shutil.rmtree(folder, ignore_errors=True)
+    return {"evidence": ev.to_dict(), "requests": data["count"], "failed": data["failed"]}

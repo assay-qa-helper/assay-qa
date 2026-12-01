@@ -47,10 +47,16 @@ Verified with `@playwright/cli` (`video-start`, `video-chapter`, `video-show-act
   `playwright-cli -s=<session> video-show-actions` (each action is labelled on screen). Before each step,
   `playwright-cli -s=<session> video-chapter "Step <n>: <action>"`. After the last step,
   `playwright-cli -s=<session> video-stop`.
+- **Network, every run** (project setting `evidence.network`: `full` by default, or `off`). Never print
+  these files or read them: they hold secrets until Assay redacts them. `N` = `~/.assay/tmp/<run_id>/net`.
+  - After each step: `playwright-cli -s=<session> requests --all > N/step-<NN>.txt` (NN = 01, 02, …; the
+    list command has no `--filename`, so redirect it — never let it print).
+  - After the last step: `assay run network <run_id> --dir N --cli-session <session>`. Assay fetches
+    every request's details and bodies itself, assigns requests to steps, redacts secrets
+    (authorization, cookies, tokens, passwords, card data — presence is kept), attaches it and deletes N.
 - **On a failure, mismatch or block** (and for every step when `evidence.video` is `always`): a final
   screenshot; the page snapshot saved as text (`snapshot` output into `snapshot.txt`); console errors
-  (`playwright-cli -s=<session> console error` into `console.txt`); failed network requests (`requests`,
-  keep 4xx/5xx lines, into `network.txt`).
+  (`playwright-cli -s=<session> console error` into `console.txt`).
 - **Trace** (optional, for developers): `tracing-start` before step 1 and `tracing-stop` at the end; attach
   the trace file only for failures.
 - Attach each file: `assay run evidence <run_id> <file> --label "<what it shows>"`. Keep the video when the

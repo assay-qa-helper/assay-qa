@@ -1,0 +1,24 @@
+#2 [POST] http://127.0.0.1:8766/api/quote
+
+  General
+    status:    [500] Internal Server Error
+    duration:  5ms
+    type:      fetch
+    mimeType:  application/json
+
+  Request headers
+    sec-ch-ua-platform: "macOS"
+    authorization: Bearer secret-token-123
+    referer: http://127.0.0.1:8766/
+    user-agent: Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36
+    sec-ch-ua: "Chromium";v="158", "Not.A/Brand";v="24", "Google Chrome";v="158"
+    content-type: application/json
+    sec-ch-ua-mobile: ?0
+
+  Response headers
+    date: Thu, 26 Nov 2026 15:35:01 GMT
+    content-type: application/json
+    server: BaseHTTP/0.6 Python/3.9.6
+
+Call browser_network_request with part="request-body" to read the request body.
+Call browser_network_request with part="response-body" to read the response body.

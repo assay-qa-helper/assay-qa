@@ -128,6 +128,8 @@ def issue_key(payload: dict) -> str | None:
 
 
 READ_TOOLS = {"Read", "Grep", "Glob"}
+RAW_READERS = re.compile(r"\b(cat|head|tail|less|more|grep|egrep|rg|ag|jq|sed|awk|python[0-9.]*|node|ruby|perl|base64|"
+                         r"xxd|od|strings|cp|mv|tar|zip|curl|scp|rsync|open)\b")
 STATE_LOAD = re.compile(r"^\s*\S*playwright-cli\b[^|;&<>`$]*\sstate-load\s+\S+\s*$")
 
 
@@ -153,6 +155,8 @@ def _qa_home_access(tool: str, ti: dict, profile: str = "") -> str | None:
     protected = _protected(paths)
     if tool == "Bash":
         command = str(ti.get("command") or "")
+        if "/net/" in command and RAW_READERS.search(command):
+            return "raw network captures hold secrets until `assay run network` redacts them; agents never read them."
         if ("state/browser" in command or "secrets.yml" in command) and not STATE_LOAD.match(command):
             return "secrets and saved browser sessions are never readable by agents; the browser driver loads them itself."
         if re.search(r"\b(grep|rg|ag|ack|find|tar|zip|rsync|cp)\b[^|;&]*(\.assay\b|ASSAY_HOME)", command):
@@ -168,6 +172,9 @@ def _qa_home_access(tool: str, ti: dict, profile: str = "") -> str | None:
     except OSError:
         return None
     if tool in READ_TOOLS:
+        tmp = paths.tmp_dir().expanduser().resolve()
+        if (tmp in target.parents) and "net" in target.relative_to(tmp).parts:
+            return "raw network captures hold secrets until `assay run network` redacts them; agents never read them."
         if _touches_protected(target, home, protected):
             return "secrets and saved browser sessions are never readable by agents; the browser driver loads them itself."
         return None

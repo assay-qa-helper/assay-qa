@@ -43,10 +43,20 @@ the rest. Files go to `~/.assay/tmp/<run_id>/`.
 - **Video** (project setting `evidence.video`: `failures` by default, `always` or `off`), when available:
   start it before step 1 with the action labels on, add a chapter "Step <n>: <action>" before each step,
   stop it after the last step.
+- **Network, every run** (project setting `evidence.network`: `full` by default, or `off`). Always pass
+  `filename` so the content goes to a file, never into the conversation; never read those files — they
+  hold secrets until Assay redacts them. `N` = `~/.assay/tmp/<run_id>/net` (files must be under the MCP's
+  allowed roots; if a path is refused, use the folder the error names and pass that to `--dir`).
+  - After each step: the network requests tool with `all: true`, `static: false`,
+    `filename: N/step-<NN>.txt` (NN = 01, 02, …).
+  - After the last step, for every request number in the last list: the network request tool with
+    `index: i` and `filename: N/<i>.txt`; again with `part: "request-body"` → `N/<i>.request` and
+    `part: "response-body"` → `N/<i>.response`.
+  - Then `assay run network <run_id> --dir N`: it assigns requests to steps, redacts secrets
+    (authorization, cookies, tokens, passwords, card data — presence is kept), attaches it and deletes N.
 - **On a failure, mismatch or block** (and for every step when `evidence.video` is `always`): a final
   screenshot; the page snapshot saved as text (`snapshot.txt`); console errors (the console messages
-  tool, errors only, into `console.txt`); failed network requests (the network requests tool, 4xx/5xx
-  only, into `network.txt`).
+  tool, errors only, into `console.txt`).
 - Attach each file: `assay run evidence <run_id> <file> --label "<what it shows>"`. Keep the video when the
   verdict is not `pass`/`runnable` or `evidence.video` is `always`; otherwise do not attach it.
 

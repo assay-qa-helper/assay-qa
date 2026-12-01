@@ -1,0 +1,4 @@
+2. [POST] http://127.0.0.1:8766/api/quote => [500] Internal Server Error
+3. [GET] http://127.0.0.1:8766/api/missing => [404] Not Found
+
+Note: 1 static request not shown, run with "static" option to see it.
