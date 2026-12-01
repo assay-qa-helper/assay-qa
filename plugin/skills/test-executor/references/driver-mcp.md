@@ -49,7 +49,8 @@ the rest. Files go to `~/.assay/tmp/<run_id>/`.
   allowed roots; if a path is refused, use the folder the error names and pass that to `--dir`).
   - After each step: the network requests tool with `all: true`, `static: false`,
     `filename: N/step-<NN>.txt` (NN = 01, 02, …).
-  - After the last step, for every request number in the last list: the network request tool with
+  - After the last step, get the request numbers with `assay run network <run_id> --dir N --list-indexes`
+    (numbers only). For each number: the network request tool with
     `index: i` and `filename: N/<i>.txt`; again with `part: "request-body"` → `N/<i>.request` and
     `part: "response-body"` → `N/<i>.response`.
   - Then `assay run network <run_id> --dir N`: it assigns requests to steps, redacts secrets

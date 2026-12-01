@@ -39,7 +39,8 @@ def list_(args):
 
 @command("run", "network", help="Turn the driver's raw network files into redacted network evidence (deletes the raw files)",
          args=[arg("run_id"), arg("--dir", required=True), arg("--keep-raw", action="store_true"),
-               arg("--cli-session", help="Playwright CLI session: Assay fetches each request's details itself")])
+               arg("--cli-session", help="Playwright CLI session: Assay fetches each request's details itself"),
+               arg("--list-indexes", action="store_true", help="only print the request numbers to fetch (MCP driver)")])
 def network_(args):
     import json
     import shutil
@@ -49,6 +50,10 @@ def network_(args):
     from assay import network
 
     folder = Path(args.dir).expanduser()
+    if args.list_indexes:
+        lists = sorted(folder.glob("step-*.txt"))
+        return {"indexes": sorted({row[0] for f in lists
+                                   for row in network.parse_list(f.read_text(encoding="utf-8", errors="replace"))})}
     if args.cli_session:
         network.fetch_with_cli(folder, args.cli_session)
     data = network.build(folder)

@@ -109,3 +109,13 @@ exit 0
 def test_list_parser_ignores_cli_markdown_wrapper():
     text = "### Result\n" + (FIX / "step-02.txt").read_text() + "\n### Ran Playwright code\n```js\n```\n"
     assert [r[0] for r in network.parse_list(text)] == [2, 3]
+
+
+def test_list_indexes_only(svc, run_cli, raw):
+    svc.create_project("DEMO", "Demo", {})
+    t = svc.draft_test("DEMO", "t", "", [Step("a", "b")])
+    svc.approve_test(t.key, 1)
+    run = svc.start_run(t.key, 1, "local")
+    out = run_cli("run", "network", str(run.id), "--dir", raw, "--list-indexes")
+    assert out == {"ok": True, "indexes": [2, 3]} and raw.exists()
+    assert svc.get_run(run.id).evidence == []
