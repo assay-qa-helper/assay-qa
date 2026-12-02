@@ -420,8 +420,15 @@ def test_field_list_is_cached():
 
 
 def test_story_changes_on_jira_combines_tracker_and_repo_search(svc, project, tmp_path, run_cli, monkeypatch):
+    import os
+    import subprocess
+
     from assay import branches
-    from tests.test_branches import git
+
+    def git(*args, cwd=None):
+        subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True,
+                       env={**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.test",
+                            "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.test"})
 
     origin, work = tmp_path / "origin.git", tmp_path / "work"
     git("init", "-q", "--bare", "-b", "main", str(origin))
