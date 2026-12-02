@@ -1,25 +1,20 @@
-"""Which model and thinking effort each Assay subagent runs on: recommended defaults from the agent
-files, overridden per project and per tester, plus the fallback attempts to try when a model is refused."""
+"""Which model and thinking effort each Assay subagent runs on: recommended defaults (dispatch templates, kept equal to the agent
+files), overridden per project and per tester, plus the fallback attempts to try when a model is refused."""
 from __future__ import annotations
-
-from pathlib import Path
 
 from assay.errors import Invalid
 
 MODELS = ("sonnet", "opus", "haiku", "fable")
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 STEP_DOWN = {"fable": "opus", "opus": "sonnet"}
-AGENTS_DIR = Path(__file__).resolve().parent.parent / "agents"
 
 
 def defaults(agent: str) -> dict:
-    from assay._yaml import yaml
+    """The recommended model and effort, from the agent's dispatch template (shipped inside the package;
+    tests keep it equal to the agent file's frontmatter, which Claude Code reads)."""
+    from assay.dispatch import _template
 
-    path = AGENTS_DIR / f"{agent}.md"
-    if not path.is_file():
-        raise Invalid(f"no agent file for '{agent}'")
-    _, front, _ = path.read_text(encoding="utf-8").split("---", 2)
-    meta = yaml.safe_load(front) or {}
+    meta, _ = _template(agent)
     return {"model": meta.get("model"), "effort": meta.get("effort")}
 
 

@@ -1,5 +1,7 @@
 ---
 subagent_type: assay:test-executor
+model: sonnet
+effort: medium
 description: "Run tests for {key}"
 required_params: [environment]
 next_line: "Show the run summary to the user verbatim; offer a verdict review for any blocked or failed run."

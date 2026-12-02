@@ -1,5 +1,7 @@
 ---
 subagent_type: assay:explorer
+model: sonnet
+effort: high
 description: "Explore the app for {key}"
 required_params: []
 next_line: "Show the explorer's observations and new questions to the user verbatim."

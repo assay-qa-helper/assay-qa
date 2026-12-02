@@ -1,5 +1,6 @@
 ---
 subagent_type: assay:test-reviewer
+model: sonnet
 description: "Review draft tests for {key}"
 required_params: []
 next_line: "Show the reviewer's findings to the user verbatim, then ask which fixes to apply."

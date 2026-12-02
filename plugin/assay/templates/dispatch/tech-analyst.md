@@ -1,5 +1,6 @@
 ---
 subagent_type: assay:tech-analyst
+model: opus
 description: "Technical analysis for {key}"
 required_params: []
 next_line: "Show the analyst's summary, open questions and proposed knowledge to the user; the user decides what to confirm."

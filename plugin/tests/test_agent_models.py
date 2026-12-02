@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import pytest
 
 from assay import agent_models as am
@@ -70,3 +72,18 @@ def test_every_dispatch_prompt_names_its_skill_first(agent):
 
     _, body = dispatch._template(agent)
     assert body.startswith(f"Invoke the assay:{agent} skill with the Skill tool first")
+
+
+def test_defaults_do_not_need_the_plugin_folder(monkeypatch):
+    """The package is installed as a copy (pip install <plugin>), without plugin/agents beside it."""
+    monkeypatch.setattr(am, "AGENTS_DIR", Path("/nonexistent"), raising=False)
+    assert am.defaults("explorer") == {"model": "sonnet", "effort": "high"}
+
+
+@pytest.mark.parametrize("agent", ["explorer", "tech-analyst", "test-executor", "test-reviewer"])
+def test_agent_files_match_dispatch_defaults(agent):
+    from assay._yaml import yaml
+
+    text = (Path(__file__).resolve().parent.parent / "agents" / f"{agent}.md").read_text(encoding="utf-8")
+    meta = yaml.safe_load(text.split("---", 2)[1])
+    assert {"model": meta.get("model"), "effort": meta.get("effort")} == am.defaults(agent)
