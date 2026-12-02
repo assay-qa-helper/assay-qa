@@ -30,7 +30,7 @@ INTENTS: list[tuple[str, list[str]]] = [
                           r"\bcover .+ with tests\b"]),
     ("survey", [r"\bexplore the (?:whole )?app\b", r"\bexplore the .+ area\b", r"\bmap (?:the )?app\b", r"\blearn (?:the )?app\b",
                 r"\blearn the .+ area\b", r"\bsurvey\b"]),
-    ("execute", [r"\brun tests?\b", r"\bexecute\b", r"\bre-?run\b", r"\bretest\b"]),
+    ("execute", [r"\brun tests?\b", r"\brun (?:the )?(?:plan|set)\b", r"\bexecute\b", r"\bre-?run\b", r"\bretest\b"]),
     ("explore", [r"\bexplore\b", r"\bcrawl\b", r"\blook around\b"]),
     ("reanalyse", [r"\bre-?analy[sz]e\b", r"\bupdate analysis\b", r"\bstory (?:was )?(?:changed|updated)\b"]),
     ("groom", [r"\bgroom(?:ing)?\b", r"\brefine(?:ment)?\b"]),

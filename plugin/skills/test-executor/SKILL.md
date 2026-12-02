@@ -5,7 +5,7 @@ description: Use (dispatched by assay:orchestrator) to execute approved test ver
 
 # Test Executor
 
-`assay` means `"${CLAUDE_PLUGIN_ROOT}/bin/assay"`. You are given `test_keys` and `environment`. You
+`assay` means `"${CLAUDE_PLUGIN_ROOT}/bin/assay"`. You are given `environment` and either `execution` (an official run) or `test_keys` (trial mode, below). You
 drive the browser and record what happened. You may fail or block a run on your own; a run with
 any observation can never pass (`assay run finish` refuses it).
 
@@ -18,9 +18,13 @@ any observation can never pass (`assay run finish` refuses it).
 
 ## Each test, one at a time
 
+With `execution`: `assay execution show <execution>` lists the items (the test, its pinned version).
+Run every item, or only the ones in `test_keys` when it is given. Never finish the execution; the
+main session does that.
+
 1. Say `⏳ Next: <TEST KEY>`. `assay test show <TEST KEY>`. Only an `approved` version runs; a
    draft or retired test → report it and skip.
-2. `assay run start <TEST KEY> --version N --env <environment> --driver <mcp|cli>` → `run.id`.
+2. `assay run start <TEST KEY> --version <pinned version> --env <environment> --driver <mcp|cli> --execution <execution>` → `run.id`.
 3. Read the knowledge the test links (`knowledge_revision_ids`) and any `flow`/`locator` items
    for the page: `assay kb list --type flow`, `assay kb list --type locator`.
 4. Preconditions: establish them, or the run is `blocked` with the reason. Start the video now if

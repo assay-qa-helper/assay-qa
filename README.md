@@ -52,6 +52,8 @@ gives a per-criterion verdict from the code; a report from another tool can be l
 analysts verify. The [Acme Notes example](examples/acme-notes/README.md)
 walks through the whole path.
 
+Group tests into sets (Assay suggests one per area) and plans (for a feature or a release, optionally linked to stories or bugs); "run plan ACME-P1 on staging" starts an execution, "rerun the failures of ACME-E3" a sub-execution, and every test and plan keeps its history.
+
 Without a story: "explore the app" or "learn the sharing area" builds a map of your app (pages, roles,
 workflows and business objects, each quoting what was on screen) and opens questions where the app
 and your docs disagree; you confirm a whole area in one review. It can then design tests from what was found ("create tests for the sharing area" — explore if needed, review the

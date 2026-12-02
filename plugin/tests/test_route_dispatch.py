@@ -8,6 +8,8 @@ from assay import dispatch, route
     ("prepare grooming for ACME-12", "groom"),
     ("create tests for ACME-12", "design_tests"),
     ("run tests ACME-T1 ACME-T2", "execute"),
+    ("run plan ACME-P1 on staging", "execute"),
+    ("rerun the failures of ACME-E3", "execute"),
     ("load docs from ./docs/sharing.md", "knowledge"),
     ("import our release checklist from ./qa/release.csv", "knowledge"),
     ("load the user documentation folder ./help", "knowledge"),
@@ -48,7 +50,7 @@ def test_dispatch_missing_param(run_cli):
     run_cli("project", "use", "ACME")
     run_cli("session", "init", "ACME-12", "--flow", "A", "--mode", "analysis")
     err = run_cli("dispatch", "start", "test-executor", "ACME-12", ok=False)
-    assert err["error"]["code"] == "invalid" and "test_keys" in err["error"]["message"]
+    assert err["error"]["code"] == "invalid" and "environment" in err["error"]["message"]
     assert dispatch.read_marker() is None
 
 

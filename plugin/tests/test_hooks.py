@@ -118,3 +118,29 @@ def test_confluence_writes_denied_to_subagents_not_main(tool):
     call = {"tool_name": tool, "tool_input": {"title": "Notes"}}
     assert not decide({**call, **SUB}).allow
     assert decide(call).allow
+
+
+def test_subagent_denied_set_plan_execution_writes():
+    for cmd in ["assay set add ACME-S1 ACME-T1", "assay plan create --name X",
+                "assay execution start ACME-P1 --env local", "assay execution rerun ACME-E1",
+                "assay execution finish ACME-E1", "assay plan link ACME-P1 ACME-12"]:
+        assert not decide(bash(cmd, **SUB)).allow, cmd
+
+
+def test_subagent_may_read_sets_plans_executions():
+    for cmd in ["assay set show ACME-S1", "assay plan show ACME-P1", "assay execution show ACME-E1",
+                "assay set suggest"]:
+        assert decide(bash(cmd, **SUB)).allow, cmd
+
+
+def test_subagent_run_start_needs_execution_or_trial():
+    base = "assay run start ACME-T1 --version 1 --env local"
+    assert not decide(bash(base, **SUB)).allow
+    assert decide(bash(base + " --execution ACME-E1", **SUB)).allow
+    assert decide(bash(base + " --trial", **SUB)).allow
+
+
+def test_main_session_may_write_sets():
+    for cmd in ["assay set add ACME-S1 ACME-T1", "assay execution start ACME-P1 --env local",
+                "assay run start ACME-T1 --version 1 --env local"]:
+        assert decide(bash(cmd)).allow, cmd
