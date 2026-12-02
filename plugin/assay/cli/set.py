@@ -38,3 +38,9 @@ def archive(args):
          args=[PROJECT_ARG])
 def suggest(args):
     return {"suggestions": backend().suggest_sets(project_key(args))}
+
+
+@command("set", "rename", help="Rename a set (the description stays unless --description is given)",
+         args=[arg("set_key"), arg("--name", required=True), arg("--description")])
+def rename(args):
+    return {"set": backend().rename_set(args.set_key, args.name, args.description).to_dict()}

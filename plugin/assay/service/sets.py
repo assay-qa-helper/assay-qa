@@ -52,6 +52,15 @@ class SetsPlansMixin(ServiceBase):
                          (p["id"], f"{project}-S{seq}", seq, name.strip(), description or "", area_id, self.actor.id))
             return self._set_view(conn, self._set_row(conn, f"{project}-S{seq}"))
 
+    def rename_set(self, key: str, name: str, description: str | None = None) -> TestSet:
+        if not name or not name.strip():
+            raise Invalid("a set needs a name")
+        with self.db.connect() as conn:
+            s = self._set_row(conn, key, lock=True)
+            conn.execute("update test_sets set name = %s, description = %s where id = %s",
+                         (name.strip(), s["description"] if description is None else description, s["id"]))
+            return self._set_view(conn, self._set_row(conn, key))
+
     def _member_tests(self, conn, s, test_keys: list[str]) -> list[dict]:
         """Resolve the tests, checking all of them before anything is changed."""
         rows = []
@@ -127,10 +136,8 @@ class SetsPlansMixin(ServiceBase):
     # ---- plans ----
 
     def _plan_view(self, conn, row) -> TestPlan:
-        entries = [{"kind": r["kind"], "key": r["key"]} for r in conn.execute(
-            """select e.kind, coalesce(t.key, s.key) as key from test_plan_entries e
-               left join tests t on e.kind = 'test' and t.id = e.ref_id
-               left join test_sets s on e.kind = 'set' and s.id = e.ref_id
+        entries = [{"kind": "test", "key": r["key"]} for r in conn.execute(
+            """select t.key from test_plan_entries e join tests t on t.id = e.ref_id
                where e.plan_id = %s order by e.position""", (row["id"],))]
         links = [{"key": r["tracker_key"], "kind": r["kind"]} for r in conn.execute(
             "select tracker_key, kind from test_plan_links where plan_id = %s order by tracker_key", (row["id"],))]
@@ -166,44 +173,63 @@ class SetsPlansMixin(ServiceBase):
                              (plan_id, key, kind))
             return self._plan_view(conn, self._plan_row(conn, f"{project}-P{seq}"))
 
-    def _plan_refs(self, conn, plan, keys: list[str]) -> list[tuple[str, dict]]:
-        """Resolve tests and sets by key, checking all of them before anything is changed."""
+    def rename_plan(self, key: str, name: str, description: str | None = None) -> TestPlan:
+        if not name or not name.strip():
+            raise Invalid("a plan needs a name")
+        with self.db.connect() as conn:
+            plan = self._plan_row(conn, key, lock=True)
+            conn.execute("update test_plans set name = %s, description = %s where id = %s",
+                         (name.strip(), plan["description"] if description is None else description, plan["id"]))
+            return self._plan_view(conn, self._plan_row(conn, key))
+
+    def _plan_refs(self, conn, plan, keys: list[str], allow_sets: bool = True) -> list[dict]:
+        """Resolve test keys (and, when allowed, set keys, expanded to their current members in member order) to
+        test rows, checking all of them before anything is changed."""
         out = []
         pattern = re.compile(rf"^{re.escape(plan['project_key'])}-([TS])\d+$")
         for key in dict.fromkeys(keys):
             m = pattern.match(key)
             if not m:
                 raise Invalid(f"{key} is not a test or set of project {plan['project_key']}")
-            kind, table = ("test", "tests") if m.group(1) == "T" else ("set", "test_sets")
-            row = conn.execute(f"select id, key from {table} where key = %s", (key,)).fetchone()
-            if not row:
-                raise NotFound(f"{kind} {key} does not exist")
-            out.append((kind, row))
+            if m.group(1) == "S":
+                if not allow_sets:
+                    raise Invalid(f"{key} is a set: plans hold tests; remove the tests")
+                row = conn.execute("select id, key from test_sets where key = %s", (key,)).fetchone()
+                if not row:
+                    raise NotFound(f"set {key} does not exist")
+                out.extend(conn.execute("""select t.id, t.key from test_set_members m join tests t on t.id = m.test_id
+                                           where m.set_id = %s order by t.seq""", (row["id"],)).fetchall())
+            else:
+                row = conn.execute("select id, key from tests where key = %s", (key,)).fetchone()
+                if not row:
+                    raise NotFound(f"test {key} does not exist")
+                out.append(row)
         return out
 
     def add_to_plan(self, plan_key: str, keys: list[str]) -> TestPlan:
+        """Add tests; a set key is copied in as its current members. Tests already in the plan are skipped."""
         with self.db.connect() as conn:
             plan = self._plan_row(conn, plan_key, lock=True)
-            for kind, row in self._plan_refs(conn, plan, keys):
+            for row in self._plan_refs(conn, plan, keys):
                 pos = conn.execute("select coalesce(max(position), 0) + 1 as n from test_plan_entries where plan_id = %s",
                                    (plan["id"],)).fetchone()["n"]
                 conn.execute("""insert into test_plan_entries (plan_id, kind, ref_id, position, added_by)
-                                values (%s,%s,%s,%s,%s) on conflict do nothing""",
-                             (plan["id"], kind, row["id"], pos, self.actor.id))
+                                values (%s,'test',%s,%s,%s) on conflict do nothing""",
+                             (plan["id"], row["id"], pos, self.actor.id))
             return self._plan_view(conn, plan)
 
     def remove_from_plan(self, plan_key: str, keys: list[str]) -> TestPlan:
         with self.db.connect() as conn:
             plan = self._plan_row(conn, plan_key, lock=True)
-            refs = self._plan_refs(conn, plan, keys)
-            present = {(r["kind"], r["ref_id"]) for r in conn.execute(
-                "select kind, ref_id from test_plan_entries where plan_id = %s", (plan["id"],))}
-            for kind, row in refs:
-                if (kind, row["id"]) not in present:
+            refs = self._plan_refs(conn, plan, keys, allow_sets=False)
+            present = {r["ref_id"] for r in conn.execute(
+                "select ref_id from test_plan_entries where plan_id = %s", (plan["id"],))}
+            for row in refs:
+                if row["id"] not in present:
                     raise Invalid(f"{row['key']} is not in plan {plan_key}")
-            for kind, row in refs:
-                conn.execute("delete from test_plan_entries where plan_id = %s and kind = %s and ref_id = %s",
-                             (plan["id"], kind, row["id"]))
+            for row in refs:
+                conn.execute("delete from test_plan_entries where plan_id = %s and ref_id = %s",
+                             (plan["id"], row["id"]))
             return self._plan_view(conn, plan)
 
     def link_plan(self, plan_key: str, tracker_key: str, kind: str = "story") -> TestPlan:
@@ -245,22 +271,13 @@ class SetsPlansMixin(ServiceBase):
 
     @staticmethod
     def _plan_test_rows(conn, plan_id) -> list[dict]:
-        """The plan's tests in order ({test_id, test_key}): sets expand to their current members; first position wins."""
-        rows = conn.execute(
-            """select e.position, t.id as test_id, t.key as test_key, null::text as set_key, 0 as seq
-               from test_plan_entries e join tests t on t.id = e.ref_id
-               where e.plan_id = %s and e.kind = 'test'
-               union all
-               select e.position, t.id, t.key, s.key, t.seq
-               from test_plan_entries e join test_sets s on s.id = e.ref_id
-               join test_set_members m on m.set_id = s.id join tests t on t.id = m.test_id
-               where e.plan_id = %s and e.kind = 'set'
-               order by position, seq""", (plan_id, plan_id)).fetchall()
-        seen: set = set()
-        return [r for r in rows if not (r["test_id"] in seen or seen.add(r["test_id"]))]
+        """The plan's tests in order ({test_id, test_key})."""
+        return conn.execute(
+            """select t.id as test_id, t.key as test_key from test_plan_entries e join tests t on t.id = e.ref_id
+               where e.plan_id = %s order by e.position""", (plan_id,)).fetchall()
 
     def plan_tests(self, plan_key: str) -> list[str]:
-        """Resolved test keys in plan order: sets expand to their current members; first position wins."""
+        """The plan's test keys in plan order."""
         with self.db.connect() as conn:
             plan = self._plan_row(conn, plan_key)
             return [r["test_key"] for r in self._plan_test_rows(conn, plan["id"])]

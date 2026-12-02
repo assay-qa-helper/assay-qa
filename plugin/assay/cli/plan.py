@@ -10,7 +10,7 @@ def _link(text: str) -> tuple[str, str]:
     return key, kind or "story"
 
 
-@command("plan", "create", help="Create a test plan (tests and sets, optionally linked to stories or bugs)",
+@command("plan", "create", help="Create a test plan (tests, optionally linked to stories or bugs)",
          args=[arg("--name", required=True), arg("--description", default=""),
                arg("--link", action="append", default=[], help="KEY[:story|bug|other], repeatable"), PROJECT_ARG])
 def create(args):
@@ -18,12 +18,12 @@ def create(args):
     return {"plan": backend().create_plan(project_key(args), args.name, args.description, links).to_dict()}
 
 
-@command("plan", "add", help="Add tests or sets to a plan", args=[arg("plan_key"), arg("keys", nargs="+")])
+@command("plan", "add", help="Add tests to a plan (a set key adds a copy of its current tests)", args=[arg("plan_key"), arg("keys", nargs="+")])
 def add(args):
     return {"plan": backend().add_to_plan(args.plan_key, args.keys).to_dict()}
 
 
-@command("plan", "remove", help="Remove tests or sets from a plan", args=[arg("plan_key"), arg("keys", nargs="+")])
+@command("plan", "remove", help="Remove tests from a plan", args=[arg("plan_key"), arg("keys", nargs="+")])
 def remove(args):
     return {"plan": backend().remove_from_plan(args.plan_key, args.keys).to_dict()}
 
@@ -62,3 +62,9 @@ def history(args):
 @command("plan", "archive", help="Archive a plan (it leaves the list; history stays)", args=[arg("plan_key")])
 def archive(args):
     return {"plan": backend().archive_plan(args.plan_key).to_dict()}
+
+
+@command("plan", "rename", help="Rename a plan (the description stays unless --description is given)",
+         args=[arg("plan_key"), arg("--name", required=True), arg("--description")])
+def rename(args):
+    return {"plan": backend().rename_plan(args.plan_key, args.name, args.description).to_dict()}
