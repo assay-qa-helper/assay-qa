@@ -84,6 +84,12 @@ class ResetMixin(ServiceBase):
                                      (select id from explorations where project_id = %(p)s)""")
             run("explorations", "delete from explorations where project_id = %(p)s")
             conn.execute("delete from area_revisions where area_id in (select id from areas where project_id = %(p)s)", p)
+            # Sets tied to a forgotten area lose the link; a set left with no members is archived.
+            conn.execute("""update test_sets set area_id = null where area_id in
+                            (select id from areas where project_id = %(p)s)""", p)
+            conn.execute("""update test_sets s set archived_at = now() where s.project_id = %(p)s
+                            and s.archived_at is null
+                            and not exists (select 1 from test_set_members m where m.set_id = s.id)""", p)
             run("areas", "delete from areas where project_id = %(p)s")
             if not confirm:
                 conn.rollback()

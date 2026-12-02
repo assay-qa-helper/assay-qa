@@ -22,8 +22,9 @@ With `execution`: `assay execution show <execution>` lists the items (the test, 
 Run every item, or only the ones in `test_keys` when it is given. Never finish the execution; the
 main session does that.
 
-1. Say `⏳ Next: <TEST KEY>`. `assay test show <TEST KEY>`. Only an `approved` version runs; a
-   draft or retired test → report it and skip.
+1. Say `⏳ Next: <TEST KEY>`. `assay test show <TEST KEY> --version <pinned version>` (the version
+   from `assay execution show`, never the latest). Do not skip an item because a newer draft exists; the service
+   already refuses anything that is not approved.
 2. `assay run start <TEST KEY> --version <pinned version> --env <environment> --driver <mcp|cli> --execution <execution>` → `run.id`.
 3. Read the knowledge the test links (`knowledge_revision_ids`) and any `flow`/`locator` items
    for the page: `assay kb list --type flow`, `assay kb list --type locator`.

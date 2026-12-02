@@ -22,7 +22,8 @@ the `current` version, and redo the step from it. Never overwrite.
    like to do with [key]?" `knowledge` → invoke assay:knowledge. `auto_route` (just a key)
    → `assay session show KEY`; continue the session's flow if it exists, otherwise ask whether to
    analyse or groom.
-3. `assay session show KEY`. No session → `assay session init KEY --flow story --mode analysis|grooming`.
+3. `assay session show KEY`. Skip this for set, plan and execution keys (`-S`, `-P`, `-E`); an execution
+   key already gets its session at start or rerun. No session → `assay session init KEY --flow story --mode analysis|grooming`.
    Keep `version` from every session response; it is the `--base-version` for the next
    `assay session set`.
 
@@ -44,7 +45,7 @@ Details and exact wording: `references/flows.md`.
 | `bug_triage` | Invoke assay:bug-triage inline. From a failed run: pass the run ids (`assay run list --test KEY`). From a description: pass the user's words and the story key if any. Bugs are created only after the user approves each draft. |
 | `automation_handoff` | Invoke assay:automation-handoff inline with the test key (it must have an approved version). Show where the scenario spec was saved. |
 | `explore` | Ask for the focus (a page, a workflow) and the environment. `assay gate approve KEY exploration`, then dispatch `explorer` (§3) with `--param focus=… --param environment=…`. Show observations and new questions. |
-| `execute` | 1. Collect what the user named: tests, sets and plans. A set or plan named in words resolves through `assay set list` or `assay plan list`; ask if more than one matches. Ask for the environment (`assay project show` lists `environments`). 2. `assay execution start … --env E` (tests, sets or plans as given) shows the items and `skipped`. 3. `assay gate approve <EXEC> execution`. 4. Dispatch `test-executor <EXEC>` (§3) with `--param execution=<EXEC> --param environment=E`. 5. Show the run summary, then `assay execution finish <EXEC>`. 6. For failures, offer a rerun: `assay execution rerun <EXEC>`, its own `assay gate approve <NEW EXEC> execution`, dispatch again, then finish it. 7. If any run failed, offer bug triage for those runs (`bug_triage`). |
+| `execute` | 1. Collect what the user named: tests, sets and plans. A set or plan named in words resolves through `assay set list` or `assay plan list`; ask if more than one matches. Ask for the environment (`assay project show` lists `environments`). 2. `assay execution start … --env E` (tests, sets or plans as given) shows the items and `skipped`. 3. `assay gate approve <EXEC> execution`. 4. Dispatch `test-executor <EXEC>` (§3) with `--param execution=<EXEC> --param environment=E`. 5. Show the run summary, then `assay execution finish <EXEC>`. 6. For failures, offer a rerun: `assay execution rerun <EXEC>` (failed and blocked items by default), its own `assay gate approve <NEW EXEC> execution`, dispatch again with `--param execution=<NEW EXEC> --param environment=<the sub-execution's environment from the rerun output>`, then finish it. When the user names an execution key ("rerun the failures of ACME-E3"), go straight to this step. 7. If any run failed, offer bug triage for those runs (`bug_triage`). |
 | sets and plans | Create, add, remove, link and archive sets and plans with `assay set …` and `assay plan …`. To group tests per area, show `assay set suggest` and create what the user accepts. These are plain writes confirmed in chat, with no gate. |
 | history | `assay test executions TEST` for one test, `assay plan show PLAN` for where a plan stands, `assay plan history PLAN` for its rounds. |
 

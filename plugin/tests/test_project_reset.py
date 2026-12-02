@@ -67,3 +67,16 @@ def test_reset_cli_and_only_main_session(run_cli):
     sub = {"tool_name": "Bash", "tool_input": {"command": "assay project reset DEMO --exploration --yes"},
            "agent_id": "a", "agent_type": "assay:explorer"}
     assert not hooks.pre_tool_use(sub, policy, lambda: None).allow
+
+
+def test_reset_with_area_linked_set(svc, explored):
+    kept = svc.create_set("DEMO", "Checkout set", area="DEMO-A1")
+    svc.add_to_set(kept.key, [explored["area_test"]])
+    before = counts(svc)
+    svc.reset_project_exploration("DEMO", confirm=False)
+    assert counts(svc) == before
+    svc.reset_project_exploration("DEMO", confirm=True)
+    s = svc.get_set(kept.key)
+    assert s.archived is True or getattr(s, "archived_at", None)
+    with svc.db.connect() as conn:
+        assert conn.execute("select area_id from test_sets where key = %s", (kept.key,)).fetchone()["area_id"] is None

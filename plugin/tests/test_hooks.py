@@ -140,6 +140,11 @@ def test_subagent_run_start_needs_execution_or_trial():
     assert decide(bash(base + " --trial", **SUB)).allow
 
 
+def test_run_start_lookahead_does_not_span_lines():
+    cmd = "assay run start ACME-T1 --version 1 --env local\necho --trial"
+    assert not decide(bash(cmd, **SUB)).allow
+
+
 def test_main_session_may_write_sets():
     for cmd in ["assay set add ACME-S1 ACME-T1", "assay execution start ACME-P1 --env local",
                 "assay run start ACME-T1 --version 1 --env local"]:
