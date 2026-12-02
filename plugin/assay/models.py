@@ -238,3 +238,18 @@ class TestSet(Record):
     created_by: str
     created_at: datetime
     archived: bool
+
+
+@dataclass(frozen=True)
+class TestPlan(Record):
+    __test__ = False  # not a pytest class
+
+    key: str
+    project_key: str
+    name: str
+    description: str
+    entries: list[dict]
+    links: list[dict]
+    created_by: str
+    created_at: datetime
+    archived: bool
