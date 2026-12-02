@@ -21,6 +21,15 @@ def list_(args):
     return {"executions": [e.to_dict() for e in backend().list_executions(project_key(args), args.plan, args.status)]}
 
 
+@command("execution", "rerun", help="Rerun part of an execution's round as a sub-execution of its top-level "
+                                    "execution (failed and blocked by default; it needs its own `execution` gate)",
+         args=[arg("key"), arg("--not-run", action="store_true", help="rerun the tests still not run"),
+               arg("--tests", nargs="+", help="rerun these tests of the round"), arg("--env"), arg("--title")])
+def rerun(args):
+    out = backend().rerun_execution(args.key, args.tests, args.not_run, args.env, args.title)
+    return {"execution": out["execution"].to_dict(), "skipped": out["skipped"]}
+
+
 @command("execution", "finish", help="Finish an execution (items not run stay not_run)", args=[arg("key")])
 def finish(args):
     return {"execution": backend().finish_execution(args.key).to_dict()}

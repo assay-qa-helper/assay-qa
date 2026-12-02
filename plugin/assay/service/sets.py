@@ -6,6 +6,7 @@ import re
 from assay.errors import Invalid, NotFound
 from assay.models import TestPlan, TestSet
 from assay.service.base import ServiceBase
+from assay.service.executions import FINAL_VERDICT, ITEM_VERDICT
 
 SET_SELECT = """select s.*, p.key as project_key, a.key as area_key, u.name as author
                 from test_sets s join projects p on p.id = s.project_id join users u on u.id = s.created_by
@@ -263,3 +264,38 @@ class SetsPlansMixin(ServiceBase):
         with self.db.connect() as conn:
             plan = self._plan_row(conn, plan_key)
             return [r["test_key"] for r in self._plan_test_rows(conn, plan["id"])]
+
+    # ---- where a plan stands ----
+    # A round of a plan is a top-level execution linked to it through execution_plans, with its sub-executions.
+
+    def plan_standing(self, plan_key: str) -> list[dict]:
+        """Per test of the plan: its final verdict in the latest round that had it, otherwise not_run."""
+        with self.db.connect() as conn:
+            plan = self._plan_row(conn, plan_key)
+            latest = {r["test_id"]: r for r in conn.execute(
+                f"""select distinct on (i.test_id) i.test_id, e.key as execution, {FINAL_VERDICT} as verdict
+                    from execution_items i join executions e on e.id = i.execution_id
+                    join execution_plans x on x.execution_id = e.id
+                    where x.plan_id = %s and e.parent_execution_id is null
+                    order by i.test_id, e.created_at desc, e.seq desc""", (plan["id"],))}
+            return [{"test_key": t["test_key"],
+                     "verdict": latest[t["test_id"]]["verdict"] if t["test_id"] in latest else "not_run",
+                     "execution": latest[t["test_id"]]["execution"] if t["test_id"] in latest else None}
+                    for t in self._plan_test_rows(conn, plan["id"])]
+
+    def plan_history(self, plan_key: str) -> list[dict]:
+        """The plan's rounds, newest first, each with the tests that came from the plan and their first and final
+        verdicts."""
+        with self.db.connect() as conn:
+            plan = self._plan_row(conn, plan_key)
+            rounds = conn.execute("""select e.id, e.key, e.created_at from executions e
+                                     join execution_plans x on x.execution_id = e.id
+                                     where x.plan_id = %s and e.parent_execution_id is null
+                                     order by e.created_at desc, e.seq desc""", (plan["id"],)).fetchall()
+            return [{"execution": r["key"], "created_at": r["created_at"],
+                     "items": [dict(i) for i in conn.execute(
+                         f"""select t.key as test_key, {ITEM_VERDICT} as first_verdict, {FINAL_VERDICT} as final_verdict
+                             from execution_items i join tests t on t.id = i.test_id
+                             where i.execution_id = %s and i.from_plan_id = %s order by i.position""",
+                         (r["id"], plan["id"]))]}
+                    for r in rounds]

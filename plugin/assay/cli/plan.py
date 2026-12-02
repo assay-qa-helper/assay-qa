@@ -44,10 +44,19 @@ def list_(args):
     return {"plans": [p.to_dict() for p in backend().list_plans(project_key(args))]}
 
 
-@command("plan", "show", help="Show a plan and its resolved tests", args=[arg("plan_key")])
+@command("plan", "show", help="Show a plan, its resolved tests and where it stands (each test's final verdict in "
+                              "the latest round that had it)", args=[arg("plan_key")])
 def show(args):
     svc = backend()
-    return {"plan": svc.get_plan(args.plan_key).to_dict(), "tests": svc.plan_tests(args.plan_key)}
+    return {"plan": svc.get_plan(args.plan_key).to_dict(), "tests": svc.plan_tests(args.plan_key),
+            "standing": svc.plan_standing(args.plan_key)}
+
+
+@command("plan", "history", help="The plan's rounds, newest first, with each test's first and final verdict",
+         args=[arg("plan_key")])
+def history(args):
+    rounds = backend().plan_history(args.plan_key)
+    return {"history": [{**r, "created_at": r["created_at"].isoformat()} for r in rounds]}
 
 
 @command("plan", "archive", help="Archive a plan (it leaves the list; history stays)", args=[arg("plan_key")])

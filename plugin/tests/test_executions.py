@@ -3,7 +3,7 @@ import pytest
 from assay.errors import Invalid, NotApproved, NotFound
 from assay.models import Step
 
-ENVS = {"environments": {"staging": "https://staging.app.local"}}
+ENVS = {"environments": {"staging": "https://staging.app.local", "preview": "https://preview.app.local"}}
 
 
 def mk(svc, project="ACME", title="Owner shares", area=None):
@@ -169,7 +169,8 @@ def test_item_verdict_is_latest_finished_run(svc, three):
     got = svc.get_execution(e.key)
     assert [(i.test_key, i.verdict) for i in got.items] == [("ACME-T1", "pass"), ("ACME-T2", "not_run")]
     assert got.items[0].run_ids == [str(r1.id), str(r2.id)]
-    assert (got.items[0].first_verdict, got.items[0].final_verdict, got.items[0].version_changed) == (None, None, None)
+    assert (got.items[0].first_verdict, got.items[0].final_verdict, got.items[0].version_changed) == (
+        "pass", "pass", None)
 
 
 def test_running_run_does_not_override_finished_verdict(svc, three):
@@ -376,3 +377,215 @@ def test_reset_forgets_area_tests_with_their_execution_items(svc, acme):
     assert [e.key for e in svc.list_executions("ACME")] == [mixed.key]
     assert svc.get_set(s.key).test_keys == [story.key]
     assert svc.get_plan(p.key).entries == [{"kind": "test", "key": story.key}]
+
+
+# ---- sub-executions (reruns) and plan history ----
+
+def record(svc, execution, test_key, verdict, version=1, environment="staging"):
+    """Run test_key inside execution and finish it with verdict."""
+    run = svc.start_run(test_key, version, environment, execution=execution)
+    svc.finish_run(run.id, "seen", verdict, [] if verdict == "pass" else ["Not as expected"])
+    return run
+
+
+def started(svc, keys, **kw):
+    e = svc.start_execution("ACME", keys, "staging", **kw)["execution"]
+    svc.approve_gate(e.key, "execution")
+    return e
+
+
+def test_rerun_defaults_to_failed_and_blocked(svc, three):
+    e1 = started(svc, ["ACME-T1", "ACME-T2", "ACME-T3"])
+    record(svc, e1.key, "ACME-T2", "fail")
+    record(svc, e1.key, "ACME-T1", "blocked")
+    out = svc.rerun_execution(e1.key)
+    e2 = out["execution"]
+    assert out["skipped"] == []
+    assert (e2.key, e2.parent_key, e2.title, e2.environment, e2.status, e2.standalone) == (
+        "ACME-E2", e1.key, "Rerun of ACME-E1", "staging", "open", False)
+    assert [(i.test_key, i.version, i.position, i.verdict) for i in e2.items] == [
+        ("ACME-T1", 1, 1, "not_run"), ("ACME-T2", 1, 2, "not_run")]
+    assert svc.get_session(e2.key).state["flow"] == "execution"
+    svc.approve_gate(e2.key, "execution")
+    record(svc, e2.key, "ACME-T1", "pass")
+    record(svc, e2.key, "ACME-T2", "pass")
+    e3 = svc.rerun_execution(e1.key, not_run=True, environment="preview", title="E1 rerun on preview")["execution"]
+    assert ([i.test_key for i in e3.items], e3.environment, e3.title) == (
+        ["ACME-T3"], "preview", "E1 rerun on preview")
+    e4 = svc.rerun_execution(e1.key, tests=["ACME-T3", "ACME-T1"])["execution"]
+    assert [i.test_key for i in e4.items] == ["ACME-T1", "ACME-T3"]
+    with pytest.raises(NotFound):
+        svc.rerun_execution(e1.key, environment="nowhere")
+    with pytest.raises(NotFound):
+        svc.rerun_execution("ACME-E99")
+
+
+def test_rerun_from_sub_attaches_to_top_level(svc, three):
+    e1 = started(svc, ["ACME-T1", "ACME-T2"])
+    record(svc, e1.key, "ACME-T1", "fail")
+    e2 = svc.rerun_execution(e1.key)["execution"]
+    svc.approve_gate(e2.key, "execution")
+    record(svc, e2.key, "ACME-T1", "fail")
+    e3 = svc.rerun_execution(e2.key)["execution"]
+    assert (e3.parent_key, e3.title, [i.test_key for i in e3.items]) == (e1.key, "Rerun of ACME-E1", ["ACME-T1"])
+    assert svc.get_execution(e1.key).sub_keys == [e2.key, e3.key]
+    assert svc.get_execution(e2.key).sub_keys == []
+
+
+def test_first_and_final_verdicts_on_parent(svc, three):
+    e1 = started(svc, ["ACME-T1", "ACME-T2", "ACME-T3"])
+    record(svc, e1.key, "ACME-T1", "fail")
+    record(svc, e1.key, "ACME-T2", "blocked")
+    record(svc, e1.key, "ACME-T3", "pass")
+    e2 = svc.rerun_execution(e1.key)["execution"]
+    svc.approve_gate(e2.key, "execution")
+    record(svc, e2.key, "ACME-T1", "pass")
+    record(svc, e2.key, "ACME-T2", "fail")
+    e3 = svc.rerun_execution(e1.key)["execution"]
+    assert [i.test_key for i in e3.items] == ["ACME-T2"]
+    svc.approve_gate(e3.key, "execution")
+    record(svc, e3.key, "ACME-T2", "pass")
+    got = svc.get_execution(e1.key)
+    assert [(i.test_key, i.verdict, i.first_verdict, i.final_verdict) for i in got.items] == [
+        ("ACME-T1", "fail", "fail", "pass"), ("ACME-T2", "blocked", "blocked", "pass"),
+        ("ACME-T3", "pass", "pass", "pass")]
+    assert got.sub_keys == [e2.key, e3.key]
+    sub = svc.get_execution(e2.key)
+    assert [(i.test_key, i.verdict, i.first_verdict, i.final_verdict) for i in sub.items] == [
+        ("ACME-T1", "pass", None, None), ("ACME-T2", "fail", None, None)]
+    assert [e.items[0].final_verdict for e in svc.list_executions("ACME") if e.key == e1.key] == ["pass"]
+
+
+def test_rerun_marks_version_changed(svc, three):
+    e1 = started(svc, ["ACME-T1", "ACME-T2"])
+    record(svc, e1.key, "ACME-T1", "fail")
+    record(svc, e1.key, "ACME-T2", "fail")
+    svc.revise_test("ACME-T1", 1, title="Fixed steps")
+    svc.approve_test("ACME-T1", 2)
+    svc.revise_test("ACME-T2", 1, title="Not approved yet")
+    e2 = svc.rerun_execution(e1.key)["execution"]
+    assert [(i.test_key, i.version, i.version_changed) for i in e2.items] == [
+        ("ACME-T1", 2, {"from": 1, "to": 2}), ("ACME-T2", 1, None)]
+    assert svc.get_execution(e2.key).items[0].version_changed == {"from": 1, "to": 2}
+    assert svc.get_execution(e1.key).items[0].version == 1
+    svc.approve_gate(e2.key, "execution")
+    with pytest.raises(Invalid, match="v2"):
+        svc.start_run("ACME-T1", 1, "staging", execution=e2.key)
+    record(svc, e2.key, "ACME-T1", "pass", version=2)
+    assert svc.get_execution(e1.key).items[0].final_verdict == "pass"
+
+
+def test_rerun_refuses_test_not_in_round(svc, three):
+    e1 = started(svc, ["ACME-T1"])
+    record(svc, e1.key, "ACME-T1", "fail")
+    with pytest.raises(Invalid, match="ACME-T2"):
+        svc.rerun_execution(e1.key, tests=["ACME-T1", "ACME-T2"])
+    with pytest.raises(Invalid, match="ACME-T99"):
+        svc.rerun_execution(e1.key, tests=["ACME-T99"])
+    assert [e.key for e in svc.list_executions("ACME")] == [e1.key]
+
+
+def test_rerun_with_nothing_failed_creates_nothing(svc, three):
+    e1 = started(svc, ["ACME-T1", "ACME-T2"])
+    record(svc, e1.key, "ACME-T1", "pass")
+    with pytest.raises(Invalid, match=f"nothing to rerun in {e1.key}"):
+        svc.rerun_execution(e1.key)
+    record(svc, e1.key, "ACME-T2", "pass")
+    with pytest.raises(Invalid, match=f"nothing to rerun in {e1.key}"):
+        svc.rerun_execution(e1.key, not_run=True)
+    assert [e.key for e in svc.list_executions("ACME")] == [e1.key]
+    with pytest.raises(NotFound):
+        svc.get_session("ACME-E2")
+
+
+def test_rerun_needs_its_own_gate(svc, three):
+    e1 = started(svc, ["ACME-T1"])
+    record(svc, e1.key, "ACME-T1", "fail")
+    e2 = svc.rerun_execution(e1.key, environment="preview")["execution"]
+    with pytest.raises(NotApproved, match=f"assay gate approve {e2.key} execution"):
+        svc.start_run("ACME-T1", 1, "preview", execution=e2.key)
+    svc.approve_gate(e2.key, "execution")
+    with pytest.raises(Invalid, match="preview"):
+        svc.start_run("ACME-T1", 1, "staging", execution=e2.key)
+    assert svc.start_run("ACME-T1", 1, "preview", execution=e2.key).execution_key == e2.key
+
+
+def test_plan_standing_uses_final_verdict_of_latest_round(svc, three):
+    p = svc.create_plan("ACME", "Release")
+    svc.add_to_plan(p.key, ["ACME-T1", "ACME-T2"])
+    assert svc.plan_standing(p.key) == [{"test_key": "ACME-T1", "verdict": "not_run", "execution": None},
+                                        {"test_key": "ACME-T2", "verdict": "not_run", "execution": None}]
+    e1 = started(svc, [p.key])
+    record(svc, e1.key, "ACME-T1", "fail")
+    record(svc, e1.key, "ACME-T2", "pass")
+    e2 = svc.rerun_execution(e1.key)["execution"]
+    svc.approve_gate(e2.key, "execution")
+    record(svc, e2.key, "ACME-T1", "pass")
+    svc.remove_from_plan(p.key, ["ACME-T1"])
+    e3 = started(svc, [p.key])  # round 2: T2 only
+    record(svc, e3.key, "ACME-T2", "fail")
+    started(svc, ["ACME-T1"])  # not a round of the plan
+    svc.add_to_plan(p.key, ["ACME-T1", "ACME-T3"])
+    assert svc.plan_standing(p.key) == [
+        {"test_key": "ACME-T2", "verdict": "fail", "execution": e3.key},
+        {"test_key": "ACME-T1", "verdict": "pass", "execution": e1.key},
+        {"test_key": "ACME-T3", "verdict": "not_run", "execution": None}]
+    with pytest.raises(NotFound):
+        svc.plan_standing("ACME-P99")
+
+
+def test_plan_history_rounds_newest_first(svc, three):
+    p = svc.create_plan("ACME", "Release")
+    svc.add_to_plan(p.key, ["ACME-T1", "ACME-T2"])
+    assert svc.plan_history(p.key) == []
+    e1 = started(svc, ["ACME-T3", p.key])
+    record(svc, e1.key, "ACME-T1", "fail")
+    record(svc, e1.key, "ACME-T2", "pass")
+    e2 = svc.rerun_execution(e1.key)["execution"]
+    svc.approve_gate(e2.key, "execution")
+    record(svc, e2.key, "ACME-T1", "pass")
+    started(svc, ["ACME-T1"])  # not a round of the plan
+    e4 = started(svc, [p.key])
+    hist = svc.plan_history(p.key)
+    assert [(h["execution"], h["items"]) for h in hist] == [
+        (e4.key, [{"test_key": "ACME-T1", "first_verdict": "not_run", "final_verdict": "not_run"},
+                  {"test_key": "ACME-T2", "first_verdict": "not_run", "final_verdict": "not_run"}]),
+        (e1.key, [{"test_key": "ACME-T1", "first_verdict": "fail", "final_verdict": "pass"},
+                  {"test_key": "ACME-T2", "first_verdict": "pass", "final_verdict": "pass"}])]
+    assert hist[0]["created_at"] >= hist[1]["created_at"]
+
+
+def test_cli_rerun_and_plan_history(run_cli, tmp_path):
+    import json
+
+    run_cli("project", "create", "ACME", "--name", "Acme")
+    run_cli("project", "use", "ACME")
+    run_cli("project", "set", "ACME", "environments.staging", "https://staging.app.local", "--base-version", 1)
+    keys = []
+    for title in ("One", "Two"):
+        f = tmp_path / f"{title}.json"
+        f.write_text(json.dumps({"title": title, "steps": [{"action": "Share", "expected": "Shared"}],
+                                 "story_ref": "ACME-1"}))
+        keys.append(run_cli("test", "draft", "--file", f)["test"]["key"])
+        run_cli("test", "approve", keys[-1], "--version", 1)
+    plan = run_cli("plan", "create", "--name", "Release")["plan"]["key"]
+    run_cli("plan", "add", plan, *keys)
+    e1 = run_cli("execution", "start", plan, "--env", "staging")["execution"]["key"]
+    run_cli("gate", "approve", e1, "execution")
+    actual = tmp_path / "actual.md"
+    actual.write_text("Not shared")
+    run = run_cli("run", "start", keys[0], "--version", 1, "--env", "staging", "--execution", e1)["run"]
+    run_cli("run", "finish", run["id"], "--verdict", "fail", "--actual-file", actual, "--observation", "No toast")
+    assert [i["test_key"] for i in run_cli("execution", "rerun", e1, "--not-run")["execution"]["items"]] == [keys[1]]
+    out = run_cli("execution", "rerun", e1, "--title", "Build 412")
+    assert (out["execution"]["parent_key"], out["execution"]["title"], out["skipped"]) == (e1, "Build 412", [])
+    assert [i["test_key"] for i in out["execution"]["items"]] == [keys[0]]
+    tests = run_cli("execution", "rerun", e1, "--tests", keys[1], keys[0], "--env", "staging")["execution"]
+    assert [i["test_key"] for i in tests["items"]] == keys
+    run_cli("execution", "rerun", e1, "--tests", "ACME-T99", ok=False)
+    shown = run_cli("plan", "show", plan)
+    assert shown["standing"] == [{"test_key": keys[0], "verdict": "not_run", "execution": e1},
+                                 {"test_key": keys[1], "verdict": "not_run", "execution": e1}]
+    hist = run_cli("plan", "history", plan)["history"]
+    assert [(h["execution"], [(i["test_key"], i["first_verdict"]) for i in h["items"]]) for h in hist] == [
+        (e1, [(keys[0], "fail"), (keys[1], "not_run")])]

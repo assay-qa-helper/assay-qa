@@ -11,9 +11,20 @@ EXEC_SELECT = """select e.*, p.key as project_key, u.name as author, pe.key as p
                  from executions e join projects p on p.id = e.project_id join users u on u.id = e.created_by
                  left join executions pe on pe.id = e.parent_execution_id"""
 
-# An item's verdict: its latest finished run's verdict, otherwise not_run.
-ITEM_VERDICT = """coalesce((select r.verdict from runs r where r.execution_item_id = i.id and r.status = 'finished'
-                             order by r.finished_at desc, r.created_at desc limit 1), 'not_run')"""
+
+def _verdict_of(item: str) -> str:
+    """SQL for an item's verdict: its latest finished run's verdict, otherwise not_run."""
+    return f"""coalesce((select r.verdict from runs r where r.execution_item_id = {item}.id and r.status = 'finished'
+                         order by r.finished_at desc, r.created_at desc limit 1), 'not_run')"""
+
+
+ITEM_VERDICT = _verdict_of("i")
+# A top-level item's final verdict: its verdict in the latest sub-execution that has the test, otherwise its own.
+FINAL_VERDICT = f"""coalesce((select {_verdict_of("si")} from execution_items si
+                              join executions se on se.id = si.execution_id
+                              where se.parent_execution_id = i.execution_id and si.test_id = i.test_id
+                              order by se.created_at desc, se.seq desc limit 1), {ITEM_VERDICT})"""
+RERUN_DEFAULT = ("fail", "blocked")
 ITEM_RUN_IDS = """coalesce((select array_agg(r.id::text order by r.created_at, r.id) from runs r
                              where r.execution_item_id = i.id), '{}')"""
 EXEC_STATUSES = ("open", "finished")
@@ -24,19 +35,32 @@ class ExecutionsMixin(ServiceBase):
     # ---- reading ----
 
     def _execution_view(self, conn, row) -> Execution:
+        """A top-level execution's items carry first and final verdicts; a sub-execution's items carry
+        version_changed when they pin another version than the parent's item."""
+        top = row["parent_execution_id"] is None
+        rows = conn.execute(f"""select i.position, t.key as test_key, v.version, pl.key as from_plan,
+                                       {ITEM_VERDICT} as verdict, {ITEM_RUN_IDS} as run_ids,
+                                       {FINAL_VERDICT if top else "null::text"} as final_verdict,
+                                       (select pv.version from execution_items pi
+                                        join test_versions pv on pv.id = pi.test_version_id
+                                        where pi.execution_id = %s and pi.test_id = i.test_id) as parent_version
+                                from execution_items i join tests t on t.id = i.test_id
+                                join test_versions v on v.id = i.test_version_id
+                                left join test_plans pl on pl.id = i.from_plan_id
+                                where i.execution_id = %s order by i.position""",
+                            (row["parent_execution_id"], row["id"])).fetchall()
         items = [ExecutionItem(r["test_key"], r["version"], r["position"], r["from_plan"], r["verdict"],
-                               list(r["run_ids"]))
-                 for r in conn.execute(f"""select i.position, t.key as test_key, v.version, pl.key as from_plan,
-                                                  {ITEM_VERDICT} as verdict, {ITEM_RUN_IDS} as run_ids
-                                           from execution_items i join tests t on t.id = i.test_id
-                                           join test_versions v on v.id = i.test_version_id
-                                           left join test_plans pl on pl.id = i.from_plan_id
-                                           where i.execution_id = %s order by i.position""", (row["id"],))]
+                               list(r["run_ids"]),
+                               first_verdict=r["verdict"] if top else None,
+                               final_verdict=r["final_verdict"],
+                               version_changed=({"from": r["parent_version"], "to": r["version"]}
+                                                if r["parent_version"] not in (None, r["version"]) else None))
+                 for r in rows]
         plans = [r["key"] for r in conn.execute(
             """select pl.key from execution_plans x join test_plans pl on pl.id = x.plan_id
                where x.execution_id = %s order by pl.seq""", (row["id"],))]
         subs = [r["key"] for r in conn.execute(
-            "select key from executions where parent_execution_id = %s order by seq", (row["id"],))]
+            "select key from executions where parent_execution_id = %s order by created_at, seq", (row["id"],))]
         return Execution(row["key"], row["project_key"], row["title"], row["environment"], row["status"],
                          row["parent_key"], plans, items, subs, row["author"], row["created_at"], row["finished_at"],
                          row["standalone"])
@@ -187,3 +211,53 @@ class ExecutionsMixin(ServiceBase):
                 raise Invalid(f"execution {key} is already finished")
             conn.execute("update executions set status = 'finished', finished_at = now() where id = %s", (row["id"],))
             return self._execution_view(conn, self._execution_row(conn, key))
+
+    def rerun_execution(self, key: str, tests: list[str] | None = None, not_run: bool = False,
+                        environment: str | None = None, title: str | None = None) -> dict:
+        """A sub-execution of the round's top-level execution. Items default to the round's tests whose final verdict
+        is fail or blocked; `not_run` picks those still not_run; `tests` names them (each must be an item of the
+        round). Each pins the latest approved version at rerun start."""
+        tests = list(dict.fromkeys(k.strip() for k in tests or [] if k and k.strip()))
+        if tests and not_run:
+            raise Invalid("choose the tests to rerun or --not-run, not both")
+        with self.db.connect() as conn:
+            parent = self._execution_row(conn, key)
+            if parent["parent_execution_id"] is not None:
+                parent = conn.execute(EXEC_SELECT + " where e.id = %s", (parent["parent_execution_id"],)).fetchone()
+        environment = (environment or "").strip() or parent["environment"]
+        self.environment_info(parent["project_key"], environment)  # unknown environment: refused before writing
+        with self.db.connect() as conn:
+            round_items = conn.execute(f"""select i.test_id, t.key as test_key, i.from_plan_id, {FINAL_VERDICT} as final
+                                           from execution_items i join tests t on t.id = i.test_id
+                                           where i.execution_id = %s order by i.position""",
+                                       (parent["id"],)).fetchall()
+            if tests:
+                in_round = {r["test_key"] for r in round_items}
+                missing = [k for k in tests if k not in in_round]
+                if missing:
+                    raise Invalid(f"not items of {parent['key']}: {', '.join(missing)}; a rerun takes only tests of "
+                                  "its round")
+                chosen = [r for r in round_items if r["test_key"] in tests]
+            else:
+                wanted = ("not_run",) if not_run else RERUN_DEFAULT
+                chosen = [r for r in round_items if r["final"] in wanted]
+            items, skipped = [], []
+            for r in chosen:
+                v, reason = self._pin(conn, r["test_id"])
+                if v is None:
+                    skipped.append({"test_key": r["test_key"], "reason": reason})
+                else:
+                    items.append((r, v))
+            if not items:
+                detail = "; ".join(f"{s['test_key']}: {s['reason']}" for s in skipped)
+                raise Invalid(f"nothing to rerun in {key}" + (f" ({detail})" if detail else ""))
+            p = {"id": parent["project_id"], "key": parent["project_key"]}
+            eid, sub_key = self._new_execution(conn, p, (title or "").strip() or f"Rerun of {parent['key']}",
+                                               environment, parent_id=parent["id"])
+            for pos, (r, v) in enumerate(items, start=1):
+                conn.execute("""insert into execution_items (execution_id, test_id, test_version_id, position,
+                                                             from_plan_id) values (%s,%s,%s,%s,%s)""",
+                             (eid, r["test_id"], v["id"], pos, r["from_plan_id"]))
+        # Like start_execution: its own session, so it needs its own `execution` gate approval.
+        self.open_session(parent["project_key"], sub_key, flow="execution", mode="execution")
+        return {"execution": self.get_execution(sub_key), "skipped": skipped}
