@@ -75,24 +75,32 @@ class SetsPlansMixin(ServiceBase):
 
     def add_to_set(self, set_key: str, test_keys: list[str]) -> TestSet:
         with self.db.connect() as conn:
-            s = self._set_row(conn, set_key, lock=True)
-            for t in self._member_tests(conn, s, test_keys):
-                conn.execute("""insert into test_set_members (set_id, test_id, added_by) values (%s,%s,%s)
-                                on conflict do nothing""", (s["id"], t["id"], self.actor.id))
-            return self._set_view(conn, s)
+            return self._add_to_set(conn, set_key, test_keys)
+
+    def _add_to_set(self, conn, set_key: str, test_keys: list[str]):
+        """The write, on the caller's connection, so a bulk action can run it inside its own transaction."""
+        s = self._set_row(conn, set_key, lock=True)
+        for t in self._member_tests(conn, s, test_keys):
+            conn.execute("""insert into test_set_members (set_id, test_id, added_by) values (%s,%s,%s)
+                            on conflict do nothing""", (s["id"], t["id"], self.actor.id))
+        return self._set_view(conn, s)
 
     def remove_from_set(self, set_key: str, test_keys: list[str]) -> TestSet:
         with self.db.connect() as conn:
-            s = self._set_row(conn, set_key, lock=True)
-            tests = self._member_tests(conn, s, test_keys)
-            members = {r["test_id"] for r in conn.execute("select test_id from test_set_members where set_id = %s",
-                                                           (s["id"],))}
-            for t in tests:
-                if t["id"] not in members:
-                    raise Invalid(f"{t['key']} is not in set {set_key}")
-            for t in tests:
-                conn.execute("delete from test_set_members where set_id = %s and test_id = %s", (s["id"], t["id"]))
-            return self._set_view(conn, s)
+            return self._remove_from_set(conn, set_key, test_keys)
+
+    def _remove_from_set(self, conn, set_key: str, test_keys: list[str]):
+        """The write, on the caller's connection, so a bulk action can run it inside its own transaction."""
+        s = self._set_row(conn, set_key, lock=True)
+        tests = self._member_tests(conn, s, test_keys)
+        members = {r["test_id"] for r in conn.execute("select test_id from test_set_members where set_id = %s",
+                                                       (s["id"],))}
+        for t in tests:
+            if t["id"] not in members:
+                raise Invalid(f"{t['key']} is not in set {set_key}")
+        for t in tests:
+            conn.execute("delete from test_set_members where set_id = %s and test_id = %s", (s["id"], t["id"]))
+        return self._set_view(conn, s)
 
     def get_set(self, key: str) -> TestSet:
         with self.db.connect() as conn:
@@ -209,28 +217,36 @@ class SetsPlansMixin(ServiceBase):
     def add_to_plan(self, plan_key: str, keys: list[str]) -> TestPlan:
         """Add tests; a set key is copied in as its current members. Tests already in the plan are skipped."""
         with self.db.connect() as conn:
-            plan = self._plan_row(conn, plan_key, lock=True)
-            for row in self._plan_refs(conn, plan, keys):
-                pos = conn.execute("select coalesce(max(position), 0) + 1 as n from test_plan_entries where plan_id = %s",
-                                   (plan["id"],)).fetchone()["n"]
-                conn.execute("""insert into test_plan_entries (plan_id, kind, ref_id, position, added_by)
-                                values (%s,'test',%s,%s,%s) on conflict do nothing""",
-                             (plan["id"], row["id"], pos, self.actor.id))
-            return self._plan_view(conn, plan)
+            return self._add_to_plan(conn, plan_key, keys)
+
+    def _add_to_plan(self, conn, plan_key: str, keys: list[str]):
+        """The write, on the caller's connection, so a bulk action can run it inside its own transaction."""
+        plan = self._plan_row(conn, plan_key, lock=True)
+        for row in self._plan_refs(conn, plan, keys):
+            pos = conn.execute("select coalesce(max(position), 0) + 1 as n from test_plan_entries where plan_id = %s",
+                               (plan["id"],)).fetchone()["n"]
+            conn.execute("""insert into test_plan_entries (plan_id, kind, ref_id, position, added_by)
+                            values (%s,'test',%s,%s,%s) on conflict do nothing""",
+                         (plan["id"], row["id"], pos, self.actor.id))
+        return self._plan_view(conn, plan)
 
     def remove_from_plan(self, plan_key: str, keys: list[str]) -> TestPlan:
         with self.db.connect() as conn:
-            plan = self._plan_row(conn, plan_key, lock=True)
-            refs = self._plan_refs(conn, plan, keys, allow_sets=False)
-            present = {r["ref_id"] for r in conn.execute(
-                "select ref_id from test_plan_entries where plan_id = %s", (plan["id"],))}
-            for row in refs:
-                if row["id"] not in present:
-                    raise Invalid(f"{row['key']} is not in plan {plan_key}")
-            for row in refs:
-                conn.execute("delete from test_plan_entries where plan_id = %s and ref_id = %s",
-                             (plan["id"], row["id"]))
-            return self._plan_view(conn, plan)
+            return self._remove_from_plan(conn, plan_key, keys)
+
+    def _remove_from_plan(self, conn, plan_key: str, keys: list[str]):
+        """The write, on the caller's connection, so a bulk action can run it inside its own transaction."""
+        plan = self._plan_row(conn, plan_key, lock=True)
+        refs = self._plan_refs(conn, plan, keys, allow_sets=False)
+        present = {r["ref_id"] for r in conn.execute(
+            "select ref_id from test_plan_entries where plan_id = %s", (plan["id"],))}
+        for row in refs:
+            if row["id"] not in present:
+                raise Invalid(f"{row['key']} is not in plan {plan_key}")
+        for row in refs:
+            conn.execute("delete from test_plan_entries where plan_id = %s and ref_id = %s",
+                         (plan["id"], row["id"]))
+        return self._plan_view(conn, plan)
 
     def link_plan(self, plan_key: str, tracker_key: str, kind: str = "story") -> TestPlan:
         if kind not in LINK_KINDS:

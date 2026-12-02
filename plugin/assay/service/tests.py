@@ -61,26 +61,37 @@ class TestsMixin(ServiceBase):
             return _plain(self._marks(conn, t["id"]))
 
     def mark_obsolete(self, key: str) -> dict:
-        with self.db.connect() as conn:
-            t = self._test_row(conn, key)
-            conn.execute("update tests set obsolete_at = coalesce(obsolete_at, now()), obsolete_by = coalesce(obsolete_by, %s) "
-                         "where id = %s", (self.actor.id, t["id"]))
-            return _plain(self._marks(conn, t["id"]))
+        return self.mark_many([key], "mark_obsolete")[key]
 
     def restore_test(self, key: str) -> dict:
-        with self.db.connect() as conn:
-            t = self._test_row(conn, key)
-            conn.execute("update tests set obsolete_at = null, obsolete_by = null where id = %s", (t["id"],))
-            return _plain(self._marks(conn, t["id"]))
+        return self.mark_many([key], "restore")[key]
 
     def mark_needs_change(self, key: str, note: str) -> dict:
-        if not note or not note.strip():
-            raise Invalid("a needs-change mark needs a note saying what must change")
+        return self.mark_many([key], "mark_needs_change", note)[key]
+
+    def mark_many(self, keys: list[str], action: str, note: str | None = None) -> dict:
+        """Mark several tests in one transaction; returns {key: marks}."""
         with self.db.connect() as conn:
-            t = self._test_row(conn, key)
-            conn.execute("update tests set needs_change_note = %s, needs_change_at = now(), needs_change_by = %s "
-                         "where id = %s", (note.strip(), self.actor.id, t["id"]))
-            return _plain(self._marks(conn, t["id"]))
+            return self._apply_marks(conn, keys, action, note)
+
+    def _apply_marks(self, conn, keys: list[str], action: str, note: str | None = None) -> dict:
+        """The marks write, on the caller's connection, so a bulk action can run it inside its own transaction.
+        All keys are checked before anything is written; any failure leaves nothing changed."""
+        if action not in ("mark_obsolete", "restore", "mark_needs_change"):
+            raise Invalid("a mark action is mark_obsolete, restore or mark_needs_change")
+        if action == "mark_needs_change" and (not note or not note.strip()):
+            raise Invalid("a needs-change mark needs a note saying what must change")
+        tests = [self._test_row(conn, k) for k in dict.fromkeys(keys)]
+        for t in tests:
+            if action == "mark_obsolete":
+                conn.execute("update tests set obsolete_at = coalesce(obsolete_at, now()), obsolete_by = coalesce(obsolete_by, %s) "
+                             "where id = %s", (self.actor.id, t["id"]))
+            elif action == "restore":
+                conn.execute("update tests set obsolete_at = null, obsolete_by = null where id = %s", (t["id"],))
+            else:
+                conn.execute("update tests set needs_change_note = %s, needs_change_at = now(), needs_change_by = %s "
+                             "where id = %s", (note.strip(), self.actor.id, t["id"]))
+        return {t["key"]: _plain(self._marks(conn, t["id"])) for t in tests}
 
     def clear_needs_change(self, key: str) -> dict:
         with self.db.connect() as conn:

@@ -95,9 +95,9 @@ def _marks(row) -> dict:
 def search_tests(svc, project: str, *, q: str = "", group: str = "area", group_key: str | None = None,
                  status: str | None = None, marks: str | None = None, last: str | None = None,
                  page: int = 1, size: int = 50) -> dict:
-    if size not in PAGE_SIZES:
+    if isinstance(size, bool) or size not in PAGE_SIZES:
         raise Invalid(f"page size must be one of {list(PAGE_SIZES)}")
-    if not isinstance(page, int) or page < 1:
+    if isinstance(size, bool) or isinstance(page, bool) or not isinstance(page, int) or page < 1:
         raise Invalid("page must be 1 or more")
     params = _params(project, q, status, marks, last)
     gfilter = _group_filter(group, group_key, params)
@@ -169,7 +169,10 @@ def _resolve(conn, project: str, selection: dict) -> list[str]:
     if not isinstance(selection, dict) or ("keys" in selection) == ("filter" in selection):
         raise Invalid("a selection is {\"keys\": [...]} or {\"filter\": {...}}")
     if "keys" in selection:
-        wanted = list(dict.fromkeys(selection["keys"]))
+        wanted = selection["keys"]
+        if not isinstance(wanted, list) or not all(isinstance(k, str) for k in wanted):
+            raise Invalid("selection keys must be a list of test keys")
+        wanted = list(dict.fromkeys(wanted))
         rows = conn.execute("""select t.key from tests t join projects p on p.id = t.project_id
                                where p.key = %s and t.key = any(%s) order by t.seq""", (project, wanted)).fetchall()
         found = {r["key"] for r in rows}
@@ -177,12 +180,17 @@ def _resolve(conn, project: str, selection: dict) -> list[str]:
             if key not in found:
                 raise NotFound(f"test {key} does not exist in project {project}")
         return [r["key"] for r in rows]
+    if not isinstance(selection["filter"], dict):
+        raise Invalid("a selection filter must be an object")
     flt = dict(selection["filter"])
     for bad in ("page", "size"):
         flt.pop(bad, None)
     unknown = set(flt) - {"q", "group", "group_key", "status", "marks", "last"}
     if unknown:
         raise Invalid(f"unknown filter field(s): {', '.join(sorted(unknown))}")
+    for field in flt:
+        if flt[field] is not None and not isinstance(flt[field], str):
+            raise Invalid(f"filter field {field} must be text")
     params = _params(project, flt.get("q", ""), flt.get("status"), flt.get("marks"), flt.get("last"))
     gfilter = _group_filter(flt.get("group", "area"), flt.get("group_key"), params)
     rows = conn.execute(CTE + f"select f.key from f where f.match {gfilter} order by f.seq", params).fetchall()
@@ -202,23 +210,13 @@ def bulk(svc, project: str, action: str, selection: dict, target: str | None = N
         raise Invalid(f"{action} needs a target set or plan")
     if action == "mark_needs_change" and not (note and note.strip()):
         raise Invalid("a needs-change mark needs a note saying what must change")
-    if action.endswith("_set") or action.endswith("_plan"):
-        keys = resolve_selection(svc, project, selection)
-        if keys:
-            getattr(svc, action)(target, keys)  # one service call: all or nothing
-        return {"applied": len(keys), "keys": keys}
-    with svc.db.connect() as conn:  # one transaction for the whole selection
+    with svc.db.connect() as conn:  # one transaction: resolve the selection, then write through the service
         keys = _resolve(conn, project, selection)
         if keys:
-            ids = [r["id"] for r in conn.execute("select id from tests where key = any(%s) order by id for update", (keys,))]
-            if action == "mark_obsolete":
-                conn.execute("""update tests set obsolete_at = coalesce(obsolete_at, now()),
-                                obsolete_by = coalesce(obsolete_by, %s) where id = any(%s)""", (svc.actor.id, ids))
-            elif action == "restore":
-                conn.execute("update tests set obsolete_at = null, obsolete_by = null where id = any(%s)", (ids,))
+            if action in ("mark_obsolete", "restore", "mark_needs_change"):
+                svc._apply_marks(conn, keys, action, note)
             else:
-                conn.execute("""update tests set needs_change_note = %s, needs_change_at = now(), needs_change_by = %s
-                                where id = any(%s)""", (note.strip(), svc.actor.id, ids))
+                getattr(svc, "_" + action)(conn, target, keys)
     return {"applied": len(keys), "keys": keys}
 
 

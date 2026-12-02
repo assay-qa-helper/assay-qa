@@ -180,3 +180,35 @@ def test_projects_overview_two_projects(svc, world):
     assert out["ACME"]["name"] == "Acme Notes" and out["ACME"]["tests"] == 4
     assert out["OTHR"]["tests"] == 0 and out["OTHR"]["open_executions"] == 0 and out["OTHR"]["approvals"] == 0
     assert out["ACME"]["last_activity"] is not None
+
+
+def test_bulk_filter_selection_is_atomic(svc, world):
+    # the filter matches T1, T2, T3; T2 is not in the set, so nothing is removed and T2 is named
+    with pytest.raises(Invalid, match="ACME-T2"):
+        q.bulk(svc, "ACME", "remove_from_set", {"filter": {"q": "item"}}, target="ACME-S1")
+    assert svc.get_set("ACME-S1").test_keys == ["ACME-T1", "ACME-T3"]
+    with pytest.raises(Invalid, match="ACME-T1"):
+        q.bulk(svc, "ACME", "remove_from_plan", {"filter": {"q": "item"}}, target="ACME-P1")
+    assert svc.plan_tests("ACME-P1") == ["ACME-T2", "ACME-T3"]
+    with pytest.raises(Invalid):
+        q.bulk(svc, "ACME", "mark_needs_change", {"filter": {"q": "item"}}, note="")
+    assert all(not svc.test_marks(k)["needs_change"] for k in ("ACME-T1", "ACME-T2", "ACME-T3"))
+    assert q.bulk(svc, "ACME", "mark_obsolete", {"filter": {"q": "item"}})["applied"] == 3
+    assert svc.test_marks("ACME-T3")["obsolete"] is True
+
+
+@pytest.mark.parametrize("sel", [{}, None, [], {"keys": "ACME-T1"}, {"keys": [1]}, {"keys": None}, {"filter": "x"},
+                                 {"filter": None}, {"keys": [], "filter": {}}, {"filter": {"q": 5}},
+                                 {"filter": {"nope": 1}}])
+def test_bad_selection_shapes_are_invalid(svc, world, sel):
+    with pytest.raises(Invalid):
+        q.resolve_selection(svc, "ACME", sel)
+    with pytest.raises(Invalid):
+        q.bulk(svc, "ACME", "mark_obsolete", sel)
+
+
+def test_bool_page_and_size_rejected(svc, world):
+    with pytest.raises(Invalid):
+        q.search_tests(svc, "ACME", page=True)
+    with pytest.raises(Invalid):
+        q.search_tests(svc, "ACME", size=True)
