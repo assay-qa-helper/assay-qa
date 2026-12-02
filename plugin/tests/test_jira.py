@@ -714,3 +714,101 @@ def test_kb_article_cli_reads_confluence_page(tracked, run_cli, monkeypatch):
     monkeypatch.setattr(connectors, "for_project", lambda p: jira(page_handler))
     out = run_cli("kb", "article", BASE + "/wiki/spaces/ENG/pages/1001/Checkout+guide", "--project", "ACME")
     assert out["ingested"][0]["title"] == "Checkout guide"
+
+
+# --- final review fixes ------------------------------------------------------------------------
+
+def test_bug_fields_reads_cloud_createmeta_shape():
+    types = {"startAt": 0, "maxResults": 50, "total": 2, "issueTypes": CREATEMETA_TYPES["values"]}
+    bug = {"startAt": 0, "maxResults": 50, "total": 3, "fields": CREATEMETA_BUG["values"]}
+
+    def handler(request):
+        if request.url.path == "/rest/api/2/issue/createmeta/ACME/issuetypes":
+            return httpx.Response(200, json=types)
+        if request.url.path == "/rest/api/2/issue/createmeta/ACME/issuetypes/10004":
+            return httpx.Response(200, json=bug)
+        return httpx.Response(404)
+    fields = jira(handler).bug_fields("ACME")
+    assert [f["name"] for f in fields if f["required"]] == ["Summary", "Severity"]
+
+
+def test_failed_link_still_tries_the_rest_and_lists_everything_not_done(tmp_path):
+    shot = tmp_path / "shot.png"
+    shot.write_bytes(b"x")
+    calls = []
+    with pytest.raises(QAError) as exc:
+        jira(create_handler(calls, link_status=400)).create_issue(
+            "ACME", "S", "D", links=[("Relates", "ACME-12"), ("Blocks", "ACME-13")], attachments=[shot])
+    msg = exc.value.message
+    assert msg.startswith("ACME-99 was created, but")
+    assert "ACME-12" in msg and "ACME-13" in msg and "shot.png" not in msg
+    assert any(r.url.path == "/rest/api/2/issue/ACME-99/attachments" for r in calls)
+
+
+@pytest.mark.parametrize("text,expected", [
+    ("[https://github.com/o/r/pull/5|https://github.com/o/r/pull/5|smart-link]",
+     [{"kind": "pull_request", "url": "https://github.com/o/r/pull/5", "found_by": "tracker_field:PR"}]),
+    ("[PR 5|https://github.com/o/r/pull/5]",
+     [{"kind": "pull_request", "url": "https://github.com/o/r/pull/5", "found_by": "tracker_field:PR"}]),
+])
+def test_wiki_markup_links_in_fields(text, expected):
+    from assay.branches import changes_from_field
+
+    assert changes_from_field("PR", text) == expected
+
+
+def test_rich_text_link_nodes_keep_their_urls():
+    from assay.connectors.jira import _field_text
+
+    adf = {"type": "doc", "content": [{"type": "paragraph", "content": [
+        {"type": "inlineCard", "attrs": {"url": "https://github.com/o/r/pull/5"}},
+        {"type": "text", "text": "PR six", "marks": [{"type": "link", "attrs": {"href": "https://github.com/o/r/pull/6"}}]}]}]}
+    text = _field_text(adf)
+    assert "https://github.com/o/r/pull/5" in text and "https://github.com/o/r/pull/6" in text
+
+
+DUP_FIELDS = BUG_FIELDS + [{"id": "customfield_10301", "name": "Severity", "schema": {"type": "option"}}]
+
+
+def dup_handler(calls):
+    base = create_handler(calls)
+
+    def handler(request):
+        if request.url.path == "/rest/api/2/field":
+            calls.append(request)
+            return httpx.Response(200, json=DUP_FIELDS)
+        if request.url.path == "/rest/api/2/issue/createmeta/ACME/issuetypes":
+            return httpx.Response(200, json={"issueTypes": [{"id": "10004", "name": "Bug"}], "total": 1})
+        if request.url.path == "/rest/api/2/issue/createmeta/ACME/issuetypes/10004":
+            return httpx.Response(200, json={"fields": [
+                {"fieldId": "customfield_10301", "name": "Severity", "required": True, "schema": {"type": "option"}}],
+                "total": 1})
+        return base(request)
+    return handler
+
+
+def test_field_given_by_id_is_accepted():
+    calls = []
+    jira(create_handler(calls)).create_issue("ACME", "S", "D", fields={"customfield_10201": "Major"})
+    assert body_of(calls, "/rest/api/2/issue")[0]["fields"]["customfield_10201"] == {"value": "Major"}
+
+
+def test_duplicate_field_name_resolved_by_create_screen():
+    calls = []
+    jira(dup_handler(calls)).create_issue("ACME", "S", "D", fields={"Severity": "Major"})
+    created = body_of(calls, "/rest/api/2/issue")[0]["fields"]
+    assert created["customfield_10301"] == {"value": "Major"} and "customfield_10201" not in created
+
+
+def test_duplicate_branch_field_names_read_all_candidates():
+    fields = FIELD_LIST + [{"id": "customfield_10199", "name": "Branch", "schema": {"type": "string"}}]
+    seen = []
+
+    def handler(request):
+        seen.append(request)
+        if request.url.path == "/rest/api/2/field":
+            return httpx.Response(200, json=fields)
+        return httpx.Response(200, json={"id": "10012", "key": "ACME-12",
+                                         "fields": {"customfield_10101": None, "customfield_10199": "feature/ACME-12"}})
+    out = jira(handler, fields={"branch": "Branch"}).field_changes("ACME-12")
+    assert out == [{"kind": "branch", "branch": "feature/ACME-12", "found_by": "tracker_field:Branch"}]

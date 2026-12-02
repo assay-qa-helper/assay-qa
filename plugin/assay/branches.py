@@ -22,8 +22,10 @@ def key_pattern(key: str) -> re.Pattern:
 
 def changes_from_field(field_name: str, text: str) -> list[dict]:
     """Branches, pull request URLs and other links people typed into a story field."""
+    # wiki markup links: [url], [title|url] and [url|url|smart-link] keep only the URL
+    text = re.sub(r"\[(?:[^\[\]|]*\|)?(https?://[^\[\]|\s]+)(?:\|[^\[\]]*)?\]", r" \1 ", text or "")
     out = []
-    for token in re.split(r"[\s,;]+", text or ""):
+    for token in re.split(r"[\s,;]+", text):
         token = token.strip("<>()[]")
         if not token:
             continue

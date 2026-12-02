@@ -44,6 +44,10 @@ def _field_text(value) -> str:
     if isinstance(value, dict):
         if value.get("type") == "hardBreak":
             return " "
+        urls = [str(u) for u in [(value.get("attrs") or {}).get("url")] +
+                [(m.get("attrs") or {}).get("href") for m in value.get("marks") or [] if isinstance(m, dict)] if u]
+        if urls:  # inline cards and linked text: the URL is what matters
+            return " ".join(urls)
         if "content" in value and isinstance(value["content"], list):
             return " ".join(_field_text(v) for v in value["content"])
         return str(value.get("text") or value.get("value") or value.get("name") or value.get("url") or "")
@@ -208,14 +212,13 @@ class JiraConnector:
             self._fields_cache = self._request("GET", "/rest/api/2/field", "field list") or []
         return self._fields_cache
 
-    def _field_by_name(self, display: str) -> dict | None:
-        for f in self._all_fields():
-            if f.get("name") == display:
-                return f
-        for f in self._all_fields():
-            if str(f.get("name") or "").lower() == display.lower():
-                return f
-        return None
+    def _fields_named(self, display: str) -> list[dict]:
+        """Fields with this id, else this exact name, else this name in any case (names can repeat:
+        team-managed projects have their own fields)."""
+        everything = self._all_fields()
+        return ([f for f in everything if f.get("id") == display] or
+                [f for f in everything if f.get("name") == display] or
+                [f for f in everything if str(f.get("name") or "").lower() == display.lower()])
 
     def field_changes(self, key: str) -> list[dict]:
         """Branches and pull requests people typed into the issue's own fields (tracker.fields.branch and
@@ -225,19 +228,19 @@ class JiraConnector:
             return []
         out, ids = [], {}
         for name in wanted:
-            field = self._field_by_name(name)
-            if field:
-                ids[name] = field["id"]
+            found = self._fields_named(name)
+            if found:
+                ids[name] = [f["id"] for f in found]
             else:
                 out.append({"kind": "search_failed", "found_by": f"tracker_field:{name}",
                             "reason": f"Jira has no field named {name!r}; check tracker.fields"})
         if not ids:
             return out
         raw = self._request("GET", f"/rest/api/2/issue/{key}", f"issue {key}",
-                            params={"fields": ",".join(dict.fromkeys(ids.values()))})
+                            params={"fields": ",".join(dict.fromkeys(i for fids in ids.values() for i in fids))})
         values = raw.get("fields") or {}
-        for name, fid in ids.items():
-            out += changes_from_field(name, _field_text(values.get(fid)))
+        for name, fids in ids.items():
+            out += changes_from_field(name, " ".join(_field_text(values.get(fid)) for fid in fids))
         return out
 
     DEV_TYPES = ("branch", "pullrequest", "repository")
@@ -320,16 +323,25 @@ class JiraConnector:
         out, start = [], 0
         while True:
             page = self._request("GET", path, what, params={"startAt": start, "maxResults": 100}) or {}
-            values = page.get("values") or []
+            # Server/DC pages carry "values"; Jira Cloud names them "issueTypes" or "fields"
+            values = page.get("values") or page.get("issueTypes") or page.get("fields") or []
             out += values
             start += len(values)
             if not values or start >= (page.get("total") or 0):
                 return out
 
-    def _resolve_fields(self, fields: dict) -> dict:
-        shaped = {}
+    def _resolve_fields(self, fields: dict, project: str, issue_type: str) -> dict:
+        shaped, screen = {}, None
         for name, value in fields.items():
-            field = self._field_by_name(name)
+            found = self._fields_named(name)
+            if len(found) > 1:  # same name on several fields: keep the one on this project's create screen
+                if screen is None:
+                    screen = {f["id"] for f in self.bug_fields(project, issue_type)}
+                found = [f for f in found if f.get("id") in screen] or found
+                if len(found) > 1:
+                    raise Invalid(f"several Jira fields are named {name!r} ({', '.join(f['id'] for f in found)}); "
+                                  "use the field id from `assay bug fields` as the name. Nothing was created.")
+            field = found[0] if found else None
             if not field:
                 names = [str(f.get("name")) for f in self._all_fields() if f.get("name")]
                 close = difflib.get_close_matches(name, names, n=5, cutoff=0.6)
@@ -351,29 +363,30 @@ class JiraConnector:
             if name.strip().lower() in TYPE_FIELDS:
                 issue_type = str(fields.pop(name))
         body = {"project": {"key": project}, "summary": summary, "description": description,
-                "issuetype": {"name": issue_type}, **self._resolve_fields(fields)}
+                "issuetype": {"name": issue_type}, **self._resolve_fields(fields, project, issue_type)}
         resp = self._send("POST", "/rest/api/2/issue", json={"fields": body})
         if resp.status_code == 400:
             raise Invalid(self._create_error(resp, issue_type))
         key = (self._check(resp, "new issue") or {}).get("key")
+        problems = []  # every later step is tried; what failed is reported together
         for link_type, target in links or ():
             try:
                 self._request("POST", "/rest/api/2/issueLink", f"link {link_type} {target}",
                               json={"type": {"name": link_type}, "inwardIssue": {"key": key},
                                     "outwardIssue": {"key": target}})
             except QAError as exc:
-                raise QAError(f"{key} was created, but linking it to {target} ({link_type}) failed ({exc.message}); "
-                              "Jira link types are named like Relates or Blocks; link it by hand",
-                              code="unavailable") from exc
+                problems.append(f"linking it to {target} ({link_type}) failed ({exc.message}; Jira link types are "
+                                "named like Relates or Blocks)")
         for path in attachments:
             try:
                 with path.open("rb") as fh:
                     self._request("POST", f"/rest/api/2/issue/{key}/attachments", f"attachment {path.name}",
                                   headers={"X-Atlassian-Token": "no-check"}, files={"file": (path.name, fh)})
             except (QAError, OSError) as exc:
-                raise QAError(f"{key} was created, but attaching {path.name} failed "
-                              f"({getattr(exc, 'message', None) or exc}); attach it by hand or retry the upload only",
-                              code="unavailable") from exc
+                problems.append(f"attaching {path.name} failed ({getattr(exc, 'message', None) or exc})")
+        if problems:
+            raise QAError(f"{key} was created, but " + "; ".join(problems) +
+                          ". Do only these by hand (or retry just them); everything else was done.", code="unavailable")
         return key
 
     def _create_error(self, resp: httpx.Response, issue_type: str) -> str:
