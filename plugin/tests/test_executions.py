@@ -241,7 +241,9 @@ def test_test_executions_history_newest_first(svc, three):
         svc.test_executions("ACME-T99")
 
 
-def test_migration_wraps_existing_official_runs(pg_uri):
+def test_migration_wraps_existing_official_runs(pg_uri, request):
+    import uuid
+
     import psycopg
     from psycopg.conninfo import make_conninfo
 
@@ -249,10 +251,15 @@ def test_migration_wraps_existing_official_runs(pg_uri):
     from assay.storage import migrate
     from assay.storage.db import Database
 
-    name = "assay_migration_0004"
+    name = f"assay_migration_{uuid.uuid4().hex[:12]}"
     with psycopg.connect(pg_uri, autocommit=True) as admin:
-        admin.execute(f"drop database if exists {name}")
         admin.execute(f"create database {name}")
+
+    def drop():
+        with psycopg.connect(pg_uri, autocommit=True) as admin:
+            admin.execute(f"drop database if exists {name} with (force)")
+
+    request.addfinalizer(drop)
     db = Database(make_conninfo(pg_uri, dbname=name))
     assert migrate.apply(db, upto=3) == 3
     with db.connect() as conn:
