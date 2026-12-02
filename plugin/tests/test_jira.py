@@ -264,3 +264,188 @@ def test_for_project_jira_mcp_still_points_to_mcp(svc, project):
     svc.update_project_settings("ACME", 1, {"tracker": {"type": "jira", "access": "mcp"}})
     with pytest.raises(Invalid, match="MCP"):
         connectors.for_project(svc.get_project("ACME"))
+
+
+# --- branches and pull requests (Task 2) ---------------------------------------------------------
+
+DEV_SUMMARY = {"errors": [], "configErrors": [], "summary": {
+    "branch": {"overall": {"count": 1}, "byInstanceType": {"GitHub": {"count": 1, "name": "GitHub"}}},
+    "pullrequest": {"overall": {"count": 1, "state": "OPEN"}, "byInstanceType": {"GitHub": {"count": 1, "name": "GitHub"}}},
+    "repository": {"overall": {"count": 1}, "byInstanceType": {"GitHub": {"count": 1, "name": "GitHub"}}},
+    "build": {"overall": {"count": 0}, "byInstanceType": {}}}}
+DEV_DETAIL = {
+    "branch": {"errors": [], "detail": [{"branches": [
+        {"name": "feature/ACME-12-share-dialog", "url": "https://github.com/acme/web/tree/feature/ACME-12-share-dialog",
+         "repository": {"name": "acme/web", "url": "https://github.com/acme/web"}}]}]},
+    "pullrequest": {"errors": [], "detail": [{"pullRequests": [
+        {"id": "#42", "name": "ACME-12 sharing rules", "url": "https://github.com/acme/web/pull/42", "status": "OPEN",
+         "author": {"name": "dev1"}, "lastUpdate": "2026-11-21T09:00:00.000+0000",
+         "source": {"branch": "feature/ACME-12-share-dialog", "url": "https://github.com/acme/web/tree/feature/ACME-12-share-dialog"},
+         "destination": {"branch": "main", "url": "https://github.com/acme/web/tree/main"},
+         "repositoryName": "acme/web"}]}]},
+    "repository": {"errors": [], "detail": [{"repositories": [
+        {"name": "acme/web", "url": "https://github.com/acme/web", "commits": [
+            {"id": "a1b2c3d4e5f6", "displayId": "a1b2c3d", "message": "ACME-12 hide share for editors",
+             "url": "https://github.com/acme/web/commit/a1b2c3d4e5f6", "author": {"name": "dev1"},
+             "authorTimestamp": "2026-11-21T08:00:00.000+0000"}]}]}]},
+}
+
+
+def dev_handler(seen=None, summary_status=200):
+    def handler(request):
+        if seen is not None:
+            seen.append(request)
+        p = request.url.path
+        if p == "/rest/api/2/issue/ACME-12":
+            return httpx.Response(200, json={"id": "10012", "key": "ACME-12", "fields": {}})
+        if p == "/rest/dev-status/latest/issue/summary":
+            assert request.url.params["issueId"] == "10012"
+            if summary_status != 200:
+                return httpx.Response(summary_status, json={"errorMessages": ["nope"]})
+            return httpx.Response(200, json=DEV_SUMMARY)
+        if p == "/rest/dev-status/latest/issue/detail":
+            assert request.url.params["issueId"] == "10012"
+            assert request.url.params["applicationType"] == "GitHub"
+            return httpx.Response(200, json=DEV_DETAIL[request.url.params["dataType"]])
+        return httpx.Response(500)
+    return handler
+
+
+def test_linked_changes_from_development_panel():
+    changes = jira(dev_handler()).linked_changes("ACME-12")
+    by_kind = {c["kind"]: c for c in changes}
+    assert sorted(by_kind) == ["branch", "commit", "pull_request"]
+    assert by_kind["branch"] == {"kind": "branch", "branch": "feature/ACME-12-share-dialog", "repo": "acme/web",
+                                 "url": "https://github.com/acme/web/tree/feature/ACME-12-share-dialog"}
+    pr = by_kind["pull_request"]
+    assert (pr["id"], pr["title"], pr["url"], pr["state"], pr["head_branch"], pr["base_branch"]) == \
+        ("#42", "ACME-12 sharing rules", "https://github.com/acme/web/pull/42", "OPEN",
+         "feature/ACME-12-share-dialog", "main")
+    commit = by_kind["commit"]
+    assert commit["commit"] == "a1b2c3d4e5f6" and commit["repo"] == "acme/web"
+    assert commit["urls"] == ["https://github.com/acme/web/commit/a1b2c3d4e5f6"]
+    assert commit["message"] == "ACME-12 hide share for editors"
+
+
+def test_linked_changes_skips_empty_data_types():
+    seen = []
+    summary = copy.deepcopy(DEV_SUMMARY)
+    summary["summary"]["repository"] = {"overall": {"count": 0}, "byInstanceType": {}}
+
+    def handler(request):
+        seen.append(request)
+        if request.url.path == "/rest/dev-status/latest/issue/summary":
+            return httpx.Response(200, json=summary)
+        return dev_handler()(request)
+    jira(handler).linked_changes("ACME-12")
+    asked = [r.url.params.get("dataType") for r in seen if r.url.path.endswith("/detail")]
+    assert sorted(asked) == ["branch", "pullrequest"]
+
+
+@pytest.mark.parametrize("status", [400, 403, 404])
+def test_development_panel_unavailable_is_one_entry(status):
+    changes = jira(dev_handler(summary_status=status)).linked_changes("ACME-12")
+    assert changes == [{"kind": "search_failed", "found_by": "tracker_vcs",
+                        "reason": f"Jira development information not available (HTTP {status})"}]
+
+
+FIELD_LIST = [
+    {"id": "summary", "name": "Summary", "custom": False, "schema": {"type": "string", "system": "summary"}},
+    {"id": "customfield_10101", "name": "Branch", "custom": True, "schema": {"type": "string"}},
+    {"id": "customfield_10102", "name": "Pull request", "custom": True, "schema": {"type": "string"}},
+]
+
+
+def field_handler(values, seen=None):
+    def handler(request):
+        if seen is not None:
+            seen.append(request)
+        if request.url.path == "/rest/api/2/field":
+            return httpx.Response(200, json=FIELD_LIST)
+        if request.url.path == "/rest/api/2/issue/ACME-12":
+            return httpx.Response(200, json={"id": "10012", "key": "ACME-12", "fields": values})
+        return httpx.Response(500)
+    return handler
+
+
+def test_field_changes_reads_named_fields():
+    seen = []
+    c = jira(field_handler({"customfield_10101": "feature/ACME-12-share-dialog",
+                            "customfield_10102": "https://github.com/acme/web/pull/42, https://github.com/acme/api/pull/7"},
+                           seen), fields={"branch": "Branch", "pull_request": "Pull request"})
+    assert c.field_changes("ACME-12") == [
+        {"kind": "branch", "branch": "feature/ACME-12-share-dialog", "found_by": "tracker_field:Branch"},
+        {"kind": "pull_request", "url": "https://github.com/acme/web/pull/42", "found_by": "tracker_field:Pull request"},
+        {"kind": "pull_request", "url": "https://github.com/acme/api/pull/7", "found_by": "tracker_field:Pull request"},
+    ]
+    issue_req = [r for r in seen if r.url.path == "/rest/api/2/issue/ACME-12"][0]
+    assert set(issue_req.url.params["fields"].split(",")) == {"customfield_10101", "customfield_10102"}
+
+
+def test_field_changes_reads_rich_text_and_nulls():
+    adf = {"type": "doc", "version": 1, "content": [{"type": "paragraph", "content": [
+        {"type": "text", "text": "https://github.com/acme/web/pull/42"},
+        {"type": "hardBreak"}, {"type": "text", "text": "https://example.test/docs"}]}]}
+    c = jira(field_handler({"customfield_10101": None, "customfield_10102": adf}),
+             fields={"branch": "Branch", "pull_request": "Pull request"})
+    assert c.field_changes("ACME-12") == [
+        {"kind": "pull_request", "url": "https://github.com/acme/web/pull/42", "found_by": "tracker_field:Pull request"},
+        {"kind": "link", "url": "https://example.test/docs", "found_by": "tracker_field:Pull request"},
+    ]
+
+
+def test_field_changes_url_list_value():
+    c = jira(field_handler({"customfield_10102": ["https://github.com/acme/web/pull/42"]}),
+             fields={"pull_request": "Pull request"})
+    assert [e["url"] for e in c.field_changes("ACME-12")] == ["https://github.com/acme/web/pull/42"]
+
+
+def test_field_changes_none_configured_makes_no_call():
+    seen = []
+    assert jira(field_handler({}, seen)).field_changes("ACME-12") == [] and seen == []
+
+
+def test_field_changes_unknown_field_is_reported():
+    c = jira(field_handler({}), fields={"branch": "Git branch"})
+    out = c.field_changes("ACME-12")
+    assert out[0]["kind"] == "search_failed" and "Git branch" in out[0]["reason"]
+
+
+def test_field_list_is_cached():
+    seen = []
+    c = jira(field_handler({"customfield_10101": "b1"}, seen), fields={"branch": "Branch"})
+    c.field_changes("ACME-12")
+    c.field_changes("ACME-12")
+    assert len([r for r in seen if r.url.path == "/rest/api/2/field"]) == 1
+
+
+def test_story_changes_on_jira_combines_tracker_and_repo_search(svc, project, tmp_path, run_cli, monkeypatch):
+    from assay import branches
+    from tests.test_branches import git
+
+    origin, work = tmp_path / "origin.git", tmp_path / "work"
+    git("init", "-q", "--bare", "-b", "main", str(origin))
+    git("clone", "-q", str(origin), str(work))
+    (work / "a.txt").write_text("a")
+    git("add", ".", cwd=work)
+    git("commit", "-qm", "init", cwd=work)
+    for b in ("main", "feature/ACME-12-share-dialog"):
+        git("push", "-q", "origin", f"HEAD:refs/heads/{b}", cwd=work)
+    svc.update_project_settings("ACME", 1, {
+        "tracker": {"type": "jira", "base_url": BASE, "fields": {"branch": "Branch"}},
+        "code": {"repos": {"web": {"path": str(work)}}}})
+
+    def handler(request):
+        if request.url.path == "/rest/api/2/field":
+            return httpx.Response(200, json=FIELD_LIST)
+        if request.url.path == "/rest/api/2/issue/ACME-12" and "customfield" in request.url.params.get("fields", ""):
+            return httpx.Response(200, json={"id": "10012", "key": "ACME-12",
+                                             "fields": {"customfield_10101": "feature/ACME-12-share-dialog"}})
+        return dev_handler()(request)
+
+    monkeypatch.setattr(connectors, "for_project", lambda p: jira(handler, fields={"branch": "Branch"}))
+    monkeypatch.setattr(branches, "_gh", lambda: None)
+    out = run_cli("story", "changes", "ACME-12", "--project", "ACME")
+    by = sorted((c["found_by"], c["kind"]) for c in out["changes"])
+    assert by == [("branch_name", "branch"), ("tracker_field:Branch", "branch"), ("tracker_vcs", "branch"),
+                  ("tracker_vcs", "commit"), ("tracker_vcs", "pull_request")]

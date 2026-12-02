@@ -20,6 +20,22 @@ def key_pattern(key: str) -> re.Pattern:
     return re.compile(rf"(?<![A-Za-z0-9]){re.escape(project)}[-_ ]?{re.escape(number)}(?![0-9])", re.I)
 
 
+def changes_from_field(field_name: str, text: str) -> list[dict]:
+    """Branches, pull request URLs and other links people typed into a story field."""
+    out = []
+    for token in re.split(r"[\s,;]+", text or ""):
+        token = token.strip("<>()[]")
+        if not token:
+            continue
+        if re.match(r"https?://", token):
+            is_pr = bool(re.search(r"/(pull|pull-requests|merge_requests)/\d+", token))
+            out.append({"kind": "pull_request" if is_pr else "link", "url": token,
+                        "found_by": f"tracker_field:{field_name}"})
+        else:
+            out.append({"kind": "branch", "branch": token, "found_by": f"tracker_field:{field_name}"})
+    return out
+
+
 def _gh() -> str | None:
     return shutil.which("gh")
 

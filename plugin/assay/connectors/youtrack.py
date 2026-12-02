@@ -1,12 +1,12 @@
 """YouTrack REST connector (permanent token)."""
 from __future__ import annotations
 
-import re
 from datetime import datetime, timezone
 from pathlib import Path
 
 import httpx
 
+from assay.branches import changes_from_field
 from assay.connectors.base import Issue, IssueSummary
 from assay.errors import Invalid, NotFound, QAError, Unavailable
 
@@ -123,19 +123,7 @@ class YouTrackConnector:
         raw = self._request("GET", f"/api/issues/{key}", f"issue {key}",
                             params={"fields": "idReadable,customFields(name,value(name,text,presentation))"})
         custom = {cf.get("name"): cf.get("value") for cf in raw.get("customFields") or []}
-        out = []
-        for field, kind in names:
-            for token in re.split(r"[\s,;]+", _field_text(custom.get(field))):
-                token = token.strip("<>()[]")
-                if not token:
-                    continue
-                if re.match(r"https?://", token):
-                    is_pr = bool(re.search(r"/(pull|pull-requests|merge_requests)/\d+", token))
-                    out.append({"kind": "pull_request" if is_pr else "link", "url": token,
-                                "found_by": f"tracker_field:{field}"})
-                else:
-                    out.append({"kind": "branch", "branch": token, "found_by": f"tracker_field:{field}"})
-        return out
+        return [c for field, _ in names for c in changes_from_field(field, _field_text(custom.get(field)))]
 
     VCS_FIELDS = "id,$type,date,author(login,name),text,version,urls,state,idReadable,title,url,state(id,name)"
 

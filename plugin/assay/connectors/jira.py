@@ -9,6 +9,7 @@ import re
 
 import httpx
 
+from assay.branches import changes_from_field
 from assay.connectors.base import Issue, IssueSummary
 from assay.errors import Invalid, NotFound, QAError, Unavailable
 
@@ -32,6 +33,21 @@ def _sprint_names(value) -> list[str]:
     return out
 
 
+def _field_text(value) -> str:
+    """Text of a field value people typed: a string, a URL list, an option, or rich text (ADF-like nodes)."""
+    if value is None:
+        return ""
+    if isinstance(value, list):
+        return " ".join(_field_text(v) for v in value)
+    if isinstance(value, dict):
+        if value.get("type") == "hardBreak":
+            return " "
+        if "content" in value and isinstance(value["content"], list):
+            return " ".join(_field_text(v) for v in value["content"])
+        return str(value.get("text") or value.get("value") or value.get("name") or value.get("url") or "")
+    return str(value)
+
+
 def _jira_message(resp: httpx.Response) -> str:
     try:
         body = resp.json()
@@ -50,6 +66,7 @@ class JiraConnector:
         self.base_url = base_url.rstrip("/")
         self.fields = {**DEFAULT_FIELDS, **{k: v for k, v in (fields or {}).items() if v}}
         self.token_alias = token_alias
+        self._fields_cache: list[dict] | None = None
         if email:
             auth = "Basic " + base64.b64encode(f"{email}:{token}".encode()).decode()
         else:
@@ -137,6 +154,98 @@ class JiraConnector:
             resp = self._send("GET", "/rest/api/2/search", params=params)  # Jira Server / Data Center
         body = self._check(resp, "search") or {}
         return [IssueSummary(i["key"], (i.get("fields") or {}).get("summary") or "") for i in body.get("issues") or []]
+
+    # --- branches and pull requests ----------------------------------------------------------------
+
+    def _all_fields(self) -> list[dict]:
+        if self._fields_cache is None:
+            self._fields_cache = self._request("GET", "/rest/api/2/field", "field list") or []
+        return self._fields_cache
+
+    def _field_by_name(self, display: str) -> dict | None:
+        for f in self._all_fields():
+            if f.get("name") == display:
+                return f
+        for f in self._all_fields():
+            if str(f.get("name") or "").lower() == display.lower():
+                return f
+        return None
+
+    def field_changes(self, key: str) -> list[dict]:
+        """Branches and pull requests people typed into the issue's own fields (tracker.fields.branch and
+        tracker.fields.pull_request hold their display names)."""
+        wanted = [n for n in (self.fields.get("branch"), self.fields.get("pull_request")) if n]
+        if not wanted:
+            return []
+        out, ids = [], {}
+        for name in wanted:
+            field = self._field_by_name(name)
+            if field:
+                ids[name] = field["id"]
+            else:
+                out.append({"kind": "search_failed", "found_by": f"tracker_field:{name}",
+                            "reason": f"Jira has no field named {name!r}; check tracker.fields"})
+        if not ids:
+            return out
+        raw = self._request("GET", f"/rest/api/2/issue/{key}", f"issue {key}",
+                            params={"fields": ",".join(dict.fromkeys(ids.values()))})
+        values = raw.get("fields") or {}
+        for name, fid in ids.items():
+            out += changes_from_field(name, _field_text(values.get(fid)))
+        return out
+
+    DEV_TYPES = ("branch", "pullrequest", "repository")
+
+    def linked_changes(self, key: str) -> list[dict]:
+        """Branches, pull requests and commits from Jira's development panel (dev-status API: not documented
+        by Atlassian but widely used; when it is missing, one search_failed entry is returned)."""
+        issue_id = (self._request("GET", f"/rest/api/2/issue/{key}", f"issue {key}", params={"fields": "summary"})
+                    or {}).get("id")
+
+        def unavailable(status):
+            return [{"kind": "search_failed", "found_by": "tracker_vcs",
+                     "reason": f"Jira development information not available (HTTP {status})"}]
+
+        resp = self._send("GET", "/rest/dev-status/latest/issue/summary", params={"issueId": issue_id})
+        try:
+            summary = (resp.json() or {}).get("summary") or {} if resp.status_code < 400 else None
+        except ValueError:
+            summary = None
+        if summary is None:
+            return unavailable(resp.status_code)
+        out = []
+        for data_type in self.DEV_TYPES:
+            part = summary.get(data_type) or {}
+            if not ((part.get("overall") or {}).get("count") or 0):
+                continue
+            for app in part.get("byInstanceType") or {}:
+                resp = self._send("GET", "/rest/dev-status/latest/issue/detail",
+                                  params={"issueId": issue_id, "applicationType": app, "dataType": data_type})
+                try:
+                    detail = resp.json() if resp.status_code < 400 else None
+                except ValueError:
+                    detail = None
+                if detail is None:
+                    return out + unavailable(resp.status_code)
+                for d in detail.get("detail") or []:
+                    out += self._dev_entries(data_type, d)
+        return out
+
+    @staticmethod
+    def _dev_entries(data_type: str, d: dict) -> list[dict]:
+        if data_type == "branch":
+            return [{"kind": "branch", "branch": b.get("name"), "repo": (b.get("repository") or {}).get("name"),
+                     "url": b.get("url")} for b in d.get("branches") or []]
+        if data_type == "pullrequest":
+            return [{"kind": "pull_request", "id": p.get("id"), "title": p.get("name"), "url": p.get("url"),
+                     "state": p.get("status"), "head_branch": (p.get("source") or {}).get("branch"),
+                     "base_branch": (p.get("destination") or {}).get("branch"), "repo": p.get("repositoryName"),
+                     "author": (p.get("author") or {}).get("name"), "date": p.get("lastUpdate")}
+                    for p in d.get("pullRequests") or []]
+        return [{"kind": "commit", "commit": c.get("id"), "message": c.get("message"),
+                 "urls": [c["url"]] if c.get("url") else [], "repo": r.get("name"),
+                 "author": (c.get("author") or {}).get("name"), "date": c.get("authorTimestamp")}
+                for r in d.get("repositories") or [] for c in r.get("commits") or []]
 
     # --- writing --------------------------------------------------------------------------------
 
