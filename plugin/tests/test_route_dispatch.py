@@ -40,7 +40,8 @@ def test_dispatch_writes_marker_and_prompt(run_cli):
     run_cli("session", "init", "ACME-12", "--flow", "A", "--mode", "analysis")
     out = run_cli("dispatch", "start", "test-executor", "ACME-12", "--param", "test_keys=ACME-T1",
                   "--param", "environment=local")
-    assert out["subagent_type"] == "general-purpose"
+    assert out["subagent_type"] == "assay:test-executor"
+    assert out["attempts"][0] == {"subagent_type": "assay:test-executor", "model": "sonnet", "effort": "medium"}
     assert "assay:test-executor" in out["prompt"] and "ACME-T1" in out["prompt"]
     assert dispatch.read_marker()["agent"] == "test-executor"
     assert run_cli("dispatch", "status")["active"]["key"] == "ACME-12"
@@ -153,3 +154,31 @@ def test_route_recognises_set_plan_execution_keys():
     assert route.route("run plan ACME-P1 and set ACME-S2")["keys"] == ["ACME-P1", "ACME-S2"]
     assert route.route("rerun ACME-E3")["keys"] == ["ACME-E3"]
     assert route.route("explore ACME-A1")["keys"] == ["ACME-A1"]
+
+
+def _story(run_cli):
+    run_cli("project", "create", "ACME", "--name", "Acme")
+    run_cli("project", "use", "ACME")
+    run_cli("session", "init", "ACME-12", "--flow", "A", "--mode", "analysis")
+    return run_cli("project", "show", "ACME")["project"]["settings_version"]
+
+
+def test_dispatch_uses_project_then_personal_model(run_cli):
+    v = _story(run_cli)
+    run_cli("project", "set", "ACME", "agents.test-reviewer.model", "opus", "--base-version", str(v))
+    out = run_cli("dispatch", "start", "test-reviewer", "ACME-12")
+    assert [a["model"] for a in out["attempts"]] == ["opus", "sonnet", None]
+    assert out["subagent_type"] == out["attempts"][0]["subagent_type"] == "assay:test-reviewer"
+    run_cli("dispatch", "abort")
+    run_cli("config", "set", "agents.test-reviewer.model", "sonnet")
+    out = run_cli("dispatch", "start", "test-reviewer", "ACME-12")
+    assert out["attempts"][0]["model"] == "sonnet"
+    run_cli("dispatch", "abort")
+
+
+def test_dispatch_invalid_override_leaves_no_marker(run_cli):
+    v = _story(run_cli)
+    run_cli("project", "set", "ACME", "agents.explorer.effort", "extreme", "--base-version", str(v))
+    err = run_cli("dispatch", "start", "explorer", "ACME-12", "--param", "focus=sharing", ok=False)
+    assert "xhigh" in str(err)
+    assert dispatch.read_marker() is None

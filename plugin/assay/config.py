@@ -27,6 +27,9 @@ ALLOWED: dict[str, tuple | None] = {
     "browser_driver": ("mcp", "cli", None),
     "database_url": None,
 }
+for _agent in ("tech-analyst", "explorer", "test-reviewer", "test-executor"):
+    ALLOWED[f"agents.{_agent}.model"] = ("sonnet", "opus", "haiku", "fable", None)
+    ALLOWED[f"agents.{_agent}.effort"] = ("low", "medium", "high", "xhigh", "max", None)
 
 
 DB_PASSWORD_ALIAS = "database-password"

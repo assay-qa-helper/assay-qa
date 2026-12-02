@@ -1,5 +1,5 @@
 ---
-subagent_type: general-purpose
+subagent_type: assay:test-executor
 description: "Run tests for {key}"
 required_params: [environment]
 next_line: "Show the run summary to the user verbatim; offer a verdict review for any blocked or failed run."

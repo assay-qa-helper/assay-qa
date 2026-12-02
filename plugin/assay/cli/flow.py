@@ -28,7 +28,10 @@ def _params(values):
 def start(args):
     svc = backend()
     svc.get_session(args.key)
-    return dispatch.build(args.agent, args.key, project_key(args), args.mode, _params(args.param))
+    project = project_key(args)
+    return dispatch.build(args.agent, args.key, project, args.mode, _params(args.param),
+                          project_agents=(svc.get_project(project).settings or {}).get("agents"),
+                          personal_agents=config.load().get("agents"))
 
 
 @command("dispatch", "done", help="Clear the active-agent marker after the subagent returned",

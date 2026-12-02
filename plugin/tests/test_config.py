@@ -109,3 +109,13 @@ def test_database_password_is_passed_separately(monkeypatch):
         with d.connect():
             pass
     assert seen["uri"] == "postgresql://qa@db.example.test/assay" and seen["password"] == "pw"
+
+
+def test_agent_model_settings():
+    config.set_value("agents.explorer.model", "opus")
+    assert config.load()["agents"]["explorer"]["model"] == "opus"
+    with pytest.raises(Invalid):
+        config.set_value("agents.explorer.model", "gpt-4")
+    config.set_value("agents.explorer.effort", "low")
+    config.set_value("agents.explorer.effort", None)
+    assert config.load()["agents"]["explorer"]["effort"] is None

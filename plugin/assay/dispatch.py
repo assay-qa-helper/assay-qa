@@ -57,13 +57,17 @@ def _template(agent: str) -> tuple[dict, str]:
     return yaml.safe_load(front) or {}, body.strip()
 
 
-def build(agent: str, key: str, project: str, mode: str | None, params: dict) -> dict:
+def build(agent: str, key: str, project: str, mode: str | None, params: dict,
+          project_agents: dict | None = None, personal_agents: dict | None = None) -> dict:
+    from assay import agent_models
     from assay.errors import Conflict, Invalid
 
     meta, body = _template(agent)
     missing = [p for p in meta.get("required_params") or [] if not params.get(p)]
     if missing:
         raise Invalid(f"{agent} needs --param for: {', '.join(missing)}")
+    chosen = agent_models.resolve(agent, project_agents, personal_agents)
+    attempts = agent_models.attempts(agent, chosen["model"], chosen["effort"])
     active = read_marker()
     if active:
         raise Conflict(f"{active['agent']} is still running for {active['key']}; finish it with "
@@ -72,6 +76,6 @@ def build(agent: str, key: str, project: str, mode: str | None, params: dict) ->
     lines += [f"- {k}: {v}" for k, v in sorted(params.items())]
     prompt = body.replace("{key}", key).replace("{project}", project).replace("{params_block}", "\n".join(lines))
     write_marker(agent, key, mode)
-    return {"subagent_type": meta.get("subagent_type", "general-purpose"),
+    return {"subagent_type": attempts[0]["subagent_type"], "attempts": attempts,
             "description": str(meta.get("description", agent)).replace("{key}", key),
             "prompt": prompt, "next_line": str(meta.get("next_line", "")).replace("{key}", key)}
