@@ -391,6 +391,47 @@ class JiraConnector:
         return (f"Jira refused the new {issue_type}: {'; '.join(problems) or 'HTTP 400'}. Nothing was created. "
                 f"`assay bug fields --type {issue_type}` lists its required fields and allowed values")
 
+    # --- Confluence pages (Cloud, same site) --------------------------------------------------------
+
+    @staticmethod
+    def _page_id(ref: str) -> str:
+        ref = str(ref).strip()
+        if ref.isdigit():
+            return ref
+        m = re.search(r"/pages/(\d+)(?:[/?#]|$)", ref) or re.search(r"[?&]pageId=(\d+)", ref)
+        if not m:
+            raise Invalid(f"{ref!r} is not a Confluence page id or page URL (…/pages/<page id>/…)")
+        return m.group(1)
+
+    def _page_request(self, path: str, what: str, **kw):
+        try:
+            return self._request("GET", path, what, **kw)
+        except NotFound:
+            raise NotFound(f"{what} not found; only Confluence Cloud pages on the same site as Jira "
+                           f"({self.base_url}/wiki) can be read this way — export other pages and use "
+                           "assay kb ingest") from None
+
+    def fetch_article(self, ref: str) -> dict:
+        """A Confluence page as a document: {id, title, content, url, children}."""
+        from assay.docconvert import html_to_text
+
+        page_id = self._page_id(ref)
+        raw = self._page_request(f"/wiki/api/v2/pages/{page_id}", f"Confluence page {page_id}",
+                                 params={"body-format": "storage"}) or {}
+        html = ((raw.get("body") or {}).get("storage") or {}).get("value") or ""
+        text, _ = html_to_text(html) if html else ("", None)
+        webui = (raw.get("_links") or {}).get("webui")
+        url = f"{self.base_url}/wiki{webui}" if webui else f"{self.base_url}/wiki/pages/viewpage.action?pageId={page_id}"
+        children, path, pages = [], f"/wiki/api/v2/pages/{page_id}/children", 0
+        while path and pages < 50:
+            body = self._page_request(path, f"children of Confluence page {page_id}") or {}
+            children += [str(c["id"]) for c in body.get("results") or [] if c.get("id")]
+            nxt = (body.get("_links") or {}).get("next")
+            path = nxt.removeprefix(self.base_url) if nxt else None
+            pages += 1
+        return {"id": str(raw.get("id") or page_id), "title": raw.get("title") or page_id, "content": text,
+                "url": url, "children": children}
+
     # --- writing --------------------------------------------------------------------------------
 
     def add_comment(self, key: str, text: str) -> str:

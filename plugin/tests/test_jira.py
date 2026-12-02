@@ -630,3 +630,87 @@ def test_bug_create_cli_on_jira(tracked, run_cli, tmp_path, monkeypatch):
     f.write_text(json.dumps({"summary": "Share button shown to editors", "description": "d",
                              "fields": {"Type": "Bug", "Severity": "Major"}, "links": [{"type": "Relates", "key": "ACME-12"}]}))
     assert run_cli("bug", "create", "--file", f, "--project", "ACME")["key"] == "ACME-99"
+
+
+# --- Confluence pages (Task 4) ------------------------------------------------------------------
+
+PAGES = {
+    "1001": {"id": "1001", "title": "Checkout guide",
+             "body": {"storage": {"representation": "storage", "value":
+                      "<h2>Delivery</h2><p>Pick a <strong>delivery</strong> option.</p><ul><li>Courier</li><li>Pickup</li></ul>"
+                      "<table><tbody><tr><th>Role</th><th>Can share</th></tr><tr><td>Owner</td><td>yes</td></tr></tbody></table>"}},
+             "_links": {"webui": "/spaces/ENG/pages/1001/Checkout+guide", "base": BASE + "/wiki"}},
+    "1002": {"id": "1002", "title": "Release checklist",
+             "body": {"storage": {"value": "<ul><li>Each payment method works</li></ul>"}},
+             "_links": {"webui": "/spaces/ENG/pages/1002/Release+checklist"}},
+}
+CHILDREN = {"1001": {"results": [{"id": "1002", "title": "Release checklist"}], "_links": {}},
+            "1002": {"results": [], "_links": {}}}
+
+
+def page_handler(request):
+    p = request.url.path
+    m = __import__("re").match(r"^/wiki/api/v2/pages/(\d+)(/children)?$", p)
+    if m and m.group(1) in PAGES:
+        if m.group(2):
+            return httpx.Response(200, json=CHILDREN[m.group(1)])
+        assert request.url.params["body-format"] == "storage"
+        return httpx.Response(200, json=PAGES[m.group(1)])
+    return httpx.Response(404, json={"errors": [{"status": 404, "title": "Not Found"}]})
+
+
+def test_fetch_page_by_id_converts_storage_html():
+    art = jira(page_handler).fetch_article("1001")
+    assert (art["id"], art["title"], art["children"]) == ("1001", "Checkout guide", ["1002"])
+    assert art["url"] == BASE + "/wiki/spaces/ENG/pages/1001/Checkout+guide"
+    assert "## Delivery" in art["content"] and "Pick a delivery option." in art["content"]
+    assert "- Courier" in art["content"] and "Owner | yes" in art["content"]
+    assert "<" not in art["content"]
+
+
+@pytest.mark.parametrize("ref", [BASE + "/wiki/spaces/ENG/pages/1001/Checkout+guide",
+                                 BASE + "/wiki/spaces/ENG/pages/1001",
+                                 BASE + "/wiki/pages/viewpage.action?pageId=1001"])
+def test_fetch_page_by_url(ref):
+    assert jira(page_handler).fetch_article(ref)["id"] == "1001"
+
+
+def test_page_reference_that_is_not_a_page_is_invalid():
+    with pytest.raises(Invalid, match="page id"):
+        jira(page_handler).fetch_article("Checkout guide")
+
+
+def test_children_follow_next_link():
+    pages = {"1001": dict(PAGES["1001"]), "1002": PAGES["1002"], "1003": dict(PAGES["1002"], id="1003", title="Third")}
+
+    def handler(request):
+        p = request.url.path
+        if p == "/wiki/api/v2/pages/1001/children" and "cursor" not in request.url.params:
+            return httpx.Response(200, json={"results": [{"id": "1002"}],
+                                             "_links": {"next": "/wiki/api/v2/pages/1001/children?cursor=abc"}})
+        if p == "/wiki/api/v2/pages/1001/children":
+            return httpx.Response(200, json={"results": [{"id": "1003"}], "_links": {}})
+        if p.startswith("/wiki/api/v2/pages/") and p.rsplit("/", 1)[-1] in pages:
+            return httpx.Response(200, json=pages[p.rsplit("/", 1)[-1]])
+        return httpx.Response(404)
+    assert jira(handler).fetch_article("1001")["children"] == ["1002", "1003"]
+
+
+def test_missing_page_is_not_found_and_says_cloud_only():
+    with pytest.raises(NotFound, match="Confluence Cloud"):
+        jira(page_handler).fetch_article("9999")
+
+
+def test_fetch_pages_store_documents_and_unchanged_refetch(svc, tracked):
+    out = connectors.fetch_articles(svc, "ACME", "1001", jira(page_handler), children=True)
+    assert [r["article"] for r in out["ingested"]] == ["1001", "1002"]
+    src = svc.get_source(out["ingested"][0]["source_id"])
+    assert src.kind == "document" and src.origin == BASE + "/wiki/spaces/ENG/pages/1001/Checkout+guide"
+    again = connectors.fetch_articles(svc, "ACME", "1001", jira(page_handler), children=True)
+    assert again["ingested"] == [] and len(again["unchanged"]) == 2
+
+
+def test_kb_article_cli_reads_confluence_page(tracked, run_cli, monkeypatch):
+    monkeypatch.setattr(connectors, "for_project", lambda p: jira(page_handler))
+    out = run_cli("kb", "article", BASE + "/wiki/spaces/ENG/pages/1001/Checkout+guide", "--project", "ACME")
+    assert out["ingested"][0]["title"] == "Checkout guide"

@@ -83,7 +83,8 @@ def ingest(args):
     return {"source": ingest_document(backend(), project_key(args), args.path, args.title, args.origin).to_dict()}
 
 
-@command("kb", "article", help="Store a tracker knowledge base article (YouTrack) as a source; --children adds its sub-articles",
+@command("kb", "article", help="Store a tracker knowledge base article (YouTrack article or Confluence page id/URL) as a source; "
+                  "--children adds its sub-articles",
          args=[arg("id"), PROJECT_ARG, arg("--children", action="store_true")])
 def article(args):
     from assay import connectors
