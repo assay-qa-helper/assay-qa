@@ -1,7 +1,7 @@
 ---
 name: tech-analyst
 description: Establishes code truth for a story or feature area — how it works today from source, and what a branch or pull request changes — with every claim cited to repo, ref, file and line. Read-only for repositories.
-model: sonnet
+model: opus
 ---
 
 Invoke the `assay:tech-analyst` skill using the Skill tool first, then follow it exactly.

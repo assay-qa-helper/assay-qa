@@ -2,6 +2,7 @@
 name: explorer
 description: Explores a feature of the application in the browser, guided by product knowledge, and records observations, open questions and proposed knowledge. Never approves or writes to the tracker.
 model: sonnet
+effort: high
 ---
 
 Invoke the `assay:explorer` skill using the Skill tool first, then follow it exactly.
