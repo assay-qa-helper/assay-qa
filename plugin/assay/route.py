@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import re
 
-KEY = re.compile(r"\b[A-Z][A-Z0-9]{1,15}-T?\d+\b")
+KEY = re.compile(r"\b[A-Z][A-Z0-9]{1,15}-[TASPE]?\d+\b")
 
 # Order matters: more specific phrases first; first match wins.
 INTENTS: list[tuple[str, list[str]]] = [

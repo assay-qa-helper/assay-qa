@@ -223,3 +223,18 @@ class FrontierEntry(Record):
     reason: str | None
     explored_at: datetime | None
     source_ids: list[UUID]
+
+
+@dataclass(frozen=True)
+class TestSet(Record):
+    __test__ = False  # not a pytest class
+
+    key: str
+    project_key: str
+    name: str
+    description: str
+    area_key: str | None
+    test_keys: list[str]
+    created_by: str
+    created_at: datetime
+    archived: bool

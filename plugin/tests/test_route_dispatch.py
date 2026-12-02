@@ -141,3 +141,10 @@ def test_route_reset(msg):
                                  "report for run 3f2a", "show me the results page for DEMO-T4"])
 def test_route_report(msg):
     assert route.route(msg)["intent"] == "report"
+
+
+def test_route_recognises_set_plan_execution_keys():
+    from assay import route
+    assert route.route("run plan ACME-P1 and set ACME-S2")["keys"] == ["ACME-P1", "ACME-S2"]
+    assert route.route("rerun ACME-E3")["keys"] == ["ACME-E3"]
+    assert route.route("explore ACME-A1")["keys"] == ["ACME-A1"]

@@ -101,3 +101,27 @@ def test_gate_approval_needs_a_target(svc, project):
     with svc.db.connect() as conn:
         with pytest.raises(psycopg.errors.CheckViolation):
             conn.execute("insert into gate_approvals (gate, approver_id) values ('explore', %s)", (svc.actor.id,))
+
+
+def test_migration_0004_wraps_existing_official_runs(svc, project):
+    from assay.models import Step
+    t1 = svc.draft_test("ACME", "One", "", [Step("a", "b")]); svc.approve_test(t1.key, 1)
+    t2 = svc.draft_test("ACME", "Two", "", [Step("a", "b")]); svc.approve_test(t2.key, 1)
+    r1 = svc.start_run(t1.key, 1, "local")
+    svc.finish_run(r1.id, "ok", "pass", [])
+    r2 = svc.start_run(t2.key, 1, "local")
+    # Put the database back in its pre-0004 state, then replay the wrapping part of the migration.
+    sql = (Path(migrate.__file__).parent / "migrations" / "0004_executions.sql").read_text()
+    wrap = sql[sql.index("CREATE TEMP TABLE run_wrap"):]
+    with svc.db.connect() as conn:
+        conn.execute("update runs set execution_item_id = null")
+        conn.execute("delete from execution_items")
+        conn.execute("delete from executions")
+        conn.execute(wrap.replace("ON COMMIT DROP ", ""))
+        rows = conn.execute("""select e.key, e.title, e.status, e.finished_at, r.id as run_id, r.finished_at as run_fin
+                               from runs r join execution_items i on i.id = r.execution_item_id
+                               join executions e on e.id = i.execution_id order by e.seq""").fetchall()
+    assert [(r["key"], r["title"], r["status"]) for r in rows] == [
+        ("ACME-E1", "Run of ACME-T1 (before executions)", "finished"),
+        ("ACME-E2", "Run of ACME-T2 (before executions)", "finished")]
+    assert rows[0]["finished_at"] == rows[0]["run_fin"] and rows[1]["finished_at"] is not None
