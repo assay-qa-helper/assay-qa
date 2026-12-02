@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import re
 
+from psycopg.types.json import Jsonb
+
 from assay.errors import Invalid, NotFound
 from assay.models import Execution, ExecutionItem
 from assay.service.base import ServiceBase
@@ -44,6 +46,7 @@ class ExecutionsMixin(ServiceBase):
         rows = conn.execute(f"""select i.position, t.key as test_key, v.version, pl.key as from_plan,
                                        {ITEM_VERDICT} as verdict, {ITEM_RUN_IDS} as run_ids,
                                        {FINAL_VERDICT if top else "null::text"} as final_verdict,
+                                       i.needs_change,
                                        (select pv.version from execution_items pi
                                         join test_versions pv on pv.id = pi.test_version_id
                                         where pi.execution_id = %s and pi.test_id = i.test_id) as parent_version
@@ -57,7 +60,8 @@ class ExecutionsMixin(ServiceBase):
                                first_verdict=r["verdict"] if top else None,
                                final_verdict=r["final_verdict"],
                                version_changed=({"from": r["parent_version"], "to": r["version"]}
-                                                if r["parent_version"] not in (None, r["version"]) else None))
+                                                if r["parent_version"] not in (None, r["version"]) else None),
+                               needs_change=r["needs_change"])
                  for r in rows]
         plans = [r["key"] for r in conn.execute(
             """select pl.key from execution_plans x join test_plans pl on pl.id = x.plan_id
@@ -153,6 +157,10 @@ class ExecutionsMixin(ServiceBase):
     @staticmethod
     def _pin(conn, test_id):
         """Step 3: the latest approved version, or (None, reason) when the test has none to run."""
+        mark = conn.execute("select obsolete_at, needs_change_note, needs_change_at from tests where id = %s",
+                            (test_id,)).fetchone()
+        if mark["obsolete_at"] is not None:
+            return None, "obsolete"
         latest = conn.execute("select status from test_versions where test_id = %s order by version desc limit 1",
                               (test_id,)).fetchone()
         if latest["status"] == "retired":
@@ -161,7 +169,9 @@ class ExecutionsMixin(ServiceBase):
                             order by version desc limit 1""", (test_id,)).fetchone()
         if not v:
             return None, "no approved version (draft only)"
-        return v, None
+        nc = ({"note": mark["needs_change_note"], "at": mark["needs_change_at"].isoformat()}
+              if mark["needs_change_at"] is not None else None)
+        return {**v, "needs_change": nc}, None
 
     def _new_execution(self, conn, project_row, title: str, environment: str, parent_id=None,
                        standalone: bool = False):
@@ -201,8 +211,8 @@ class ExecutionsMixin(ServiceBase):
                 conn.execute("insert into execution_plans (execution_id, plan_id) values (%s,%s)", (eid, pid))
             for pos, (t, v, plan_id) in enumerate(items, start=1):
                 conn.execute("""insert into execution_items (execution_id, test_id, test_version_id, position,
-                                                             from_plan_id) values (%s,%s,%s,%s,%s)""",
-                             (eid, t["test_id"], v["id"], pos, plan_id))
+                                                             from_plan_id, needs_change) values (%s,%s,%s,%s,%s,%s)""",
+                             (eid, t["test_id"], v["id"], pos, plan_id, Jsonb(v["needs_change"]) if v["needs_change"] else None))
         # The execution key gets its own session, so the `execution` gate and the executor's dispatch key on it.
         self.open_session(project, key, flow="execution", mode="execution")
         return {"execution": self.get_execution(key), "skipped": skipped}
@@ -259,8 +269,9 @@ class ExecutionsMixin(ServiceBase):
                                                environment, parent_id=parent["id"])
             for pos, (r, v) in enumerate(items, start=1):
                 conn.execute("""insert into execution_items (execution_id, test_id, test_version_id, position,
-                                                             from_plan_id) values (%s,%s,%s,%s,%s)""",
-                             (eid, r["test_id"], v["id"], pos, r["from_plan_id"]))
+                                                             from_plan_id, needs_change) values (%s,%s,%s,%s,%s,%s)""",
+                             (eid, r["test_id"], v["id"], pos, r["from_plan_id"],
+                              Jsonb(v["needs_change"]) if v["needs_change"] else None))
         # Like start_execution: its own session, so it needs its own `execution` gate approval.
         self.open_session(parent["project_key"], sub_key, flow="execution", mode="execution")
         return {"execution": self.get_execution(sub_key), "skipped": skipped}

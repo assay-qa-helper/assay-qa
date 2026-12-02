@@ -183,3 +183,9 @@ def test_fallback_general_purpose_keeps_marker_profile():
         assert not decide({**SUB, "tool_name": "Agent", "tool_input": {}}).allow
     finally:
         dispatch.clear_marker()
+
+
+def test_subagent_denied_test_marks():
+    for cmd in ["assay test obsolete ACME-T1", "assay test needs-change ACME-T1 --note x", "assay test restore ACME-T1"]:
+        assert not decide(bash(cmd, **SUB)).allow, cmd
+        assert decide(bash(cmd)).allow, cmd

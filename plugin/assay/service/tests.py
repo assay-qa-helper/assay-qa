@@ -3,7 +3,7 @@ from __future__ import annotations
 from psycopg.types.json import Jsonb
 
 from assay.errors import Conflict, Invalid, NotApproved, NotFound
-from assay.models import Citation, Step, TestVersion
+from assay.models import Citation, Step, TestVersion, _plain
 from assay.service.base import ServiceBase
 
 TV_SELECT = """select v.*, t.key, p.key as project_key, u.name as author,
@@ -37,7 +37,61 @@ class TestsMixin(ServiceBase):
             "select knowledge_revision_id from test_version_knowledge where test_version_id = %s order by ctid", (r["id"],))]
         return TestVersion(r["id"], r["key"], r["project_key"], r["version"], r["title"], r["preconditions"],
                            [Step(**s) for s in r["steps"]], r["story_ref"], r["status"], kids, r["author"],
-                           r["approved_by"], r["approved_at"], r["created_at"], r.get("area_ref"))
+                           r["approved_by"], r["approved_at"], r["created_at"], r.get("area_ref"), self._marks(conn, r["test_id"]))
+
+    def _marks(self, conn, test_id) -> dict:
+        t = conn.execute("""select t.obsolete_at, t.needs_change_note, t.needs_change_at, u.name as by
+                              from tests t left join users u on u.id = t.needs_change_by where t.id = %s""",
+                         (test_id,)).fetchone()
+        return {"obsolete": t["obsolete_at"] is not None,
+                "needs_change": ({"note": t["needs_change_note"], "at": t["needs_change_at"], "by": t["by"]}
+                                 if t["needs_change_at"] is not None else None)}
+
+    def _test_row(self, conn, key: str):
+        t = conn.execute("select * from tests where key = %s for update", (key,)).fetchone()
+        if not t:
+            raise NotFound(f"test {key} does not exist")
+        return t
+
+    def test_marks(self, key: str) -> dict:
+        with self.db.connect() as conn:
+            t = conn.execute("select id from tests where key = %s", (key,)).fetchone()
+            if not t:
+                raise NotFound(f"test {key} does not exist")
+            return _plain(self._marks(conn, t["id"]))
+
+    def mark_obsolete(self, key: str) -> dict:
+        with self.db.connect() as conn:
+            t = self._test_row(conn, key)
+            conn.execute("update tests set obsolete_at = coalesce(obsolete_at, now()), obsolete_by = coalesce(obsolete_by, %s) "
+                         "where id = %s", (self.actor.id, t["id"]))
+            return _plain(self._marks(conn, t["id"]))
+
+    def restore_test(self, key: str) -> dict:
+        with self.db.connect() as conn:
+            t = self._test_row(conn, key)
+            conn.execute("update tests set obsolete_at = null, obsolete_by = null where id = %s", (t["id"],))
+            return _plain(self._marks(conn, t["id"]))
+
+    def mark_needs_change(self, key: str, note: str) -> dict:
+        if not note or not note.strip():
+            raise Invalid("a needs-change mark needs a note saying what must change")
+        with self.db.connect() as conn:
+            t = self._test_row(conn, key)
+            conn.execute("update tests set needs_change_note = %s, needs_change_at = now(), needs_change_by = %s "
+                         "where id = %s", (note.strip(), self.actor.id, t["id"]))
+            return _plain(self._marks(conn, t["id"]))
+
+    def clear_needs_change(self, key: str) -> dict:
+        with self.db.connect() as conn:
+            t = self._test_row(conn, key)
+            self._clear_needs_change(conn, t["id"])
+            return _plain(self._marks(conn, t["id"]))
+
+    @staticmethod
+    def _clear_needs_change(conn, test_id):
+        conn.execute("update tests set needs_change_note = null, needs_change_at = null, needs_change_by = null "
+                     "where id = %s", (test_id,))
 
     def _insert_version(self, conn, test_id, version, title, preconditions, steps, story_ref, knowledge_ids, status="draft",
                         area_ref=None):
@@ -126,6 +180,10 @@ class TestsMixin(ServiceBase):
                 conn.execute("""insert into approvals (subject_kind, subject_id, approver_id, note)
                                 values ('test_version', %s, %s, %s)""",
                              (cur["id"], self.actor.id, "accept_observed" if observed else None))
+            # A version created after the mark answers it; approving an older version does not.
+            conn.execute("""update tests set needs_change_note = null, needs_change_at = null, needs_change_by = null
+                            where id = %s and needs_change_at is not null and needs_change_at < %s""",
+                         (t["id"], cur["created_at"]))
             return self._tv(conn, conn.execute(TV_SELECT + " where v.id = %s", (cur["id"],)).fetchone())
 
     def retire_test(self, key: str, base_version: int) -> TestVersion:
@@ -148,14 +206,22 @@ class TestsMixin(ServiceBase):
                     raise NotFound(f"test {key} has no version {version}")
             return self._tv(conn, row)
 
-    def list_tests(self, project: str, status: str | None = None, area: str | None = None) -> list[TestVersion]:
+    def list_tests(self, project: str, status: str | None = None, area: str | None = None,
+                   marks: str | None = None) -> list[TestVersion]:
+        if marks not in (None, "obsolete", "needs_change"):
+            raise Invalid("marks must be obsolete or needs_change")
         with self.db.connect() as conn:
             self._project_row(conn, project)
             rows = conn.execute(f"""select * from (select distinct on (x.test_id) x.* from ({TV_SELECT}) x
                                     where x.project_key = %s order by x.test_id, x.version desc) cur
                                     where (%s::text is null or status = %s) and (%s::text is null or area_ref = %s)
+                                    and (%s::text is null
+                                         or (%s = 'obsolete' and exists (select 1 from tests m where m.id = cur.test_id
+                                                                         and m.obsolete_at is not null))
+                                         or (%s = 'needs_change' and exists (select 1 from tests m where m.id = cur.test_id
+                                                                             and m.needs_change_at is not null)))
                                     order by (select seq from tests where id = cur.test_id)""",
-                                (project, status, status, area, area)).fetchall()
+                                (project, status, status, area, area, marks, marks, marks)).fetchall()
             return [self._tv(conn, r) for r in rows]
 
     def test_history(self, key: str) -> list[TestVersion]:

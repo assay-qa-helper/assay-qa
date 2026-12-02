@@ -194,7 +194,7 @@ def test_migration_0006_replaces_set_entries(pg_uri, request):
         for pos, (kind, ref) in enumerate([("test", tid[1]), ("set", sid), ("test", tid[4])], 1):
             conn.execute("""insert into test_plan_entries (plan_id, kind, ref_id, position, added_by)
                             values (%s,%s,%s,%s,%s)""", (plan, kind, ref, pos, uid))
-    assert migrate.apply(db) == 6
+    assert migrate.apply(db, upto=6) == 6
     with db.connect() as conn:
         rows = conn.execute("""select e.kind, t.key, e.position from test_plan_entries e
                                join tests t on t.id = e.ref_id order by e.position""").fetchall()

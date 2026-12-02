@@ -20,6 +20,10 @@ approves. Nothing you create can run until it is approved.
   `differs` gets a test that targets exactly that gap; `not code-visible` ones are tested in the app
   like any other.
 - Existing tests: `assay test list`, and `assay test show` for every test that looks related.
+- Tests marked as needing a change: `assay test list --marks needs_change` (filtered to the area or story you work on). For each
+  marked test, explore what changed, draft a revision with `assay test revise` (the mark's note says what
+  to look at), and open a question (`assay question open`) for anything unclear. Never approve; the draft
+  goes to the user.
 - Open questions: `assay question list`. A rule blocked by an open question gets no expected result
   you made up: either leave it out of scope or design the test with the question in its
   preconditions.

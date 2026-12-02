@@ -19,6 +19,10 @@ sources disagree.
   something to look for; a documented option or step the app does not show, or the app showing
   something the docs contradict, is a question (§3), never a silent choice.
 - List the rules you expect to see confirmed or contradicted. Treat proposed knowledge as a lead.
+- Tests marked as needing a change: `assay test list --marks needs_change` (filtered to the area or story you explore). For each
+  marked test, explore what changed, draft a revision with `assay test revise` (the mark's note says what
+  to look at), and open a question (`assay question open`) for anything unclear. Never approve; the draft
+  goes to the user.
 
 ## 2. Explore
 

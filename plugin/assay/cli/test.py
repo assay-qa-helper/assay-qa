@@ -51,9 +51,30 @@ def show(args):
     return {"test": backend().get_test(args.key, args.version).to_dict()}
 
 
-@command("test", "list", help="List tests (latest version of each)", args=[PROJECT_ARG, arg("--status"), arg("--area")])
+@command("test", "list", help="List tests (latest version of each)", args=[PROJECT_ARG, arg("--status"), arg("--area"),
+                                                              arg("--marks", choices=["obsolete", "needs_change"])])
 def list_(args):
-    return {"tests": [t.to_dict() for t in backend().list_tests(project_key(args), args.status, args.area)]}
+    return {"tests": [t.to_dict() for t in backend().list_tests(project_key(args), args.status, args.area, args.marks)]}
+
+
+@command("test", "obsolete", help="Mark a test obsolete: it is never run (user decision)", args=[arg("key")])
+def obsolete(args):
+    return {"key": args.key, "marks": backend().mark_obsolete(args.key)}
+
+
+@command("test", "restore", help="Remove a test's obsolete mark", args=[arg("key")])
+def restore(args):
+    return {"key": args.key, "marks": backend().restore_test(args.key)}
+
+
+@command("test", "needs-change", help="Mark a test as needing a change (it still runs, with a warning), or clear the mark",
+         args=[arg("key"), arg("--note", help="what must change"), arg("--clear", action="store_true")])
+def needs_change(args):
+    if args.clear == bool(args.note):
+        raise Invalid("give --note \"what must change\" or --clear")
+    svc = backend()
+    return {"key": args.key, "marks": svc.clear_needs_change(args.key) if args.clear
+            else svc.mark_needs_change(args.key, args.note)}
 
 
 @command("test", "history", help="All versions of a test", args=[arg("key")])

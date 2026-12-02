@@ -124,6 +124,7 @@ class TestVersion(Record):
     approved_at: datetime | None
     created_at: datetime
     area_ref: str | None = None
+    marks: dict | None = None  # {'obsolete': bool, 'needs_change': {note, at, by} | None}
 
 
 @dataclass(frozen=True)
@@ -267,6 +268,7 @@ class ExecutionItem(Record):
     first_verdict: str | None = None
     final_verdict: str | None = None
     version_changed: dict | None = None
+    needs_change: dict | None = None  # the test's needs-change mark ({note, at}) frozen when the item was created
 
 
 @dataclass(frozen=True)

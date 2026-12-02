@@ -43,7 +43,7 @@ tool_groups:
     - mcp__*__browser_*
 
 bash_patterns:
-  approve: '\bassay["'']?\s+(gate\s+(approve|clear)|test\s+approve|kb\s+(confirm|dispute)|bug\s+create|explore\s+approve|area\s+(policy|confirm)|review\s+confirm|frontier\s+exclude|role\s+forget|project\s+reset)\b'
+  approve: '\bassay["'']?\s+(gate\s+(approve|clear)|test\s+(approve|obsolete|restore|needs-change)|kb\s+(confirm|dispute)|bug\s+create|explore\s+approve|area\s+(policy|confirm)|review\s+confirm|frontier\s+exclude|role\s+forget|project\s+reset)\b'
   tracker_write: '\bassay["'']?\s+story\s+(comment|tag)\b'
   browser: '\bplaywright-cli\b'
   repo_write: '\bgit\b[^|;&]*?\s(commit|push|checkout|switch|reset|merge|rebase|clean|stash|apply|am|cherry-pick|revert|restore|rm|mv|add|tag|pull|init|clone|update-ref|config|gc|notes|worktree|submodule|replace|filter-branch|branch\s+-[dDmMcCf])\b'
