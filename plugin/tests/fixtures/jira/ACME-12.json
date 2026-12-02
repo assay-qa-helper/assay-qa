@@ -1,0 +1,51 @@
+{
+  "expand": "renderedFields,names,schema,operations,editmeta,changelog,versionedRepresentations",
+  "id": "10012",
+  "self": "https://acme.atlassian.net/rest/api/2/issue/10012",
+  "key": "ACME-12",
+  "names": {
+    "summary": "Summary",
+    "description": "Description",
+    "status": "Status",
+    "fixVersions": "Fix versions",
+    "comment": "Comment",
+    "issuelinks": "Linked Issues",
+    "subtasks": "Sub-tasks",
+    "attachment": "Attachment",
+    "labels": "Labels",
+    "customfield_10020": "Sprint",
+    "customfield_10101": "Branch",
+    "customfield_10102": "Pull request"
+  },
+  "fields": {
+    "summary": "Share a notebook with a teammate",
+    "description": "Owners can share a notebook.\n\n*Acceptance criteria*\n# Only the owner sees the Share button\n# Editors should *not* be able to share.",
+    "status": {"name": "In Progress", "statusCategory": {"key": "indeterminate"}},
+    "fixVersions": [{"id": "10200", "name": "2.4"}],
+    "labels": ["sharing"],
+    "customfield_10020": [
+      {"id": 6, "name": "Sprint 13", "state": "closed", "boardId": 1},
+      {"id": 7, "name": "Sprint 14", "state": "active", "boardId": 1}
+    ],
+    "customfield_10101": "feature/ACME-12-share-dialog",
+    "customfield_10102": null,
+    "comment": {
+      "comments": [
+        {"id": "10500", "author": {"accountId": "5b10a2844c20165700ede21g", "displayName": "Product Manager"},
+         "body": "Editors can view but not share.", "created": "2026-11-20T10:15:30.000+0000"}
+      ],
+      "maxResults": 1, "total": 1, "startAt": 0
+    },
+    "issuelinks": [
+      {"id": "10300", "type": {"id": "10000", "name": "Relates", "inward": "relates to", "outward": "relates to"},
+       "outwardIssue": {"id": "10007", "key": "ACME-7", "fields": {"summary": "Notebook permissions"}}},
+      {"id": "10301", "type": {"id": "10001", "name": "Blocks", "inward": "is blocked by", "outward": "blocks"},
+       "inwardIssue": {"id": "10005", "key": "ACME-5", "fields": {"summary": "Teammate directory"}}}
+    ],
+    "subtasks": [{"id": "10013", "key": "ACME-13", "fields": {"summary": "Share dialog copy"}}],
+    "attachment": [
+      {"id": "10400", "filename": "mock.png", "mimeType": "image/png",
+       "content": "https://acme.atlassian.net/rest/api/2/attachment/content/10400"}
+    ]
+  }
+}

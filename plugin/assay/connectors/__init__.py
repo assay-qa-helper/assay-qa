@@ -17,14 +17,20 @@ def for_project(project: Project) -> TrackerConnector:
                       "read the story with the tracker's MCP tools, save it with `assay story snapshot KEY "
                       "--title T --url U --content-file F`, and write comments with the MCP tools after the "
                       "user approves (gate tracker_write)")
-    if kind != "youtrack":
-        raise Invalid(f"tracker type '{kind}' is not supported yet (supported: youtrack)")
+    if kind not in ("youtrack", "jira"):
+        raise Invalid(f"tracker type '{kind}' is not supported yet (supported: youtrack, jira)")
     if not tracker.get("base_url"):
         raise Invalid(f"project {project.key}: set tracker.base_url")
-    alias = tracker.get("token_alias") or "youtrack"
+    alias = tracker.get("token_alias") or kind
     token = config.secret(alias)
+    label = "YouTrack" if kind == "youtrack" else "Jira"
     if not token:
-        raise Invalid(f"no YouTrack token stored; set the token with: assay secret set {alias}")
+        raise Invalid(f"no {label} token stored; set the token with: assay secret set {alias}")
+    if kind == "jira":
+        from assay.connectors.jira import JiraConnector
+
+        return JiraConnector(tracker["base_url"], token, email=tracker.get("email"), fields=tracker.get("fields"),
+                             token_alias=alias)
     from assay.connectors.youtrack import YouTrackConnector
 
     return YouTrackConnector(tracker["base_url"], token, tracker.get("fields"), token_alias=alias)
