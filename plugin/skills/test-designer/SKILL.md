@@ -12,7 +12,13 @@ approves. Nothing you create can run until it is approved.
 
 - The approved analysis: `assay session show KEY` → `artifacts.analysis` → `assay source show <id>`.
 - Knowledge for the feature: `assay kb search "<feature>"`, `assay kb list --status confirmed`; flows
-  and locators help write precise steps.
+  and locators help write precise steps. The team's checklists (`assay kb list --type check`, also
+  `--area <key>`) and user documentation (`--type help_doc`, `--type flow`) come before your own
+  ideas of what to check.
+- The tech-analyst's analysis, if one exists (`assay source find --origin code-analysis:KEY`): its
+  **Acceptance criteria vs the change** table. A criterion marked `partial`, `not found` or
+  `differs` gets a test that targets exactly that gap; `not code-visible` ones are tested in the app
+  like any other.
 - Existing tests: `assay test list`, and `assay test show` for every test that looks related.
 - Open questions: `assay question list`. A rule blocked by an open question gets no expected result
   you made up: either leave it out of scope or design the test with the question in its
@@ -29,7 +35,11 @@ cover it. A test list that is "the rules I happened to think of" is the failure 
    (seller, store, account, language). Add the rules (analysis rules, confirmed knowledge) and the
    roles. If the inventory is missing or thin for a page the feature uses, say so and recommend
    exploring it (`explore the <area> area`) instead of guessing what is there.
-2. **Domain checklist.** Add what a seasoned tester of this kind of feature always checks, as
+2. **Team checklists.** Every `check` item that applies to the feature is a row. A confirmed one
+   is a `rule` basis (cite its source quote); a proposed one is a lead the user confirms like an
+   assumption. A checklist line marked vague gets a row with "needs a concrete expected result"
+   until its question is answered.
+3. **Domain checklist.** Add what a seasoned tester of this kind of feature always checks, as
    **proposed assumptions** the user confirms: for a checkout, for example — each delivery option and
    slot, delivery instructions, changing the address (and what it changes: fee, availability, time),
    address validation, contact details, each payment method and editing it, promo or voucher codes,
@@ -38,7 +48,7 @@ cover it. A test list that is "the rules I happened to think of" is the failure 
    what applies; mark each "assumption — confirm". An assumption the user confirms is saved as an
    interview answer (`assay source add --kind interview_answer`) so a step can cite it as a `rule`;
    an unconfirmed one can only back an `observed` step or stays out of scope.
-3. **Techniques per row** — name the one you use:
+4. **Techniques per row** — name the one you use:
    - a choice group → one test per option (equivalence classes), plus the default;
    - an input → valid, invalid, empty, boundary (min/max length, format);
    - a change that affects something else (address → fee, seller → cart) → before/after state;
@@ -47,11 +57,11 @@ cover it. A test list that is "the rules I happened to think of" is the failure 
      (pairwise; full decision table only for rules that genuinely combine);
    - each role → what it can and cannot do;
    - error guessing → what typically breaks here (stale totals, lost edits, double submit).
-4. **Coverage table** — one row per inventory item, option or rule:
+5. **Coverage table** — one row per inventory item, option or rule:
    `# | Page | Control or rule | Option / case | Technique | Test (key or "new: title") | Basis (rule / observed / assumption)`.
    **Every row has a test or a reason** ("out of scope: payment placed — never in exploration",
    "blocked by question Q3"). No silent gaps.
-5. Check mechanically: after drafting, `assay coverage area <key>` lists inventoried options no test
+6. Check mechanically: after drafting, `assay coverage area <key>` lists inventoried options no test
    mentions. Each one gets a test or a reason in the table.
 
 ## 2b. Scope table (show it, wait for the user)

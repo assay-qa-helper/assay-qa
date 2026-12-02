@@ -104,6 +104,13 @@ Fill **Searched** for every question that involved a search, even one with no hi
 
 0. **Prior analysis.** `assay source find --origin code-analysis:KEY`. If one exists, this run is a
    **delta**: read the newest, carry its repos-and-refs table forward, and report what moved.
+   **Other tools' reports** on this story (the user names them, or `assay kb search "KEY"` finds a
+   source whose origin starts `external:`): read them as leads. Verify each finding against the
+   code yourself; in the analysis say which you confirmed, which the code contradicts, and which you
+   could not settle. Never copy a verdict from them.
+0b. **Acceptance criteria.** Read the story snapshot (`assay story fetch KEY`, or for tracker access
+   `mcp` the newest story snapshot, found with `assay kb search "KEY"`) and list the criteria **one bullet = one
+   criterion**, numbered as the story groups them.
 1. **Repos.** Resolve them, show the list, and wait for the user to confirm or extend it, unless
    the user named them.
 2. **Existing behaviour first.** For each repo, pin the default branch and read the feature area.
@@ -116,11 +123,25 @@ Fill **Searched** for every question that involved a search, even one with no hi
    depth — draft pull requests too. In a delta, a pull request whose head moved also gets a diff
    from the prior head to the current head ("what changed since the last analysis"); a status
    change (open → merged) re-checks every finding that rested on the old status.
+4b. **Criteria against the change.** For every criterion, one verdict:
+   - `implemented` — the change contains code that does it; cite the changed line(s).
+   - `partial` — some of it; say exactly which part is missing or differs.
+   - `not found` — nothing in the change does it; say the literal searches you ran (Rule 4: this
+     is "not found in what was searched", never "absent").
+   - `differs` — the code does something else than the criterion says; quote both.
+   - `not code-visible` — copy, layout, content, configuration or behaviour of another system;
+     say what would settle it (usually: test it in the running app).
+   - `pre-existing` — the default branch already did it before the change; cite it there.
+   A commit message, branch name or pull request title is never evidence of a verdict (Rule 9).
+   `implemented` means the code exists, not that it works: every criterion still needs a test.
 5. **Assemble** the analysis below, reconcile findings in tension (Rule 12), and save it:
    `assay source add --kind code --title "Impact analysis KEY" --origin code-analysis:KEY --content-file <file>`.
 6. **Propose knowledge** for general mechanisms (type `domain_rule` or `heuristic`), each citing
    an exact quote of the analysis source (`--cite <source id>::<quote>`).
-7. **Return** the summary, open questions and proposed knowledge ids.
+7. **Return** the summary (criteria counts by verdict first, then every criterion that is not
+   `implemented` or `pre-existing`), open questions and proposed knowledge ids. A `differs`
+   criterion is always an open question: the story or the code is wrong, and that is the user's
+   call.
 
 ```
 # Technical analysis: {KEY}
@@ -132,6 +153,12 @@ Fill **Searched** for every question that involved a search, even one with no hi
 ### Refs that moved
 ### Pull requests added, removed or changed status
 ### Findings from the prior analysis now stale
+
+## Acceptance criteria vs the change
+| # | criterion (verbatim) | verdict | evidence or searches | what testing must confirm |
+
+## Other tools' findings          (when a report exists)
+| finding | confirmed / contradicted / cannot settle | evidence |
 
 ## Existing behaviour
 ### {area}

@@ -71,12 +71,30 @@ def history(args):
     return {"revisions": [r.to_dict() for r in backend().knowledge_history(args.item)]}
 
 
-@command("kb", "ingest", help="Store a Markdown or plain-text document as a source",
+@command("kb", "ingest", help="Store a document (Markdown, text, CSV, HTML, Word) as a source; a folder ingests every one in it",
          args=[arg("path"), PROJECT_ARG, arg("--title"), arg("--origin")])
 def ingest(args):
-    from assay.kbimport import ingest_document
+    from pathlib import Path
 
+    from assay.kbimport import ingest_document, ingest_folder
+
+    if Path(args.path).is_dir():
+        return ingest_folder(backend(), project_key(args), args.path)
     return {"source": ingest_document(backend(), project_key(args), args.path, args.title, args.origin).to_dict()}
+
+
+@command("kb", "article", help="Store a tracker knowledge base article (YouTrack) as a source; --children adds its sub-articles",
+         args=[arg("id"), PROJECT_ARG, arg("--children", action="store_true")])
+def article(args):
+    from assay import connectors
+
+    svc = backend()
+    key = project_key(args)
+    project = svc.get_project(key)
+    if ((project.settings or {}).get("tracker") or {}).get("access") == "mcp":
+        raise Invalid("this project reads its tracker through MCP: read the article with the tracker's MCP tools, "
+                      "save it verbatim to a Markdown file, then `assay kb ingest FILE --origin <article url>`")
+    return connectors.fetch_articles(svc, key, args.id, connectors.for_project(project), args.children)
 
 
 @command("kb", "import", help="Import a Markdown KB tree (<category>/...md) as proposed knowledge",

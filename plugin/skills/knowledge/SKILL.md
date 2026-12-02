@@ -17,15 +17,47 @@ still open.
 
 ## 2. Bring in documents
 
-- A Markdown or text file: `assay kb ingest PATH [--title T] [--origin <url or version>]`. The
-  result's `source.id` is what citations point to. PDFs and Word files are not supported yet; ask
-  for a Markdown or text export.
-- A whole Markdown knowledge base laid out as `<category>/…md` (heuristics, flows, locators,
+- **A file or a folder:** `assay kb ingest PATH [--title T] [--origin <url or version>]`. Markdown,
+  text, CSV, HTML (Confluence or wiki exports, saved web pages) and Word `.docx` are read; HTML and
+  Word are converted to plain text first, and that text is what citations quote. A folder ingests
+  every readable file in it and lists what it skipped and why. Re-ingesting an unchanged file
+  reuses its source. PDF and Excel are not read: ask for a Markdown, HTML or Word export, or CSV for
+  a sheet. The result's `source.id` (or each row's `source_id`) is what citations point to.
+- **YouTrack knowledge base articles** (tracker access `api`): `assay kb article <article id>
+  [--children]` stores the article, and with `--children` every sub-article, as document sources.
+- **Through a tracker's MCP server** (tracker access `mcp`, Confluence through the Atlassian MCP):
+  read the page with the MCP tools, write it **verbatim** to a Markdown file, then
+  `assay kb ingest FILE --origin <page url>`.
+- **A whole Markdown knowledge base** laid out as `<category>/…md` (heuristics, flows, locators,
   checks, test-data, help-docs, confirmed, environments): `assay kb import DIR`. Every file becomes a
   proposed item. `credentials/` is never imported; tell the user to store accounts with
   `assay secret set`.
-- An internal web page: use the explorer flow (assay:orchestrator → explore), which
-  records what the page shows as observations.
+- **An internal web page** that needs a login: use the explorer flow (assay:orchestrator →
+  explore), which records what the page shows as observations.
+
+## 2b. Turn documents into knowledge
+
+Ingesting stores the text; knowledge is what tests and exploration use. After ingesting, propose
+items from it (§4), each citing the exact line it rests on:
+
+- **Checklists** (release, regression, smoke, "before we ship" lists): one `check` item per line
+  that says something to verify, titled with the check itself. Keep the checklist's grouping in the
+  title or body (`Checkout — each payment method can be edited`). When an item belongs to a feature
+  area, pass `--area <key>` so it is reviewed and confirmed with that area. A line that is vague
+  ("checkout works") is kept but marked in the body as `vague — needs a concrete expected result`,
+  and a question is opened for it.
+- **User documentation and help pages:** how a user does something → `flow`; what the product
+  promises or refuses → `domain_rule`; a page's purpose and contents → `help_doc`. Documentation
+  describes intended behaviour: when the running app differs, that is a question (or a bug), never a
+  silent correction of either.
+- **Reports from other tools** (an acceptance-criteria check of a branch, a static analysis, a
+  previous QA report): store them verbatim, `assay source add --kind document --title "<tool>:
+  <what>" --origin external:<tool>:<story key or scope> --content-file <file>`. They are leads for
+  the analysts, never knowledge on their own: propose nothing from them unless the user confirms
+  the finding or another source backs it.
+
+Show the user what was proposed, grouped by document, and ask which to confirm. Several can be
+confirmed in one answer; run `assay kb confirm` for each one they named.
 
 ## 3. Interview the expert
 

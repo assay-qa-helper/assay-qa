@@ -34,7 +34,9 @@ PostgreSQL database (`pgserver`) under `~/.assay/`. Run `/assay:setup` to finish
 missing, such as the browser driver install. Change your answers with `/plugin configure assay@assay`.
 
 Tokens stay on your machine (the system keychain and `~/.assay/secrets.yml`, mode 0600) and never
-enter the chat or the database. To use your own PostgreSQL, enter its URL in the install form.
+enter the chat or the database. To use your own PostgreSQL, enter its URL in the install form
+(`postgresql://user:password@host:5432/db`); Assay keeps the password in `secrets.yml`, not in its
+settings file. A URL without a password uses `PGPASSWORD` or `~/.pgpass`.
 
 ## Use
 
@@ -43,7 +45,11 @@ Say what you want with a story key: "analyse ACME-12", "groom ACME-12", "create 
 (reads your code repositories), "triage the failures of ACME-T3" or "report a bug: …", "automate ACME-T1"
 (writes a scenario spec for your automation). "Show the report for the checkout area" opens a local page with the tests, every run's
 screenshots, video, console and network evidence, and the coverage table; it never leaves your machine. To teach it the product:
-"load docs from <file>" or "interview me about sharing". The [Acme Notes example](examples/acme-notes/README.md)
+"load docs from <file or folder>" (Markdown, text, CSV, HTML or Word exports), "import the
+YouTrack article KB-A-1 and its children", "import our release checklist" (each line becomes a check
+that test design covers) or "interview me about sharing". "Are the ACs of ACME-12 met in the branch?"
+gives a per-criterion verdict from the code; a report from another tool can be loaded as a lead the
+analysts verify. The [Acme Notes example](examples/acme-notes/README.md)
 walks through the whole path.
 
 Without a story: "explore the app" or "learn the sharing area" builds a map of your app (pages, roles,

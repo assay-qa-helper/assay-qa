@@ -28,8 +28,9 @@ text.
    gives a reason. Also check that each choice group has a test per option, each editable section is
    edited at least once (valid and invalid), each switch (seller, store) is exercised with existing
    state (a non-empty cart), and each change's effect is asserted (before/after).
-6. **Coverage gaps.** Compare against the analysis rules (`artifacts.analysis` in the session) and
-   confirmed knowledge. What rule, role, refusal path, boundary or error has no test at all? Name
+6. **Coverage gaps.** Compare against the analysis rules (`artifacts.analysis` in the session),
+   confirmed knowledge, the team's checklists (`assay kb list --type check`) and, when a tech
+   analysis exists, every acceptance criterion it did not mark `implemented` or `pre-existing`. What rule, role, refusal path, boundary or error has no test at all? Name
    the rule and propose the missing test in one line.
 7. **Evidence.** Expected results must rest on the story, confirmed knowledge or an answer. An
    expected result that rests on nothing is a finding; so is a test that ignores an open question.

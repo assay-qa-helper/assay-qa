@@ -19,14 +19,19 @@ _SETUP_HINT = "run /assay:setup"
 
 
 class Database:
-    def __init__(self, uri: str):
+    def __init__(self, uri: str, password: str | None = None):
         self.uri = uri
+        self._password = password
 
     @classmethod
     def open(cls, cfg: dict) -> "Database":
         url = cfg.get("database_url")
         if url:
-            db = cls(url)
+            from assay import config
+
+            # The password lives in secrets.yml, never in config.yml; without one, libpq falls back
+            # to PGPASSWORD or ~/.pgpass.
+            db = cls(url, config.secret(config.DB_PASSWORD_ALIAS))
         else:
             try:
                 import pgserver
@@ -54,7 +59,8 @@ class Database:
     @contextmanager
     def connect(self) -> Iterator[psycopg.Connection]:
         try:
-            conn = psycopg.connect(self.uri, row_factory=dict_row)
+            extra = {"password": self._password} if self._password else {}
+            conn = psycopg.connect(self.uri, row_factory=dict_row, **extra)
         except psycopg.OperationalError as exc:
             raise Unavailable(f"database unreachable: {exc}; {_SETUP_HINT}") from exc
         with conn:

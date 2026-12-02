@@ -14,6 +14,10 @@ sources disagree.
 - `assay kb search "<focus>"`, `assay kb list --status confirmed`, `assay question list`.
 - If the story has an analysis: `assay session show KEY` → `artifacts.analysis` →
   `assay source show <id>`.
+- The team's user documentation and checklists for the focus: `assay kb list --type help_doc`,
+  `--type flow`, `--type check` (and `--area <key>`). What the docs say a page does or offers is
+  something to look for; a documented option or step the app does not show, or the app showing
+  something the docs contradict, is a question (§3), never a silent choice.
 - List the rules you expect to see confirmed or contradicted. Treat proposed knowledge as a lead.
 
 ## 2. Explore
@@ -56,7 +60,8 @@ and entities, each cited to what you saw.
 
 - `assay explore status <exploration_id>` → environment, roles, areas, safety settings, budget left.
 - `assay kb search "<focus>"`, `assay kb list --status confirmed`, `assay question list`, and the
-  documentation sources for the scope: what you expect to see. Where docs and the app disagree, that
+  documentation sources and team checklists for the scope (`assay kb list --type help_doc`, `--type
+  flow`, `--type check`): what you expect to see. Where docs and the app disagree, that
   is a question, never your call.
 - Read the driver reference (§2 step 1) and its **Saved sessions** section. Each frontier entry has a
   role: load that role's saved session before visiting it.

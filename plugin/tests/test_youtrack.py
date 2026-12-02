@@ -194,3 +194,49 @@ def test_bug_create_cli(tracked, run_cli, tmp_path, monkeypatch):
                              "fields": {"Type": "Bug"}, "links": [{"type": "relates to", "key": "ACME-12"}]}))
     out = run_cli("bug", "create", "--file", f, "--project", "ACME")
     assert out["key"] == "ACME-99"
+
+
+ARTICLES = {
+    "KB-A-1": {"idReadable": "KB-A-1", "summary": "Checkout guide", "content": "Pick a **delivery** option.",
+               "childArticles": [{"idReadable": "KB-A-2"}]},
+    "KB-A-2": {"idReadable": "KB-A-2", "summary": "Release checklist", "content": "- [ ] Each payment method works",
+               "childArticles": []},
+}
+
+
+def article_handler(request):
+    assert request.headers["Authorization"] == "Bearer tok"
+    key = request.url.path.rsplit("/", 1)[-1]
+    if request.url.path.startswith("/api/articles/") and key in ARTICLES:
+        assert "content" in request.url.params["fields"]
+        return httpx.Response(200, json=ARTICLES[key])
+    return httpx.Response(404, json={"error": "Not Found"})
+
+
+def test_fetch_article_stores_document_source(svc, tracked):
+    out = connectors.fetch_articles(svc, "ACME", "KB-A-1", yt(article_handler))
+    assert [r["article"] for r in out["ingested"]] == ["KB-A-1"]
+    src = svc.get_source(out["ingested"][0]["source_id"])
+    assert src.kind == "document" and src.title == "Checkout guide"
+    assert src.origin == BASE + "/articles/KB-A-1"
+    assert "Pick a **delivery** option." in src.content
+
+
+def test_fetch_article_with_children_and_unchanged_refetch(svc, tracked):
+    out = connectors.fetch_articles(svc, "ACME", "KB-A-1", yt(article_handler), children=True)
+    assert [r["article"] for r in out["ingested"]] == ["KB-A-1", "KB-A-2"]
+    again = connectors.fetch_articles(svc, "ACME", "KB-A-1", yt(article_handler), children=True)
+    assert again["ingested"] == [] and len(again["unchanged"]) == 2
+
+
+def test_missing_article_is_not_found(svc, tracked):
+    from assay.errors import NotFound
+
+    with pytest.raises(NotFound):
+        connectors.fetch_articles(svc, "ACME", "KB-A-9", yt(article_handler))
+
+
+def test_kb_article_cli(tracked, run_cli, monkeypatch):
+    monkeypatch.setattr(connectors, "for_project", lambda p: yt(article_handler))
+    out = run_cli("kb", "article", "KB-A-1", "--children", "--project", "ACME")
+    assert len(out["ingested"]) == 2

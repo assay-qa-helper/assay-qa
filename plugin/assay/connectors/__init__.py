@@ -38,6 +38,37 @@ def fetch_story(svc, project: str, key: str, connector: TrackerConnector) -> tup
     return issue, src
 
 
+MAX_ARTICLES = 200
+
+
+def fetch_articles(svc, project: str, article_id: str, connector, children: bool = False) -> dict:
+    """Store tracker knowledge base articles as document sources; unchanged ones are not stored again."""
+    import hashlib
+
+    if not hasattr(connector, "fetch_article"):
+        raise Invalid("this tracker connector cannot read knowledge base articles; export them and use assay kb ingest")
+    ingested, unchanged, queue, seen = [], [], [article_id], set()
+    while queue and len(seen) < MAX_ARTICLES:
+        aid = queue.pop(0)
+        if aid in seen:
+            continue
+        seen.add(aid)
+        art = connector.fetch_article(aid)
+        text = f"# {art['title']}\n\n{art['content']}".rstrip() + "\n"
+        sha = hashlib.sha256(text.encode("utf-8")).hexdigest()
+        prior = [s for s in svc.find_sources(project, art["url"]) if s.metadata.get("sha256") == sha]
+        if prior:
+            src, bucket = prior[-1], unchanged
+        else:
+            src = svc.add_source(project, "document", art["title"], text, art["url"],
+                                 {"sha256": sha, "article": art["id"]})
+            bucket = ingested
+        bucket.append({"article": art["id"], "source_id": str(src.id), "title": art["title"]})
+        if children:
+            queue.extend(art["children"])
+    return {"ingested": ingested, "unchanged": unchanged, "truncated": bool(queue)}
+
+
 def _require_gate(svc, key: str) -> None:
     try:
         gates = svc.gate_status(key)

@@ -5,6 +5,7 @@ import copy
 import os
 import re
 from typing import Any
+from urllib.parse import parse_qsl, unquote, urlencode, urlsplit, urlunsplit
 
 from assay._yaml import yaml
 
@@ -28,6 +29,46 @@ ALLOWED: dict[str, tuple | None] = {
 }
 
 
+DB_PASSWORD_ALIAS = "database-password"
+
+
+def split_database_password(url: str | None) -> tuple[str | None, str | None]:
+    """Return the connection string without its password, and the password (None if it had none)."""
+    if not url:
+        return url, None
+    if re.match(r"^postgres(?:ql)?://", url):
+        parts = urlsplit(url)
+        password = unquote(parts.password) if parts.password else None
+        netloc = parts.netloc
+        if password is not None:
+            userinfo, host = netloc.rsplit("@", 1)
+            netloc = f"{userinfo.split(':', 1)[0]}@{host}"
+        query = parts.query
+        pairs = parse_qsl(query, keep_blank_values=True)
+        if any(k == "password" for k, _ in pairs):
+            password = next(v for k, v in pairs if k == "password") or password
+            query = urlencode([(k, v) for k, v in pairs if k != "password"])
+        return urlunsplit((parts.scheme, netloc, parts.path, query, parts.fragment)), password or None
+    from psycopg.conninfo import conninfo_to_dict, make_conninfo
+
+    try:
+        params = conninfo_to_dict(url)
+    except Exception as exc:  # psycopg raises ProgrammingError for unparsable strings
+        raise Invalid("database_url is not a valid PostgreSQL connection string") from exc
+    password = params.pop("password", None)
+    return (make_conninfo(**params) if password else url), password or None
+
+
+def _store_database_url(cfg: dict) -> bool:
+    """Move a password found in database_url into secrets.yml. True when cfg changed."""
+    url, password = split_database_password(cfg.get("database_url"))
+    if password is None:
+        return False
+    set_secret(DB_PASSWORD_ALIAS, password)
+    cfg["database_url"] = url
+    return True
+
+
 def _read_yaml(path) -> dict:
     if not path.exists():
         return {}
@@ -43,6 +84,8 @@ def load() -> dict:
             cfg[key].update(value)
         else:
             cfg[key] = value
+    if _store_database_url(cfg):
+        save(cfg)
     return cfg
 
 
@@ -71,6 +114,10 @@ def set_value(dotted: str, value: str | None) -> dict:
     for p in parts[:-1]:
         node = node.setdefault(p, {})
     node[parts[-1]] = v
+    if dotted == "database_url":
+        _store_database_url(cfg)
+        if v is None:
+            delete_secret(DB_PASSWORD_ALIAS)
     save(cfg)
     return cfg
 
@@ -91,14 +138,25 @@ def secret_aliases() -> list[str]:
     return sorted(_read_yaml(paths.secrets_file()))
 
 
-def set_secret(alias: str, value: str) -> None:
-    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", alias):
-        raise Invalid("secret alias may contain letters, digits, '.', '_' and '-'")
+def _write_secrets(data: dict) -> None:
     path = paths.secrets_file()
     path.parent.mkdir(parents=True, exist_ok=True)
-    data = _read_yaml(path)
-    data[alias] = value
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as fh:
         fh.write(yaml.safe_dump(data, allow_unicode=True))
     os.chmod(path, 0o600)
+
+
+def delete_secret(alias: str) -> None:
+    data = _read_yaml(paths.secrets_file())
+    if alias in data:
+        del data[alias]
+        _write_secrets(data)
+
+
+def set_secret(alias: str, value: str) -> None:
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", alias):
+        raise Invalid("secret alias may contain letters, digits, '.', '_' and '-'")
+    data = _read_yaml(paths.secrets_file())
+    data[alias] = value
+    _write_secrets(data)

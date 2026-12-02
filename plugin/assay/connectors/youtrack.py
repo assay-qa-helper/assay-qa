@@ -91,6 +91,17 @@ class YouTrackConnector:
                              params={"query": query, "$top": limit, "fields": "idReadable,summary"})
         return [IssueSummary(r["idReadable"], r.get("summary") or "") for r in rows]
 
+    ARTICLE_FIELDS = "idReadable,summary,content,updated,childArticles(idReadable,summary)"
+
+    def fetch_article(self, article_id: str) -> dict:
+        """A knowledge base article: {id, title, content, url, children}."""
+        raw = self._request("GET", f"/api/articles/{article_id}", f"article {article_id}",
+                            params={"fields": self.ARTICLE_FIELDS})
+        aid = raw.get("idReadable") or article_id
+        return {"id": aid, "title": raw.get("summary") or aid, "content": raw.get("content") or "",
+                "url": f"{self.base_url}/articles/{aid}",
+                "children": [c["idReadable"] for c in raw.get("childArticles") or [] if c.get("idReadable")]}
+
     VCS_FIELDS = "id,$type,date,author(login,name),text,version,urls,state,idReadable,title,url,state(id,name)"
 
     def linked_changes(self, key: str) -> list[dict]:
