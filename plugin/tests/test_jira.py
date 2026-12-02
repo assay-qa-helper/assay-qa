@@ -449,3 +449,184 @@ def test_story_changes_on_jira_combines_tracker_and_repo_search(svc, project, tm
     by = sorted((c["found_by"], c["kind"]) for c in out["changes"])
     assert by == [("branch_name", "branch"), ("tracker_field:Branch", "branch"), ("tracker_vcs", "branch"),
                   ("tracker_vcs", "commit"), ("tracker_vcs", "pull_request")]
+
+
+# --- bug creation and required fields (Task 3) ---------------------------------------------------
+
+BUG_FIELDS = [
+    {"id": "summary", "name": "Summary", "schema": {"type": "string", "system": "summary"}},
+    {"id": "priority", "name": "Priority", "schema": {"type": "priority", "system": "priority"}},
+    {"id": "labels", "name": "Labels", "schema": {"type": "array", "items": "string", "system": "labels"}},
+    {"id": "components", "name": "Components", "schema": {"type": "array", "items": "component", "system": "components"}},
+    {"id": "versions", "name": "Affects versions", "schema": {"type": "array", "items": "version", "system": "versions"}},
+    {"id": "assignee", "name": "Assignee", "schema": {"type": "user", "system": "assignee"}},
+    {"id": "customfield_10201", "name": "Severity", "schema": {"type": "option", "custom": "com.atlassian.jira.plugin.system.customfieldtypes:select"}},
+    {"id": "customfield_10202", "name": "Platforms", "schema": {"type": "array", "items": "option"}},
+    {"id": "customfield_10203", "name": "Story points", "schema": {"type": "number"}},
+    {"id": "customfield_10204", "name": "Environment notes", "schema": {"type": "string"}},
+]
+
+
+def create_handler(calls, link_status=201, attach_status=200, create_status=201, create_body=None):
+    def handler(request):
+        calls.append(request)
+        p = request.url.path
+        if p == "/rest/api/2/field":
+            return httpx.Response(200, json=BUG_FIELDS)
+        if request.method == "POST" and p == "/rest/api/2/issue":
+            return httpx.Response(create_status, json=create_body or {"id": "10099", "key": "ACME-99"})
+        if request.method == "POST" and p == "/rest/api/2/issueLink":
+            return httpx.Response(link_status, json={} if link_status < 400 else {"errorMessages": ["No link type named 'relates to'"]})
+        if request.method == "POST" and p == "/rest/api/2/issue/ACME-99/attachments":
+            return httpx.Response(attach_status, json=[{"id": "10400", "filename": "shot.png"}] if attach_status < 400 else {})
+        return httpx.Response(500)
+    return handler
+
+
+def body_of(calls, path, method="POST"):
+    return [json.loads(r.content) for r in calls if r.url.path == path and r.method == method]
+
+
+def test_create_bug_with_fields_links_and_attachments(tmp_path):
+    shot = tmp_path / "shot.png"
+    shot.write_bytes(b"\x89PNG")
+    calls = []
+    key = jira(create_handler(calls)).create_issue(
+        "ACME", "Share button shown to editors", "*Steps to reproduce:*\n# …",
+        fields={"Priority": "High", "Labels": "qa-found", "Components": ["Web"], "Affects versions": "2.4",
+                "Severity": "Major", "Platforms": ["Chrome", "Safari"], "Story points": "3",
+                "Environment notes": "staging"},
+        links=[("Relates", "ACME-12")], attachments=[shot])
+    assert key == "ACME-99"
+    created = body_of(calls, "/rest/api/2/issue")[0]["fields"]
+    assert created == {
+        "project": {"key": "ACME"}, "summary": "Share button shown to editors",
+        "description": "*Steps to reproduce:*\n# …", "issuetype": {"name": "Bug"},
+        "priority": {"name": "High"}, "labels": ["qa-found"], "components": [{"name": "Web"}],
+        "versions": [{"name": "2.4"}], "customfield_10201": {"value": "Major"},
+        "customfield_10202": [{"value": "Chrome"}, {"value": "Safari"}], "customfield_10203": 3.0,
+        "customfield_10204": "staging"}
+    assert body_of(calls, "/rest/api/2/issueLink") == [
+        {"type": {"name": "Relates"}, "inwardIssue": {"key": "ACME-99"}, "outwardIssue": {"key": "ACME-12"}}]
+    upload = [r for r in calls if r.url.path == "/rest/api/2/issue/ACME-99/attachments"][0]
+    assert upload.headers["X-Atlassian-Token"] == "no-check" and b"shot.png" in upload.content
+
+
+@pytest.mark.parametrize("name", ["Type", "Issue type"])
+def test_issue_type_from_fields(name):
+    calls = []
+    jira(create_handler(calls)).create_issue("ACME", "S", "D", fields={name: "Defect"})
+    created = body_of(calls, "/rest/api/2/issue")[0]["fields"]
+    assert created["issuetype"] == {"name": "Defect"} and name not in created
+
+
+def test_missing_attachment_checked_before_creating(tmp_path):
+    calls = []
+    with pytest.raises(Invalid, match="nothing was created"):
+        jira(create_handler(calls)).create_issue("ACME", "S", "D", attachments=[tmp_path / "nope.png"])
+    assert calls == []
+
+
+def test_unknown_field_lists_close_names():
+    calls = []
+    with pytest.raises(Invalid) as exc:
+        jira(create_handler(calls)).create_issue("ACME", "S", "D", fields={"Severty": "Major"})
+    assert "Severity" in exc.value.message
+    assert not body_of(calls, "/rest/api/2/issue")
+
+
+def test_user_field_asks_for_account_id():
+    with pytest.raises(Invalid, match="account id"):
+        jira(create_handler([])).create_issue("ACME", "S", "D", fields={"Assignee": "Jane"})
+
+
+def test_user_field_accepts_account_object():
+    calls = []
+    jira(create_handler(calls)).create_issue("ACME", "S", "D", fields={"Assignee": {"accountId": "abc"}})
+    assert body_of(calls, "/rest/api/2/issue")[0]["fields"]["assignee"] == {"accountId": "abc"}
+
+
+def test_bad_number_is_invalid():
+    with pytest.raises(Invalid, match="Story points"):
+        jira(create_handler([])).create_issue("ACME", "S", "D", fields={"Story points": "lots"})
+
+
+def test_required_field_error_names_field_and_points_to_bug_fields():
+    calls = []
+    handler = create_handler(calls, create_status=400,
+                             create_body={"errorMessages": [], "errors": {"customfield_10201": "Severity is required."}})
+    with pytest.raises(Invalid) as exc:
+        jira(handler).create_issue("ACME", "S", "D")
+    assert "Severity" in exc.value.message and "assay bug fields" in exc.value.message
+
+
+def test_failed_link_says_issue_was_created():
+    with pytest.raises(QAError) as exc:
+        jira(create_handler([], link_status=400)).create_issue("ACME", "S", "D", links=[("relates to", "ACME-12")])
+    assert exc.value.message.startswith("ACME-99 was created, but")
+
+
+def test_failed_upload_says_issue_was_created(tmp_path):
+    shot = tmp_path / "shot.png"
+    shot.write_bytes(b"x")
+    with pytest.raises(QAError) as exc:
+        jira(create_handler([], attach_status=413)).create_issue("ACME", "S", "D", attachments=[shot])
+    assert exc.value.message.startswith("ACME-99 was created, but attaching shot.png failed")
+
+
+CREATEMETA_TYPES = {"startAt": 0, "maxResults": 50, "total": 2, "values": [
+    {"id": "10001", "name": "Story"}, {"id": "10004", "name": "Bug"}]}
+CREATEMETA_BUG = {"startAt": 0, "maxResults": 50, "total": 3, "values": [
+    {"fieldId": "summary", "name": "Summary", "required": True, "schema": {"type": "string", "system": "summary"}},
+    {"fieldId": "priority", "name": "Priority", "required": False, "schema": {"type": "priority"},
+     "allowedValues": [{"id": "1", "name": "Highest"}, {"id": "3", "name": "Medium"}]},
+    {"fieldId": "customfield_10201", "name": "Severity", "required": True, "schema": {"type": "option"},
+     "allowedValues": [{"id": "1", "value": "Major"}, {"id": "2", "value": "Minor"}]},
+]}
+
+
+def meta_handler(seen=None):
+    def handler(request):
+        if seen is not None:
+            seen.append(request.url.path)
+        if request.url.path == "/rest/api/2/issue/createmeta/ACME/issuetypes":
+            return httpx.Response(200, json=CREATEMETA_TYPES)
+        if request.url.path == "/rest/api/2/issue/createmeta/ACME/issuetypes/10004":
+            return httpx.Response(200, json=CREATEMETA_BUG)
+        return httpx.Response(404)
+    return handler
+
+
+def test_bug_fields_from_createmeta():
+    fields = jira(meta_handler()).bug_fields("ACME")
+    assert fields == [
+        {"id": "summary", "name": "Summary", "required": True, "type": "string", "allowed": None},
+        {"id": "priority", "name": "Priority", "required": False, "type": "priority", "allowed": ["Highest", "Medium"]},
+        {"id": "customfield_10201", "name": "Severity", "required": True, "type": "option", "allowed": ["Major", "Minor"]},
+    ]
+
+
+def test_bug_fields_unknown_type_lists_types():
+    with pytest.raises(Invalid, match="Story, Bug"):
+        jira(meta_handler()).bug_fields("ACME", "Defect")
+
+
+def test_bug_fields_cli(tracked, run_cli, monkeypatch):
+    monkeypatch.setattr(connectors, "for_project", lambda p: jira(meta_handler()))
+    out = run_cli("bug", "fields", "--type", "Bug", "--project", "ACME")
+    assert [f["name"] for f in out["fields"] if f["required"]] == ["Summary", "Severity"]
+
+
+def test_bug_fields_cli_unsupported_tracker(tracked, run_cli, monkeypatch):
+    monkeypatch.setattr(connectors, "for_project", lambda p: object())
+    out = run_cli("bug", "fields", "--project", "ACME", ok=False)
+    assert out["error"]["code"] == "invalid" and "not supported" in out["error"]["message"]
+
+
+def test_bug_create_cli_on_jira(tracked, run_cli, tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(connectors, "for_project", lambda p: jira(create_handler(calls)))
+    f = tmp_path / "bug.json"
+    f.write_text(json.dumps({"summary": "Share button shown to editors", "description": "d",
+                             "fields": {"Type": "Bug", "Severity": "Major"}, "links": [{"type": "Relates", "key": "ACME-12"}]}))
+    assert run_cli("bug", "create", "--file", f, "--project", "ACME")["key"] == "ACME-99"

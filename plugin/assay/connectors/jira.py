@@ -5,7 +5,9 @@ Auth: with an email, HTTP Basic `email:token` (Jira Cloud API token); without, `
 from __future__ import annotations
 
 import base64
+import difflib
 import re
+from pathlib import Path
 
 import httpx
 
@@ -58,6 +60,50 @@ def _jira_message(resp: httpx.Response) -> str:
     parts = [str(m) for m in body.get("errorMessages") or []]
     parts += [f"{k}: {v}" for k, v in (body.get("errors") or {}).items()]
     return "; ".join(parts)
+
+
+TYPE_FIELDS = ("type", "issue type", "issuetype")
+
+
+def _listify(value) -> list:
+    if value is None:
+        return []
+    if isinstance(value, list):
+        return value
+    if isinstance(value, str):
+        return [v.strip() for v in value.split(",") if v.strip()]
+    return [value]
+
+
+def _shape(field: dict, value):
+    """A value as Jira's create API wants it, from the field's schema."""
+    name = field.get("name") or field.get("id")
+    schema = field.get("schema") or {}
+    kind, items = schema.get("type"), schema.get("items")
+    if isinstance(value, dict) or (isinstance(value, list) and value and all(isinstance(v, dict) for v in value)):
+        return value  # already shaped by the caller
+    if kind == "user" or items == "user":
+        raise Invalid(f"{name} is a user field: give the person's account id as "
+                      f'{{"{name}": {{"accountId": "…"}}}} (Server/DC: {{"name": "<username>"}})')
+    if kind in ("priority", "issuetype", "version", "component", "resolution", "securitylevel"):
+        return {"name": str(value)}
+    if kind == "option" or kind == "option-with-child":
+        return {"value": str(value)}
+    if kind == "number":
+        try:
+            return float(value)
+        except (TypeError, ValueError):
+            raise Invalid(f"{name} needs a number, got {value!r}") from None
+    if kind == "array":
+        values = _listify(value)
+        if items in ("option",):
+            return [{"value": str(v)} for v in values]
+        if items in ("version", "component"):
+            return [{"name": str(v)} for v in values]
+        return [str(v) for v in values]
+    if kind == "string":
+        return str(value)
+    return value
 
 
 class JiraConnector:
@@ -246,6 +292,104 @@ class JiraConnector:
                  "urls": [c["url"]] if c.get("url") else [], "repo": r.get("name"),
                  "author": (c.get("author") or {}).get("name"), "date": c.get("authorTimestamp")}
                 for r in d.get("repositories") or [] for c in r.get("commits") or []]
+
+    # --- bugs ---------------------------------------------------------------------------------------
+
+    def bug_fields(self, project: str, issue_type: str = "Bug") -> list[dict]:
+        """The fields of the issue type's create screen: {id, name, required, type, allowed}."""
+        types = self._paged(f"/rest/api/2/issue/createmeta/{project}/issuetypes", f"issue types of {project}")
+        match = [t for t in types if t.get("name") == issue_type] or \
+            [t for t in types if str(t.get("name") or "").lower() == issue_type.lower()]
+        if not match:
+            raise Invalid(f"{project} has no issue type {issue_type!r}; types: "
+                          f"{', '.join(str(t.get('name')) for t in types)}")
+        rows = self._paged(f"/rest/api/2/issue/createmeta/{project}/issuetypes/{match[0]['id']}",
+                           f"fields of {issue_type} in {project}")
+        out = []
+        for r in rows:
+            schema = r.get("schema") or {}
+            kind = schema.get("type")
+            if kind == "array" and schema.get("items"):
+                kind = f"array of {schema['items']}"
+            allowed = [a.get("name") or a.get("value") for a in r["allowedValues"]] if r.get("allowedValues") else None
+            out.append({"id": r.get("fieldId") or r.get("key"), "name": r.get("name"),
+                        "required": bool(r.get("required")), "type": kind, "allowed": allowed})
+        return out
+
+    def _paged(self, path: str, what: str) -> list[dict]:
+        out, start = [], 0
+        while True:
+            page = self._request("GET", path, what, params={"startAt": start, "maxResults": 100}) or {}
+            values = page.get("values") or []
+            out += values
+            start += len(values)
+            if not values or start >= (page.get("total") or 0):
+                return out
+
+    def _resolve_fields(self, fields: dict) -> dict:
+        shaped = {}
+        for name, value in fields.items():
+            field = self._field_by_name(name)
+            if not field:
+                names = [str(f.get("name")) for f in self._all_fields() if f.get("name")]
+                close = difflib.get_close_matches(name, names, n=5, cutoff=0.6)
+                hint = f"; did you mean {', '.join(close)}?" if close else "; `assay bug fields` lists the fields"
+                raise Invalid(f"Jira has no field named {name!r}{hint} Nothing was created.")
+            shaped[field["id"]] = _shape(field, value)
+        return shaped
+
+    def create_issue(self, project: str, summary: str, description: str, fields: dict | None = None,
+                     links=(), attachments=()) -> str:
+        """Create an issue with its fields, then link it and attach files. Returns its key."""
+        attachments = [Path(a) for a in attachments or ()]
+        missing = [str(a) for a in attachments if not a.is_file()]
+        if missing:
+            raise Invalid(f"attachment(s) not found: {', '.join(missing)}; nothing was created")
+        fields = dict(fields or {})
+        issue_type = "Bug"
+        for name in list(fields):
+            if name.strip().lower() in TYPE_FIELDS:
+                issue_type = str(fields.pop(name))
+        body = {"project": {"key": project}, "summary": summary, "description": description,
+                "issuetype": {"name": issue_type}, **self._resolve_fields(fields)}
+        resp = self._send("POST", "/rest/api/2/issue", json={"fields": body})
+        if resp.status_code == 400:
+            raise Invalid(self._create_error(resp, issue_type))
+        key = (self._check(resp, "new issue") or {}).get("key")
+        for link_type, target in links or ():
+            try:
+                self._request("POST", "/rest/api/2/issueLink", f"link {link_type} {target}",
+                              json={"type": {"name": link_type}, "inwardIssue": {"key": key},
+                                    "outwardIssue": {"key": target}})
+            except QAError as exc:
+                raise QAError(f"{key} was created, but linking it to {target} ({link_type}) failed ({exc.message}); "
+                              "Jira link types are named like Relates or Blocks; link it by hand",
+                              code="unavailable") from exc
+        for path in attachments:
+            try:
+                with path.open("rb") as fh:
+                    self._request("POST", f"/rest/api/2/issue/{key}/attachments", f"attachment {path.name}",
+                                  headers={"X-Atlassian-Token": "no-check"}, files={"file": (path.name, fh)})
+            except (QAError, OSError) as exc:
+                raise QAError(f"{key} was created, but attaching {path.name} failed "
+                              f"({getattr(exc, 'message', None) or exc}); attach it by hand or retry the upload only",
+                              code="unavailable") from exc
+        return key
+
+    def _create_error(self, resp: httpx.Response, issue_type: str) -> str:
+        try:
+            body = resp.json() or {}
+        except ValueError:
+            body = {}
+        by_id = {}
+        try:
+            by_id = {f.get("id"): f.get("name") for f in self._all_fields()}
+        except QAError:
+            pass
+        problems = [str(m) for m in body.get("errorMessages") or []]
+        problems += [f"{by_id.get(fid) or fid}: {msg}" for fid, msg in (body.get("errors") or {}).items()]
+        return (f"Jira refused the new {issue_type}: {'; '.join(problems) or 'HTTP 400'}. Nothing was created. "
+                f"`assay bug fields --type {issue_type}` lists its required fields and allowed values")
 
     # --- writing --------------------------------------------------------------------------------
 
