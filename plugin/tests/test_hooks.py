@@ -110,3 +110,11 @@ def test_official_youtrack_mcp_write_tools_are_tracker_writes():
 def test_only_the_main_session_creates_bugs():
     assert not decide(bash("assay bug create --file bug.json", **SUB)).allow
     assert decide(bash("assay bug create --file bug.json")).allow
+
+
+@pytest.mark.parametrize("tool", ["mcp__plugin_atlassian_atlassian__createConfluenceContent",
+                                  "mcp__atlassian__updateConfluenceContent"])
+def test_confluence_writes_denied_to_subagents_not_main(tool):
+    call = {"tool_name": tool, "tool_input": {"title": "Notes"}}
+    assert not decide({**call, **SUB}).allow
+    assert decide(call).allow

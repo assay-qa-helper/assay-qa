@@ -23,8 +23,10 @@ still open.
   every readable file in it and lists what it skipped and why. Re-ingesting an unchanged file
   reuses its source. PDF and Excel are not read: ask for a Markdown, HTML or Word export, or CSV for
   a sheet. The result's `source.id` (or each row's `source_id`) is what citations point to.
-- **YouTrack knowledge base articles** (tracker access `api`): `assay kb article <article id>
-  [--children]` stores the article, and with `--children` every sub-article, as document sources.
+- **YouTrack knowledge base articles and Confluence pages** (tracker access `api`):
+  `assay kb article <article id> [--children]` stores the article, and with `--children` every
+  sub-article, as document sources. When the tracker is Jira, the id is a Confluence page id or the
+  page's full URL (Confluence Cloud on the same site as Jira).
 - **Through a tracker's MCP server** (tracker access `mcp`, Confluence through the Atlassian MCP):
   read the page with the MCP tools, write it **verbatim** to a Markdown file, then
   `assay kb ingest FILE --origin <page url>`.

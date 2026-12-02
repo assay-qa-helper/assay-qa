@@ -43,8 +43,9 @@ it in the triage notes and stop for this failure. A user describing a bug has al
 
 ## 3. Duplicate search
 
-Extract 3–5 keywords. Tracker access `api`: `assay story search "<query>"` (YouTrack query, for
-example `project: ACME Type: Bug <keywords>`). Access `mcp`: the tracker's MCP search tool. Record
+Extract 3–5 keywords. Tracker access `api`: `assay story search "<query>"` (YouTrack query or Jira JQL,
+for example `project: ACME Type: Bug <keywords>` or `project = ACME AND type = Bug AND text ~ "<keywords>"`;
+plain keywords alone become a Jira text search). Access `mcp`: the tracker's MCP search tool. Record
 candidates; a close match that is still open is a **likely duplicate** and leads the draft. Do not
 stop to ask.
 
@@ -64,7 +65,9 @@ Propose, each with a one-line reason:
   workaround → middle; cosmetic or rare → lowest — mapped to the project's values.
 - **Severity** (when the project has one): data loss or unusable → critical; core function broken →
   major; impaired with workaround → minor; cosmetic → trivial.
-- **Links:** the story (`relates to`), the test that found it, likely duplicates as candidates.
+- **Links:** the story (`relates to`), the test that found it, likely duplicates as candidates. Use
+  the tracker's link type names: YouTrack `relates to`, `is duplicated by`; Jira `Relates`, `Blocks`,
+  `Duplicate`.
 
 ## 6. Learn missing fields (once per project)
 
@@ -73,6 +76,12 @@ name as their tracker shows it, and its values), then save them so nobody is ask
 `assay project set KEY bugs.priority.field Priority --base-version N` and
 `assay project set KEY bugs.priority.values '["Show-stopper","Critical","Major","Normal","Minor"]' --base-version N`.
 Never guess a value that is not in the list.
+
+**Jira with tracker access `api`:** before drafting, run `assay bug fields --type Bug` (use the
+project's bug type name if it differs). It lists every field of the create screen with `required`
+and `allowed` values. Ask the user for each required field that has no value yet (summary,
+description, issue type and project are filled by the draft), offering the allowed values. A user
+field needs the person's account id: `{"Assignee": {"accountId": "…"}}`.
 
 ## 7. The draft (the only gate)
 

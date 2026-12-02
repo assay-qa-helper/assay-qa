@@ -59,8 +59,8 @@ If a needed repo is not configured, tell the user how to add it:
 How the story's branches and pull requests are found — start with `assay story changes KEY`, which
 combines, each entry marked with `found_by`:
 
-- `tracker_vcs` — commits and pull requests the tracker's own integration linked (YouTrack VCS
-  changes; detached ones excluded).
+- `tracker_vcs` — commits, branches and pull requests the tracker's own integration linked
+  (YouTrack VCS changes, detached ones excluded; Jira's development panel).
 - `tracker_field:<name>` — branch names and pull request links people typed into the story's
   fields (`tracker.fields.branch`, `tracker.fields.pull_request` name them).
 - `branch_name` — branches in each configured repo whose name contains the story key

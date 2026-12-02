@@ -58,7 +58,8 @@ profiles:
         message: "Writing to {key} in the tracker needs the user's approval first: assay gate approve {key} tracker_write"
 
   _subagent:
-    deny_tools: [$tracker_write, mcp__*__browser_run_code_unsafe]
+    deny_tools: [$tracker_write, mcp__*__browser_run_code_unsafe, mcp__*__createConfluenceContent,
+                 mcp__*__updateConfluenceContent]
     deny_bash:
       - $approve
       - $tracker_write

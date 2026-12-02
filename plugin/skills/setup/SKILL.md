@@ -28,16 +28,23 @@ can be changed with `/plugin configure assay@assay`; Assay applies them on the n
    it and let them run it themselves (YouTrack:
    `claude mcp add --transport http youtrack https://<instance>/mcp --header "Authorization: Bearer <token>"`
    in their own terminal; Jira: install the Atlassian plugin). Skip the rest of this step.
-   Otherwise (access `api`), ask for the YouTrack base URL (for example `https://youtrack.example.com`).
-   Set each value with `assay project set KEY <path> <value> --base-version N`, taking `N` from the
-   previous command's `settings_version`: `tracker.type youtrack`, `tracker.base_url <url>`,
-   `tracker.token_alias youtrack`. If the team renamed the State or Sprint fields, also set
-   `tracker.fields.status` / `tracker.fields.sprint`. If stories have fields where people put the
-   branch name or pull request links, set `tracker.fields.branch` / `tracker.fields.pull_request` to
-   those field names. Then ask the user to create a permanent token
-   in YouTrack (Profile → Account Security → Tokens) and store it **themselves** so it never enters
-   the chat: tell them to type `! "${CLAUDE_PLUGIN_ROOT}/bin/assay" secret set youtrack` and paste the
-   token. Never ask them to paste a token into the conversation.
+   Otherwise (access `api`), set each value with `assay project set KEY <path> <value> --base-version N`,
+   taking `N` from the previous command's `settings_version`.
+   - **YouTrack:** ask for the base URL (for example `https://youtrack.example.com`), then
+     `tracker.type youtrack`, `tracker.base_url <url>`, `tracker.token_alias youtrack`. If the team
+     renamed the State or Sprint fields, also set `tracker.fields.status` / `tracker.fields.sprint`.
+     The token is a permanent token (Profile → Account Security → Tokens); alias `youtrack`.
+   - **Jira:** ask for the base URL (Jira Cloud: `https://<site>.atlassian.net`), then
+     `tracker.type jira`, `tracker.base_url <url>`, `tracker.token_alias jira`. On Jira Cloud also
+     `tracker.email <email of the account that owns the token>`; the token is an API token from
+     id.atlassian.com → Security → API tokens. On Jira Server / Data Center leave the email unset; the
+     token is a personal access token (Profile → Personal Access Tokens). If the sprint field is not
+     called `Sprint`, set `tracker.fields.sprint` to its display name. Alias `jira`.
+   If stories have fields where people put the branch name or pull request links, set
+   `tracker.fields.branch` / `tracker.fields.pull_request` to those fields' names as the tracker
+   shows them. Then ask the user to create the token and store it **themselves** so it never enters
+   the chat: tell them to type `! "${CLAUDE_PLUGIN_ROOT}/bin/assay" secret set <alias>` (`youtrack`
+   or `jira`) and paste the token. Never ask them to paste a token into the conversation.
 5. **Browser driver.** Explain that Assay drives the browser through either the Playwright MCP
    plugin or the Playwright CLI, and that companies approve different tools. Ask which one their
    company allows. Set it for the project with `assay project set KEY browser_driver mcp|cli

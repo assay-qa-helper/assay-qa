@@ -26,7 +26,7 @@ installs one), and Node.js 20+ for the browser driver.
 /plugin install assay@assay
 ```
 
-Claude Code asks for your tracker (YouTrack, or Jira through its MCP server), whether Assay reaches it
+Claude Code asks for your tracker (YouTrack or Jira), whether Assay reaches it
 with a token or through the tracker's MCP server, its URL and token, your project, your browser
 driver (Playwright MCP or Playwright CLI, whichever your company approves) and your test environments.
 On the next start Assay installs itself in the background: a private Python environment and a local
@@ -67,7 +67,7 @@ role logs in once; Assay reuses the saved browser session and never sees the pas
 ## Status
 
 Stages 1 and 1b (solo, end to end, plus self-exploration) — see the [roadmap](ROADMAP.md) and the
-[design](docs/superpowers/specs/2026-11-24-assay-core-design.md). Trackers: YouTrack (token or MCP), Jira through the Atlassian MCP.
+[design](docs/superpowers/specs/2026-11-24-assay-core-design.md). Trackers: YouTrack and Jira, each by API token or MCP.
 Tests and runs live in Assay's own database; external test-management connectors are planned.
 
 ## Develop
