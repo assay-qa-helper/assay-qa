@@ -149,6 +149,16 @@ def test_run_requires_gate_open_execution_item_and_pinned_version(svc, three):
         svc.start_run("ACME-T2", 1, "staging", execution="ACME-E99")
 
 
+def test_run_environment_must_match_execution(svc, three):
+    e = svc.start_execution("ACME", ["ACME-T1"], "staging")["execution"]
+    svc.approve_gate(e.key, "execution")
+    with pytest.raises(Invalid, match="local") as err:
+        svc.start_run("ACME-T1", 1, "local", execution=e.key)
+    assert "staging" in str(err.value)
+    assert svc.get_execution(e.key).items[0].run_ids == []
+    assert svc.start_run("ACME-T1", 1, "staging", execution=e.key).execution_key == e.key
+
+
 def test_item_verdict_is_latest_finished_run(svc, three):
     e = svc.start_execution("ACME", ["ACME-T1", "ACME-T2"], "staging")["execution"]
     svc.approve_gate(e.key, "execution")

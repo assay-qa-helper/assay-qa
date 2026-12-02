@@ -81,7 +81,7 @@ class RunsMixin(ServiceBase):
                                       "exploration and trial runs need an environment marked allowed or disposable")
             item_id = None
             if execution:
-                item_id = self._execution_item_for_run(conn, execution, test_key, version)
+                item_id = self._execution_item_for_run(conn, execution, test_key, version, environment)
             elif kind == "official":
                 eid, _ = self._new_execution(conn, {"id": v["project_id"], "key": v["project_key"]},
                                              f"Run of {test_key}", environment)
@@ -94,13 +94,17 @@ class RunsMixin(ServiceBase):
                                (v["id"], environment, method, driver, self.actor.id, kind, item_id)).fetchone()["id"]
             return self._run(conn, self._run_row(conn, rid))
 
-    def _execution_item_for_run(self, conn, execution: str, test_key: str, version: int):
+    def _execution_item_for_run(self, conn, execution: str, test_key: str, version: int, environment: str):
         # `for share`: runs may start side by side, but the execution cannot be finished meanwhile.
-        e = conn.execute("select id, key, status from executions where key = %s for share", (execution,)).fetchone()
+        e = conn.execute("select id, key, status, environment from executions where key = %s for share",
+                         (execution,)).fetchone()
         if not e:
             raise NotFound(f"execution {execution} does not exist")
         if e["status"] != "open":
             raise Invalid(f"execution {execution} is {e['status']}; runs are added only while it is open")
+        if environment != e["environment"]:
+            raise Invalid(f"execution {execution} runs on {e['environment']}; a run on {environment} does not belong "
+                          "to it")
         try:
             gates = self.gate_status(execution)
         except NotFound:
