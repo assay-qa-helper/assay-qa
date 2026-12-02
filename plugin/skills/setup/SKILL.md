@@ -76,5 +76,11 @@ can be changed with `/plugin configure assay@assay`; Assay applies them on the n
    automation.repo <path> --base-version N`. Bug fields are learned on the first bug triage.
 11. **Existing knowledge (optional).** If the team has documentation or a Markdown knowledge base,
    offer the assay:knowledge skill to bring it in.
+12. **Agent models (optional).** Show the defaults: the tech analyst runs on Opus; the explorer on
+   Sonnet with high effort; the test reviewer on Sonnet; the test executor on Sonnet with medium
+   effort. A team changes one with `assay project set KEY agents.<agent>.model <model> --base-version N`;
+   a tester with `assay config set agents.<agent>.model <model>`, which wins. `.effort` sets the
+   thinking effort the same way. If the account may not use a model, Assay falls back on its own and
+   says which model ran.
 
 Finish with one line: project, tracker, browser driver and database status.
