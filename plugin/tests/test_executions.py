@@ -534,6 +534,42 @@ def test_plan_standing_uses_final_verdict_of_latest_round(svc, three):
         svc.plan_standing("ACME-P99")
 
 
+def test_unrun_rerun_keeps_final_verdict(svc, three):
+    p = svc.create_plan("ACME", "Release")
+    svc.add_to_plan(p.key, ["ACME-T1", "ACME-T2"])
+    e1 = started(svc, [p.key])
+    record(svc, e1.key, "ACME-T1", "fail")
+    record(svc, e1.key, "ACME-T2", "pass")
+    e2 = svc.rerun_execution(e1.key)["execution"]  # created, never run
+    assert [(i.test_key, i.final_verdict) for i in svc.get_execution(e1.key).items] == [
+        ("ACME-T1", "fail"), ("ACME-T2", "pass")]
+    assert svc.plan_standing(p.key)[0] == {"test_key": "ACME-T1", "verdict": "fail", "execution": e1.key}
+    with pytest.raises(Invalid, match=f"nothing to rerun in {e1.key}"):
+        svc.rerun_execution(e2.key, not_run=True)
+    e3 = svc.rerun_execution(e1.key)["execution"]
+    assert [i.test_key for i in e3.items] == ["ACME-T1"]
+    svc.approve_gate(e3.key, "execution")
+    record(svc, e3.key, "ACME-T1", "pass")
+    assert svc.get_execution(e1.key).items[0].final_verdict == "pass"
+    with pytest.raises(Invalid, match=f"nothing to rerun in {e1.key}"):
+        svc.rerun_execution(e3.key)
+
+
+def test_plan_standing_counts_only_items_from_the_plan(svc, three):
+    p1 = svc.create_plan("ACME", "First")
+    svc.add_to_plan(p1.key, ["ACME-T1"])
+    p2 = svc.create_plan("ACME", "Second")
+    svc.add_to_plan(p2.key, ["ACME-T1", "ACME-T2"])
+    e1 = started(svc, [p2.key])
+    record(svc, e1.key, "ACME-T1", "fail")
+    e2 = started(svc, [p1.key, p2.key])  # T1 comes from P1 here
+    record(svc, e2.key, "ACME-T1", "pass")
+    record(svc, e2.key, "ACME-T2", "blocked")
+    assert svc.plan_standing(p2.key) == [{"test_key": "ACME-T1", "verdict": "fail", "execution": e1.key},
+                                         {"test_key": "ACME-T2", "verdict": "blocked", "execution": e2.key}]
+    assert svc.plan_standing(p1.key) == [{"test_key": "ACME-T1", "verdict": "pass", "execution": e2.key}]
+
+
 def test_plan_history_rounds_newest_first(svc, three):
     p = svc.create_plan("ACME", "Release")
     svc.add_to_plan(p.key, ["ACME-T1", "ACME-T2"])
@@ -584,7 +620,7 @@ def test_cli_rerun_and_plan_history(run_cli, tmp_path):
     assert [i["test_key"] for i in tests["items"]] == keys
     run_cli("execution", "rerun", e1, "--tests", "ACME-T99", ok=False)
     shown = run_cli("plan", "show", plan)
-    assert shown["standing"] == [{"test_key": keys[0], "verdict": "not_run", "execution": e1},
+    assert shown["standing"] == [{"test_key": keys[0], "verdict": "fail", "execution": e1},
                                  {"test_key": keys[1], "verdict": "not_run", "execution": e1}]
     hist = run_cli("plan", "history", plan)["history"]
     assert [(h["execution"], [(i["test_key"], i["first_verdict"]) for i in h["items"]]) for h in hist] == [

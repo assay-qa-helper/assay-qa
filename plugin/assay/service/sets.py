@@ -269,14 +269,14 @@ class SetsPlansMixin(ServiceBase):
     # A round of a plan is a top-level execution linked to it through execution_plans, with its sub-executions.
 
     def plan_standing(self, plan_key: str) -> list[dict]:
-        """Per test of the plan: its final verdict in the latest round that had it, otherwise not_run."""
+        """Per test of the plan: its final verdict in the latest round that had it from this plan, otherwise not_run."""
         with self.db.connect() as conn:
             plan = self._plan_row(conn, plan_key)
             latest = {r["test_id"]: r for r in conn.execute(
                 f"""select distinct on (i.test_id) i.test_id, e.key as execution, {FINAL_VERDICT} as verdict
                     from execution_items i join executions e on e.id = i.execution_id
                     join execution_plans x on x.execution_id = e.id
-                    where x.plan_id = %s and e.parent_execution_id is null
+                    where x.plan_id = %s and e.parent_execution_id is null and i.from_plan_id = x.plan_id
                     order by i.test_id, e.created_at desc, e.seq desc""", (plan["id"],))}
             return [{"test_key": t["test_key"],
                      "verdict": latest[t["test_id"]]["verdict"] if t["test_id"] in latest else "not_run",

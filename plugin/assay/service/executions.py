@@ -19,11 +19,14 @@ def _verdict_of(item: str) -> str:
 
 
 ITEM_VERDICT = _verdict_of("i")
-# A top-level item's final verdict: its verdict in the latest sub-execution that has the test, otherwise its own.
-FINAL_VERDICT = f"""coalesce((select {_verdict_of("si")} from execution_items si
+# A top-level item's final verdict: its verdict in the latest sub-execution that has a finished run of the test,
+# otherwise its own. A rerun created but not yet run leaves it unchanged.
+FINAL_VERDICT = f"""coalesce((select r.verdict from execution_items si
                               join executions se on se.id = si.execution_id
+                              join runs r on r.execution_item_id = si.id and r.status = 'finished'
                               where se.parent_execution_id = i.execution_id and si.test_id = i.test_id
-                              order by se.created_at desc, se.seq desc limit 1), {ITEM_VERDICT})"""
+                              order by se.created_at desc, se.seq desc, r.finished_at desc, r.created_at desc
+                              limit 1), {ITEM_VERDICT})"""
 RERUN_DEFAULT = ("fail", "blocked")
 ITEM_RUN_IDS = """coalesce((select array_agg(r.id::text order by r.created_at, r.id) from runs r
                              where r.execution_item_id = i.id), '{}')"""
@@ -250,7 +253,7 @@ class ExecutionsMixin(ServiceBase):
                     items.append((r, v))
             if not items:
                 detail = "; ".join(f"{s['test_key']}: {s['reason']}" for s in skipped)
-                raise Invalid(f"nothing to rerun in {key}" + (f" ({detail})" if detail else ""))
+                raise Invalid(f"nothing to rerun in {parent['key']}" + (f" ({detail})" if detail else ""))
             p = {"id": parent["project_id"], "key": parent["project_key"]}
             eid, sub_key = self._new_execution(conn, p, (title or "").strip() or f"Rerun of {parent['key']}",
                                                environment, parent_id=parent["id"])
