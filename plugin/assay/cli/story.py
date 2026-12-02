@@ -49,10 +49,37 @@ def snapshot(args):
     return {"source_id": str(src.id)}
 
 
-@command("story", "changes", help="Commits and pull requests the tracker links to a story (YouTrack VCS changes)",
-         args=[arg("key"), PROJECT_ARG])
+@command("story", "changes", help="Branches and pull requests of a story: tracker links, the story's branch/PR fields, "
+                                    "and a search of the project's repos for the story key",
+         args=[arg("key"), PROJECT_ARG, arg("--no-search", action="store_true", help="skip the repo search")])
 def changes(args):
-    _, _, conn = _ctx(args)
-    if not hasattr(conn, "linked_changes"):
-        return {"changes": [], "note": "this tracker connector cannot list linked changes"}
-    return {"changes": conn.linked_changes(args.key)}
+    from assay import branches
+
+    svc = backend()
+    key = project_key(args)
+    project = svc.get_project(key)
+    settings = project.settings or {}
+    tracker = settings.get("tracker") or {}
+    found, notes = [], []
+    if tracker.get("access") == "mcp":
+        notes.append("tracker read through MCP: read the story's branch and pull request fields and development "
+                     "links with the tracker's MCP tools")
+    elif tracker.get("type"):
+        conn = connectors.for_project(project)
+        if hasattr(conn, "linked_changes"):
+            found += [dict(c, found_by=c.get("found_by", "tracker_vcs")) for c in conn.linked_changes(args.key)]
+        if hasattr(conn, "field_changes"):
+            found += conn.field_changes(args.key)
+        if not (tracker.get("fields") or {}).get("branch") and not (tracker.get("fields") or {}).get("pull_request"):
+            notes.append("no branch or pull request field configured (tracker.fields.branch, "
+                         "tracker.fields.pull_request)")
+    repos = (settings.get("code") or {}).get("repos") or {}
+    if args.no_search:
+        pass
+    elif repos:
+        found += branches.search_repos(args.key, repos)
+    else:
+        notes.append("no code repos configured, so no branch search (code.repos.<name>.path)")
+    return {"changes": found, "note": "; ".join(notes) or None,
+            "candidates": "branches and pull requests found by name or by a field are candidates: confirm them "
+                          "with the user before analysing"}

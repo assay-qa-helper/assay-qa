@@ -1,6 +1,7 @@
 """YouTrack REST connector (permanent token)."""
 from __future__ import annotations
 
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -9,7 +10,7 @@ import httpx
 from assay.connectors.base import Issue, IssueSummary
 from assay.errors import Invalid, NotFound, QAError, Unavailable
 
-ISSUE_FIELDS = ("idReadable,summary,description,customFields(name,value(name)),"
+ISSUE_FIELDS = ("idReadable,summary,description,customFields(name,value(name,text,presentation)),"
                 "comments(author(login),created,text),links(direction,linkType(name),issues(idReadable)),"
                 "attachments(name,url)")
 DEFAULT_FIELDS = {"status": "State", "sprint": "Sprint", "fix_versions": "Fix versions"}
@@ -23,6 +24,16 @@ def _names(value) -> list[str]:
     if isinstance(value, dict):
         return [value["name"]] if value.get("name") else []
     return [str(value)]
+
+
+def _field_text(value) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, list):
+        return " ".join(_field_text(v) for v in value)
+    if isinstance(value, dict):
+        return str(value.get("text") or value.get("presentation") or value.get("name") or "")
+    return str(value)
 
 
 def _command_value(value: str) -> str:
@@ -101,6 +112,30 @@ class YouTrackConnector:
         return {"id": aid, "title": raw.get("summary") or aid, "content": raw.get("content") or "",
                 "url": f"{self.base_url}/articles/{aid}",
                 "children": [c["idReadable"] for c in raw.get("childArticles") or [] if c.get("idReadable")]}
+
+    def field_changes(self, key: str) -> list[dict]:
+        """Branches and pull requests people typed into the issue's own fields (tracker.fields.branch and
+        tracker.fields.pull_request name them)."""
+        names = [(self.fields.get("branch"), "branch"), (self.fields.get("pull_request"), "pull_request")]
+        names = [(n, kind) for n, kind in names if n]
+        if not names:
+            return []
+        raw = self._request("GET", f"/api/issues/{key}", f"issue {key}",
+                            params={"fields": "idReadable,customFields(name,value(name,text,presentation))"})
+        custom = {cf.get("name"): cf.get("value") for cf in raw.get("customFields") or []}
+        out = []
+        for field, kind in names:
+            for token in re.split(r"[\s,;]+", _field_text(custom.get(field))):
+                token = token.strip("<>()[]")
+                if not token:
+                    continue
+                if re.match(r"https?://", token):
+                    is_pr = bool(re.search(r"/(pull|pull-requests|merge_requests)/\d+", token))
+                    out.append({"kind": "pull_request" if is_pr else "link", "url": token,
+                                "found_by": f"tracker_field:{field}"})
+                else:
+                    out.append({"kind": "branch", "branch": token, "found_by": f"tracker_field:{field}"})
+        return out
 
     VCS_FIELDS = "id,$type,date,author(login,name),text,version,urls,state,idReadable,title,url,state(id,name)"
 

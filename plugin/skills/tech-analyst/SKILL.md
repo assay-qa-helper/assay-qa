@@ -56,19 +56,31 @@ If a needed repo is not configured, tell the user how to add it:
 
 ## Linked changes
 
-How the story's branches and pull requests are found:
+How the story's branches and pull requests are found — start with `assay story changes KEY`, which
+combines, each entry marked with `found_by`:
 
-- **Tracker access `api` (YouTrack):** `assay story changes KEY` → the commits and pull requests
-  YouTrack's VCS integration linked to the story (detached ones excluded). Do the same for its
-  subtasks and for linked stories the description names as part of the change.
-- **Tracker access `mcp`:** use the tracker's MCP tools if they expose development information
-  (for Jira, the Atlassian MCP's development or graph context tools). If none do, ask the user for
-  the branch or pull request.
+- `tracker_vcs` — commits and pull requests the tracker's own integration linked (YouTrack VCS
+  changes; detached ones excluded).
+- `tracker_field:<name>` — branch names and pull request links people typed into the story's
+  fields (`tracker.fields.branch`, `tracker.fields.pull_request` name them).
+- `branch_name` — branches in each configured repo whose name contains the story key
+  (`ACME-12`, `acme-12`, `ACME_12`; never `ACME-123`), read from the remote with `git ls-remote`.
+- `pull_request_search` — pull requests (any state) whose title or head branch contains the key,
+  for repos with a GitHub `remote`, through `gh`.
+- `search_failed` — a repo that could not be searched, and why. Say so; it is not "no branch".
+
+Do the same for subtasks and for linked stories the description names as part of the change.
+
+- **Tracker access `mcp`:** the command still searches the repos; read the story's branch and pull
+  request fields and any development links with the tracker's MCP tools (for Jira, the Atlassian
+  MCP's development or graph context tools).
 - **GitHub pull requests:** `gh pr view <number> --repo <owner/name> --json number,title,state,baseRefName,headRefName,headRefOid,url`.
-  Prefix branch names with `origin/` and pin them.
-- Any branch or pull request the user or caller names directly is part of the change set. Changes
-  found through the tracker that nobody named are shown to the user as candidates, never silently
-  added.
+  Prefix branch names with `origin/` and pin them. A branch with an open pull request is analysed
+  against that pull request's base, otherwise against the default branch.
+- Any branch or pull request the user or caller names directly is part of the change set.
+  Everything found by name, by a field or by the tracker that nobody named is shown to the user as
+  a candidate list (repo, branch or pull request, state, found by), and only the ones they confirm
+  are analysed. When nothing is found and no repo search failed, ask the user for the branch.
 
 An empty list is not proof that no change exists: integrations lag and links are optional (Rule 4).
 

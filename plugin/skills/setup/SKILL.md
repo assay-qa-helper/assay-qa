@@ -32,7 +32,9 @@ can be changed with `/plugin configure assay@assay`; Assay applies them on the n
    Set each value with `assay project set KEY <path> <value> --base-version N`, taking `N` from the
    previous command's `settings_version`: `tracker.type youtrack`, `tracker.base_url <url>`,
    `tracker.token_alias youtrack`. If the team renamed the State or Sprint fields, also set
-   `tracker.fields.status` / `tracker.fields.sprint`. Then ask the user to create a permanent token
+   `tracker.fields.status` / `tracker.fields.sprint`. If stories have fields where people put the
+   branch name or pull request links, set `tracker.fields.branch` / `tracker.fields.pull_request` to
+   those field names. Then ask the user to create a permanent token
    in YouTrack (Profile → Account Security → Tokens) and store it **themselves** so it never enters
    the chat: tell them to type `! "${CLAUDE_PLUGIN_ROOT}/bin/assay" secret set youtrack` and paste the
    token. Never ask them to paste a token into the conversation.
