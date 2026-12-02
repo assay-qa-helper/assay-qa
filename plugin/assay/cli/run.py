@@ -5,10 +5,12 @@ from assay.cli._common import PROJECT_ARG, backend, read_text
 @command("run", "start", help="Start a run of an approved test version",
          args=[arg("key"), arg("--version", type=int, required=True), arg("--env", required=True),
                arg("--method", default="agent_browser"), arg("--driver"),
-               arg("--trial", action="store_true", help="trial run of a draft (never an official result)")])
+               arg("--trial", action="store_true", help="trial run of a draft (never an official result)"),
+               arg("--execution", help="the execution this run belongs to (its `execution` gate must be approved)")])
 def start(args):
     kind = "trial" if args.trial else "official"
-    return {"run": backend().start_run(args.key, args.version, args.env, args.method, args.driver, kind).to_dict()}
+    run = backend().start_run(args.key, args.version, args.env, args.method, args.driver, kind, args.execution)
+    return {"run": run.to_dict()}
 
 
 @command("run", "evidence", help="Attach a file (screenshot, snapshot, log) to a running run",

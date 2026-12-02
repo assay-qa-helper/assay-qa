@@ -55,6 +55,16 @@ class ResetMixin(ServiceBase):
                                 or subject_id in (select id from areas where project_id = %(p)s)""")
             conn.execute("delete from test_version_knowledge where test_version_id in (select id from r_versions)"
                          " or knowledge_revision_id in (select id from r_revs)")
+            # The forgotten tests leave executions, sets and plans. An execution left without items is deleted only
+            # when it never had a session (a plain run's own execution), so no key with an approved gate is reused.
+            run("execution_items", "delete from execution_items where test_id in (select id from r_tests)")
+            run("executions", """delete from executions e where e.project_id = %(p)s
+                                 and not exists (select 1 from execution_items i where i.execution_id = e.id)
+                                 and not exists (select 1 from executions c where c.parent_execution_id = e.id)
+                                 and not exists (select 1 from execution_plans x where x.execution_id = e.id)
+                                 and not exists (select 1 from sessions s where s.story_key = e.key)""")
+            conn.execute("delete from test_set_members where test_id in (select id from r_tests)")
+            conn.execute("delete from test_plan_entries where kind = 'test' and ref_id in (select id from r_tests)")
             run("test_versions", "delete from test_versions where id in (select id from r_versions)")
             run("tests", "delete from tests where id in (select id from r_tests)")
             conn.execute("delete from question_links where question_id in (select id from r_questions)")

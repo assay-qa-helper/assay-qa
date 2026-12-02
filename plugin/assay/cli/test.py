@@ -59,3 +59,10 @@ def list_(args):
 @command("test", "history", help="All versions of a test", args=[arg("key")])
 def history(args):
     return {"versions": [t.to_dict() for t in backend().test_history(args.key)]}
+
+
+@command("test", "executions", help="Every execution a test was an item of, newest first, with verdict and runs",
+         args=[arg("key")])
+def executions(args):
+    rows = backend().test_executions(args.key)
+    return {"executions": [{**r, "created_at": r["created_at"].isoformat()} for r in rows]}

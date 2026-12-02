@@ -154,6 +154,7 @@ class Run(Record):
     created_at: datetime
     finished_at: datetime | None
     kind: str = "official"
+    execution_key: str | None = None
 
 
 @dataclass(frozen=True)
@@ -253,3 +254,32 @@ class TestPlan(Record):
     created_by: str
     created_at: datetime
     archived: bool
+
+
+@dataclass(frozen=True)
+class ExecutionItem(Record):
+    test_key: str
+    version: int
+    position: int
+    from_plan: str | None
+    verdict: str  # pass | fail | blocked | not_run
+    run_ids: list[str]
+    first_verdict: str | None = None
+    final_verdict: str | None = None
+    version_changed: dict | None = None
+
+
+@dataclass(frozen=True)
+class Execution(Record):
+    key: str
+    project_key: str
+    title: str
+    environment: str
+    status: str  # open | finished
+    parent_key: str | None
+    plan_keys: list[str]
+    items: list[ExecutionItem]
+    sub_keys: list[str]
+    created_by: str
+    created_at: datetime
+    finished_at: datetime | None

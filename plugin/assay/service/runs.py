@@ -21,9 +21,12 @@ TRIAL_VERDICTS = ("runnable", "mismatch", "not_runnable")
 RUN_KINDS = ("official", "trial")
 METHODS = ("agent_browser", "manual")
 
-RUN_SELECT = """select r.*, t.key as test_key, v.version as test_version, u.name as author, p.key as project_key
+RUN_SELECT = """select r.*, t.key as test_key, v.version as test_version, u.name as author, p.key as project_key,
+                       ex.key as execution_key
                 from runs r join test_versions v on v.id = r.test_version_id join tests t on t.id = v.test_id
-                join projects p on p.id = t.project_id join users u on u.id = r.author_id"""
+                join projects p on p.id = t.project_id join users u on u.id = r.author_id
+                left join execution_items ei on ei.id = r.execution_item_id
+                left join executions ex on ex.id = ei.execution_id"""
 
 
 class RunsMixin(ServiceBase):
@@ -32,7 +35,7 @@ class RunsMixin(ServiceBase):
               for e in conn.execute("select * from evidence where run_id = %s order by created_at, ctid", (r["id"],))]
         return Run(r["id"], r["test_key"], r["test_version"], r["environment"], r["method"], r["driver"], r["status"],
                    r["actual"], r["verdict"], list(r["observations"]), ev, r["author"], r["created_at"], r["finished_at"],
-                   r["kind"])
+                   r["kind"], r["execution_key"])
 
     def _run_row(self, conn, run_id, lock=False):
         rid = self._uuid(run_id, "run id")
@@ -44,9 +47,13 @@ class RunsMixin(ServiceBase):
         return row
 
     def start_run(self, test_key: str, version: int, environment: str, method: str = "agent_browser",
-                  driver: str | None = None, kind: str = "official") -> Run:
+                  driver: str | None = None, kind: str = "official", execution: str | None = None) -> Run:
+        """An official run belongs to an item of `execution` (gate approved on that key); without one it gets a
+        one-item execution of its own, finished with the run. Trial runs stay outside executions."""
         if kind not in RUN_KINDS:
             raise Invalid(f"run kind must be one of {list(RUN_KINDS)}")
+        if kind == "trial" and execution:
+            raise Invalid("trial runs stay outside executions; drop --execution or --trial")
         if method not in METHODS:
             raise Invalid(f"method must be one of {list(METHODS)}")
         if driver not in (None, "mcp", "cli"):
@@ -54,7 +61,8 @@ class RunsMixin(ServiceBase):
         if not environment:
             raise Invalid("a run needs an environment")
         with self.db.connect() as conn:
-            v = conn.execute("""select v.id, v.status, v.story_ref, v.area_ref, p.key as project_key
+            v = conn.execute("""select v.id, v.test_id, v.status, v.story_ref, v.area_ref, p.id as project_id,
+                                       p.key as project_key
                                 from test_versions v join tests t on t.id = v.test_id join projects p on p.id = t.project_id
                                 where t.key = %s and v.version = %s""", (test_key, version)).fetchone()
             if not v:
@@ -71,10 +79,43 @@ class RunsMixin(ServiceBase):
                 if env["exploration"] == "forbidden":
                     raise NotApproved(f"environment {environment} is not open to exploration; tests that came from "
                                       "exploration and trial runs need an environment marked allowed or disposable")
-            rid = conn.execute("""insert into runs (test_version_id, environment, method, driver, author_id, kind)
-                                  values (%s,%s,%s,%s,%s,%s) returning id""",
-                               (v["id"], environment, method, driver, self.actor.id, kind)).fetchone()["id"]
+            item_id = None
+            if execution:
+                item_id = self._execution_item_for_run(conn, execution, test_key, version)
+            elif kind == "official":
+                eid, _ = self._new_execution(conn, {"id": v["project_id"], "key": v["project_key"]},
+                                             f"Run of {test_key}", environment)
+                item_id = conn.execute("""insert into execution_items (execution_id, test_id, test_version_id, position)
+                                          values (%s,%s,%s,1) returning id""",
+                                       (eid, v["test_id"], v["id"])).fetchone()["id"]
+            rid = conn.execute("""insert into runs (test_version_id, environment, method, driver, author_id, kind,
+                                                    execution_item_id)
+                                  values (%s,%s,%s,%s,%s,%s,%s) returning id""",
+                               (v["id"], environment, method, driver, self.actor.id, kind, item_id)).fetchone()["id"]
             return self._run(conn, self._run_row(conn, rid))
+
+    def _execution_item_for_run(self, conn, execution: str, test_key: str, version: int):
+        # `for share`: runs may start side by side, but the execution cannot be finished meanwhile.
+        e = conn.execute("select id, key, status from executions where key = %s for share", (execution,)).fetchone()
+        if not e:
+            raise NotFound(f"execution {execution} does not exist")
+        if e["status"] != "open":
+            raise Invalid(f"execution {execution} is {e['status']}; runs are added only while it is open")
+        try:
+            gates = self.gate_status(execution)
+        except NotFound:
+            gates = {}
+        if "execution" not in gates:
+            raise NotApproved(f"execution {execution} is not approved to run; the user approves it with: "
+                              f"assay gate approve {execution} execution")
+        item = conn.execute("""select i.id, v.version from execution_items i join tests t on t.id = i.test_id
+                               join test_versions v on v.id = i.test_version_id
+                               where i.execution_id = %s and t.key = %s""", (e["id"], test_key)).fetchone()
+        if not item:
+            raise Invalid(f"{test_key} is not an item of execution {execution}")
+        if item["version"] != version:
+            raise Invalid(f"execution {execution} pinned {test_key} v{item['version']}; run that version, not v{version}")
+        return item["id"]
 
     def add_evidence(self, run_id, file: Path, label: str) -> Evidence:
         file = Path(file)
@@ -119,6 +160,14 @@ class RunsMixin(ServiceBase):
                 raise Invalid(f"a {run['kind']} run's verdict is one of {list(allowed)}")
             conn.execute("""update runs set status='finished', actual=%s, verdict=%s, observations=%s, finished_at=now()
                             where id=%s""", (actual, verdict, Jsonb(observations), run["id"]))
+            # A run started without an execution got a one-item execution of its own (no session, since
+            # start_execution always opens one); finishing the run finishes it.
+            conn.execute("""update executions e set status = 'finished', finished_at = now()
+                            from execution_items i
+                            where i.id = %s and e.id = i.execution_id and e.status = 'open'
+                              and e.parent_execution_id is null and e.title = 'Run of ' || %s
+                              and not exists (select 1 from sessions s where s.story_key = e.key)""",
+                         (run["execution_item_id"], run["test_key"]))
             return self._run(conn, self._run_row(conn, run["id"]))
 
     def get_run(self, run_id) -> Run:

@@ -242,18 +242,24 @@ class SetsPlansMixin(ServiceBase):
                          (plan["id"],))
             return self._plan_view(conn, self._plan_row(conn, key))
 
+    @staticmethod
+    def _plan_test_rows(conn, plan_id) -> list[dict]:
+        """The plan's tests in order ({test_id, test_key}): sets expand to their current members; first position wins."""
+        rows = conn.execute(
+            """select e.position, t.id as test_id, t.key as test_key, null::text as set_key, 0 as seq
+               from test_plan_entries e join tests t on t.id = e.ref_id
+               where e.plan_id = %s and e.kind = 'test'
+               union all
+               select e.position, t.id, t.key, s.key, t.seq
+               from test_plan_entries e join test_sets s on s.id = e.ref_id
+               join test_set_members m on m.set_id = s.id join tests t on t.id = m.test_id
+               where e.plan_id = %s and e.kind = 'set'
+               order by position, seq""", (plan_id, plan_id)).fetchall()
+        seen: set = set()
+        return [r for r in rows if not (r["test_id"] in seen or seen.add(r["test_id"]))]
+
     def plan_tests(self, plan_key: str) -> list[str]:
         """Resolved test keys in plan order: sets expand to their current members; first position wins."""
         with self.db.connect() as conn:
             plan = self._plan_row(conn, plan_key)
-            rows = conn.execute(
-                """select e.position, t.key as test_key, null::text as set_key, 0 as seq
-                   from test_plan_entries e join tests t on t.id = e.ref_id
-                   where e.plan_id = %s and e.kind = 'test'
-                   union all
-                   select e.position, t.key, s.key, t.seq
-                   from test_plan_entries e join test_sets s on s.id = e.ref_id
-                   join test_set_members m on m.set_id = s.id join tests t on t.id = m.test_id
-                   where e.plan_id = %s and e.kind = 'set'
-                   order by position, seq""", (plan["id"], plan["id"])).fetchall()
-        return list(dict.fromkeys(r["test_key"] for r in rows))
+            return [r["test_key"] for r in self._plan_test_rows(conn, plan["id"])]
