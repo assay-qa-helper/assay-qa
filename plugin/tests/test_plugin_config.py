@@ -33,9 +33,30 @@ def test_unsupported_tracker_rejected(qa_home, svc):
         plugin_config.apply({"tracker": "linear", "project_key": "ACME"}, lambda: svc)
 
 
-def test_jira_needs_mcp_access_for_now(qa_home, svc):
-    with pytest.raises(Invalid, match="Jira.*MCP"):
-        plugin_config.apply({"tracker": "jira", "tracker_access": "api", "project_key": "ACME"}, lambda: svc)
+def test_jira_api_access_stores_token_alias_and_email(qa_home, svc):
+    out = plugin_config.apply({"tracker": "jira", "tracker_access": "api", "project_key": "ACME",
+                               "tracker_url": "https://acme.atlassian.net/", "tracker_email": "qa@example.test",
+                               "tracker_token": "tok"}, lambda: svc)
+    assert out["missing"] == []
+    assert config.secret("jira") == "tok"
+    assert svc.get_project("ACME").settings["tracker"] == {
+        "type": "jira", "access": "api", "base_url": "https://acme.atlassian.net", "token_alias": "jira",
+        "email": "qa@example.test"}
+
+
+def test_jira_cloud_api_without_email_reports_it_missing(qa_home, svc):
+    out = plugin_config.apply({"tracker": "jira", "tracker_access": "api", "project_key": "ACME",
+                               "tracker_url": "https://acme.atlassian.net", "tracker_token": "tok"}, lambda: svc)
+    assert "tracker_email" in out["missing"]
+
+
+def test_jira_server_api_needs_no_email(qa_home, svc):
+    out = plugin_config.apply({"tracker": "jira", "tracker_access": "api", "project_key": "ACME",
+                               "tracker_url": "https://jira.example.test", "tracker_token": "tok"}, lambda: svc)
+    assert out["missing"] == []
+
+
+def test_jira_mcp_access_still_works(qa_home, svc):
     out = plugin_config.apply({"tracker": "jira", "tracker_access": "mcp", "project_key": "ACME",
                                "tracker_url": "https://acme.atlassian.net"}, lambda: svc)
     assert svc.get_project("ACME").settings["tracker"] == {

@@ -20,8 +20,8 @@ from assay.errors import Invalid
 
 PREFIX = "CLAUDE_PLUGIN_OPTION_"
 SUPPORTED_TRACKERS = ("youtrack", "jira")
-# Trackers Assay can call itself with a token; the others work only through their MCP server for now.
-API_TRACKERS = ("youtrack",)
+# Trackers Assay can call itself with a token; the others work only through their MCP server.
+API_TRACKERS = ("youtrack", "jira")
 ACCESS_MODES = ("api", "mcp")
 PLUGIN_ROOT = Path(__file__).resolve().parent.parent
 SETUP_LOCK_MAX_AGE = 15 * 60
@@ -118,6 +118,9 @@ def apply(opts: dict, backend_factory) -> dict:
     stored_tracker = (svc.get_project(key).settings or {}).get("tracker") or {}
     if access == "api" and not stored_tracker.get("base_url"):
         missing.append("tracker_url")
+    if (access == "api" and tracker == "jira" and not stored_tracker.get("email")
+            and re.match(r"^https?://[^/]+\.atlassian\.net(/|$)", stored_tracker.get("base_url") or "")):
+        missing.append("tracker_email")  # Jira Cloud API tokens go with the account's email
     config.set_value("active_project", key)
     return {"applied": applied, "missing": missing}
 

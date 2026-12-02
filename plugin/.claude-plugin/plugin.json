@@ -20,7 +20,7 @@
     "tracker_access": {
       "type": "string",
       "title": "Tracker access",
-      "description": "api: Assay calls the tracker with your token. mcp: Claude reads and writes stories through the tracker's MCP server (YouTrack's built-in MCP, or the Atlassian MCP for Jira) and no token is needed here. Jira works through mcp for now.",
+      "description": "api: Assay calls the tracker with your token. mcp: Claude reads and writes stories through the tracker's MCP server (YouTrack's built-in MCP, or the Atlassian MCP for Jira) and no token is needed here.",
       "options": [
         "api",
         "mcp"
@@ -37,7 +37,7 @@
     "tracker_email": {
       "type": "string",
       "title": "Tracker account email",
-      "description": "Only for trackers that need it with the token (Jira Cloud API, when supported). Leave empty otherwise.",
+      "description": "Jira Cloud: the email of the account that owns the API token. Leave empty for YouTrack and Jira Server/Data Center.",
       "required": false
     },
     "tracker_token": {
