@@ -4,6 +4,8 @@ description: "Explore the app for {key}"
 required_params: []
 next_line: "Show the explorer's observations and new questions to the user verbatim."
 ---
+Invoke the assay:explorer skill with the Skill tool first, then follow it exactly.
+
 Explore the application for {key} and record what you observe.
 
 Context:

@@ -23,7 +23,21 @@ def defaults(agent: str) -> dict:
     return {"model": meta.get("model"), "effort": meta.get("effort")}
 
 
+def check_setting(path: str, value) -> None:
+    """Refuse an agents.* project or personal setting that dispatch would reject later."""
+    parts = path.split(".")
+    if len(parts) != 3 or parts[2] not in ("model", "effort"):
+        agent = parts[1] if len(parts) > 1 else "<agent>"
+        raise Invalid(f"set agents.{agent}.model or agents.{agent}.effort, not '{path}'")
+    defaults(parts[1])
+    allowed = MODELS if parts[2] == "model" else EFFORTS
+    if value is not None and value not in allowed:
+        raise Invalid(f"{path} must be one of {list(allowed)}")
+
+
 def _level(agent: str, agents: dict | None) -> dict:
+    if agents is not None and not isinstance(agents, dict):
+        raise Invalid(f"agents must be a mapping of agent names; set agents.{agent}.model or agents.{agent}.effort")
     value = (agents or {}).get(agent)
     if value is None:
         return {}

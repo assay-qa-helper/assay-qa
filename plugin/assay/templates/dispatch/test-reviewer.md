@@ -4,6 +4,8 @@ description: "Review draft tests for {key}"
 required_params: []
 next_line: "Show the reviewer's findings to the user verbatim, then ask which fixes to apply."
 ---
+Invoke the assay:test-reviewer skill with the Skill tool first, then follow it exactly.
+
 Review the draft tests for {key}.
 
 Context:

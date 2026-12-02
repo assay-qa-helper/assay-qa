@@ -66,9 +66,11 @@ questions posted to the story, show the full comment text first and wait for an 
 2. Print `next_line` exactly. Call the Agent tool with `description`, `prompt`, and the first
    attempt's `subagent_type`, `model` and `effort` (leave out any that are null). One subagent at a
    time; browser agents share one browser.
-3. If that call fails because the model is not available or not allowed for this account, call the
-   Agent tool again with the next attempt: same prompt, no new `dispatch start` (the marker stays).
-   Any other failure is not retried. Once a later attempt ran, tell the user once which model ran;
+3. If the Agent tool refuses to start the subagent because the model is not available or not
+   allowed for this account (the subagent did no work), call it again with the next attempt: same
+   prompt, no new `dispatch start` (the marker stays). Any other failure, including a model error
+   after the subagent started working, is not retried: it may already have recorded runs or
+   observations. Run `assay dispatch abort` and tell the user what happened. Once a later attempt ran, tell the user once which model ran;
    for a named model suggest `assay config set agents.<agent>.model <model>`, for the last attempt
    say it used the conversation's own model.
 4. When it returns, run `assay dispatch done <agent> KEY` immediately, then do what `next_line` says.

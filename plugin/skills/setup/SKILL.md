@@ -80,7 +80,7 @@ can be changed with `/plugin configure assay@assay`; Assay applies them on the n
    Sonnet with high effort; the test reviewer on Sonnet; the test executor on Sonnet with medium
    effort. A team changes one with `assay project set KEY agents.<agent>.model <model> --base-version N`;
    a tester with `assay config set agents.<agent>.model <model>`, which wins. `.effort` sets the
-   thinking effort the same way. If the account may not use a model, Assay falls back on its own and
-   says which model ran.
+   thinking effort the same way, and the value `none` removes an override. If the account may not
+   use a model, Claude Code or Assay falls back to an allowed one.
 
 Finish with one line: project, tracker, browser driver and database status.

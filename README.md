@@ -64,7 +64,7 @@ you ask ("run tests …").
 
 Each helper agent runs on a recommended model (the tech analyst on Opus, the others on Sonnet);
 change it per project or for yourself with `agents.<agent>.model`. If your account may not use a
-model, Assay falls back and tells you. Model choice applies to Claude Code.
+model, Claude Code or Assay falls back to an allowed one. Model choice applies to Claude Code.
 
 Exploration is safe by default: it stays on the app's own address, looks but never deletes, pays,
 sends or invites, refuses production unless you open it, and stops after 20 minutes or 40 pages. Each

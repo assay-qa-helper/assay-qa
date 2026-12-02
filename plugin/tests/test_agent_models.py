@@ -57,3 +57,16 @@ def test_attempts_for_fable_steps_through_opus():
 
 def test_attempts_for_haiku_does_not_step_up():
     assert [a["model"] for a in am.attempts("explorer", "haiku", None)] == ["haiku", None]
+
+
+def test_agents_setting_not_a_mapping_is_invalid():
+    with pytest.raises(Invalid, match="agents must be a mapping"):
+        am.resolve("explorer", "opus", None)
+
+
+@pytest.mark.parametrize("agent", ["explorer", "tech-analyst", "test-executor", "test-reviewer"])
+def test_every_dispatch_prompt_names_its_skill_first(agent):
+    from assay import dispatch
+
+    _, body = dispatch._template(agent)
+    assert body.startswith(f"Invoke the assay:{agent} skill with the Skill tool first")

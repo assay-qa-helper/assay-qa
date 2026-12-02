@@ -177,8 +177,20 @@ def test_dispatch_uses_project_then_personal_model(run_cli):
 
 
 def test_dispatch_invalid_override_leaves_no_marker(run_cli):
-    v = _story(run_cli)
-    run_cli("project", "set", "ACME", "agents.explorer.effort", "extreme", "--base-version", str(v))
+    from assay import config
+
+    _story(run_cli)
+    cfg = config.load()  # a hand-edited config.yml: `config set` would refuse this value
+    cfg["agents"] = {"explorer": {"effort": "extreme"}}
+    config.save(cfg)
     err = run_cli("dispatch", "start", "explorer", "ACME-12", "--param", "focus=sharing", ok=False)
     assert "xhigh" in str(err)
     assert dispatch.read_marker() is None
+
+
+def test_project_set_rejects_bad_agent_model(run_cli):
+    v = _story(run_cli)
+    err = run_cli("project", "set", "ACME", "agents.explorer.model", "gpt-4", "--base-version", str(v), ok=False)
+    assert "sonnet" in str(err)
+    err = run_cli("project", "set", "ACME", "agents.explorer", "opus", "--base-version", str(v), ok=False)
+    assert "agents.explorer.model" in str(err)

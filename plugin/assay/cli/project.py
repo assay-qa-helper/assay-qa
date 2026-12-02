@@ -24,6 +24,10 @@ def show(args):
 def set_(args):
     svc = backend()
     current = svc.get_project(args.key)
+    if args.path == "agents" or args.path.startswith("agents."):
+        from assay import agent_models
+
+        agent_models.check_setting(args.path, coerce(args.value))
     settings = set_dotted(copy.deepcopy(current.settings), args.path, coerce(args.value))
     return {"project": svc.update_project_settings(args.key, args.base_version, settings).to_dict()}
 
