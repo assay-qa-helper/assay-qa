@@ -38,7 +38,8 @@ class ExecutionsMixin(ServiceBase):
         subs = [r["key"] for r in conn.execute(
             "select key from executions where parent_execution_id = %s order by seq", (row["id"],))]
         return Execution(row["key"], row["project_key"], row["title"], row["environment"], row["status"],
-                         row["parent_key"], plans, items, subs, row["author"], row["created_at"], row["finished_at"])
+                         row["parent_key"], plans, items, subs, row["author"], row["created_at"], row["finished_at"],
+                         row["standalone"])
 
     def _execution_row(self, conn, key: str, lock: bool = False):
         row = conn.execute(EXEC_SELECT + " where e.key = %s" + (" for update of e" if lock else ""), (key,)).fetchone()
@@ -135,15 +136,17 @@ class ExecutionsMixin(ServiceBase):
             return None, "no approved version (draft only)"
         return v, None
 
-    def _new_execution(self, conn, project_row, title: str, environment: str, parent_id=None):
+    def _new_execution(self, conn, project_row, title: str, environment: str, parent_id=None,
+                       standalone: bool = False):
         conn.execute("select id from projects where id = %s for update", (project_row["id"],))
         seq = conn.execute("select coalesce(max(seq), 0) + 1 as n from executions where project_id = %s",
                            (project_row["id"],)).fetchone()["n"]
         key = f"{project_row['key']}-E{seq}"
         eid = conn.execute("""insert into executions (project_id, key, seq, title, environment, parent_execution_id,
-                                                      created_by)
-                              values (%s,%s,%s,%s,%s,%s,%s) returning id""",
-                           (project_row["id"], key, seq, title, environment, parent_id, self.actor.id)).fetchone()["id"]
+                                                      created_by, standalone)
+                              values (%s,%s,%s,%s,%s,%s,%s,%s) returning id""",
+                           (project_row["id"], key, seq, title, environment, parent_id, self.actor.id,
+                            standalone)).fetchone()["id"]
         return eid, key
 
     def start_execution(self, project: str, keys: list[str], environment: str, title: str | None = None) -> dict:

@@ -283,3 +283,4 @@ class Execution(Record):
     created_by: str
     created_at: datetime
     finished_at: datetime | None
+    standalone: bool = False  # the one-item execution of a plain official run

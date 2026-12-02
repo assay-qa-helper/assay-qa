@@ -84,7 +84,7 @@ class RunsMixin(ServiceBase):
                 item_id = self._execution_item_for_run(conn, execution, test_key, version, environment)
             elif kind == "official":
                 eid, _ = self._new_execution(conn, {"id": v["project_id"], "key": v["project_key"]},
-                                             f"Run of {test_key}", environment)
+                                             f"Run of {test_key}", environment, standalone=True)
                 item_id = conn.execute("""insert into execution_items (execution_id, test_id, test_version_id, position)
                                           values (%s,%s,%s,1) returning id""",
                                        (eid, v["test_id"], v["id"])).fetchone()["id"]
@@ -96,10 +96,12 @@ class RunsMixin(ServiceBase):
 
     def _execution_item_for_run(self, conn, execution: str, test_key: str, version: int, environment: str):
         # `for share`: runs may start side by side, but the execution cannot be finished meanwhile.
-        e = conn.execute("select id, key, status, environment from executions where key = %s for share",
+        e = conn.execute("select id, key, status, environment, standalone from executions where key = %s for share",
                          (execution,)).fetchone()
         if not e:
             raise NotFound(f"execution {execution} does not exist")
+        if e["standalone"]:
+            raise Invalid(f"{execution} belongs to a single run; start an execution with assay execution start")
         if e["status"] != "open":
             raise Invalid(f"execution {execution} is {e['status']}; runs are added only while it is open")
         if environment != e["environment"]:
@@ -164,14 +166,11 @@ class RunsMixin(ServiceBase):
                 raise Invalid(f"a {run['kind']} run's verdict is one of {list(allowed)}")
             conn.execute("""update runs set status='finished', actual=%s, verdict=%s, observations=%s, finished_at=now()
                             where id=%s""", (actual, verdict, Jsonb(observations), run["id"]))
-            # A run started without an execution got a one-item execution of its own (no session, since
-            # start_execution always opens one); finishing the run finishes it.
+            # A run started without an execution got a standalone one-item execution; finishing the run finishes it.
             conn.execute("""update executions e set status = 'finished', finished_at = now()
                             from execution_items i
-                            where i.id = %s and e.id = i.execution_id and e.status = 'open'
-                              and e.parent_execution_id is null and e.title = 'Run of ' || %s
-                              and not exists (select 1 from sessions s where s.story_key = e.key)""",
-                         (run["execution_item_id"], run["test_key"]))
+                            where i.id = %s and e.id = i.execution_id and e.status = 'open' and e.standalone""",
+                         (run["execution_item_id"],))
             return self._run(conn, self._run_row(conn, run["id"]))
 
     def get_run(self, run_id) -> Run:

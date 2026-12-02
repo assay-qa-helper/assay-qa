@@ -201,6 +201,27 @@ def test_finishing_run_in_started_execution_leaves_it_open(svc, three):
     assert svc.get_execution(e.key).status == "open"
 
 
+def test_finish_run_closes_only_standalone_execution(svc, three):
+    plain = svc.start_run("ACME-T2", 1, "staging")
+    assert svc.get_execution(plain.execution_key).standalone is True
+    e = svc.start_execution("ACME", ["ACME-T1"], "staging", title="Run of ACME-T1")["execution"]
+    assert e.standalone is False
+    svc.approve_gate(e.key, "execution")
+    run = svc.start_run("ACME-T1", 1, "staging", execution=e.key)
+    svc.finish_run(run.id, "ok", "pass")
+    assert svc.get_execution(e.key).status == "open"
+    svc.finish_run(plain.id, "ok", "pass")
+    assert svc.get_execution(plain.execution_key).status == "finished"
+
+
+def test_start_run_refuses_standalone_execution(svc, three):
+    plain = svc.start_run("ACME-T1", 1, "staging")
+    with pytest.raises(Invalid, match=f"{plain.execution_key} belongs to a single run; start an execution with "
+                                      "assay execution start"):
+        svc.start_run("ACME-T1", 1, "staging", execution=plain.execution_key)
+    assert svc.get_execution(plain.execution_key).items[0].run_ids == [str(plain.id)]
+
+
 def test_trial_run_has_no_execution(svc, acme):
     draft = svc.draft_test("ACME", "Draft", "", [Step("a", "b")])
     run = svc.start_run(draft.key, 1, "staging", kind="trial")
@@ -282,16 +303,32 @@ def test_migration_wraps_existing_official_runs(pg_uri, request):
                             values (%s, 'staging', 'manual', %s, %s, %s, %s, %s, %s)""",
                          (versions[pkey], uid, kind, verdict, "finished" if verdict else "running", at,
                           at if verdict else None))
-    assert migrate.apply(db) >= 4
+    assert migrate.apply(db, upto=4) == 4
+    with db.connect() as conn:
+        # Made between 0004 and 0005: a plain run's own execution (no session) and a user's execution that
+        # happens to carry the same title but has a session.
+        acme_id = conn.execute("select id from projects where key = 'ACME'").fetchone()["id"]
+        for seq, session in ((3, False), (4, True)):
+            eid = conn.execute("""insert into executions (project_id, key, seq, title, environment, created_by)
+                                  values (%s, %s, %s, 'Run of ACME-T1', 'staging', %s) returning id""",
+                               (acme_id, f"ACME-E{seq}", seq, uid)).fetchone()["id"]
+            conn.execute("""insert into execution_items (execution_id, test_id, test_version_id, position)
+                            select %s, test_id, id, 1 from test_versions where id = %s""", (eid, versions["ACME"]))
+            if session:
+                conn.execute("""insert into sessions (project_id, story_key, state, updated_by)
+                                values (%s, %s, '{}', %s)""", (acme_id, f"ACME-E{seq}", uid))
+    assert migrate.apply(db) >= 5
     svc = Service.for_local_user(db, "tester")
     acme = sorted(svc.list_executions("ACME"), key=lambda e: e.key)
-    assert [(e.key, e.status, [i.verdict for i in e.items]) for e in acme] == [
+    assert [(e.key, e.status, [i.verdict for i in e.items]) for e in acme[:2]] == [
         ("ACME-E1", "finished", ["pass"]), ("ACME-E2", "finished", ["fail"])]
-    assert [e.key for e in svc.list_executions("OTHR")] == ["OTHR-E1"]
+    assert [(e.key, e.standalone) for e in acme] == [
+        ("ACME-E1", True), ("ACME-E2", True), ("ACME-E3", True), ("ACME-E4", False)]
+    assert [(e.key, e.standalone) for e in svc.list_executions("OTHR")] == [("OTHR-E1", True)]
     trial = [r for r in svc.list_runs(project="ACME", kind="trial")]
     assert len(trial) == 1 and trial[0].execution_key is None
     nxt = svc.start_execution("ACME", ["ACME-T1"], "staging")["execution"]
-    assert nxt.key == "ACME-E3"
+    assert nxt.key == "ACME-E5"
 
 
 def test_cli_execution_flow(run_cli, tmp_path):
