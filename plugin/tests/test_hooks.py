@@ -149,3 +149,37 @@ def test_main_session_may_write_sets():
     for cmd in ["assay set add ACME-S1 ACME-T1", "assay execution start ACME-P1 --env local",
                 "assay run start ACME-T1 --version 1 --env local"]:
         assert decide(bash(cmd)).allow, cmd
+
+
+CLICK = {"tool_name": "mcp__plugin_playwright_playwright__browser_click", "tool_input": {}}
+EXECUTOR = {"agent_id": "a4", "agent_type": "assay:test-executor"}
+
+
+def test_registered_executor_with_marker_may_use_browser():
+    dispatch.write_marker("test-executor", "ACME-12", None)
+    try:
+        assert decide({**CLICK, **EXECUTOR}).allow
+    finally:
+        dispatch.clear_marker()
+
+
+def test_registered_executor_without_marker_gets_no_browser():
+    assert not decide({**CLICK, **EXECUTOR}).allow
+    assert hooks.resolve_profile(EXECUTOR) == "subagent-unknown"
+
+
+def test_registered_executor_cannot_spawn_agents():
+    dispatch.write_marker("test-executor", "ACME-12", None)
+    try:
+        assert not decide({**EXECUTOR, "tool_name": "Agent", "tool_input": {}}).allow
+    finally:
+        dispatch.clear_marker()
+
+
+def test_fallback_general_purpose_keeps_marker_profile():
+    dispatch.write_marker("explorer", "ACME-12", None)
+    try:
+        assert decide({**CLICK, **SUB}).allow
+        assert not decide({**SUB, "tool_name": "Agent", "tool_input": {}}).allow
+    finally:
+        dispatch.clear_marker()
