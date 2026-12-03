@@ -32,25 +32,28 @@ class SetsPlansMixin(ServiceBase):
         return row
 
     def create_set(self, project: str, name: str, description: str = "", area: str | None = None) -> TestSet:
+        with self.db.connect() as conn:
+            return self._create_set(conn, project, name, description, area)
+
+    def _create_set(self, conn, project: str, name: str, description: str = "", area: str | None = None) -> TestSet:
         if not name or not name.strip():
             raise Invalid("a set needs a name")
-        with self.db.connect() as conn:
-            p = self._project_row(conn, project)
-            area_id = None
-            if area:
-                a = conn.execute("select id, project_id from areas where key = %s", (area,)).fetchone()
-                if not a:
-                    raise NotFound(f"area {area} does not exist")
-                if a["project_id"] != p["id"]:
-                    raise Invalid(f"area {area} belongs to another project")
-                area_id = a["id"]
-            conn.execute("select id from projects where id = %s for update", (p["id"],))
-            seq = conn.execute("select coalesce(max(seq), 0) + 1 as n from test_sets where project_id = %s",
-                               (p["id"],)).fetchone()["n"]
-            conn.execute("""insert into test_sets (project_id, key, seq, name, description, area_id, created_by)
-                            values (%s,%s,%s,%s,%s,%s,%s)""",
-                         (p["id"], f"{project}-S{seq}", seq, name.strip(), description or "", area_id, self.actor.id))
-            return self._set_view(conn, self._set_row(conn, f"{project}-S{seq}"))
+        p = self._project_row(conn, project)
+        area_id = None
+        if area:
+            a = conn.execute("select id, project_id from areas where key = %s", (area,)).fetchone()
+            if not a:
+                raise NotFound(f"area {area} does not exist")
+            if a["project_id"] != p["id"]:
+                raise Invalid(f"area {area} belongs to another project")
+            area_id = a["id"]
+        conn.execute("select id from projects where id = %s for update", (p["id"],))
+        seq = conn.execute("select coalesce(max(seq), 0) + 1 as n from test_sets where project_id = %s",
+                           (p["id"],)).fetchone()["n"]
+        conn.execute("""insert into test_sets (project_id, key, seq, name, description, area_id, created_by)
+                        values (%s,%s,%s,%s,%s,%s,%s)""",
+                     (p["id"], f"{project}-S{seq}", seq, name.strip(), description or "", area_id, self.actor.id))
+        return self._set_view(conn, self._set_row(conn, f"{project}-S{seq}"))
 
     def rename_set(self, key: str, name: str, description: str | None = None) -> TestSet:
         if not name or not name.strip():
@@ -140,6 +143,24 @@ class SetsPlansMixin(ServiceBase):
             out.setdefault(r["area_key"], {"area_key": r["area_key"], "name": r["name"], "test_keys": []})
             out[r["area_key"]]["test_keys"].append(r["test_key"])
         return list(out.values())
+
+    def create_suggested_sets(self, project: str, area_keys: list[str]) -> list[TestSet]:
+        """Create the suggested set of each named area, with its suggested tests, in one transaction. An area
+        without a current suggestion (no live tests, or a set already) is refused and nothing is created."""
+        if not isinstance(area_keys, list) or not area_keys or not all(isinstance(k, str) for k in area_keys):
+            raise Invalid("name at least one area key")
+        suggestions = {s["area_key"]: s for s in self.suggest_sets(project)}
+        for key in area_keys:
+            if key not in suggestions:
+                raise Invalid(f"area {key} has no suggested set (no live tests, or it already has a set)")
+        with self.db.connect() as conn:
+            out = []
+            for key in dict.fromkeys(area_keys):
+                s = suggestions[key]
+                created = self._create_set(conn, project, s["name"], "", key)
+                self._add_to_set(conn, created.key, s["test_keys"])
+                out.append(self._set_view(conn, self._set_row(conn, created.key)))
+            return out
 
     # ---- plans ----
 

@@ -175,7 +175,10 @@ class TestsMixin(ServiceBase):
                                         merged["steps"], merged["story_ref"], merged["knowledge_revision_ids"],
                                         area_ref=merged["area_ref"])
 
-    def approve_test(self, key: str, version: int, accept_observed: bool = False) -> TestVersion:
+    def approve_test(self, key: str, version: int, accept_observed: bool = False,
+                     note: str | None = None) -> TestVersion:
+        """`note` says where the approval came from (the web UI records "via: ui"); it is kept beside the
+        accept_observed flag."""
         with self.db.connect() as conn:
             t, cur = self._latest(conn, key, lock=True)
             if cur["version"] != version:
@@ -190,7 +193,8 @@ class TestsMixin(ServiceBase):
                 conn.execute("update test_versions set status = 'approved' where id = %s", (cur["id"],))
                 conn.execute("""insert into approvals (subject_kind, subject_id, approver_id, note)
                                 values ('test_version', %s, %s, %s)""",
-                             (cur["id"], self.actor.id, "accept_observed" if observed else None))
+                             (cur["id"], self.actor.id,
+                              "; ".join(x for x in (note, "accept_observed" if observed else None) if x) or None))
             # A version created after the mark answers it; approving an older version does not.
             conn.execute("""update tests set needs_change_note = null, needs_change_at = null, needs_change_by = null
                             where id = %s and needs_change_at is not null and needs_change_at < %s""",

@@ -1,0 +1,222 @@
+"""The local UI's JSON API: routes mapped onto the UI queries and the service.
+
+Every write goes through `Service`, so every rule the CLI enforces holds here too. Nothing here runs tests, starts or
+finishes executions, or approves executions: the UI never runs anything. Authentication (session cookie, Host,
+Origin, X-Assay) is the server's job and happens before any route here is reached.
+"""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Callable
+from urllib.parse import parse_qs
+
+from assay.errors import Invalid, NotFound, QAError
+from assay.models import _plain
+from assay.ui import queries
+
+STATUS_BY_CODE = {"invalid": 400, "not_found": 404, "conflict": 409, "not_approved": 403, "unavailable": 503}
+UI_APPROVAL_NOTE = "via: ui"
+MARKS = ("obsolete", "restore", "needs_change", "clear_needs_change")
+
+KEY = r"([A-Za-z0-9][A-Za-z0-9_-]*)"
+ID = r"([0-9A-Fa-f-]{32,36})"
+
+
+@dataclass
+class File:
+    """A file response (evidence), sent as bytes with its stored media type."""
+    path: Path
+    media_type: str
+
+
+def http_status(exc: QAError) -> int:
+    return STATUS_BY_CODE.get(exc.code, 400)
+
+
+# ---- request values ----
+
+def _one(query: dict, name: str) -> str | None:
+    vals = query.get(name)
+    if not vals:
+        return None
+    return vals[0] if vals[0] != "" else None
+
+
+def _int_param(query: dict, name: str, default: int) -> int:
+    raw = _one(query, name)
+    if raw is None:
+        return default
+    if not re.fullmatch(r"\d{1,9}", raw):
+        raise Invalid(f"{name} must be a whole number")
+    return int(raw)
+
+
+def _text(body: dict, name: str, required: bool = True) -> str | None:
+    v = body.get(name)
+    if v is None and not required:
+        return None
+    if not isinstance(v, str) or (required and not v.strip()):
+        raise Invalid(f"{name} must be {'non-empty ' if required else ''}text")
+    return v
+
+
+def _int(body: dict, name: str) -> int:
+    v = body.get(name)
+    if isinstance(v, bool) or not isinstance(v, int):
+        raise Invalid(f"{name} must be a whole number")
+    return v
+
+
+def _bool(body: dict, name: str) -> bool:
+    v = body.get(name, False)
+    if not isinstance(v, bool):
+        raise Invalid(f"{name} must be true or false")
+    return v
+
+
+def _filters(query: dict) -> dict:
+    return {k: _one(query, k) for k in ("status", "marks", "last")} | {"q": _one(query, "q") or ""}
+
+
+# ---- reads ----
+
+def _test_detail(svc, key: str) -> dict:
+    latest = svc.get_test(key)
+    versions = [{"version": v.version, "status": v.status} for v in svc.test_history(key)]
+    with svc.db.connect() as conn:
+        tid = conn.execute("select id from tests where key = %s", (key,)).fetchone()["id"]
+        sets = queries._memberships(conn, "test_set_members", "set_id", "test_id", "test_sets", [tid]).get(tid, [])
+        plans = queries._memberships(conn, "test_plan_entries", "plan_id", "ref_id", "test_plans", [tid]).get(tid, [])
+    test = latest.to_dict()
+    return {"test": test, "versions": sorted(versions, key=lambda v: v["version"]), "sets": sets, "plans": plans,
+            "marks": test.get("marks")}
+
+
+def _run(svc, run_id: str) -> dict:
+    run = svc.get_run(run_id).to_dict()
+    for ev in run.get("evidence") or []:
+        ev.pop("path", None)  # the page fetches evidence by id; local paths never leave the server
+    return {"run": run}
+
+
+def _plan(svc, key: str) -> dict:
+    return {"plan": svc.get_plan(key).to_dict(), "tests": svc.plan_tests(key), "standing": svc.plan_standing(key),
+            "history": _plain(svc.plan_history(key))}
+
+
+def _search(svc, project, q):
+    return queries.search_tests(svc, project, group=_one(q, "group") or "area", group_key=_one(q, "group_key"),
+                                page=_int_param(q, "page", 1), size=_int_param(q, "size", 50), **_filters(q))
+
+
+GET_ROUTES: list[tuple[str, Callable[..., Any]]] = [
+    (r"/api/projects", lambda svc, q: {"projects": queries.projects_overview(svc)}),
+    (rf"/api/p/{KEY}/summary", lambda svc, q, p: {"summary": queries.project_summary(svc, p)}),
+    (rf"/api/p/{KEY}/tests", lambda svc, q, p: _search(svc, p, q)),
+    (rf"/api/p/{KEY}/groups", lambda svc, q, p: {"groups": queries.group_counts(
+        svc, p, group=_one(q, "group") or "area", **_filters(q))}),
+    (rf"/api/tests/{KEY}", lambda svc, q, t: _test_detail(svc, t)),
+    (rf"/api/tests/{KEY}/versions/(\d{{1,9}})", lambda svc, q, t, n: {"test": svc.get_test(t, int(n)).to_dict()}),
+    (rf"/api/tests/{KEY}/executions", lambda svc, q, t: {"executions": _plain(svc.test_executions(t))}),
+    (rf"/api/p/{KEY}/sets", lambda svc, q, p: {"sets": [s.to_dict() for s in svc.list_sets(p)]}),
+    (rf"/api/sets/{KEY}", lambda svc, q, s: {"set": svc.get_set(s).to_dict()}),
+    (rf"/api/p/{KEY}/plans", lambda svc, q, p: {"plans": [x.to_dict() for x in svc.list_plans(p)]}),
+    (rf"/api/plans/{KEY}", lambda svc, q, p: _plan(svc, p)),
+    (rf"/api/p/{KEY}/executions", lambda svc, q, p: {"executions": [e.to_dict() for e in svc.list_executions(
+        p, _one(q, "plan"), _one(q, "status"))]}),
+    (rf"/api/executions/{KEY}", lambda svc, q, e: {"execution": svc.get_execution(e).to_dict()}),
+    (rf"/api/runs/{ID}", lambda svc, q, r: _run(svc, r)),
+    (rf"/api/evidence/{ID}", lambda svc, q, e: File(*svc.evidence_file(e))),
+    (rf"/api/p/{KEY}/approvals", lambda svc, q, p: queries.approvals(svc, p)),
+]
+
+
+# ---- writes ----
+
+def _approve(svc, b, t):
+    tv = svc.approve_test(t, _int(b, "version"), _bool(b, "accept_observed"), note=UI_APPROVAL_NOTE)
+    return {"test": tv.to_dict()}
+
+
+def _mark(svc, b, t):
+    mark = b.get("mark")
+    if mark not in MARKS:
+        raise Invalid(f"mark must be one of {list(MARKS)}")
+    if mark == "obsolete":
+        marks = svc.mark_obsolete(t)
+    elif mark == "restore":
+        marks = svc.restore_test(t)
+    elif mark == "needs_change":
+        marks = svc.mark_needs_change(t, _text(b, "note"))
+    else:
+        marks = svc.clear_needs_change(t)
+    return {"marks": marks}
+
+
+def _bulk(svc, b, p):
+    return queries.bulk(svc, p, _text(b, "action"), b.get("selection"), _text(b, "target", required=False),
+                        _text(b, "note", required=False))
+
+
+def _links(b) -> list[tuple[str, str]]:
+    links = b.get("links") or []
+    if not isinstance(links, list):
+        raise Invalid("links must be a list of {key, kind}")
+    out = []
+    for link in links:
+        if not isinstance(link, dict):
+            raise Invalid("each link is {key, kind}")
+        out.append((_text(link, "key"), _text(link, "kind", required=False) or "story"))
+    return out
+
+
+def _suggested(svc, b, p):
+    keys = b.get("area_keys")
+    if not isinstance(keys, list) or not all(isinstance(k, str) for k in keys):
+        raise Invalid("area_keys must be a list of area keys")
+    return {"sets": [s.to_dict() for s in svc.create_suggested_sets(p, keys)]}
+
+
+def _knowledge(status):
+    return lambda svc, b, i: {"knowledge": svc.revise_knowledge(i, _int(b, "base_version"), status=status).to_dict()}
+
+
+POST_ROUTES: list[tuple[str, Callable[..., Any]]] = [
+    (rf"/api/p/{KEY}/bulk", _bulk),
+    (rf"/api/tests/{KEY}/approve", _approve),
+    (rf"/api/tests/{KEY}/mark", _mark),
+    (rf"/api/p/{KEY}/sets", lambda svc, b, p: {"set": svc.create_set(
+        p, _text(b, "name"), _text(b, "description", required=False) or "").to_dict()}),
+    (rf"/api/sets/{KEY}/rename", lambda svc, b, s: {"set": svc.rename_set(
+        s, _text(b, "name"), _text(b, "description", required=False)).to_dict()}),
+    (rf"/api/sets/{KEY}/archive", lambda svc, b, s: {"set": svc.archive_set(s).to_dict()}),
+    (rf"/api/p/{KEY}/sets/suggested", _suggested),
+    (rf"/api/p/{KEY}/plans", lambda svc, b, p: {"plan": svc.create_plan(
+        p, _text(b, "name"), _text(b, "description", required=False) or "", _links(b)).to_dict()}),
+    (rf"/api/plans/{KEY}/rename", lambda svc, b, p: {"plan": svc.rename_plan(
+        p, _text(b, "name"), _text(b, "description", required=False)).to_dict()}),
+    (rf"/api/plans/{KEY}/link", lambda svc, b, p: {"plan": svc.link_plan(
+        p, _text(b, "key"), _text(b, "kind", required=False) or "story").to_dict()}),
+    (rf"/api/plans/{KEY}/unlink", lambda svc, b, p: {"plan": svc.unlink_plan(p, _text(b, "key")).to_dict()}),
+    (rf"/api/knowledge/{ID}/confirm", _knowledge("confirmed")),
+    (rf"/api/knowledge/{ID}/dispute", _knowledge("disputed")),
+    (rf"/api/questions/{ID}/answer", lambda svc, b, i: {"question": svc.resolve_question(
+        i, _text(b, "resolution")).to_dict()}),
+]
+
+_COMPILED = {method: [(re.compile(pattern + r"\Z"), fn) for pattern, fn in routes]
+             for method, routes in (("GET", GET_ROUTES), ("POST", POST_ROUTES))}
+
+
+def handle(svc_factory: Callable[[], Any], method: str, path: str, query_string: str, body: dict | None):
+    """Run one API call. Returns a dict (sent as {"ok": true, ...}) or a File; raises QAError on failure."""
+    for rx, fn in _COMPILED.get(method, []):
+        m = rx.match(path)
+        if m:
+            svc = svc_factory()
+            if method == "GET":
+                return fn(svc, parse_qs(query_string, keep_blank_values=True), *m.groups())
+            return fn(svc, body or {}, *m.groups())
+    raise NotFound(f"no {method} route {path}")

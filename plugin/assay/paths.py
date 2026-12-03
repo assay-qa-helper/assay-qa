@@ -39,3 +39,8 @@ def marker_file() -> Path:
 def browser_state_dir() -> Path:
     """Saved browser sessions (Playwright storage state) per project, environment and role. Secrets."""
     return home() / "state" / "browser"
+
+
+def ui_state_file() -> Path:
+    """The running local UI's port, pid and control secret (mode 0600). Never readable by subagents."""
+    return home() / "state" / "ui.json"

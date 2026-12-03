@@ -173,6 +173,20 @@ class RunsMixin(ServiceBase):
                          (run["execution_item_id"],))
             return self._run(conn, self._run_row(conn, run["id"]))
 
+    def evidence_file(self, evidence_id) -> tuple[Path, str]:
+        """The stored file of one evidence record and its media type. Only files inside the evidence store are
+        ever returned, whatever the record's path says."""
+        eid = self._uuid(evidence_id, "evidence id")
+        with self.db.connect() as conn:
+            row = conn.execute("select sha256, path, media_type from evidence where id = %s", (eid,)).fetchone()
+        if not row:
+            raise NotFound(f"evidence {eid} does not exist")
+        store = paths.evidence_dir().resolve()
+        expected = (store / row["sha256"][:2] / row["sha256"]).resolve()
+        if Path(row["path"]).resolve() != expected or store not in expected.parents or not expected.is_file():
+            raise NotFound(f"evidence {eid} has no file in the evidence store")
+        return expected, row["media_type"]
+
     def get_run(self, run_id) -> Run:
         with self.db.connect() as conn:
             return self._run(conn, self._run_row(conn, run_id))

@@ -134,7 +134,8 @@ STATE_LOAD = re.compile(r"^\s*\S*playwright-cli\b[^|;&<>`$]*\sstate-load\s+\S+\s
 
 
 def _protected(paths_mod) -> list[Path]:
-    return [paths_mod.secrets_file().expanduser().resolve(), paths_mod.browser_state_dir().expanduser().resolve()]
+    return [paths_mod.secrets_file().expanduser().resolve(), paths_mod.browser_state_dir().expanduser().resolve(),
+            paths_mod.ui_state_file().expanduser().resolve()]
 
 
 def _touches_protected(target: Path, home: Path, protected: list[Path]) -> bool:
@@ -191,6 +192,46 @@ def _qa_home_access(tool: str, ti: dict, profile: str = "") -> str | None:
     return None
 
 
+UI_MSG = "the Assay UI is for the person, not for agents"
+LOCAL_ADDRESS = re.compile(r"(?i)(?<![\w.-])(127\.0\.0\.1|localhost):(\d{1,5})(?!\d)")
+
+
+def _ui_port() -> int | None:
+    """The running UI's port from ui.json, or None when no UI is recorded."""
+    from assay import paths
+
+    try:
+        port = json.loads(paths.ui_state_file().read_text(encoding="utf-8")).get("port")
+    except (OSError, ValueError, AttributeError):
+        return None
+    return port if isinstance(port, int) and not isinstance(port, bool) else None
+
+
+def _strings(v: Any):
+    if isinstance(v, str):
+        yield v
+    elif isinstance(v, dict):
+        for x in v.values():
+            yield from _strings(x)
+    elif isinstance(v, list):
+        for x in v:
+            yield from _strings(x)
+
+
+def _navigates_to_ui(tool: str, ti: dict) -> bool:
+    """A browser tool call (or playwright-cli command) that names 127.0.0.1:<ui port> or localhost:<ui port>."""
+    if fnmatch.fnmatchcase(tool, "mcp__*__browser_*"):
+        texts = list(_strings(ti))
+    elif tool == "Bash" and re.search(r"\bplaywright-cli\b", str(ti.get("command") or "")):
+        texts = [str(ti.get("command") or "")]
+    else:
+        return False
+    port = _ui_port()
+    if port is None:
+        return False
+    return any(int(m.group(2)) == port for t in texts for m in LOCAL_ADDRESS.finditer(t))
+
+
 def pre_tool_use(payload: dict, policy: dict, backend_factory: Callable[[], Any]) -> Decision:
     tool = str(payload.get("tool_name") or "")
     profile = resolve_profile(payload)
@@ -200,6 +241,8 @@ def pre_tool_use(payload: dict, policy: dict, backend_factory: Callable[[], Any]
     def deny(why: str) -> Decision:
         return Decision(False, f"[assay gate] profile={profile} tool={tool}: {why}")
 
+    if _navigates_to_ui(tool, _tool_input(payload)):  # every profile, the main session included
+        return deny(UI_MSG)
     if profile != "main":
         denied = _qa_home_access(tool, _tool_input(payload), profile)
         if denied:

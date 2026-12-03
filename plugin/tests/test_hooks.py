@@ -189,3 +189,50 @@ def test_subagent_denied_test_marks():
     for cmd in ["assay test obsolete ACME-T1", "assay test needs-change ACME-T1 --note x", "assay test restore ACME-T1"]:
         assert not decide(bash(cmd, **SUB)).allow, cmd
         assert decide(bash(cmd)).allow, cmd
+
+
+def test_subagent_denied_ui_command_and_local_curl():
+    for cmd in ["assay ui", '"${CLAUDE_PLUGIN_ROOT}/bin/assay" ui --project ACME', "assay ui --stop",
+                "cat ~/.assay/state/ui.json", "jq .control ui.json",
+                "curl -s http://127.0.0.1:51234/api/projects", "wget localhost:51234/", "nc 127.0.0.1 51234",
+                "http POST localhost:51234/api/p/ACME/bulk"]:
+        assert not decide(bash(cmd, **SUB)).allow, cmd
+    assert decide(bash("assay ui")).allow  # the person's own session may open the UI
+    assert decide(bash("curl -s https://staging.app.local/health", **SUB)).allow
+    assert decide(bash("assay test show ACME-T1", **SUB)).allow
+
+
+def test_subagent_cannot_read_ui_json_with_tools():
+    from assay import paths
+
+    read = {"tool_name": "Read", "tool_input": {"file_path": str(paths.ui_state_file())}, **SUB}
+    assert not decide(read).allow
+    grep = {"tool_name": "Grep", "tool_input": {"pattern": "control", "path": str(paths.home() / "state")}, **SUB}
+    assert not decide(grep).allow
+
+
+def test_browser_navigation_to_ui_denied_for_all():
+    from assay import paths
+
+    f = paths.ui_state_file()
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(json.dumps({"port": 51234, "pid": 1, "control": "x"}))
+    nav = "mcp__plugin_playwright_playwright__browser_navigate"
+    dispatch.write_marker("test-executor", "ACME-12", None)  # even the one agent allowed a browser
+    try:
+        for who in ({}, SUB, {"agent_id": "a3", "agent_type": "assay:explorer"}):
+            for url in ("http://127.0.0.1:51234/", "http://localhost:51234/login#k", "localhost:51234",
+                        "HTTP://LOCALHOST:51234/#/p/ACME/tests"):
+                d = decide({"tool_name": nav, "tool_input": {"url": url}, **who})
+                assert not d.allow and "the Assay UI is for the person, not for agents" in d.message, (who, url)
+            for cmd in ("playwright-cli open http://127.0.0.1:51234/", "playwright-cli goto localhost:51234/login"):
+                d = decide(bash(cmd, **who))
+                assert not d.allow and "the Assay UI is for the person, not for agents" in d.message, (who, cmd)
+            assert decide({"tool_name": nav, "tool_input": {"url": "http://127.0.0.1:3000/"}, **who}).allow
+            assert decide({"tool_name": nav, "tool_input": {"url": "http://localhost:512345/"}, **who}).allow
+            assert decide({"tool_name": nav, "tool_input": {"url": "https://staging.app.local:51234/"}, **who}).allow
+        assert decide(bash("playwright-cli open http://127.0.0.1:3000/")).allow
+    finally:
+        dispatch.clear_marker()
+    f.unlink()
+    assert decide({"tool_name": nav, "tool_input": {"url": "http://127.0.0.1:51234/"}}).allow  # no UI running

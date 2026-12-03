@@ -1,0 +1,470 @@
+"""The local web UI server: one-time login, Host/Origin/X-Assay checks, the JSON API, and `assay ui`."""
+import http.client
+import json
+import os
+import signal
+import subprocess
+import sys
+import time
+
+import pytest
+
+from assay import paths
+from assay.models import Step
+from assay.ui.server import UIServer
+
+PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
+
+
+@pytest.fixture
+def ui(svc):
+    srv = UIServer(lambda: svc)
+    port = srv.start()
+    yield srv, port
+    srv.stop()
+
+
+def call(port, method, path, body=None, *, host=None, cookie=None, origin=None, xassay=None, raw=None):
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+    headers = {"Host": host or f"127.0.0.1:{port}"}
+    if cookie:
+        headers["Cookie"] = cookie
+    if origin:
+        headers["Origin"] = origin
+    if xassay:
+        headers["X-Assay"] = xassay
+    data = raw if raw is not None else (json.dumps(body).encode() if body is not None else None)
+    if data is not None:
+        headers["Content-Type"] = "application/json"
+    conn.request(method, path, body=data, headers=headers)
+    resp = conn.getresponse()
+    payload = resp.read()
+    conn.close()
+    return resp, payload
+
+
+def js(payload):
+    return json.loads(payload)
+
+
+def login(srv, port, key=None):
+    key = key or srv.new_login_key()
+    resp, _ = call(port, "POST", "/login", {"key": key}, origin=f"http://127.0.0.1:{port}")
+    assert resp.status == 204
+    return resp.getheader("Set-Cookie").split(";", 1)[0]
+
+
+def get(port, path, cookie, **kw):
+    return call(port, "GET", path, cookie=cookie, **kw)
+
+
+def post(port, path, body, cookie, **kw):
+    kw.setdefault("origin", f"http://127.0.0.1:{port}")
+    kw.setdefault("xassay", "1")
+    return call(port, "POST", path, body, cookie=cookie, **kw)
+
+
+def mk(svc, title="Owner shares", basis="rule", approve=True):
+    t = svc.draft_test("ACME", title, "", [Step("Share", "Shared", basis=basis)], story_ref="ACME-1")
+    return svc.approve_test(t.key, 1) if approve else t
+
+
+def test_api_requires_cookie(ui, project):
+    srv, port = ui
+    resp, payload = get(port, "/api/projects", None)
+    assert resp.status == 401 and js(payload)["ok"] is False
+    resp, _ = get(port, "/api/projects", "assay_%d=forged" % port)
+    assert resp.status == 401
+    cookie = login(srv, port)
+    resp, payload = get(port, "/api/projects", cookie)
+    assert resp.status == 200 and [p["key"] for p in js(payload)["projects"]] == ["ACME"]
+
+
+def test_login_cookie_flags(ui):
+    srv, port = ui
+    resp, _ = call(port, "POST", "/login", {"key": srv.new_login_key()}, origin=f"http://127.0.0.1:{port}")
+    flags = [f.strip().lower() for f in resp.getheader("Set-Cookie").split(";")]
+    assert "httponly" in flags and "samesite=strict" in flags and "path=/" in flags
+
+
+def test_login_key_is_one_time(ui, project):
+    srv, port = ui
+    key = srv.new_login_key()
+    login(srv, port, key)
+    resp, payload = call(port, "POST", "/login", {"key": key}, origin=f"http://127.0.0.1:{port}")
+    assert resp.status == 403 and resp.getheader("Set-Cookie") is None
+    assert js(payload)["ok"] is False
+    resp, _ = call(port, "POST", "/login", {"key": "made-up"}, origin=f"http://127.0.0.1:{port}")
+    assert resp.status == 403
+    resp, _ = call(port, "POST", "/login", {"key": srv.new_login_key()})  # no Origin: refused
+    assert resp.status == 403
+
+
+def test_login_page_reads_fragment(ui):
+    _, port = ui
+    resp, payload = call(port, "GET", "/login")
+    assert resp.status == 200 and b"location.hash" in payload
+    assert "script-src" in resp.getheader("Content-Security-Policy")
+
+
+def test_wrong_host_refused(ui, project):
+    srv, port = ui
+    cookie = login(srv, port)
+    resp, _ = get(port, "/api/projects", cookie, host=f"localhost:{port}")
+    assert resp.status == 200
+    for host in (f"evil.example:{port}", "127.0.0.1", f"127.0.0.1:{port + 1}", f"attacker.localhost:{port}"):
+        resp, _ = get(port, "/api/projects", cookie, host=host)
+        assert resp.status == 403, host
+    resp, _ = call(port, "GET", "/", host=f"evil.example:{port}")
+    assert resp.status == 403
+    resp, _ = call(port, "POST", "/login", {"key": srv.new_login_key()}, host=f"evil.example:{port}",
+                   origin=f"http://evil.example:{port}")
+    assert resp.status == 403
+
+
+def test_write_needs_origin_and_x_assay(ui, svc, project):
+    srv, port = ui
+    cookie = login(srv, port)
+    body = {"name": "Smoke"}
+    resp, _ = post(port, "/api/p/ACME/sets", body, cookie, origin=None)
+    resp2, _ = call(port, "POST", "/api/p/ACME/sets", body, cookie=cookie, xassay="1")
+    assert resp.status == resp2.status == 403
+    resp, _ = post(port, "/api/p/ACME/sets", body, cookie, origin="http://evil.example")
+    assert resp.status == 403
+    resp, _ = post(port, "/api/p/ACME/sets", body, cookie, origin=f"http://localhost:{port}")  # Host is 127.0.0.1
+    assert resp.status == 403
+    resp, _ = post(port, "/api/p/ACME/sets", body, cookie, xassay="0")
+    assert resp.status == 403
+    resp, _ = call(port, "POST", "/api/p/ACME/sets", body, cookie=cookie, origin=f"http://127.0.0.1:{port}")
+    assert resp.status == 403
+    resp, _ = post(port, "/api/p/ACME/sets", body, None)
+    assert resp.status == 401
+    assert svc.list_sets("ACME") == []
+    resp, payload = post(port, "/api/p/ACME/sets", body, cookie)
+    assert resp.status == 200 and js(payload)["set"]["key"] == "ACME-S1"
+    resp, _ = post(port, "/api/p/ACME/sets", None, cookie, raw=b"not json")
+    assert resp.status == 400
+
+
+def _approval_note(svc, key, version):
+    with svc.db.connect() as conn:
+        return conn.execute("""select a.note from approvals a join test_versions v on v.id = a.subject_id
+                               join tests t on t.id = v.test_id where t.key = %s and v.version = %s""",
+                            (key, version)).fetchone()["note"]
+
+
+def test_approve_via_ui_records_note(ui, svc, project):
+    srv, port = ui
+    cookie = login(srv, port)
+    plain = mk(svc, "Plain", approve=False)
+    observed = mk(svc, "Observed", basis="observed", approve=False)
+    resp, payload = post(port, f"/api/tests/{plain.key}/approve", {"version": 1}, cookie)
+    assert resp.status == 200 and js(payload)["test"]["status"] == "approved"
+    assert _approval_note(svc, plain.key, 1) == "via: ui"
+    resp, payload = post(port, f"/api/tests/{observed.key}/approve", {"version": 1, "accept_observed": False}, cookie)
+    assert resp.status == 403 and js(payload)["error"]["code"] == "not_approved"
+    assert svc.get_test(observed.key).status == "draft"
+    resp, _ = post(port, f"/api/tests/{observed.key}/approve", {"version": 1, "accept_observed": True}, cookie)
+    assert resp.status == 200
+    assert _approval_note(svc, observed.key, 1).startswith("via: ui")
+    resp, payload = post(port, "/api/tests/ACME-T99/approve", {"version": 1}, cookie)
+    assert resp.status == 404 and js(payload)["error"]["code"] == "not_found"
+    resp, payload = post(port, f"/api/tests/{plain.key}/approve", {"version": "1"}, cookie)
+    assert resp.status == 400
+
+
+def test_cli_approval_note_unchanged(svc, project):
+    t = mk(svc, "Cli", basis="observed", approve=False)
+    svc.approve_test(t.key, 1, accept_observed=True)
+    assert _approval_note(svc, t.key, 1) == "accept_observed"
+
+
+def test_bulk_endpoint_all_matching(ui, svc, project):
+    srv, port = ui
+    cookie = login(srv, port)
+    for title in ("Price list", "Price tag", "Cart"):
+        mk(svc, title)
+    svc.create_set("ACME", "Smoke")
+    sel = {"filter": {"q": "price", "group": "none"}}
+    resp, payload = post(port, "/api/p/ACME/bulk", {"action": "add_to_set", "selection": sel, "target": "ACME-S1"},
+                         cookie)
+    assert resp.status == 200 and js(payload)["applied"] == 2
+    assert svc.get_set("ACME-S1").test_keys == ["ACME-T1", "ACME-T2"]
+    resp, payload = post(port, "/api/p/ACME/bulk",
+                         {"action": "add_to_set", "selection": {"keys": ["ACME-T3", "ACME-T404"]}, "target": "ACME-S1"},
+                         cookie)
+    assert resp.status == 404 and "ACME-T404" in js(payload)["error"]["message"]
+    assert svc.get_set("ACME-S1").test_keys == ["ACME-T1", "ACME-T2"]
+    resp, payload = get(port, "/api/p/ACME/tests?q=price&size=50&page=1&group=none", cookie)
+    assert js(payload)["total"] == 2
+    resp, _ = get(port, "/api/p/ACME/tests?size=75", cookie)
+    assert resp.status == 400
+    resp, payload = get(port, "/api/p/ACME/groups?group=set", cookie)
+    assert [g["key"] for g in js(payload)["groups"]] == ["ACME-S1"]
+
+
+def test_evidence_served_by_id_only(ui, svc, project, tmp_path):
+    srv, port = ui
+    cookie = login(srv, port)
+    t = mk(svc)
+    run = svc.start_run(t.key, 1, "local")
+    f = tmp_path / "shot.png"
+    f.write_bytes(PNG)
+    ev = svc.add_evidence(run.id, f, "after share")
+    resp, payload = get(port, f"/api/evidence/{ev.id}", cookie)
+    assert resp.status == 200 and payload == PNG and resp.getheader("Content-Type") == "image/png"
+    resp, _ = get(port, f"/api/evidence/{ev.id}", None)
+    assert resp.status == 401
+    resp, _ = get(port, "/api/evidence/00000000-0000-0000-0000-000000000000", cookie)
+    assert resp.status == 404
+    for bad in ("not-a-uuid", f"{ev.id}/../../secrets.yml", "..%2F..%2Fsecrets.yml", str(f)):
+        resp, _ = get(port, f"/api/evidence/{bad}", cookie)
+        assert resp.status in (400, 404), bad
+    resp, payload = get(port, f"/api/runs/{run.id}", cookie)
+    assert resp.status == 200 and js(payload)["run"]["evidence"][0]["label"] == "after share"
+
+
+def test_evidence_outside_store_refused(ui, svc, project, tmp_path):
+    srv, port = ui
+    cookie = login(srv, port)
+    t = mk(svc)
+    run = svc.start_run(t.key, 1, "local")
+    f = tmp_path / "shot.png"
+    f.write_bytes(PNG)
+    ev = svc.add_evidence(run.id, f, "after share")
+    with svc.db.connect() as conn:  # a tampered row never makes the server read outside the evidence store
+        conn.execute("update evidence set path = %s where id = %s", (str(f), ev.id))
+    resp, _ = get(port, f"/api/evidence/{ev.id}", cookie)
+    assert resp.status == 404
+
+
+def test_agent_written_evidence_cannot_script_the_ui(ui, svc, project, tmp_path):
+    srv, port = ui
+    cookie = login(srv, port)
+    t = mk(svc)
+    run = svc.start_run(t.key, 1, "local")
+    f = tmp_path / "page.html"
+    f.write_text("<script>fetch('/api/tests/ACME-T1/approve', {method: 'POST'})</script>")
+    ev = svc.add_evidence(run.id, f, "saved page")
+    resp, _ = get(port, f"/api/evidence/{ev.id}", cookie)
+    assert resp.status == 200
+    assert resp.getheader("Content-Security-Policy").startswith("sandbox")
+    assert resp.getheader("Content-Disposition") == "attachment"
+    assert resp.getheader("X-Content-Type-Options") == "nosniff"
+
+
+def test_static_only_from_package(ui):
+    _, port = ui
+    resp, payload = call(port, "GET", "/")
+    assert resp.status == 200 and b"<html" in payload.lower()
+    for bad in ("/static/../server.py", "/static/..%2Fserver.py", "/static/%2e%2e/server.py", "/static//etc/passwd",
+                "/static/../../ui/server.py", "/static/", "/static/nope.js", "/server.py"):
+        resp, _ = call(port, "GET", bad)
+        assert resp.status == 404, bad
+    resp, payload = call(port, "GET", "/static/index.html")
+    assert resp.status == 200
+
+
+def test_read_routes(ui, svc, project):
+    srv, port = ui
+    cookie = login(srv, port)
+    t = mk(svc)
+    svc.revise_test(t.key, 1, title="Owner shares twice")
+    s = svc.create_set("ACME", "Smoke")
+    svc.add_to_set(s.key, [t.key])
+    p = svc.create_plan("ACME", "Release")
+    svc.add_to_plan(p.key, [t.key])
+    item = svc.propose_knowledge("ACME", "domain_rule", "Sharing", "Owners share", [])
+    question = svc.open_question("ACME", "Who may share?")
+    body = js(get(port, f"/api/tests/{t.key}", cookie)[1])
+    assert body["test"]["version"] == 2
+    assert body["versions"] == [{"version": 1, "status": "approved"}, {"version": 2, "status": "draft"}]
+    assert body["sets"] == [s.key] and body["plans"] == [p.key]
+    assert body["marks"] == {"obsolete": False, "needs_change": None}
+    assert js(get(port, f"/api/tests/{t.key}/versions/1", cookie)[1])["test"]["title"] == "Owner shares"
+    assert get(port, f"/api/tests/{t.key}/versions/9", cookie)[0].status == 404
+    assert get(port, f"/api/tests/{t.key}/versions/x", cookie)[0].status == 404
+    assert js(get(port, f"/api/tests/{t.key}/executions", cookie)[1])["executions"] == []
+    assert js(get(port, "/api/p/ACME/summary", cookie)[1])["summary"]["tests"] == 1
+    assert [x["key"] for x in js(get(port, "/api/p/ACME/sets", cookie)[1])["sets"]] == [s.key]
+    assert js(get(port, f"/api/sets/{s.key}", cookie)[1])["set"]["test_keys"] == [t.key]
+    assert [x["key"] for x in js(get(port, "/api/p/ACME/plans", cookie)[1])["plans"]] == [p.key]
+    plan = js(get(port, f"/api/plans/{p.key}", cookie)[1])
+    assert plan["plan"]["key"] == p.key and plan["standing"][0]["verdict"] == "not_run" and plan["history"] == []
+    assert js(get(port, "/api/p/ACME/executions", cookie)[1])["executions"] == []
+    assert get(port, "/api/executions/ACME-E9", cookie)[0].status == 404
+    inbox = js(get(port, "/api/p/ACME/approvals", cookie)[1])
+    assert [x["key"] for x in inbox["tests"]] == [t.key] and len(inbox["knowledge"]) == 1
+    assert get(port, "/api/p/NOPE/summary", cookie)[0].status == 404
+    assert get(port, "/api/nothing", cookie)[0].status == 404
+    # knowledge and questions from the inbox
+    resp, payload = post(port, f"/api/knowledge/{item.item_id}/confirm", {"base_version": 1}, cookie)
+    assert resp.status == 200 and js(payload)["knowledge"]["status"] == "confirmed"
+    resp, _ = post(port, f"/api/knowledge/{item.item_id}/dispute", {"base_version": 1}, cookie)
+    assert resp.status == 409
+    resp, payload = post(port, f"/api/questions/{question.id}/answer", {"resolution": "Owners only"}, cookie)
+    assert resp.status == 200 and js(payload)["question"]["status"] == "resolved"
+
+
+def test_write_routes(ui, svc, project):
+    srv, port = ui
+    cookie = login(srv, port)
+    area = svc.propose_area("ACME", "Cart")
+    t = svc.draft_test("ACME", "Add", "", [Step("a", "b")], story_ref="ACME-1", area_ref=area.key)
+    svc.approve_test(t.key, 1)
+    ok = lambda r: (r[0].status, js(r[1]))  # noqa: E731
+    st, b = ok(post(port, f"/api/tests/{t.key}/mark", {"mark": "needs_change", "note": "wording"}, cookie))
+    assert st == 200 and b["marks"]["needs_change"]["note"] == "wording"
+    st, b = ok(post(port, f"/api/tests/{t.key}/mark", {"mark": "clear_needs_change"}, cookie))
+    assert b["marks"]["needs_change"] is None
+    assert ok(post(port, f"/api/tests/{t.key}/mark", {"mark": "obsolete"}, cookie))[1]["marks"]["obsolete"] is True
+    assert ok(post(port, f"/api/tests/{t.key}/mark", {"mark": "restore"}, cookie))[1]["marks"]["obsolete"] is False
+    assert ok(post(port, f"/api/tests/{t.key}/mark", {"mark": "approve"}, cookie))[0] == 400
+    st, b = ok(post(port, "/api/p/ACME/sets/suggested", {"area_keys": [area.key]}, cookie))
+    assert st == 200 and b["sets"][0]["test_keys"] == [t.key] and b["sets"][0]["name"] == "Cart"
+    set_key = b["sets"][0]["key"]
+    assert ok(post(port, f"/api/sets/{set_key}/rename", {"name": "Cart smoke"}, cookie))[1]["set"]["name"] == "Cart smoke"
+    assert ok(post(port, f"/api/sets/{set_key}/archive", {}, cookie))[1]["set"]["archived"] is True
+    st, b = ok(post(port, "/api/p/ACME/plans", {"name": "Release", "links": [{"key": "ACME-1", "kind": "story"}]},
+                    cookie))
+    assert st == 200 and b["plan"]["links"] == [{"key": "ACME-1", "kind": "story"}]
+    plan_key = b["plan"]["key"]
+    assert ok(post(port, f"/api/plans/{plan_key}/rename", {"name": "R2"}, cookie))[1]["plan"]["name"] == "R2"
+    assert len(ok(post(port, f"/api/plans/{plan_key}/link", {"key": "ACME-2", "kind": "bug"}, cookie))[1]["plan"]["links"]) == 2
+    assert len(ok(post(port, f"/api/plans/{plan_key}/unlink", {"key": "ACME-2"}, cookie))[1]["plan"]["links"]) == 1
+    assert ok(post(port, "/api/p/ACME/sets/suggested", {"area_keys": "x"}, cookie))[0] == 400
+
+
+def test_no_route_runs_tests(ui, svc, project):
+    srv, port = ui
+    cookie = login(srv, port)
+    for path in ("/api/p/ACME/executions", "/api/executions/ACME-E1/rerun", "/api/runs", "/api/tests/ACME-T1/run"):
+        assert post(port, path, {}, cookie)[0].status == 404, path
+    assert call(port, "PUT", "/api/p/ACME/sets", {}, cookie=cookie)[0].status in (404, 405)
+
+
+def test_control_endpoint_needs_secret(svc):
+    srv = UIServer(lambda: svc, control_secret="s3cret")
+    port = srv.start()
+    try:
+        resp, _ = call(port, "POST", "/control/login-key")
+        assert resp.status == 403
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+        conn.request("POST", "/control/login-key", body=b"", headers={"X-Control": "wrong"})
+        assert conn.getresponse().status == 403
+        conn.close()
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+        conn.request("POST", "/control/login-key", body=b"", headers={"X-Control": "s3cret"})
+        r = conn.getresponse()
+        key = json.loads(r.read())["key"]
+        conn.close()
+        assert r.status == 200 and key
+        login(srv, port, key)
+    finally:
+        srv.stop()
+    srv2 = UIServer(lambda: svc)  # no control secret: the endpoint does not exist
+    port2 = srv2.start()
+    try:
+        conn = http.client.HTTPConnection("127.0.0.1", port2, timeout=10)
+        conn.request("POST", "/control/login-key", body=b"", headers={"X-Control": ""})
+        assert conn.getresponse().status in (403, 404)
+    finally:
+        srv2.stop()
+
+
+# ---- `assay ui` ----
+
+@pytest.fixture
+def opened(monkeypatch):
+    import webbrowser
+
+    urls = []
+    monkeypatch.setattr(webbrowser, "open", lambda url, *a, **k: urls.append(url) or True)
+    return urls
+
+
+def _ui_json():
+    return json.loads(paths.ui_state_file().read_text())
+
+
+def _alive(pid):
+    try:
+        os.waitpid(pid, os.WNOHANG)
+    except ChildProcessError:
+        pass
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+@pytest.fixture
+def stop_ui():
+    yield
+    f = paths.ui_state_file()
+    if f.exists():
+        pid = json.loads(f.read_text())["pid"]
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+
+
+def test_ui_command_prints_no_key(run_cli, project, opened, capsys, stop_ui):
+    out = run_cli("ui", "--project", "ACME")
+    st = _ui_json()
+    assert out == {"ok": True, "url": f"http://127.0.0.1:{st['port']}/", "running": True}
+    assert len(opened) == 1
+    url = opened[0]
+    assert url.startswith(f"http://127.0.0.1:{st['port']}/login?project=ACME#")
+    key = url.split("#", 1)[1]
+    assert len(key) >= 32
+    assert key not in json.dumps(out)
+    assert oct(paths.ui_state_file().stat().st_mode & 0o777) == "0o600"
+    assert set(st) == {"port", "pid", "control"}
+    for f in paths.home().rglob("*"):
+        if f.is_file() and f.stat().st_size < 10_000_000:
+            assert key.encode() not in f.read_bytes(), f
+    # the key works once, from the browser
+    resp, _ = call(st["port"], "POST", "/login", {"key": key}, origin=f"http://127.0.0.1:{st['port']}")
+    assert resp.status == 204
+    cookie = resp.getheader("Set-Cookie").split(";", 1)[0]
+    resp, payload = get(st["port"], "/api/projects", cookie)  # the detached server reaches the configured database
+    assert resp.status == 200 and [p["key"] for p in js(payload)["projects"]] == ["ACME"]
+
+
+def test_second_ui_reuses_server_and_mints_new_login(run_cli, project, opened, stop_ui):
+    run_cli("ui")
+    first = _ui_json()
+    run_cli("ui")
+    assert _ui_json() == first
+    assert len(opened) == 2 and opened[0] != opened[1]
+    assert opened[1].startswith(f"http://127.0.0.1:{first['port']}/login#")
+
+
+def test_stale_ui_json_is_replaced(run_cli, project, opened, stop_ui):
+    dead = subprocess.Popen([sys.executable, "-c", "pass"])
+    dead.wait()
+    f = paths.ui_state_file()
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(json.dumps({"port": 1, "pid": dead.pid, "control": "old"}))
+    run_cli("ui")
+    st = _ui_json()
+    assert st["pid"] != dead.pid and st["control"] != "old" and st["port"] != 1
+    assert _alive(st["pid"])
+    assert opened[0].startswith(f"http://127.0.0.1:{st['port']}/login#")
+
+
+def test_ui_stop(run_cli, project, opened):
+    run_cli("ui")
+    st = _ui_json()
+    out = run_cli("ui", "--stop")
+    assert out["ok"] is True and out["running"] is False
+    assert not paths.ui_state_file().exists()
+    for _ in range(50):
+        if not _alive(st["pid"]):
+            break
+        time.sleep(0.1)
+    assert not _alive(st["pid"])
+    assert run_cli("ui", "--stop")["running"] is False  # nothing running: still fine
