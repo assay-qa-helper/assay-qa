@@ -412,7 +412,8 @@ export function Verdict({ last, project }) {
     : null}`;
 }
 
-const VERDICT_CLASS = { pass: "ok", fail: "bad", blocked: "warn" };
+// Official verdicts, and the trial verdicts of a draft tried before approval.
+const VERDICT_CLASS = { pass: "ok", fail: "bad", blocked: "warn", runnable: "ok", mismatch: "bad", not_runnable: "warn" };
 
 export function verdictClass(verdict) {
   return VERDICT_CLASS[verdict] || "muted";

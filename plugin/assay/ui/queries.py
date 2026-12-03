@@ -624,3 +624,26 @@ def knowledge_detail(svc, item_id: str) -> dict:
                                                                        "created_at", "note")} for h in history],
             "tests": [_plain({k: r[k] for k in ("key", "version", "title", "status", "cites_version")})
                       for r in tests]}
+
+
+# ---- trial runs ----
+
+def trial_runs(svc, project: str, test_key: str | None = None, limit: int = 200) -> dict:
+    """Trial runs (draft tests tried before approval; they stay outside executions), newest first: one test's, or
+    the project's latest `limit`, each with the tried version's title and its number of evidence files."""
+    with svc.db.connect() as conn:
+        _project(conn, project)
+        rows = conn.execute("""
+            select r.id, t.key as test_key, v.version as test_version, v.title, r.environment, r.status, r.verdict,
+                   r.created_at, r.finished_at, u.name as author,
+                   (select count(*) from evidence e where e.run_id = r.id) as evidence
+            from runs r join test_versions v on v.id = r.test_version_id join tests t on t.id = v.test_id
+            join projects p on p.id = t.project_id join users u on u.id = r.author_id
+            where p.key = %s and r.kind = 'trial' and (%s::text is null or t.key = %s)
+            order by r.created_at desc, r.id limit %s""", (project, test_key, test_key, limit)).fetchall()
+        total = conn.execute("""
+            select count(*) as n from runs r join test_versions v on v.id = r.test_version_id
+            join tests t on t.id = v.test_id join projects p on p.id = t.project_id
+            where p.key = %s and r.kind = 'trial' and (%s::text is null or t.key = %s)""",
+            (project, test_key, test_key)).fetchone()["n"]
+    return {"runs": [_plain(dict(r)) for r in rows], "total": total}

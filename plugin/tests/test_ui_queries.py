@@ -452,3 +452,22 @@ def test_area_detail_knowledge_includes_sub_areas_and_no_area_count(svc, kb):
         ("Apply a coupon", kb["coupons"].key), ("Cart limit", kb["cart"].key)]
     assert d["no_area_knowledge"] == 1
     assert [k["title"] for k in q.area_detail(svc, kb["coupons"].key)["knowledge"]] == ["Apply a coupon"]
+
+
+def test_trial_runs_list_drafts_tried_outside_executions(svc, project):
+    draft = svc.draft_test("ACME", "Coupon applies", "", [Step("Apply SAVE10", "10% off")])
+    other = svc.draft_test("ACME", "Coupon expires", "", [Step("Apply OLD", "Refused")])
+    first = svc.start_run(draft.key, 1, "staging", kind="trial")
+    svc.finish_run(first.id, "As expected", "runnable")
+    second = svc.start_run(other.key, 1, "staging", kind="trial")
+    svc.finish_run(second.id, "Accepted", "mismatch")
+    official = mk(svc, title="Approved")
+    svc.start_run(official.key, 1, "staging")  # official: not a trial
+    d = q.trial_runs(svc, "ACME")
+    assert d["total"] == 2
+    assert [(r["test_key"], r["title"], r["test_version"], r["verdict"], r["evidence"]) for r in d["runs"]] == [
+        (other.key, "Coupon expires", 1, "mismatch", 0), (draft.key, "Coupon applies", 1, "runnable", 0)]
+    assert [r["test_key"] for r in q.trial_runs(svc, "ACME", draft.key)["runs"]] == [draft.key]
+    assert q.trial_runs(svc, "ACME", limit=1)["total"] == 2 and len(q.trial_runs(svc, "ACME", limit=1)["runs"]) == 1
+    with pytest.raises(NotFound):
+        q.trial_runs(svc, "NOPE")

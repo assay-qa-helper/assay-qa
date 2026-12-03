@@ -72,4 +72,7 @@ function App() {
   return html`<${Shell} project=${null}><${NotFound} /><//>`;
 }
 
-render(html`<${App} />`, document.getElementById("app"));
+// index.html shows "Loading…" until this module runs; render would keep it below the page, so it goes first.
+const root = document.getElementById("app");
+while (root.firstChild) root.removeChild(root.firstChild);
+render(html`<${App} />`, root);

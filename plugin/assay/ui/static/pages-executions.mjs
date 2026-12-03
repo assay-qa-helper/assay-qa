@@ -45,6 +45,41 @@ export function ExecutionsPage({ project }) {
         </tr>`)}</tbody>
       </table>` : html`<p class="muted">No executions${status ? ` ${status}` : ""} yet.</p>`}
     <//>
+    <${TrialRuns} project=${project} />
+  </div>`;
+}
+
+// Trial runs: drafts tried before approval ("explore and test"). They are not executions and count for no result;
+// each opens in place with its evidence.
+export function TrialRunList({ project, runs, showTest = true }) {
+  const [open, setOpen] = useState(null);
+  return html`<table class="tbl">
+    <thead><tr>${showTest ? html`<th>Test</th><th>Title</th>` : null}<th>Version</th><th>Verdict</th>
+      <th>Environment</th><th>Evidence</th><th>When</th><th></th></tr></thead>
+    <tbody>${runs.map((r) => html`
+      <tr key=${r.id}>
+        ${showTest ? html`<td><a href=${`#/p/${enc(project)}/tests/${enc(r.test_key)}`}>${r.test_key}</a></td>
+          <td>${r.title}</td>` : null}
+        <td>v${r.test_version}</td><td><${VerdictText} verdict=${r.verdict || r.status} /></td>
+        <td>${r.environment}</td><td>${r.evidence || "—"}</td><td class="muted">${when(r.finished_at || r.created_at)}</td>
+        <td><button type="button" class="btn small" onClick=${() => setOpen(open === r.id ? null : r.id)}>
+          ${open === r.id ? "Hide" : "Show"}</button></td>
+      </tr>
+      ${open === r.id ? html`<tr key=${r.id + "-view"}><td colspan=${showTest ? 8 : 6}>
+        <${RunView} runId=${r.id} /></td></tr>` : null}`)}</tbody>
+  </table>`;
+}
+
+function TrialRuns({ project }) {
+  const state = useFetch(`/api/p/${enc(project)}/trial-runs`);
+  const d = state.data;
+  return html`<div>
+    <h2>Trial runs</h2>
+    <p class="muted">Drafts tried before approval. They are not executions and are not test results.</p>
+    <${Loading} state=${state}>${d ? (d.runs.length
+      ? html`${d.total > d.runs.length ? html`<p class="muted small">The latest ${d.runs.length} of ${d.total}.</p>`
+          : null}<${TrialRunList} project=${project} runs=${d.runs} />`
+      : html`<p class="muted">No trial runs yet.</p>`) : null}<//>
   </div>`;
 }
 

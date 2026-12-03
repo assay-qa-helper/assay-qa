@@ -955,3 +955,23 @@ def test_knowledge_area_change_keeps_status_and_records_ui(seeded, svc):
     assert resp.status == 409  # a stale version is a conflict, never an overwrite
     resp, _ = _call(port, "POST", f"/api/knowledge/{item}/area", {"base_version": 4, "area": 5}, cookie)
     assert resp.status == 400
+
+
+def test_trial_runs_on_executions_page_and_test_detail(seeded, svc):
+    """Drafts tried before approval are listed under Executions (not as executions) and on the test's Trial runs tab;
+    "Show" opens the run with its evidence."""
+    t2 = seeded["t2"]
+    run = svc.start_run(t2, 1, "staging", kind="trial")
+    svc.finish_run(run.id, "The total ignores the coupon", "mismatch")
+    result = _render(seeded, [
+        {"hash": "#/p/ACME/executions", "click": ["Show"]},
+        {"hash": f"#/p/ACME/tests/{t2}", "click": ["Trial runs 1"]},
+    ])
+    page, detail = result["steps"]
+    for want in ("No executions yet.", "Trial runs", "Drafts tried before approval", t2, "Cart total", "v1",
+                 "mismatch", "staging", "Show"):
+        assert want in page["text"], want
+    opened = page["clicked"][0]
+    assert "The total ignores the coupon" in opened and "Hide" in opened
+    assert "mismatch" in detail["clicked"][0] and "Show" in detail["clicked"][0]
+    assert result["posts"] == []
