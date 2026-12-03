@@ -609,3 +609,167 @@ def test_ui_json_temp_never_follows_a_symlink(run_cli, project, opened, stop_ui,
     with pytest.raises(OSError):
         ui_cli._write_state({"port": 1, "pid": 1, "instance": "c"})
     assert target.read_text() == "keep"
+
+
+# ---- areas ----
+
+def _area_world(svc):
+    cart = svc.propose_area("ACME", "Cart")
+    sell = svc.propose_area("ACME", "Sellers")
+    t1, t2 = mk(svc, "Add item"), mk(svc, "List item")
+    svc.add_test_areas(t1.key, [cart.key])
+    svc.add_test_areas(t2.key, [cart.key, sell.key])
+    return cart, sell, t1, t2
+
+
+def test_area_read_routes(ui, svc, project):
+    srv, port = ui
+    cookie = login(srv, port)
+    cart, sell, t1, t2 = _area_world(svc)
+    mk(svc, "Loose")
+    svc.retire_area(sell.key, sell.version)
+    body = js(get(port, "/api/p/ACME/areas", cookie)[1])
+    assert [(a["key"], a["name"], a["parent"], a["status"], a["policy"], a["tests"], a["version"])
+            for a in body["areas"]] == [(cart.key, "Cart", None, "proposed", "look", 2, 1)]
+    assert body["no_area"] == 1 and body["retired"] == 1
+    body = js(get(port, "/api/p/ACME/areas?include_retired=true", cookie)[1])
+    assert [a["key"] for a in body["areas"]] == [cart.key, sell.key]
+    assert get(port, "/api/p/ACME/areas?include_retired=maybe", cookie)[0].status == 400
+    assert get(port, "/api/p/NOPE/areas", cookie)[0].status == 404
+    d = js(get(port, f"/api/areas/{cart.key}", cookie)[1])
+    assert d["area"]["key"] == cart.key and d["tests"] == 2 and d["pages"] == [] and d["knowledge"] == []
+    assert {"suggestions", "children"} <= set(d)
+    assert get(port, "/api/areas/ACME-A99", cookie)[0].status == 404
+    tests = js(get(port, f"/api/p/ACME/tests?group=area&group_key={sell.key}", cookie)[1])
+    assert [i["key"] for i in tests["items"]] == [t2.key]
+    assert [a["key"] for a in tests["items"][0]["areas"]] == [cart.key, sell.key]
+    sub = svc.propose_area("ACME", "Cart totals", parent=cart.key)
+    t3 = mk(svc, "Totals")
+    svc.add_test_areas(t3.key, [sub.key])
+    url = f"/api/p/ACME/tests?group=area&group_key={cart.key}"
+    assert js(get(port, url, cookie)[1])["total"] == 2
+    assert js(get(port, url + "&include_sub_areas=true", cookie)[1])["total"] == 3
+    detail = js(get(port, f"/api/tests/{t2.key}", cookie)[1])
+    assert [a["key"] for a in detail["areas"]] == [cart.key, sell.key]
+    s = svc.suggest_area(t1.key, sub.key, None, "checks the total")
+    sugs = js(get(port, "/api/p/ACME/area-suggestions", cookie)[1])["suggestions"]
+    assert [(x["id"], x["test_key"], x["area"]) for x in sugs] == [(str(s.id), t1.key, sub.key)]
+    assert js(get(port, "/api/p/ACME/area-suggestions?status=dismissed", cookie)[1])["suggestions"] == []
+    inbox = js(get(port, "/api/p/ACME/approvals", cookie)[1])
+    assert [a["key"] for a in inbox["areas"]] == [cart.key, sub.key] and len(inbox["area_suggestions"]) == 1
+
+
+def test_area_write_routes(ui, svc, project):
+    srv, port = ui
+    cookie = login(srv, port)
+    cart, sell, t1, t2 = _area_world(svc)
+    ok = lambda r: (r[0].status, js(r[1]))  # noqa: E731
+    st, b = ok(post(port, "/api/p/ACME/areas", {"name": "Checkout", "description": "Pay", "parent": cart.key}, cookie))
+    assert st == 200 and b["area"]["name"] == "Checkout" and b["area"]["parent_key"] == cart.key
+    co = b["area"]["key"]
+    assert ok(post(port, "/api/p/ACME/areas", {"name": " "}, cookie))[0] == 400
+    st, b = ok(post(port, f"/api/areas/{co}/rename", {"name": "Checkout flow", "base_version": 1}, cookie))
+    assert st == 200 and b["area"]["name"] == "Checkout flow" and b["area"]["description"] == "Pay"
+    assert ok(post(port, f"/api/areas/{co}/rename", {"name": "X", "base_version": 1}, cookie))[0] == 409
+    st, b = ok(post(port, f"/api/areas/{co}/move", {"parent": None, "base_version": 2}, cookie))
+    assert st == 200 and b["area"]["parent_key"] is None
+    st, b = ok(post(port, f"/api/areas/{co}/move", {"parent": sell.key, "base_version": 3}, cookie))
+    assert b["area"]["parent_key"] == sell.key
+    # an area cannot move under itself or below itself
+    assert ok(post(port, f"/api/areas/{sell.key}/move", {"parent": co, "base_version": 1}, cookie))[0] == 400
+    assert ok(post(port, f"/api/areas/{co}/move", {"parent": co, "base_version": 4}, cookie))[0] == 400
+    st, b = ok(post(port, f"/api/areas/{co}/confirm", {"base_version": 4}, cookie))
+    assert st == 200 and b["area"]["status"] == "confirmed"
+    st, b = ok(post(port, f"/api/areas/{co}/policy", {"policy": "submit_safe", "base_version": 5}, cookie))
+    assert st == 200 and b["area"]["action_policy"] == "submit_safe"
+    assert ok(post(port, f"/api/areas/{co}/policy", {"policy": "everything", "base_version": 6}, cookie))[0] == 400
+    st, b = ok(post(port, f"/api/areas/{co}/exclusions", {"exclusions": ["Never press Pay"], "base_version": 6},
+                    cookie))
+    assert st == 200 and b["area"]["exclusions"] == ["Never press Pay"]
+    assert ok(post(port, f"/api/areas/{co}/exclusions", {"exclusions": "Pay", "base_version": 7}, cookie))[0] == 400
+    # test membership: add and remove in one call, no new version
+    st, b = ok(post(port, f"/api/tests/{t1.key}/areas", {"add": [sell.key], "remove": [cart.key]}, cookie))
+    assert st == 200 and [a["key"] for a in b["areas"]] == [sell.key]
+    assert svc.get_test(t1.key).version == 1
+    st, _ = ok(post(port, f"/api/tests/{t1.key}/areas", {"add": [co], "remove": [cart.key]}, cookie))
+    assert st == 400 and [a["key"] for a in svc.test_areas(t1.key)] == [sell.key]  # all or nothing
+    assert ok(post(port, f"/api/tests/{t1.key}/areas", {}, cookie))[0] == 400
+    assert ok(post(port, f"/api/tests/{t1.key}/areas", {"add": "x"}, cookie))[0] == 400
+    # bulk through /bulk
+    st, b = ok(post(port, "/api/p/ACME/bulk", {"action": "move_area", "selection": {"keys": [t2.key]},
+                                                "target": {"from": cart.key, "to": co}}, cookie))
+    assert st == 200 and b["applied"] == 1 and [a["key"] for a in svc.test_areas(t2.key)] == [sell.key, co]
+    st, b = ok(post(port, "/api/p/ACME/bulk", {"action": "add_area", "selection": {"keys": [t1.key]},
+                                                "target": cart.key}, cookie))
+    assert st == 200 and b["applied"] == 1
+    # merge and retire
+    st, b = ok(post(port, f"/api/areas/{co}/merge", {"into": sell.key, "base_version": 7}, cookie))
+    assert st == 200 and b["area"]["status"] == "retired" and b["area"]["merged_into"] == sell.key
+    assert [a["key"] for a in svc.test_areas(t2.key)] == [sell.key]
+    st, b = ok(post(port, f"/api/areas/{cart.key}/retire", {"base_version": 1}, cookie))
+    assert st == 200 and b["area"]["status"] == "retired"
+    assert ok(post(port, f"/api/areas/{cart.key}/retire", {"base_version": "2"}, cookie))[0] == 400
+    # suggestions
+    s1 = svc.suggest_area(t2.key, None, "Coupons", "applies a coupon")
+    s2 = svc.suggest_area(t1.key, sell.key, None, "lists an item")
+    st, b = ok(post(port, f"/api/area-suggestions/{s1.id}/accept", {}, cookie))
+    assert st == 200 and b["suggestion"]["status"] == "accepted"
+    assert [a["name"] for a in svc.test_areas(t2.key)] == ["Sellers", "Coupons"]
+    st, b = ok(post(port, f"/api/area-suggestions/{s2.id}/dismiss", {}, cookie))
+    assert st == 200 and b["suggestion"]["status"] == "dismissed"
+    assert ok(post(port, f"/api/area-suggestions/{s2.id}/accept", {}, cookie))[0] == 400
+
+
+def test_area_decisions_need_x_assay(ui, svc, project):
+    """Every new area write goes through the write checks: without X-Assay it is refused and nothing changes."""
+    srv, port = ui
+    cookie = login(srv, port)
+    cart, sell, t1, t2 = _area_world(svc)
+    s = svc.suggest_area(t1.key, sell.key, None, "lists an item")
+    writes = [("/api/p/ACME/areas", {"name": "Checkout"}),
+              (f"/api/areas/{cart.key}/rename", {"name": "Basket", "base_version": 1}),
+              (f"/api/areas/{cart.key}/move", {"parent": sell.key, "base_version": 1}),
+              (f"/api/areas/{cart.key}/merge", {"into": sell.key, "base_version": 1}),
+              (f"/api/areas/{cart.key}/retire", {"base_version": 1}),
+              (f"/api/areas/{cart.key}/confirm", {"base_version": 1}),
+              (f"/api/areas/{cart.key}/policy", {"policy": "all", "base_version": 1}),
+              (f"/api/areas/{cart.key}/exclusions", {"exclusions": ["Pay"], "base_version": 1}),
+              (f"/api/tests/{t1.key}/areas", {"add": [sell.key]}),
+              (f"/api/area-suggestions/{s.id}/accept", {}),
+              (f"/api/area-suggestions/{s.id}/dismiss", {}),
+              ("/api/p/ACME/bulk", {"action": "add_area", "selection": {"keys": [t1.key]}, "target": sell.key})]
+    for path, body in writes:
+        resp, _ = call(port, "POST", path, body, cookie=cookie, origin=f"http://127.0.0.1:{port}")
+        assert resp.status == 403, path
+        resp, _ = post(port, path, body, cookie, origin="http://evil.example")
+        assert resp.status == 403, path
+        resp, _ = post(port, path, body, None)
+        assert resp.status == 401, path
+    assert [(a.key, a.version) for a in svc.list_areas("ACME")] == [(cart.key, 1), (sell.key, 1)]
+    assert [a["key"] for a in svc.test_areas(t1.key)] == [cart.key]
+    assert svc.list_area_suggestions("ACME")[0].status == "open"
+
+
+def test_ui_area_decisions_record_via_ui(ui, svc, project):
+    """Confirm, policy and exclusions record via: ui on the area revision; accept and dismiss on the suggestion."""
+    srv, port = ui
+    cookie = login(srv, port)
+    cart, sell, t1, t2 = _area_world(svc)
+    for path, body in ((f"/api/areas/{cart.key}/confirm", {"base_version": 1}),
+                       (f"/api/areas/{cart.key}/policy", {"policy": "submit_safe", "base_version": 2}),
+                       (f"/api/areas/{cart.key}/exclusions", {"exclusions": ["Pay"], "base_version": 3})):
+        resp, payload = post(port, path, body, cookie)
+        assert resp.status == 200 and js(payload)["area"]["note"] == "via: ui", path
+    resp, payload = post(port, f"/api/areas/{sell.key}/rename", {"name": "Sellers page", "base_version": 1}, cookie)
+    assert js(payload)["area"]["note"] is None  # organising is not a decision
+    with svc.db.connect() as conn:
+        notes = [r["note"] for r in conn.execute(
+            """select r.note from area_revisions r join areas a on a.id = r.area_id where a.key = %s
+               order by r.version""", (cart.key,))]
+    assert notes == [None, "via: ui", "via: ui", "via: ui"]
+    assert svc.confirm_area(sell.key, 2).note is None  # the CLI leaves it empty
+    s1 = svc.suggest_area(t1.key, sell.key, None, "lists an item")
+    s2 = svc.suggest_area(t1.key, None, "Coupons", "applies a coupon")
+    assert js(post(port, f"/api/area-suggestions/{s1.id}/accept", {}, cookie)[1])["suggestion"]["decision_note"] == "via: ui"
+    assert js(post(port, f"/api/area-suggestions/{s2.id}/dismiss", {}, cookie)[1])["suggestion"]["decision_note"] == "via: ui"
+    assert {s.decision_note for s in svc.list_area_suggestions("ACME", "all")} == {"via: ui"}

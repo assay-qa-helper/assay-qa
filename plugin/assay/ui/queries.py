@@ -14,7 +14,7 @@ STATUSES = ("draft", "approved", "retired")
 MARKS = ("obsolete", "needs_change")
 LASTS = ("pass", "fail", "blocked", "not_run")
 BULK_ACTIONS = ("add_to_set", "remove_from_set", "add_to_plan", "remove_from_plan", "mark_obsolete", "restore",
-                "mark_needs_change")
+                "mark_needs_change", "add_area", "remove_area", "move_area")
 
 # The latest version of every test of the project, and each test's latest finished official run.
 CTE = """
@@ -70,16 +70,32 @@ def _project(conn, key):
         raise NotFound(f"project '{key}' does not exist")
 
 
-def _group_filter(group, group_key, params):
+# An area and all the areas below it (by each area's latest revision); `union` stops on a loop.
+_SUB_AREAS = """with recursive sub(id) as (
+                  select a.id from areas a join projects p on p.id = a.project_id
+                  where a.key = %(gkey)s and p.key = %(project)s
+                  union
+                  select r.area_id from area_revisions r join sub on r.parent_area_id = sub.id
+                  where r.version = (select max(version) from area_revisions where area_id = r.area_id))
+                select id from sub"""
+
+
+def _group_filter(group, group_key, params, include_sub_areas=False):
     """An extra where clause (over f) limiting the tests to one area, set or plan. A set or plan named by key is
-    listed even when archived (group counts still leave archived ones out)."""
+    listed even when archived (group counts still leave archived ones out). An area matches any of a test's
+    memberships; with `include_sub_areas` its descendants match too; `group_key="none"` means no membership."""
     _check(group, GROUPS, "group")
+    if not isinstance(include_sub_areas, bool):
+        raise Invalid("include_sub_areas must be true or false")
     if group == "none" or group_key is None:
         return ""
     params["gkey"] = group_key
     if group == "area":
         if group_key == "none":
             return "and not exists (select 1 from test_areas ta where ta.test_id = f.test_id)"
+        if include_sub_areas:
+            return f"""and exists (select 1 from test_areas ta where ta.test_id = f.test_id
+                                   and ta.area_id in ({_SUB_AREAS}))"""
         return """and exists (select 1 from test_areas ta join areas a on a.id = ta.area_id
                               where ta.test_id = f.test_id and a.key = %(gkey)s)"""
     if group == "set":
@@ -98,13 +114,13 @@ def _marks(row) -> dict:
 
 def search_tests(svc, project: str, *, q: str = "", group: str = "area", group_key: str | None = None,
                  status: str | None = None, marks: str | None = None, last: str | None = None,
-                 page: int = 1, size: int = 50) -> dict:
+                 page: int = 1, size: int = 50, include_sub_areas: bool = False) -> dict:
     if isinstance(size, bool) or size not in PAGE_SIZES:
         raise Invalid(f"page size must be one of {list(PAGE_SIZES)}")
     if isinstance(size, bool) or isinstance(page, bool) or not isinstance(page, int) or page < 1:
         raise Invalid("page must be 1 or more")
     params = _params(project, q, status, marks, last)
-    gfilter = _group_filter(group, group_key, params)
+    gfilter = _group_filter(group, group_key, params, include_sub_areas)
     params.update(limit=size, offset=(page - 1) * size)
     order = "f.seq"
     if group == "plan" and group_key is not None:  # a plan lists its tests in plan order
@@ -113,25 +129,38 @@ def search_tests(svc, project: str, *, q: str = "", group: str = "area", group_k
     with svc.db.connect() as conn:
         _project(conn, project)
         rows = conn.execute(CTE + f"""
-            select f.*, count(*) over () as total, nu.name as needs_change_by_name,
-                   a.key as area_key,
-                   (select r.name from area_revisions r where r.area_id = a.id order by r.version desc limit 1) as area_name
+            select f.*, count(*) over () as total, nu.name as needs_change_by_name
             from f left join users nu on nu.id = f.needs_change_by
-            left join lateral (select a.id, a.key from test_areas ta join areas a on a.id = ta.area_id
-                               where ta.test_id = f.test_id order by a.seq limit 1) a on true
             where f.match {gfilter} order by {order} limit %(limit)s offset %(offset)s""", params).fetchall()
         total = rows[0]["total"] if rows else conn.execute(
             CTE + f"select count(*) as n from f where f.match {gfilter}", params).fetchone()["n"]
         ids = [r["test_id"] for r in rows]
         sets = _memberships(conn, "test_set_members", "set_id", "test_id", "test_sets", ids)
         plans = _memberships(conn, "test_plan_entries", "plan_id", "ref_id", "test_plans", ids)
+        areas = _test_areas(conn, ids)
     items = [{"key": r["key"], "title": r["title"], "version": r["version"], "status": r["status"],
-              "area": {"key": r["area_key"], "name": r["area_name"]} if r["area_key"] else None,
+              "areas": areas.get(r["test_id"], []),
+              # `area` (the first membership) stays until the page reads `areas`
+              "area": ({"key": areas[r["test_id"]][0]["key"], "name": areas[r["test_id"]][0]["name"]}
+                       if areas.get(r["test_id"]) else None),
               "sets": sets.get(r["test_id"], []), "plans": plans.get(r["test_id"], []),
               "marks": _marks(r),
               "last": {"verdict": r["verdict"], "execution": r["execution"]} if r["verdict"] else None}
              for r in rows]
     return {"total": total, "page": page, "size": size, "items": items}
+
+
+def _test_areas(conn, test_ids) -> dict:
+    """{test id: [{key, name, status}]}: every area of each test (retired ones too), in area order."""
+    out: dict = {}
+    if not test_ids:
+        return out
+    for r in conn.execute("""select ta.test_id, a.key, r.name, r.status from test_areas ta join areas a on a.id = ta.area_id
+                             join lateral (select name, status from area_revisions where area_id = a.id
+                                           order by version desc limit 1) r on true
+                             where ta.test_id = any(%s) order by a.seq""", (test_ids,)):
+        out.setdefault(r["test_id"], []).append({"key": r["key"], "name": r["name"], "status": r["status"]})
+    return out
 
 
 def _memberships(conn, table, owner_col, test_col, owners, test_ids) -> dict:
@@ -198,14 +227,15 @@ def _resolve(conn, project: str, selection: dict) -> list[str]:
     flt = dict(selection["filter"])
     for bad in ("page", "size"):
         flt.pop(bad, None)
-    unknown = set(flt) - {"q", "group", "group_key", "status", "marks", "last"}
+    unknown = set(flt) - {"q", "group", "group_key", "status", "marks", "last", "include_sub_areas"}
     if unknown:
         raise Invalid(f"unknown filter field(s): {', '.join(sorted(unknown))}")
+    subs = flt.pop("include_sub_areas", False)
     for field in flt:
         if flt[field] is not None and not isinstance(flt[field], str):
             raise Invalid(f"filter field {field} must be text")
     params = _params(project, flt.get("q", ""), flt.get("status"), flt.get("marks"), flt.get("last"))
-    gfilter = _group_filter(flt.get("group", "area"), flt.get("group_key"), params)
+    gfilter = _group_filter(flt.get("group", "area"), flt.get("group_key"), params, subs)
     rows = conn.execute(CTE + f"select f.key from f where f.match {gfilter} order by f.seq", params).fetchall()
     return [r["key"] for r in rows]
 
@@ -215,12 +245,22 @@ def resolve_selection(svc, project: str, selection: dict) -> list[str]:
         return _resolve(conn, project, selection)
 
 
-def bulk(svc, project: str, action: str, selection: dict, target: str | None = None, note: str | None = None) -> dict:
+def bulk(svc, project: str, action: str, selection: dict, target=None, note: str | None = None) -> dict:
+    """Apply one action to a selection, all or nothing. The target is a set or plan key, an area key (`add_area`,
+    `remove_area`), or `{"from": area, "to": area}` (`move_area`). Area actions organise: no new test version."""
     if action not in BULK_ACTIONS:
         raise Invalid(f"action must be one of {list(BULK_ACTIONS)}")
+    if action == "move_area":
+        if (not isinstance(target, dict) or set(target) != {"from", "to"}
+                or not all(isinstance(v, str) and v for v in target.values())):
+            raise Invalid('move_area needs a target {"from": area, "to": area}')
+    elif target is not None and not isinstance(target, str):
+        raise Invalid(f"{action} needs a target key")
     needs_target = action in ("add_to_set", "remove_from_set", "add_to_plan", "remove_from_plan")
     if needs_target and not target:
         raise Invalid(f"{action} needs a target set or plan")
+    if action in ("add_area", "remove_area") and not target:
+        raise Invalid(f"{action} needs a target area")
     if action == "mark_needs_change" and not (note and note.strip()):
         raise Invalid("a needs-change mark needs a note saying what must change")
     with svc.db.connect() as conn:  # one transaction: resolve the selection, then write through the service
@@ -228,6 +268,15 @@ def bulk(svc, project: str, action: str, selection: dict, target: str | None = N
         if keys:
             if action in ("mark_obsolete", "restore", "mark_needs_change"):
                 svc._apply_marks(conn, keys, action, note)
+            elif action == "add_area":
+                for key in keys:
+                    svc._add_test_areas(conn, key, [target])
+            elif action == "remove_area":
+                for key in keys:
+                    svc._remove_test_areas(conn, key, [target])
+            elif action == "move_area":
+                for key in keys:
+                    svc._move_test_area(conn, key, target["from"], target["to"])
             else:
                 getattr(svc, "_" + action)(conn, target, keys)
     return {"applied": len(keys), "keys": keys}
@@ -247,10 +296,16 @@ _PROPOSED = """select count(*) as n from (
                where status = 'proposed'"""
 _OPEN_Q = """select count(*) as n from questions qs join projects p on p.id = qs.project_id
              where p.key = %s and qs.status = 'open'"""
+_PROPOSED_AREAS = """select count(*) as n from (
+                       select distinct on (r.area_id) r.status from area_revisions r join areas a on a.id = r.area_id
+                       join projects p on p.id = a.project_id where p.key = %s order by r.area_id, r.version desc) x
+                     where status = 'proposed'"""
+_OPEN_SUGGESTIONS = """select count(*) as n from area_suggestions s join projects p on p.id = s.project_id
+                       where p.key = %s and s.status = 'open'"""
 
 
 def _approvals_count(conn, project: str) -> int:
-    return _count(conn, _DRAFTS, project) + _count(conn, _PROPOSED, project) + _count(conn, _OPEN_Q, project)
+    return sum(_count(conn, sql, project) for sql in (_DRAFTS, _PROPOSED, _OPEN_Q, _PROPOSED_AREAS, _OPEN_SUGGESTIONS))
 
 
 def project_summary(svc, project: str) -> dict:
@@ -292,9 +347,123 @@ def approvals(svc, project: str) -> dict:
             select qs.id, qs.text, qs.created_at, u.name as author
             from questions qs join projects p on p.id = qs.project_id join users u on u.id = qs.author_id
             where p.key = %s and qs.status = 'open' order by qs.created_at""", (project,)).fetchall()
+        areas = conn.execute("""
+            select * from (
+              select distinct on (r.area_id) a.key, a.seq, r.version, r.name, r.description, pa.key as parent,
+                     r.status, r.created_at, u.name as author
+              from area_revisions r join areas a on a.id = r.area_id join projects p on p.id = a.project_id
+              join users u on u.id = r.author_id left join areas pa on pa.id = r.parent_area_id
+              where p.key = %s order by r.area_id, r.version desc) x
+            where status = 'proposed' order by seq""", (project,)).fetchall()
+        suggestions = _suggestions(conn, project, "open")
     def clean(rows, drop=()):
         return [_plain({k: v for k, v in r.items() if k not in drop}) for r in rows]
-    return {"tests": clean(tests, ("seq", "status")), "knowledge": clean(knowledge), "questions": clean(questions)}
+    return {"tests": clean(tests, ("seq", "status")), "knowledge": clean(knowledge), "questions": clean(questions),
+            "areas": clean(areas, ("seq", "status")), "area_suggestions": suggestions}
+
+
+# ---- areas ----
+
+SUGGESTION_STATUSES = ("open", "accepted", "dismissed", "all")
+
+
+def _suggestions(conn, project: str, status: str = "open", area_id=None) -> list[dict]:
+    """Area suggestions with the test's latest title and the suggested area's latest name."""
+    if status not in SUGGESTION_STATUSES:
+        raise Invalid(f"suggestion status must be one of {list(SUGGESTION_STATUSES)}")
+    rows = conn.execute("""
+        select s.id, t.key as test_key, tv.title as test_title, a.key as area, ar.name as area_name, s.new_name,
+               s.reason, s.status, cu.name as created_by, s.created_at, du.name as decided_by, s.decided_at,
+               s.decision_note
+        from area_suggestions s join projects p on p.id = s.project_id join tests t on t.id = s.test_id
+        join lateral (select title from test_versions where test_id = t.id order by version desc limit 1) tv on true
+        left join areas a on a.id = s.area_id
+        left join lateral (select name from area_revisions where area_id = a.id order by version desc limit 1) ar on true
+        join users cu on cu.id = s.created_by left join users du on du.id = s.decided_by
+        where p.key = %(project)s and (%(status)s = 'all' or s.status = %(status)s)
+          and (%(area)s::uuid is null or s.area_id = %(area)s::uuid)
+        order by s.created_at, s.id""", {"project": project, "status": status, "area": area_id}).fetchall()
+    return [_plain(dict(r)) for r in rows]
+
+
+def area_suggestions(svc, project: str, status: str = "open") -> list[dict]:
+    with svc.db.connect() as conn:
+        _project(conn, project)
+        return _suggestions(conn, project, status)
+
+
+def area_tree(svc, project: str, include_retired: bool = False) -> list[dict]:
+    """Every area of the project in key order, each with its parent and its number of tests (direct memberships);
+    retired areas only when asked for. The page builds the nesting from `parent`."""
+    with svc.db.connect() as conn:
+        _project(conn, project)
+    return [{"key": a.key, "name": a.name, "parent": a.parent_key, "status": a.status, "policy": a.action_policy,
+             "tests": a.test_count, "version": a.version, "merged_into": a.merged_into}
+            for a in svc.list_areas(project, include_retired=include_retired)]
+
+
+def area_overview(svc, project: str, include_retired: bool = False) -> dict:
+    """The Areas tab's tree, plus the number of tests in no area and of retired areas (for "Show retired (n)")."""
+    tree = area_tree(svc, project, include_retired)
+    with svc.db.connect() as conn:
+        no_area = _count(conn, """select count(*) as n from tests t join projects p on p.id = t.project_id
+                                  where p.key = %s and not exists (select 1 from test_areas ta where ta.test_id = t.id)""",
+                         project)
+        retired = _count(conn, """select count(*) as n from (
+                                    select distinct on (r.area_id) r.status from area_revisions r
+                                    join areas a on a.id = r.area_id join projects p on p.id = a.project_id
+                                    where p.key = %s order by r.area_id, r.version desc) x
+                                  where status = 'retired'""", project)
+    return {"areas": tree, "no_area": no_area, "retired": retired}
+
+
+def area_detail(svc, key: str) -> dict:
+    """One area: its latest revision (policy, exclusions), its live sub-areas, its number of tests, its pages (the
+    frontier entries in it), its knowledge (each item's latest revision) and the open suggestions naming it. The
+    Tests tab lists its tests through `search_tests(group="area", group_key=key)`."""
+    area = svc.get_area(key)
+    with svc.db.connect() as conn:
+        tests = conn.execute("select count(*) as n from test_areas where area_id = %s", (area.id,)).fetchone()["n"]
+        children = conn.execute("""
+            select a.key from area_revisions r join areas a on a.id = r.area_id
+            where r.parent_area_id = %s and r.status <> 'retired'
+              and r.version = (select max(version) from area_revisions where area_id = r.area_id)
+            order by a.seq""", (area.id,)).fetchall()
+        pages = conn.execute("""
+            select id, locator, title, environment, role, status, reason, explored_at from frontier_entries
+            where area_id = %s order by locator, environment, role""", (area.id,)).fetchall()
+        knowledge = conn.execute("""
+            select * from (
+              select distinct on (r.item_id) r.item_id, r.version, r.title, r.status, i.type, r.created_at
+              from knowledge_revisions r join knowledge_items i on i.id = r.item_id
+              where i.area_id = %s order by r.item_id, r.version desc) x
+            order by title""", (area.id,)).fetchall()
+        suggestions = _suggestions(conn, area.project_key, "open", area.id)
+    return {"area": area.to_dict(), "children": [r["key"] for r in children], "tests": tests,
+            "pages": [_plain(dict(r)) for r in pages], "knowledge": [_plain(dict(r)) for r in knowledge],
+            "suggestions": suggestions}
+
+
+def _keys_list(value, name) -> list[str]:
+    if value is None:
+        return []
+    if not isinstance(value, list) or not all(isinstance(k, str) and k for k in value):
+        raise Invalid(f"{name} must be a list of area keys")
+    return value
+
+
+def edit_test_areas(svc, key: str, add=None, remove=None) -> list[dict]:
+    """Add and remove a test's areas in one transaction (removals first). Organising: no new version."""
+    add, remove = _keys_list(add, "add"), _keys_list(remove, "remove")
+    if not add and not remove:
+        raise Invalid("name at least one area to add or remove")
+    with svc.db.connect() as conn:
+        if remove:
+            svc._remove_test_areas(conn, key, remove)
+        if add:
+            svc._add_test_areas(conn, key, add)
+        t = svc._test_row(conn, key)
+        return _plain(svc._areas_of(conn, t["id"]))
 
 
 def projects_overview(svc) -> list[dict]:
@@ -309,7 +478,11 @@ def projects_overview(svc) -> list[dict]:
               + (select count(*) from (select distinct on (r.item_id) r.status from knowledge_revisions r
                  join knowledge_items i on i.id = r.item_id where i.project_id = p.id order by r.item_id, r.version desc) x
                  where status = 'proposed')
-              + (select count(*) from questions qs where qs.project_id = p.id and qs.status = 'open') as approvals,
+              + (select count(*) from questions qs where qs.project_id = p.id and qs.status = 'open')
+              + (select count(*) from (select distinct on (r.area_id) r.status from area_revisions r
+                 join areas a on a.id = r.area_id where a.project_id = p.id order by r.area_id, r.version desc) x
+                 where status = 'proposed')
+              + (select count(*) from area_suggestions s where s.project_id = p.id and s.status = 'open') as approvals,
               (select max(ts) from (
                  select max(v.created_at) ts from test_versions v join tests t on t.id = v.test_id where t.project_id = p.id
                  union all select max(coalesce(r.finished_at, r.created_at)) from runs r

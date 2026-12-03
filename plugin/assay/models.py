@@ -196,6 +196,7 @@ class Area(Record):
     created_at: datetime
     merged_into: str | None = None
     test_count: int | None = None
+    note: str | None = None
 
 
 @dataclass(frozen=True)

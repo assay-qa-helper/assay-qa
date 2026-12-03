@@ -164,7 +164,8 @@ def test_project_summary_and_approvals(svc, world):
     svc.draft_test("ACME", "Draft one", "", [Step("a", "b")], story_ref="ACME-1")
     svc.start_execution("ACME", ["ACME-T1"], "staging")
     s = q.project_summary(svc, "ACME")
-    assert s == {"tests": 5, "sets": 1, "plans": 1, "executions": 1, "open_executions": 1, "approvals": 3}
+    # a draft test, a proposed knowledge item, an open question, and the two proposed areas
+    assert s == {"tests": 5, "sets": 1, "plans": 1, "executions": 1, "open_executions": 1, "approvals": 5}
     a = q.approvals(svc, "ACME")
     assert [t["key"] for t in a["tests"]] == ["ACME-T5"] and a["tests"][0]["version"] == 1
     assert [k["title"] for k in a["knowledge"]] == ["Euros"] and a["knowledge"][0]["status"] == "proposed"
@@ -230,3 +231,145 @@ def test_archived_set_and_plan_still_list_their_tests_when_named(svc, world):
     assert keys(q.search_tests(svc, "ACME", group="plan", group_key=world["plan"].key)) == [t2, t3]
     assert q.group_counts(svc, "ACME", group="set") == []
     assert q.group_counts(svc, "ACME", group="plan") == []
+
+
+# ---- areas as a map of the app ----
+
+def area_keys(item):
+    return [a["key"] for a in item["areas"]]
+
+
+def test_search_items_list_all_areas(svc, world):
+    cart, sell = world["cart"].key, world["sell"].key
+    t1 = world["t"][0].key
+    svc.add_test_areas(t1, [sell])
+    res = q.search_tests(svc, "ACME")
+    by = {i["key"]: i for i in res["items"]}
+    assert by[t1]["areas"] == [{"key": cart, "name": "Cart", "status": "proposed"},
+                               {"key": sell, "name": "Sellers", "status": "proposed"}]
+    assert by["ACME-T4"]["areas"] == []
+    # group="area" with a key matches any membership
+    assert keys(q.search_tests(svc, "ACME", group="area", group_key=sell)) == [t1, "ACME-T3"]
+    assert keys(q.search_tests(svc, "ACME", group="area", group_key="none")) == ["ACME-T4"]
+    assert q.resolve_selection(svc, "ACME", {"filter": {"group": "area", "group_key": sell}}) == [t1, "ACME-T3"]
+
+
+def test_group_counts_multi_area_and_total_once(svc, world):
+    cart, sell = world["cart"].key, world["sell"].key
+    t1 = world["t"][0].key
+    svc.add_test_areas(t1, [sell])
+    by = {g["key"]: g for g in q.group_counts(svc, "ACME", group="area")}
+    assert by[cart]["count"] == 2 and by[sell]["count"] == 2 and by["none"]["count"] == 1
+    assert sum(g["count"] for g in by.values()) == 5
+    assert q.search_tests(svc, "ACME")["total"] == 4  # the Tests page total: distinct tests
+    assert q.search_tests(svc, "ACME", group="none")["total"] == 4
+    assert q.project_summary(svc, "ACME")["tests"] == 4
+
+
+def test_include_sub_areas(svc, world):
+    cart = world["cart"].key
+    sub = svc.propose_area("ACME", "Cart totals", parent=cart)
+    subsub = svc.propose_area("ACME", "Coupons", parent=sub.key)
+    t4 = world["t"][3].key
+    t5 = mk(svc, title="Coupon applies")
+    svc.add_test_areas(t4, [sub.key])
+    svc.add_test_areas(t5.key, [subsub.key])
+    assert keys(q.search_tests(svc, "ACME", group="area", group_key=cart)) == ["ACME-T1", "ACME-T2"]
+    assert keys(q.search_tests(svc, "ACME", group="area", group_key=cart, include_sub_areas=True)) == [
+        "ACME-T1", "ACME-T2", t4, t5.key]
+    assert keys(q.search_tests(svc, "ACME", group="area", group_key=sub.key, include_sub_areas=True)) == [t4, t5.key]
+    sel = {"filter": {"group": "area", "group_key": cart, "include_sub_areas": True}}
+    assert q.resolve_selection(svc, "ACME", sel) == ["ACME-T1", "ACME-T2", t4, t5.key]
+    with pytest.raises(Invalid):
+        q.resolve_selection(svc, "ACME", {"filter": {"group": "area", "group_key": cart, "include_sub_areas": "yes"}})
+
+
+def test_retired_area_membership_still_listed(svc, world):
+    sell = world["sell"]
+    svc.retire_area(sell.key, sell.version)
+    item = {i["key"]: i for i in q.search_tests(svc, "ACME")["items"]}["ACME-T3"]
+    assert item["areas"] == [{"key": sell.key, "name": "Sellers", "status": "retired"}]
+    assert keys(q.search_tests(svc, "ACME", group="area", group_key=sell.key)) == ["ACME-T3"]
+    assert sell.key not in [a["key"] for a in q.area_tree(svc, "ACME")]
+    assert sell.key in [a["key"] for a in q.area_tree(svc, "ACME", include_retired=True)]
+
+
+def test_bulk_add_remove_move_area_atomic(svc, world):
+    cart, sell = world["cart"].key, world["sell"].key
+    t1, t2, t3, t4 = [t.key for t in world["t"]]
+    before = {k: svc.get_test(k).version for k in (t1, t2, t3, t4)}
+    out = q.bulk(svc, "ACME", "add_area", {"keys": [t1, t4]}, target=sell)
+    assert out == {"applied": 2, "keys": [t1, t4]}
+    assert [a["key"] for a in svc.test_areas(t1)] == [cart, sell] and [a["key"] for a in svc.test_areas(t4)] == [sell]
+    # T2 is not in Sellers: removing from T1 and T2 fails naming T2, and nothing is removed
+    with pytest.raises(Invalid, match=t2):
+        q.bulk(svc, "ACME", "remove_area", {"keys": [t1, t2]}, target=sell)
+    assert [a["key"] for a in svc.test_areas(t1)] == [cart, sell]
+    assert q.bulk(svc, "ACME", "remove_area", {"keys": [t1, t4]}, target=sell)["applied"] == 2
+    assert svc.test_areas(t4) == []
+    # move: T3 is not in Cart, so moving T1, T3 from Cart to Sellers changes nothing
+    with pytest.raises(Invalid, match=t3):
+        q.bulk(svc, "ACME", "move_area", {"keys": [t1, t3]}, target={"from": cart, "to": sell})
+    assert [a["key"] for a in svc.test_areas(t1)] == [cart]
+    sel = {"filter": {"group": "area", "group_key": cart}}
+    assert q.bulk(svc, "ACME", "move_area", sel, target={"from": cart, "to": sell})["keys"] == [t1, t2]
+    assert [a["key"] for a in svc.test_areas(t2)] == [sell]
+    # organising is not changing: no new versions
+    assert {k: svc.get_test(k).version for k in (t1, t2, t3, t4)} == before
+    for bad in (None, sell, {"from": cart}, {"from": cart, "to": 5}):
+        with pytest.raises(Invalid):
+            q.bulk(svc, "ACME", "move_area", {"keys": [t1]}, target=bad)
+    for action in ("add_area", "remove_area"):
+        with pytest.raises(Invalid):
+            q.bulk(svc, "ACME", action, {"keys": [t1]})
+    with pytest.raises(Invalid):
+        q.bulk(svc, "ACME", "add_area", {"keys": [t1]}, target="ACME-A99")
+
+
+def test_area_tree_and_approvals_kinds(svc, world):
+    cart, sell = world["cart"], world["sell"]
+    sub = svc.propose_area("ACME", "Cart totals", parent=cart.key)
+    svc.confirm_area(cart.key, cart.version)
+    svc.add_test_areas(world["t"][0].key, [sell.key])
+    tree = q.area_tree(svc, "ACME")
+    assert [(a["key"], a["name"], a["parent"], a["status"], a["policy"], a["tests"]) for a in tree] == [
+        (cart.key, "Cart", None, "confirmed", "look", 2),
+        (sell.key, "Sellers", None, "proposed", "look", 2),
+        (sub.key, "Cart totals", cart.key, "proposed", "look", 0)]
+    assert all({"key", "name", "parent", "status", "policy", "tests"} <= set(a) for a in tree)
+    with pytest.raises(NotFound):
+        q.area_tree(svc, "NOPE")
+    s1 = svc.suggest_area("ACME-T4", sell.key, None, "steps list an item")
+    s2 = svc.suggest_area("ACME-T4", None, "Coupons", "step 2 applies a coupon")
+    a = q.approvals(svc, "ACME")
+    assert [x["key"] for x in a["areas"]] == [sell.key, sub.key]
+    assert a["areas"][1]["parent"] == cart.key and a["areas"][1]["version"] == 1
+    sug = {x["id"]: x for x in a["area_suggestions"]}
+    assert set(sug) == {str(s1.id), str(s2.id)}
+    assert sug[str(s1.id)]["test_key"] == "ACME-T4" and sug[str(s1.id)]["area"] == sell.key
+    assert sug[str(s1.id)]["area_name"] == "Sellers" and sug[str(s1.id)]["test_title"] == "Loose test"
+    assert sug[str(s2.id)]["new_name"] == "Coupons" and sug[str(s2.id)]["reason"] == "step 2 applies a coupon"
+    assert q.project_summary(svc, "ACME")["approvals"] == 4  # two proposed areas, two open suggestions
+    assert {p["key"]: p for p in q.projects_overview(svc)}["ACME"]["approvals"] == 4
+    svc.dismiss_area_suggestion(s1.id)
+    assert [x["id"] for x in q.approvals(svc, "ACME")["area_suggestions"]] == [str(s2.id)]
+
+
+def test_area_detail_pages_and_knowledge(svc, world):
+    cart = world["cart"]
+    kb = svc.propose_knowledge("ACME", "domain_rule", "Cart limit", "At most 50 items", [], area=cart.key)
+    svc.propose_knowledge("ACME", "domain_rule", "Elsewhere", "Not in cart", [])
+    with svc.db.connect() as conn:
+        conn.execute("""insert into frontier_entries (project_id, area_id, environment, role, locator, title)
+                        select p.id, a.id, 'staging', 'buyer', '/cart', 'Cart page'
+                        from projects p join areas a on a.project_id = p.id where a.key = %s""", (cart.key,))
+    s = svc.suggest_area("ACME-T4", cart.key, None, "adds to cart")
+    d = q.area_detail(svc, cart.key)
+    assert d["area"]["key"] == cart.key and d["area"]["action_policy"] == "look" and d["area"]["exclusions"] == []
+    assert d["tests"] == 2
+    assert [(p["locator"], p["title"], p["environment"], p["role"], p["status"]) for p in d["pages"]] == [
+        ("/cart", "Cart page", "staging", "buyer", "found")]
+    assert [(k["item_id"], k["title"], k["status"]) for k in d["knowledge"]] == [(str(kb.item_id), "Cart limit", "proposed")]
+    assert [x["id"] for x in d["suggestions"]] == [str(s.id)]
+    with pytest.raises(NotFound):
+        q.area_detail(svc, "ACME-A99")

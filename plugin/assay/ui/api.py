@@ -76,6 +76,15 @@ def _bool(body: dict, name: str) -> bool:
     return v
 
 
+def _flag(query: dict, name: str) -> bool:
+    raw = _one(query, name)
+    if raw is None or raw in ("false", "0"):
+        return False
+    if raw in ("true", "1"):
+        return True
+    raise Invalid(f"{name} must be true or false")
+
+
 def _filters(query: dict) -> dict:
     return {k: _one(query, k) for k in ("status", "marks", "last")} | {"q": _one(query, "q") or ""}
 
@@ -90,14 +99,14 @@ def _test_detail(svc, key: str) -> dict:
         sets = queries._memberships(conn, "test_set_members", "set_id", "test_id", "test_sets", [tid]).get(tid, [])
         plans = queries._memberships(conn, "test_plan_entries", "plan_id", "ref_id", "test_plans", [tid]).get(tid, [])
         areas = svc._areas_of(conn, tid)
-        area = {"key": areas[0]["key"], "name": areas[0]["name"]} if areas else None
+        area = {"key": areas[0]["key"], "name": areas[0]["name"]} if areas else None  # until the page reads `areas`
         knowledge = conn.execute("""select r.id, r.item_id, r.version, r.title, r.body, r.status, i.type
                                     from knowledge_revisions r join knowledge_items i on i.id = r.item_id
                                     where r.id = any(%s) order by r.title""",
                                  (list(latest.knowledge_revision_ids),)).fetchall()
     test = latest.to_dict()
     return {"test": test, "versions": sorted(versions, key=lambda v: v["version"]), "sets": sets, "plans": plans,
-            "marks": test.get("marks"), "area": area, "knowledge": [_plain(dict(k)) for k in knowledge]}
+            "marks": test.get("marks"), "areas": areas, "area": area, "knowledge": [_plain(dict(k)) for k in knowledge]}
 
 
 def _summary(svc, key: str) -> dict:
@@ -159,7 +168,8 @@ def _execution(svc, key: str) -> dict:
 
 def _search(svc, project, q):
     return queries.search_tests(svc, project, group=_one(q, "group") or "area", group_key=_one(q, "group_key"),
-                                page=_int_param(q, "page", 1), size=_int_param(q, "size", 50), **_filters(q))
+                                page=_int_param(q, "page", 1), size=_int_param(q, "size", 50),
+                                include_sub_areas=_flag(q, "include_sub_areas"), **_filters(q))
 
 
 GET_ROUTES: list[tuple[str, Callable[..., Any]]] = [
@@ -182,6 +192,10 @@ GET_ROUTES: list[tuple[str, Callable[..., Any]]] = [
     (rf"/api/runs/{ID}", lambda svc, q, r: _run(svc, r)),
     (rf"/api/evidence/{ID}", lambda svc, q, e: File(*svc.evidence_file(e))),
     (rf"/api/p/{KEY}/approvals", lambda svc, q, p: queries.approvals(svc, p)),
+    (rf"/api/p/{KEY}/areas", lambda svc, q, p: queries.area_overview(svc, p, _flag(q, "include_retired"))),
+    (rf"/api/areas/{KEY}", lambda svc, q, a: queries.area_detail(svc, a)),
+    (rf"/api/p/{KEY}/area-suggestions", lambda svc, q, p: {"suggestions": queries.area_suggestions(
+        svc, p, _one(q, "status") or "open")}),
 ]
 
 
@@ -208,8 +222,9 @@ def _mark(svc, b, t):
 
 
 def _bulk(svc, b, p):
-    return queries.bulk(svc, p, _text(b, "action"), b.get("selection"), _text(b, "target", required=False),
-                        _text(b, "note", required=False))
+    action = _text(b, "action")
+    target = b.get("target") if action == "move_area" else _text(b, "target", required=False)
+    return queries.bulk(svc, p, action, b.get("selection"), target, _text(b, "note", required=False))
 
 
 def _links(b) -> list[tuple[str, str]]:
@@ -236,6 +251,51 @@ def _knowledge(status):
                                                                 note=UI_APPROVAL_NOTE).to_dict()}
 
 
+def _area(fn):
+    """An area write answered with the area's new revision."""
+    return lambda svc, b, a: {"area": fn(svc, b, a).to_dict()}
+
+
+def _parent(b) -> str:
+    """`parent` for a move: an area key, or null / "" for the top level."""
+    v = b.get("parent")
+    if v is not None and not isinstance(v, str):
+        raise Invalid("parent must be an area key or null")
+    return v or ""
+
+
+def _exclusions(b) -> list[str]:
+    v = b.get("exclusions")
+    if not isinstance(v, list) or not all(isinstance(x, str) and x.strip() for x in v):
+        raise Invalid("exclusions must be a list of non-empty texts")
+    return [x.strip() for x in v]
+
+
+AREA_POSTS: list[tuple[str, Callable[..., Any]]] = [
+    (rf"/api/p/{KEY}/areas", lambda svc, b, p: {"area": svc.propose_area(
+        p, _text(b, "name"), _text(b, "description", required=False) or "",
+        _text(b, "parent", required=False) or None).to_dict()}),
+    (rf"/api/areas/{KEY}/rename", _area(lambda svc, b, a: svc.revise_area(
+        a, _int(b, "base_version"), name=_text(b, "name"), description=_text(b, "description", required=False)))),
+    (rf"/api/areas/{KEY}/move", _area(lambda svc, b, a: svc.revise_area(a, _int(b, "base_version"), parent=_parent(b)))),
+    (rf"/api/areas/{KEY}/merge", _area(lambda svc, b, a: svc.merge_area(a, _text(b, "into"), _int(b, "base_version")))),
+    (rf"/api/areas/{KEY}/retire", _area(lambda svc, b, a: svc.retire_area(a, _int(b, "base_version")))),
+    # user decisions: recorded via: ui on the area revision
+    (rf"/api/areas/{KEY}/confirm", _area(lambda svc, b, a: svc.confirm_area(
+        a, _int(b, "base_version"), note=UI_APPROVAL_NOTE))),
+    (rf"/api/areas/{KEY}/policy", _area(lambda svc, b, a: svc.set_area_action_policy(
+        a, _int(b, "base_version"), _text(b, "policy"), note=UI_APPROVAL_NOTE))),
+    (rf"/api/areas/{KEY}/exclusions", _area(lambda svc, b, a: svc.revise_area(
+        a, _int(b, "base_version"), exclusions=_exclusions(b), note=UI_APPROVAL_NOTE))),
+    (rf"/api/tests/{KEY}/areas", lambda svc, b, t: {"areas": queries.edit_test_areas(
+        svc, t, b.get("add"), b.get("remove"))}),
+    (rf"/api/area-suggestions/{ID}/accept", lambda svc, b, i: {"suggestion": svc.accept_area_suggestion(
+        i, note=UI_APPROVAL_NOTE).to_dict()}),
+    (rf"/api/area-suggestions/{ID}/dismiss", lambda svc, b, i: {"suggestion": svc.dismiss_area_suggestion(
+        i, note=UI_APPROVAL_NOTE).to_dict()}),
+]
+
+
 POST_ROUTES: list[tuple[str, Callable[..., Any]]] = [
     (rf"/api/p/{KEY}/bulk", _bulk),
     (rf"/api/tests/{KEY}/approve", _approve),
@@ -257,6 +317,7 @@ POST_ROUTES: list[tuple[str, Callable[..., Any]]] = [
     (rf"/api/knowledge/{ID}/dispute", _knowledge("disputed")),
     (rf"/api/questions/{ID}/answer", lambda svc, b, i: {"question": svc.resolve_question(
         i, _text(b, "resolution"), note=UI_APPROVAL_NOTE).to_dict()}),
+    *AREA_POSTS,
 ]
 
 _COMPILED = {method: [(re.compile(pattern + r"\Z"), fn) for pattern, fn in routes]

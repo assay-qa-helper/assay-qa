@@ -23,7 +23,7 @@ LATEST = " and r.version = (select max(version) from area_revisions where area_i
 def _area(r) -> Area:
     return Area(r["area_id"], r["key"], r["project_key"], r["version"], r["name"], r["description"],
                 r["parent_key"], r["status"], r["action_policy"], list(r["exclusions"] or []), r["author"],
-                r["created_at"], r["merged_key"])
+                r["created_at"], r["merged_key"], note=r.get("note"))
 
 
 SUGGESTION_SELECT = """select s.*, p.key as project_key, t.key as test_key, a.key as area_key, cu.name as creator,
@@ -71,7 +71,7 @@ class AreasMixin(ServiceBase):
         return row["id"]
 
     def _insert_area_revision(self, conn, area_id, version, name, description, parent_id, status, policy, exclusions,
-                              merged_into=None):
+                              merged_into=None, note=None):
         if not name or not name.strip():
             raise Invalid("an area needs a name")
         if status not in AREA_STATUSES:
@@ -79,10 +79,10 @@ class AreasMixin(ServiceBase):
         if policy not in ACTION_POLICIES:
             raise Invalid(f"action policy must be one of {list(ACTION_POLICIES)}")
         conn.execute("""insert into area_revisions (area_id, version, name, description, parent_area_id, status,
-                                                    action_policy, exclusions, author_id, merged_into_area_id)
-                        values (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+                                                    action_policy, exclusions, author_id, merged_into_area_id, note)
+                        values (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
                      (area_id, version, name.strip(), description or "", parent_id, status, policy,
-                      Jsonb(list(exclusions or [])), self.actor.id, merged_into))
+                      Jsonb(list(exclusions or [])), self.actor.id, merged_into, note))
         return _area(conn.execute(AREA_SELECT + " where r.area_id = %s and r.version = %s", (area_id, version)).fetchone())
 
     def _propose_area(self, conn, project: str, name: str, description: str = "", parent: str | None = None) -> Area:
@@ -100,7 +100,12 @@ class AreasMixin(ServiceBase):
             return self._propose_area(conn, project, name, description, parent)
 
     def revise_area(self, key: str, base_version: int, *, name=None, description=None, parent=None, status=None,
-                    exclusions=None, action_policy=None) -> Area:
+                    exclusions=None, action_policy=None, note=None) -> Area:
+        """The next revision of an area. `parent=None` keeps the parent; `parent=""` moves the area to the top level.
+        `note` says where a user decision was made (the UI records "via: ui")."""
+        if exclusions is not None and (not isinstance(exclusions, (list, tuple))
+                                       or not all(isinstance(x, str) and x.strip() for x in exclusions)):
+            raise Invalid("exclusions are a list of non-empty texts")
         with self.db.connect() as conn:
             area, cur = self._area_row(conn, key, lock=True)
             current = _area(cur)
@@ -108,6 +113,8 @@ class AreasMixin(ServiceBase):
                 raise Conflict(f"area {key} is at version {current.version}, not {base_version}",
                                current=current.to_dict())
             parent_id = cur["parent_area_id"] if parent is None else self._parent_id(conn, area["project_id"], parent)
+            if parent_id != cur["parent_area_id"]:
+                self._check_not_below(conn, area["id"], parent_id, key)
             content_changed = ((name is not None and name.strip() != current.name)
                                or (description is not None and description != current.description)
                                or parent_id != cur["parent_area_id"])
@@ -120,17 +127,28 @@ class AreasMixin(ServiceBase):
                 current.description if description is None else description,
                 parent_id, status,
                 current.action_policy if action_policy is None else action_policy,
-                current.exclusions if exclusions is None else exclusions,
-                cur["merged_into_area_id"])
+                current.exclusions if exclusions is None else list(exclusions),
+                cur["merged_into_area_id"], note)
 
-    def confirm_area(self, key: str, base_version: int) -> Area:
-        return self.revise_area(key, base_version, status="confirmed")
+    def _check_not_below(self, conn, area_id, parent_id, key):
+        """An area cannot sit under itself or under one of its own sub-areas."""
+        node = parent_id
+        for _ in range(1000):
+            if node is None:
+                return
+            if node == area_id:
+                raise Invalid(f"area {key} cannot move under itself or one of its sub-areas")
+            node = conn.execute(AREA_SELECT + " where r.area_id = %s" + LATEST, (node,)).fetchone()["parent_area_id"]
+        raise Invalid(f"area {key} sits in a parent chain that is too long or loops")
 
-    def set_area_action_policy(self, key: str, base_version: int, policy: str) -> Area:
+    def confirm_area(self, key: str, base_version: int, note: str | None = None) -> Area:
+        return self.revise_area(key, base_version, status="confirmed", note=note)
+
+    def set_area_action_policy(self, key: str, base_version: int, policy: str, note: str | None = None) -> Area:
         """A user decision: recorded as an approval with the user's name."""
         if policy not in ACTION_POLICIES:
             raise Invalid(f"action policy must be one of {list(ACTION_POLICIES)}")
-        area = self.revise_area(key, base_version, action_policy=policy)
+        area = self.revise_area(key, base_version, action_policy=policy, note=note)
         with self.db.connect() as conn:
             conn.execute("""insert into approvals (subject_kind, subject_id, approver_id, note)
                             values ('area_action_policy', %s, %s, %s)""", (area.id, self.actor.id, policy))
