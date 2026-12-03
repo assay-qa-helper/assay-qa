@@ -277,3 +277,55 @@ def test_page_writes_in_node(seeded):
     assert "Release" in add["clicked"][2] and "2 tests added to " + seeded["plan"] in add["clicked"][3]
     assert f"run tests {t1} on local" in copy["clicked"][0] and "Paste it into Claude Code" in copy["clicked"][0]
     assert "Copied." in copy["clicked"][1]
+
+
+def _list_calls(result):
+    return [c for c in result["calls"] if c.startswith("GET /api/p/ACME/tests?")]
+
+
+def test_search_debounce_keeps_a_filter_chosen_meanwhile(seeded):
+    """Typing, then choosing a Status within the 250 ms debounce: both apply. "All matching" does not come back
+    when its filter is chosen again."""
+    result = _render(seeded, [
+        {"hash": "#/p/ACME/tests", "actions": [{"type": ["Search tests", "price"]}, {"choose": ["Status", "draft"]},
+                                               {"wait": 400}]},
+        {"actions": [{"choose": ["Status", ""]}, {"wait": 150}, {"click": "☐ ▾"}, {"wait": 100}, {"click": "Select all"},
+                     {"wait": 100}, {"choose": ["Status", "approved"]}, {"wait": 150}, {"choose": ["Status", ""]},
+                     {"wait": 150}]},
+    ])
+    first, second = result["steps"]
+    calls = _list_calls(result)
+    assert "GET /api/p/ACME/tests?group=area&q=price&status=draft&page=1&size=50" in calls
+    assert calls.index("GET /api/p/ACME/tests?group=area&q=price&status=draft&page=1&size=50") > calls.index(
+        "GET /api/p/ACME/tests?group=area&status=draft&page=1&size=50")
+    assert "1 test match “price”" in first["after"]
+    assert "All 1 matching selected" in second["acted"][5]
+    assert "0 selected" in second["after"] and "matching selected" not in second["after"]
+
+
+def test_page_is_clamped_when_the_last_page_empties(seeded):
+    """After a removal empties the last page, the list moves to the new last page."""
+    one = {"ok": True, "total": 51, "page": 1, "size": 50, "items": []}
+    two = {"ok": True, "total": 50, "page": 2, "size": 50, "items": []}
+    result = _render(seeded, [{"hash": "#/p/ACME/tests", "click": ["Next ›"], "actions": [{"wait": 200}]}], canned={
+        "GET /api/p/ACME/tests?group=area&page=1&size=50": one,
+        "GET /api/p/ACME/tests?group=area&page=2&size=50": two})
+    calls = _list_calls(result)
+    assert calls[-2:] == ["GET /api/p/ACME/tests?group=area&page=2&size=50",
+                          "GET /api/p/ACME/tests?group=area&page=1&size=50"]
+    assert "1 / 2" in result["steps"][0]["after"]
+
+
+def test_detail_actions_wait_for_the_one_in_flight(seeded):
+    """While a dialog is open (or its request runs) the detail's action buttons are disabled; closing it frees them."""
+    t1 = seeded["t1"]
+    result = _render(seeded, [
+        {"hash": f"#/p/ACME/tests/{t1}", "actions": [{"click": "Mark obsolete"}, {"wait": 100}]},
+        {"actions": [{"click": "Cancel"}, {"wait": 100}]},
+    ])
+    opened, closed = result["steps"]
+    assert "It stays in history but is never run." in opened["after"]
+    for label in ("Approve v2", "Add to set ▾", "Add to plan ▾", "Mark needs change…", "Copy run command"):
+        assert label in opened["disabled"], (label, opened["disabled"])
+        assert label not in closed["disabled"], label
+    assert result["posts"] == []

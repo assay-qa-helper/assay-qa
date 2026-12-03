@@ -324,10 +324,24 @@ def test_state_load_only_takes_saved_browser_sessions():
                     "playwright-cli -s=x state-load ~/.assay/state/browser/x.json$(cat ~/.assay/state/ui.json)",
                     "playwright-cli -s=x state-load ~/.assay/state/browser/x.json`cat ~/.assay/state/ui.json`",
                     "playwright-cli -s=x state-load $HOME/.assay/state/browser/x.json",
-                    "playwright-cli -s=x state-load ~/.assay/state/browser/${X}.json"]:
+                    "playwright-cli -s=x state-load ~/.assay/state/browser/${X}.json",
+                    f"playwright-cli -s=x state-load {state}/browser/a.json;sort<{state}/browser/ACME/s/m.json",
+                    f"playwright-cli -s=x state-load {state}/browser/a.json;jq<{state}/browser/ACME/s/m.json",
+                    f"playwright-cli -s=x state-load {state}/browser/a.json&&cat {state}/browser/ACME/s/m.json",
+                    f"playwright-cli -s=x state-load {state}/browser/a.json|cat",
+                    f"playwright-cli -s=x state-load {state}/browser/a.json>{state}/browser/b.json",
+                    f"playwright-cli -s=x state-load {state}/browser/a.json<{state}/browser/b.json",
+                    f"playwright-cli -s=x state-load {state}/browser/a.json\ncat {state}/browser/b.json",
+                    f"playwright-cli -s=x\ncat {state}/browser/b.json\nplaywright-cli state-load {state}/browser/a.json",
+                    f"playwright-cli -s=x state-load '{state}/browser/a.json\"",
+                    f"playwright-cli -s=x state-load {state}/browser/a.json\n",
+                    f"cat<{state}/browser/b.json;playwright-cli -s=x state-load {state}/browser/a.json",
+                    f"playwright-cli -s=x state-load '{state}/browser/a b/../../ui.json'"]:
             assert not decide(bash(cmd, **SUB)).allow, cmd
         for cmd in ["playwright-cli -s=x state-load ~/.assay/state/browser/ACME/staging/member.json",
-                    f"playwright-cli -s=assay-member state-load {state}/browser/ACME/staging/member.json"]:
+                    f"playwright-cli -s=assay-member state-load {state}/browser/ACME/staging/member.json",
+                    f"playwright-cli -s=assay-member state-load '{state}/browser/ACME/staging/member.json'",
+                    f'playwright-cli -s=assay-member state-load "{state}/browser/ACME/staging/member.json"  ']:
             assert decide(bash(cmd, **SUB)).allow, cmd
     finally:
         dispatch.clear_marker()

@@ -72,16 +72,22 @@ function names(keys, map) {
 }
 
 export const EMPTY_FILTER = { q: "", status: "", marks: "", last: "" };
+export const ALL_FILTERS = ["status", "marks", "last"];
 
-function Filters({ filter, onChange, show }) {
+function Filters({ filter, onChange, shown }) {
   const [q, setQ] = useState(filter.q);
   const timer = useRef(null);
+  // The debounced search merges into the filter as it is when it fires, so a Status, Marks or Last result
+  // change made meanwhile is kept.
+  const latest = useRef(filter);
+  latest.current = filter;
   useEffect(() => setQ(filter.q), [filter.q]);
+  useEffect(() => () => clearTimeout(timer.current), []);
   const onQ = (e) => {
     const v = e.target.value;
     setQ(v);
     clearTimeout(timer.current);
-    timer.current = setTimeout(() => onChange({ ...filter, q: v }), 250);
+    timer.current = setTimeout(() => onChange({ ...latest.current, q: v }), 250);
   };
   const sel = (name, label, opts) => html`<label class="filter">${label}
     <select value=${filter[name]} onChange=${(e) => onChange({ ...filter, [name]: e.target.value })}>
@@ -91,11 +97,11 @@ function Filters({ filter, onChange, show }) {
   return html`<div class="filters">
     <input type="search" class="search" placeholder="Search title, steps and expected results…" value=${q}
            onInput=${onQ} aria-label="Search tests" />
-    ${show ? html`
-      ${sel("status", "Status", [["draft", "draft"], ["approved", "approved"], ["retired", "retired"]])}
-      ${sel("marks", "Marks", [["obsolete", "obsolete"], ["needs_change", "needs change"]])}
-      ${sel("last", "Last result", [["pass", "pass"], ["fail", "fail"], ["blocked", "blocked"], ["not_run", "not run"]])}
-    ` : null}
+    ${shown.includes("status") ? sel("status", "Status", [["draft", "draft"], ["approved", "approved"],
+                                                           ["retired", "retired"]]) : null}
+    ${shown.includes("marks") ? sel("marks", "Marks", [["obsolete", "obsolete"], ["needs_change", "needs change"]]) : null}
+    ${shown.includes("last") ? sel("last", "Last result", [["pass", "pass"], ["fail", "fail"], ["blocked", "blocked"],
+                                                         ["not_run", "not run"]]) : null}
   </div>`;
 }
 
@@ -111,23 +117,26 @@ async function selectionKeys(project, selection) {
 }
 
 /**
- * TestList({project, fetchParams, actions, columns, filter, onFilterChange, showFilters, emptyText})
+ * TestList({project, fetchParams, actions, columns, filter, onFilterChange, filters, emptyText})
  *  - fetchParams: fixed list parameters, e.g. {group: "set", group_key: "ACME-S1"} or {group: "none"}.
  *  - actions: bulk actions, e.g. [bulk.addToSet, bulk.removeFromSet("ACME-S1"), bulk.copyRunCommand].
  *    Each is {label, run(ctx), primary?, danger?}; ctx = {project, selection, count, keys(), clear(), environments}.
  *    `selection` is what /api/p/P/bulk takes: {keys: [...]} or {filter: {...}} for "all matching".
  *  - filter / onFilterChange: optional, to share the search and filters with the page (the Tests page's group
  *    counts follow them); otherwise the list keeps its own.
+ *  - filters: which filter menus to show, default ["status", "marks", "last"]. A hidden filter is not applied.
+ *    Inside a set pass ["status", "marks"]: sets show no results anywhere (and leave COLUMNS.last out too).
  */
 export function TestList({ project, fetchParams = {}, actions = [], columns = DEFAULT_COLUMNS, filter: outer,
-                           onFilterChange, showFilters = true, emptyText = "No tests match." }) {
+                           onFilterChange, filters = ALL_FILTERS, emptyText = "No tests match." }) {
   const ctxProject = useProject();
   const [inner, setInner] = useState(EMPTY_FILTER);
   const filter = outer || inner;
   const setFilter = onFilterChange || setInner;
   // Empty values are left out: the server reads a missing field as "any" but refuses an empty status.
-  const listFilter = Object.fromEntries(Object.entries({ ...fetchParams, q: (filter.q || "").trim(),
-    status: filter.status, marks: filter.marks, last: filter.last }).filter(([, v]) => v !== "" && v != null));
+  const shownFilter = Object.fromEntries(filters.map((k) => [k, filter[k]]));
+  const listFilter = Object.fromEntries(Object.entries({ ...fetchParams, q: (filter.q || "").trim(), ...shownFilter })
+    .filter(([, v]) => v !== "" && v != null));
   const filterKey = JSON.stringify(listFilter);
   // The page and "all matching" belong to one filter: a new search or group starts on page 1 with no "all".
   const [pageState, setPageState] = useState({ key: filterKey, page: 1 });
@@ -137,6 +146,9 @@ export function TestList({ project, fetchParams = {}, actions = [], columns = DE
   const [picked, setPicked] = useState(() => new Set());
   const [allState, setAll] = useState(null); // the filter snapshot when "Select all N matching" is on
   const all = allState && JSON.stringify(allState) === filterKey ? allState : null;
+  // "All matching" ends with its filter; it must not come back when the same filter is chosen again.
+  useEffect(() => { if (allState && JSON.stringify(allState) !== filterKey) setAll(null); }, [filterKey]);
+  const [busy, setBusy] = useState(false);
   const data = useFetch(`/api/p/${enc(project)}/tests?${query({ ...listFilter, page, size })}`);
   const sets = useFetch(`/api/p/${enc(project)}/sets`, columns.some((c) => c.id === "sets"));
   const plans = useFetch(`/api/p/${enc(project)}/plans`, columns.some((c) => c.id === "plans"));
@@ -147,6 +159,12 @@ export function TestList({ project, fetchParams = {}, actions = [], columns = DE
   const d = data.data;
   const items = d ? d.items : [];
   const total = d ? d.total : 0;
+  // After a removal empties the last page, show the new last page.
+  useEffect(() => {
+    if (d && !d.items.length && page > 1 && d.page === page && d.size === size) {
+      setPage(Math.max(1, Math.ceil(d.total / size)));
+    }
+  }, [d]);
   const count = all ? total : picked.size;
   const clear = useCallback(() => { setPicked(new Set()); setAll(null); }, []);
   const toggle = (key) => {
@@ -159,11 +177,18 @@ export function TestList({ project, fetchParams = {}, actions = [], columns = DE
     project, selection, count, clear, environments: ctxProject.environments || [],
     keys: () => selectionKeys(project, selection),
   };
-  const run = (a) => attempt(() => a.run(actx));
+  const run = async (a) => {
+    setBusy(true);
+    try {
+      await attempt(() => a.run(actx));
+    } finally {
+      setBusy(false);
+    }
+  };
   const cellCtx = { project, setNames, planNames };
   const state = all ? "all" : picked.size ? "some" : "none";
   return html`<div class="testlist">
-    <${Filters} filter=${filter} onChange=${setFilter} show=${showFilters} />
+    <${Filters} filter=${filter} onChange=${setFilter} shown=${filters} />
     <div class="muted matchline">${d ? (filter.q.trim()
       ? `${plural(total, "test")} match “${filter.q.trim()}” in title, steps or expected results`
       : plural(total, "test")) : " "}${data.loading && d ? " · loading…" : ""}</div>
@@ -176,7 +201,7 @@ export function TestList({ project, fetchParams = {}, actions = [], columns = DE
       <span class="spacer"></span>
       ${actions.map((a) => html`<button type="button" key=${a.label}
           class=${"btn" + (a.primary ? " primary" : "") + (a.danger ? " danger" : "")}
-          disabled=${!count} onClick=${() => run(a)}>${a.label}</button>`)}
+          disabled=${!count || busy} onClick=${() => run(a)}>${a.label}</button>`)}
     </div>
     ${data.error && !d ? html`<p class="error">${data.error.message}</p>` : null}
     <table class="tbl">

@@ -130,10 +130,20 @@ export function DialogHost() {
   </div>`;
 }
 
+let openClose = null; // the close of the dialog on screen; a new dialog settles the old one's promise with null
+
 export function openDialog(Body, props) {
   return new Promise((resolve) => {
     if (!setDialog) { resolve(null); return; }
-    const close = (value) => { setDialog(null); resolve(value); };
+    if (openClose) openClose(null);
+    let done = false;
+    const close = (value) => {
+      if (done) return;
+      done = true;
+      if (openClose === close) { openClose = null; setDialog(null); }
+      resolve(value);
+    };
+    openClose = close;
     setDialog({ close, body: html`<${Body} ...${props} close=${close} />` });
   });
 }

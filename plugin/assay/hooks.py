@@ -130,9 +130,14 @@ def issue_key(payload: dict) -> str | None:
 READ_TOOLS = {"Read", "Grep", "Glob"}
 RAW_READERS = re.compile(r"\b(cat|head|tail|less|more|grep|egrep|rg|ag|jq|sed|awk|python[0-9.]*|node|ruby|perl|base64|"
                          r"xxd|od|strings|cp|mv|tar|zip|curl|scp|rsync|open)\b")
-# The path is literal: no `..`, and no `$` or backticks (a substitution could append any file to an allowed path).
+# One command on one line, and its path is a plain literal path ending it: no `..`, no `$` or backticks (a
+# substitution could append any file), and no `;`, `&`, `|`, `<`, `>` or newline (a second command could read a
+# session). Quotes may wrap the path, and inside matching quotes a space is allowed (a home folder with a space).
+_PLAIN = r"[A-Za-z0-9_./~+@-]"
 STATE_LOAD = re.compile(
-    r"^\s*\S*playwright-cli\b[^|;&<>`$]*\sstate-load\s+(?![^\s]*\.\.)[^\s$`]*/state/browser/[^\s$`]+\s*$")
+    rf"\A[ \t]*(?:{_PLAIN}*/)?playwright-cli\b[^|;&<>`$\r\n]*[ \t]state-load[ \t]+(?![^\r\n]*\.\.)"
+    rf"(?:{_PLAIN}*/state/browser/{_PLAIN}+|'[A-Za-z0-9_./~+@ -]*/state/browser/[A-Za-z0-9_./~+@ -]+'"
+    rf"|\"[A-Za-z0-9_./~+@ -]*/state/browser/[A-Za-z0-9_./~+@ -]+\")[ \t]*\Z")
 
 
 def _protected(paths_mod) -> list[Path]:

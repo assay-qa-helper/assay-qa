@@ -201,14 +201,25 @@ export function TestDetailPage({ project, testKey }) {
   const sets = useFetch(`/api/p/${enc(project)}/sets`);
   const plans = useFetch(`/api/p/${enc(project)}/plans`);
   const [tab, setTab] = useState("steps");
+  const [busy, setBusy] = useState(false);
   const d = state.data;
   if (!d) return html`<${Loading} state=${state} />`;
   const t = d.test;
   const marks = d.marks || {};
   const executions = execs.data ? execs.data.executions : [];
   const latest = d.versions.length ? d.versions[d.versions.length - 1].version : t.version;
+  // One action at a time: the buttons stay disabled until the dialog closes and the request answers.
+  const guard = (fn) => async () => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      await attempt(fn);
+    } finally {
+      setBusy(false);
+    }
+  };
 
-  const approve = () => attempt(async () => {
+  const approve = guard(async () => {
     const observed = observedSteps(t);
     if (observed.length) {
       const ok = await confirmDialog({
@@ -220,23 +231,23 @@ export function TestDetailPage({ project, testKey }) {
     await post(`/api/tests/${enc(testKey)}/approve`, { version: t.version, accept_observed: observed.length > 0 });
     notify(`${testKey} v${t.version} approved`);
   });
-  const addTo = (kind) => attempt(async () => {
+  const addTo = (kind) => guard(async () => {
     const target = await pickCollection(project, kind);
     if (!target) return;
     await post(`/api/p/${enc(project)}/bulk`, { action: kind === "set" ? "add_to_set" : "add_to_plan", target,
                                                 selection: { keys: [testKey] } });
     notify(`${testKey} added to ${target}`);
   });
-  const mark = (body, done) => attempt(async () => {
+  const mark = async (body, done) => {
     await post(`/api/tests/${enc(testKey)}/mark`, body);
     notify(done);
-  });
-  const obsolete = () => attempt(async () => {
+  };
+  const obsolete = guard(async () => {
     const ok = await confirmDialog({ title: `Mark ${testKey} obsolete`, okLabel: "Mark obsolete",
                                      message: "It stays in history but is never run. Restore brings it back." });
     if (ok) await mark({ mark: "obsolete" }, `${testKey} marked obsolete`);
   });
-  const needsChange = () => attempt(async () => {
+  const needsChange = guard(async () => {
     const note = await needsChangeNote(1);
     if (note) await mark({ mark: "needs_change", note }, `${testKey} marked needs change`);
   });
@@ -257,18 +268,20 @@ export function TestDetailPage({ project, testKey }) {
       <${VersionHeader} test=${t} versions=${d.versions} />
     </div>
     <div class="actions">
-      ${t.status === "draft" ? html`<button type="button" class="btn primary" onClick=${approve}>
+      ${t.status === "draft" ? html`<button type="button" class="btn primary" disabled=${busy} onClick=${approve}>
         Approve v${t.version}</button>` : null}
-      <button type="button" class="btn" onClick=${() => addTo("set")}>Add to set ▾</button>
-      <button type="button" class="btn" onClick=${() => addTo("plan")}>Add to plan ▾</button>
+      <button type="button" class="btn" disabled=${busy} onClick=${addTo("set")}>Add to set ▾</button>
+      <button type="button" class="btn" disabled=${busy} onClick=${addTo("plan")}>Add to plan ▾</button>
       ${marks.obsolete
-        ? html`<button type="button" class="btn" onClick=${() => mark({ mark: "restore" }, `${testKey} restored`)}>Restore</button>`
-        : html`<button type="button" class="btn" onClick=${obsolete}>Mark obsolete</button>`}
-      <button type="button" class="btn" onClick=${needsChange}>Mark needs change…</button>
-      ${marks.needs_change ? html`<button type="button" class="btn"
-          onClick=${() => mark({ mark: "clear_needs_change" }, `${testKey}: needs change cleared`)}>Clear needs change</button>` : null}
-      <button type="button" class="btn"
-        onClick=${() => attempt(() => copyRunCommand(`tests ${testKey}`, environments))}>Copy run command</button>
+        ? html`<button type="button" class="btn" disabled=${busy}
+            onClick=${guard(() => mark({ mark: "restore" }, `${testKey} restored`))}>Restore</button>`
+        : html`<button type="button" class="btn" disabled=${busy} onClick=${obsolete}>Mark obsolete</button>`}
+      <button type="button" class="btn" disabled=${busy} onClick=${needsChange}>Mark needs change…</button>
+      ${marks.needs_change ? html`<button type="button" class="btn" disabled=${busy}
+          onClick=${guard(() => mark({ mark: "clear_needs_change" }, `${testKey}: needs change cleared`))}>
+          Clear needs change</button>` : null}
+      <button type="button" class="btn" disabled=${busy}
+        onClick=${guard(() => copyRunCommand(`tests ${testKey}`, environments))}>Copy run command</button>
     </div>
     <div class="muted line">
       Area: ${area || "—"} · Sets: ${named(d.sets, sets.data && sets.data.sets)} ·

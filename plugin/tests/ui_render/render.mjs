@@ -129,6 +129,24 @@ function click(text) {
   }
 }
 
+function fireValue(el, type, value) {
+  if (!el) throw new Error(`no field for ${type} in: ${visible()}`);
+  el.value = value;
+  for (const fn of el.listeners[type] || []) fn.call(el, { type, target: el, currentTarget: el, preventDefault() {} });
+}
+
+function disabledButtons() {
+  const out = [];
+  const walk = (n) => {
+    if (n.localName === "button" && (n.disabled === true || ("disabled" in n.attributes && n.attributes.disabled !== "false"))) {
+      out.push(n.textContent.replace(/\s+/g, " ").trim());
+    }
+    n.childNodes.forEach(walk);
+  };
+  walk(doc.body);
+  return out;
+}
+
 const visible = () => doc.body.textContent.replace(/\s+/g, " ").trim();
 
 if (fixtures.steps.length && fixtures.steps[0].hash !== undefined) loc.hash = fixtures.steps[0].hash;
@@ -138,6 +156,7 @@ for (const step of fixtures.steps) {
   if (step.hash !== undefined) { loc.hash = step.hash; fire("hashchange"); }
   await settle();
   await settle();
+  if (step.wait) await new Promise((r) => setTimeout(r, step.wait));
   const text = visible();
   const clicked = [];
   for (const c of step.click || []) {
@@ -149,6 +168,24 @@ for (const step of fixtures.steps) {
       clicked.push(`CLICK FAILED: ${e.message}`);
     }
   }
-  out.push({ hash: loc.hash, text, clicked });
+  // actions: [{"type": [aria-label, text]}, {"choose": [label text, value]}, {"click": text}, {"wait": ms}],
+  // run without settling between them (so a debounce can still be pending), each result recorded.
+  const acted = [];
+  for (const a of step.actions || []) {
+    try {
+      if (a.wait) await new Promise((r) => setTimeout(r, a.wait));
+      if (a.click) click(a.click);
+      if (a.type) fireValue(find(doc.body, (n) => n.localName === "input" && n.attributes["aria-label"] === a.type[0]),
+                            "input", a.type[1]);
+      if (a.choose) {
+        const lab = find(doc.body, (n) => n.localName === "label" && n.textContent.trim().startsWith(a.choose[0]));
+        fireValue(lab && find(lab, (n) => n.localName === "select"), "change", a.choose[1]);
+      }
+      acted.push(visible());
+    } catch (e) {
+      acted.push(`ACTION FAILED: ${e.message}`);
+    }
+  }
+  out.push({ hash: loc.hash, text, clicked, acted, after: visible(), disabled: disabledButtons() });
 }
 console.log(JSON.stringify({ steps: out, calls, posts }));
