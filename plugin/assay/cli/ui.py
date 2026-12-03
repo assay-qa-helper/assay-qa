@@ -110,8 +110,18 @@ def _spawn(port: int, key: str) -> dict:
         line = b""
     parts = line.decode("ascii", "replace").split()
     if len(parts) != 2 or not parts[0].isdigit():
+        try:
+            code = proc.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            code = None
         proc.kill()
-        raise Unavailable(f"the UI server did not start; see {log_dir / 'ui.log'}")
+        try:
+            tail = (log_dir / "ui.log").read_text(errors="replace").strip().splitlines()[-5:]
+        except OSError:
+            tail = []
+        why = f" (exit code {code})" if code is not None else " (no answer within the start timeout)"
+        detail = (": " + " | ".join(tail)) if tail else ""
+        raise Unavailable(f"the UI server did not start{why}; log {log_dir / 'ui.log'}{detail}")
     return {"port": int(parts[0]), "pid": proc.pid, "instance": parts[1]}
 
 

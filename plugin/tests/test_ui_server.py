@@ -779,3 +779,21 @@ def test_ui_area_decisions_record_via_ui(ui, svc, project):
     assert js(post(port, f"/api/area-suggestions/{s1.id}/accept", {}, cookie)[1])["suggestion"]["decision_note"] == "via: ui"
     assert js(post(port, f"/api/area-suggestions/{s2.id}/dismiss", {}, cookie)[1])["suggestion"]["decision_note"] == "via: ui"
     assert {s.decision_note for s in svc.list_area_suggestions("ACME", "all")} == {"via: ui"}
+
+
+def test_failed_start_reports_exit_code_and_log_tail(monkeypatch):
+    """When the server process dies before announcing its port, the error says why (exit code, log tail)."""
+    from assay.cli import ui as ui_cli
+    from assay.errors import Unavailable
+
+    real_popen = subprocess.Popen
+
+    def broken(args, **kw):
+        return real_popen([sys.executable, "-c",
+                           "import sys; sys.stderr.write('boom: cannot bind\\n'); sys.exit(3)"], **kw)
+
+    monkeypatch.setattr(ui_cli.subprocess, "Popen", broken)
+    with pytest.raises(Unavailable) as e:
+        ui_cli._spawn(0, "k" * 40)
+    msg = str(e.value)
+    assert "exit code 3" in msg and "boom: cannot bind" in msg and "k" * 40 not in msg
