@@ -317,7 +317,7 @@ export function withDescendants(areas, key) {
 // `excludeBelow`: an area not offered, nor any area below it (a move or merge target). `top`: also offer "Top level"
 // (resolves to {key: null}). Resolves to {key, name} or null.
 export async function pickArea(project, { title, okLabel, exclude = [], excludeBelow = null, top = false,
-                                          emptyText } = {}) {
+                                          emptyText, none = null } = {}) {
   const d = await get(`/api/p/${enc(project)}/areas`);
   const live = d.areas.filter((a) => a.status !== "retired");
   const skip = new Set([...exclude, ...(excludeBelow ? withDescendants(live, excludeBelow) : [])]);
@@ -325,10 +325,12 @@ export async function pickArea(project, { title, okLabel, exclude = [], excludeB
     value: area.key, label: areaPath(live, area.key),
     detail: area.status === "proposed" ? `${area.key} · proposed` : area.key }));
   if (top) options.unshift({ value: "__top__", label: "Top level", detail: "no parent" });
+  if (none) options.unshift({ value: "__none__", label: none, detail: "" });
   const choice = await pickDialog({ title, okLabel: okLabel || "OK", options,
                                     emptyText: emptyText || "There is no other live area to choose." });
   if (!choice || !choice.value) return null;
   if (choice.value === "__top__") return { key: null, name: "the top level" };
+  if (choice.value === "__none__") return { key: null, name: "no area" };
   return { key: choice.value, name: (live.find((a) => a.key === choice.value) || {}).name || choice.value };
 }
 

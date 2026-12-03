@@ -197,6 +197,10 @@ GET_ROUTES: list[tuple[str, Callable[..., Any]]] = [
     (rf"/api/areas/{KEY}", lambda svc, q, a: queries.area_detail(svc, a)),
     (rf"/api/p/{KEY}/area-suggestions", lambda svc, q, p: {"suggestions": queries.area_suggestions(
         svc, p, _one(q, "status") or "open")}),
+    (rf"/api/p/{KEY}/knowledge", lambda svc, q, p: queries.knowledge_list(
+        svc, p, q=_one(q, "q") or "", type=_one(q, "type") or None, status=_one(q, "status") or None,
+        area=_one(q, "area") or None, include_sub_areas=_flag(q, "include_sub_areas"))),
+    (rf"/api/knowledge/{ID}", lambda svc, q, i: queries.knowledge_detail(svc, i)),
 ]
 
 
@@ -250,6 +254,16 @@ def _suggested(svc, b, p):
 def _knowledge(status):
     return lambda svc, b, i: {"knowledge": svc.revise_knowledge(i, _int(b, "base_version"), status=status,
                                                                 note=UI_APPROVAL_NOTE).to_dict()}
+
+
+def _knowledge_area(svc, b, i):
+    """Put a knowledge item in an area (an area key) or in none (null or ""). A new revision records the change; what
+    the item says is unchanged, so it keeps its status."""
+    area = b.get("area")
+    if area is not None and not isinstance(area, str):
+        raise Invalid("area must be an area key or null")
+    return {"knowledge": svc.revise_knowledge(i, _int(b, "base_version"), area=area or "",
+                                              note=UI_APPROVAL_NOTE).to_dict()}
 
 
 def _area(fn):
@@ -317,6 +331,7 @@ POST_ROUTES: list[tuple[str, Callable[..., Any]]] = [
     (rf"/api/plans/{KEY}/unlink", lambda svc, b, p: {"plan": svc.unlink_plan(p, _text(b, "key")).to_dict()}),
     (rf"/api/knowledge/{ID}/confirm", _knowledge("confirmed")),
     (rf"/api/knowledge/{ID}/dispute", _knowledge("disputed")),
+    (rf"/api/knowledge/{ID}/area", _knowledge_area),
     (rf"/api/questions/{ID}/answer", lambda svc, b, i: {"question": svc.resolve_question(
         i, _text(b, "resolution"), note=UI_APPROVAL_NOTE).to_dict()}),
     *AREA_POSTS,

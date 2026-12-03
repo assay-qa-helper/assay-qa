@@ -198,15 +198,25 @@ function PagesTab({ pages }) {
   </table>`;
 }
 
-function KnowledgeTab({ knowledge }) {
-  if (!knowledge.length) return html`<p class="muted">No knowledge in this area yet.</p>`;
-  return html`<table class="tbl">
-    <thead><tr><th>Title</th><th>Type</th><th>Status</th></tr></thead>
-    <tbody>${knowledge.map((k) => html`<tr key=${k.item_id}>
-      <td>${k.title}</td><td>${k.type.replace("_", " ")}</td>
+// The area's knowledge (with "Include sub-areas", its sub-areas' too, each naming its area); each item opens on the
+// Knowledge page. Items in no area are counted with a link to them, so nothing is out of sight.
+function KnowledgeTab({ project, areaKey, knowledge, subs, noArea, nameOf }) {
+  const rows = subs ? knowledge : knowledge.filter((k) => k.area_key === areaKey);
+  const lead = `${plural(noArea, "knowledge item")} in this project ${noArea === 1 ? "is" : "are"} in no area: `;
+  const hint = noArea ? html`<p class="muted small">${lead}<a href=${`#/p/${enc(project)}/knowledge/in/none`}>show
+    them</a>.</p>` : null;
+  if (!rows.length) {
+    return html`<div><p class="muted">${subs ? "No knowledge here or in its sub-areas yet."
+      : "No knowledge in this area yet."}</p>${hint}</div>`;
+  }
+  return html`<div><table class="tbl">
+    <thead><tr><th>Title</th><th>Type</th>${subs ? html`<th>Area</th>` : null}<th>Status</th></tr></thead>
+    <tbody>${rows.map((k) => html`<tr key=${k.item_id}>
+      <td><a href=${`#/p/${enc(project)}/knowledge/${enc(k.item_id)}`}>${k.title}</a></td>
+      <td>${k.type.replace(/_/g, " ")}</td>${subs ? html`<td>${nameOf(k.area_key)}</td>` : null}
       <td class=${k.status === "proposed" ? "warn" : ""}>${k.status} v${k.version}</td>
     </tr>`)}</tbody>
-  </table>`;
+  </table>${hint}</div>`;
 }
 
 function AreaDetail({ project, areaKey, list }) {
@@ -273,7 +283,8 @@ function AreaDetail({ project, areaKey, list }) {
   const fetchParams = { group: "area", group_key: a.key, ...(subs ? { include_sub_areas: true } : {}) };
   const kids = d.children.map(nameOf);
   const tabs = [["tests", `Tests ${d.tests}`], ["pages", `Pages ${d.pages.length}`],
-                ["knowledge", `Knowledge ${d.knowledge.length}`]];
+                ["knowledge", `Knowledge ${subs ? d.knowledge.length
+                  : d.knowledge.filter((k) => k.area_key === a.key).length}`]];
 
   return html`<div class="detail">
     <div class="headline area-head">
@@ -319,7 +330,11 @@ function AreaDetail({ project, areaKey, list }) {
                    bulk.addToSet]}
         emptyText=${subs ? "No test here or in its sub-areas matches." : "No test in this area matches."} />` : null}
     ${tab === "pages" ? html`<${PagesTab} pages=${d.pages} />` : null}
-    ${tab === "knowledge" ? html`<${KnowledgeTab} knowledge=${d.knowledge} />` : null}
+    ${tab === "knowledge" ? html`
+      ${kids.length ? html`<label class="filter subareas"><input type="checkbox" aria-label="Include sub-areas"
+        checked=${subs} onChange=${(e) => setSubs(e.target.checked)} /> Include sub-areas</label>` : null}
+      <${KnowledgeTab} project=${project} areaKey=${a.key} knowledge=${d.knowledge}
+        subs=${subs} noArea=${d.no_area_knowledge} nameOf=${nameOf} />` : null}
   </div>`;
 }
 

@@ -905,3 +905,53 @@ def test_area_dialogs_name_paths_realistic_exclusions_and_merge_outcome(mapped, 
     assert "Checkout will then explore with Look only" in confirm
     assert "“Place order on production” · “/admin”" in confirm
     assert "1 test not directly in Checkout left as it was" in move["after"]
+
+
+def test_knowledge_page_list_detail_and_decisions(mapped):
+    """The Knowledge tab lists every item (here the seeded "Prices", in no area, proposed); an item shows its text,
+    sources, citing tests and revisions, and records Confirm and Set area… as the user's decisions. An area's
+    Knowledge tab points to the items in no area."""
+    m = mapped
+    item = str(m["kb"].item_id)
+    result = _render(m, [
+        {"hash": "#/p/ACME/knowledge"},
+        {"hash": "#/p/ACME/knowledge/in/none"},
+        {"hash": f"#/p/ACME/knowledge/{item}", "click": ["Confirm"]},
+        {"click": ["Set area…", "Save"]},
+        {"hash": f"#/p/ACME/areas/{m['sellers']}", "click": ["Knowledge 0"]},
+    ], canned={f"POST /api/knowledge/{item}/confirm": {"ok": True, "knowledge": {}},
+               f"POST /api/knowledge/{item}/area": {"ok": True, "knowledge": {}}})
+    listing, none, detail, area_set, area = result["steps"]
+    for want in ("Knowledge", "1 item · 0 confirmed · 1 proposed · 0 disputed · 1 in no area", "Prices",
+                 "domain rule", "no area", "proposed v1", "Type", "Status", "Area"):
+        assert want in listing["text"], want
+    assert "Prices" in none["text"]
+    assert "GET /api/p/ACME/knowledge?area=none" in result["calls"]
+    for want in ("Prices", "A price is positive", "Area: no area", "Confirm", "Dispute", "Set area…", "Sources",
+                 "It cites no source.", "Tests that cite it", m["t1"], "Revisions", "v1"):
+        assert want in detail["text"], want
+    assert "“Prices” confirmed" in detail["clicked"][0]
+    assert "Sellers" in area_set["clicked"][0]  # the area picker
+    assert "is now in" in area_set["clicked"][1]
+    assert "1 knowledge item in this project is in no area: show them." in area["clicked"][0]
+    confirm, set_area = result["posts"]
+    assert confirm == {"path": f"/api/knowledge/{item}/confirm", "body": {"base_version": 1}, "headers": HEADERS}
+    assert set_area["path"] == f"/api/knowledge/{item}/area" and set_area["body"]["base_version"] == 1
+    assert set_area["body"]["area"] in {m["sellers"], m["checkout"], m["payment"], m["delivery"]}
+
+
+def test_knowledge_area_change_keeps_status_and_records_ui(seeded, svc):
+    port, cookie, item = seeded["port"], seeded["cookie"], str(seeded["kb"].item_id)
+    resp, _ = _call(port, "POST", f"/api/knowledge/{item}/confirm", {"base_version": 1}, cookie)
+    assert resp.status == 200
+    resp, payload = _call(port, "POST", f"/api/knowledge/{item}/area", {"base_version": 2, "area": seeded["area"]},
+                          cookie)
+    k = json.loads(payload)["knowledge"]
+    assert resp.status == 200 and (k["version"], k["status"], k["area_key"], k["note"]) == (
+        3, "confirmed", seeded["area"], "via: ui")
+    resp, payload = _call(port, "POST", f"/api/knowledge/{item}/area", {"base_version": 3, "area": None}, cookie)
+    assert resp.status == 200 and json.loads(payload)["knowledge"]["area_key"] is None
+    resp, _ = _call(port, "POST", f"/api/knowledge/{item}/area", {"base_version": 3, "area": None}, cookie)
+    assert resp.status == 409  # a stale version is a conflict, never an overwrite
+    resp, _ = _call(port, "POST", f"/api/knowledge/{item}/area", {"base_version": 4, "area": 5}, cookie)
+    assert resp.status == 400

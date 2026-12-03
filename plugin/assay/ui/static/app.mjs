@@ -1,5 +1,6 @@
 // The page's entry: a hash router over the shell. Routes: #/ home, #/p/KEY/tests[/T], #/p/KEY/areas[/A],
-// #/p/KEY/sets[/S], #/p/KEY/plans[/P], #/p/KEY/executions[/E] and #/p/KEY/approvals.
+// #/p/KEY/knowledge[/ITEM | /in/AREA], #/p/KEY/sets[/S], #/p/KEY/plans[/P], #/p/KEY/executions[/E] and
+// #/p/KEY/approvals.
 import { render, useEffect, useState } from "./vendor/htm-preact-standalone.mjs";
 import { html, Shell } from "./components.mjs";
 import { HomePage, TestsPage, TestDetailPage } from "./pages-tests.mjs";
@@ -8,6 +9,7 @@ import { SetsPage, SetDetailPage } from "./pages-sets.mjs";
 import { PlansPage, PlanDetailPage } from "./pages-plans.mjs";
 import { ExecutionsPage, ExecutionDetailPage } from "./pages-executions.mjs";
 import { ApprovalsPage } from "./pages-approvals.mjs";
+import { KnowledgePage } from "./pages-knowledge.mjs";
 
 const KEY = "([A-Za-z0-9][A-Za-z0-9_-]*)";
 
@@ -26,6 +28,13 @@ const ROUTES = [
   [new RegExp(`^/p/${KEY}/areas$`), (p) => html`<${Shell} project=${p} tab="areas"><${AreasPage} key=${p} project=${p} /><//>`],
   [new RegExp(`^/p/${KEY}/areas/${KEY}$`),
    (p, a) => html`<${Shell} project=${p} tab="areas"><${AreasPage} key=${p} project=${p} areaKey=${a} /><//>`],
+  [new RegExp(`^/p/${KEY}/knowledge$`),
+   (p) => html`<${Shell} project=${p} tab="knowledge"><${KnowledgePage} key=${p} project=${p} /><//>`],
+  // The list filtered to one area ("none": the items in no area); before the item route, which would take "in".
+  [new RegExp(`^/p/${KEY}/knowledge/in/${KEY}$`),
+   (p, a) => html`<${Shell} project=${p} tab="knowledge"><${KnowledgePage} key=${p + "/" + a} project=${p} area=${a} /><//>`],
+  [new RegExp(`^/p/${KEY}/knowledge/${KEY}$`),
+   (p, i) => html`<${Shell} project=${p} tab="knowledge"><${KnowledgePage} key=${i} project=${p} itemId=${i} /><//>`],
   [new RegExp(`^/p/${KEY}/sets$`), (p) => html`<${Shell} project=${p} tab="sets"><${SetsPage} key=${p} project=${p} /><//>`],
   [new RegExp(`^/p/${KEY}/sets/${KEY}$`),
    (p, s) => html`<${Shell} project=${p} tab="sets"><${SetDetailPage} key=${s} project=${p} setKey=${s} /><//>`],

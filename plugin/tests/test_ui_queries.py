@@ -166,7 +166,8 @@ def test_project_summary_and_approvals(svc, world):
     svc.start_execution("ACME", ["ACME-T1"], "staging")
     s = q.project_summary(svc, "ACME")
     # a draft test, a proposed knowledge item, an open question, and the two proposed areas
-    assert s == {"tests": 5, "sets": 1, "plans": 1, "executions": 1, "open_executions": 1, "approvals": 5}
+    assert s == {"tests": 5, "sets": 1, "plans": 1, "executions": 1, "open_executions": 1, "approvals": 5,
+                 "knowledge": 1}
     a = q.approvals(svc, "ACME")
     assert [t["key"] for t in a["tests"]] == ["ACME-T5"] and a["tests"][0]["version"] == 1
     assert [k["title"] for k in a["knowledge"]] == ["Euros"] and a["knowledge"][0]["status"] == "proposed"
@@ -382,3 +383,72 @@ def test_area_detail_pages_and_knowledge(svc, world):
     assert [(x["id"], x["test_key"]) for x in d["suggestions"]] == [(str(s.id), "ACME-T4"), (str(new.id), "ACME-T1")]
     with pytest.raises(NotFound):
         q.area_detail(svc, "ACME-A99")
+
+
+@pytest.fixture
+def kb(svc, world):
+    """Cart with a sub-area Coupons; knowledge in Cart, in Coupons and in no area; a cited source; a test citing one."""
+    cart = world["cart"]
+    coupons = svc.create_area("ACME", "Coupons", parent=cart.key)
+    doc = svc.add_source("ACME", "document", "Shop rules", "A cart holds at most 50 items.", "docs/rules.md")
+    limit = svc.propose_knowledge("ACME", "domain_rule", "Cart limit", "At most 50 items",
+                                  [Citation(str(doc.id), "A cart holds at most 50 items.")], area=cart.key)
+    limit = svc.revise_knowledge(limit.item_id, 1, status="confirmed")
+    code = svc.propose_knowledge("ACME", "flow", "Apply a coupon", "Enter the code, press Apply", [], area=coupons.key)
+    loose = svc.propose_knowledge("ACME", "check", "Login works", "Each role can log in", [])
+    t = svc.draft_test("ACME", "Cart refuses item 51", "", [Step("Add 51 items", "Refused")],
+                       knowledge_revision_ids=[limit.id])
+    return {**world, "coupons": coupons, "doc": doc, "limit": limit, "code": code, "loose": loose, "test": t}
+
+
+def titles(res):
+    return [k["title"] for k in res["knowledge"]]
+
+
+def test_knowledge_list_filters_and_counts(svc, kb):
+    cart, coupons = kb["cart"].key, kb["coupons"].key
+    res = q.knowledge_list(svc, "ACME")
+    assert titles(res) == ["Apply a coupon", "Cart limit", "Login works"]
+    assert res["counts"] == {"total": 3, "no_area": 1, "proposed": 2, "confirmed": 1, "disputed": 0}
+    limit = next(k for k in res["knowledge"] if k["title"] == "Cart limit")
+    assert (limit["area_key"], limit["area_name"], limit["status"], limit["version"], limit["tests"]) == (
+        cart, "Cart", "confirmed", 2, 1)
+    assert titles(q.knowledge_list(svc, "ACME", q="coupon")) == ["Apply a coupon"]
+    assert titles(q.knowledge_list(svc, "ACME", q="50 ITEMS")) == ["Cart limit"]  # the body counts, any case
+    assert titles(q.knowledge_list(svc, "ACME", type="check")) == ["Login works"]
+    assert titles(q.knowledge_list(svc, "ACME", status="confirmed")) == ["Cart limit"]
+    assert titles(q.knowledge_list(svc, "ACME", area="none")) == ["Login works"]
+    assert titles(q.knowledge_list(svc, "ACME", area=cart)) == ["Cart limit"]
+    assert titles(q.knowledge_list(svc, "ACME", area=cart, include_sub_areas=True)) == ["Apply a coupon", "Cart limit"]
+    assert titles(q.knowledge_list(svc, "ACME", area=coupons)) == ["Apply a coupon"]
+    assert q.knowledge_list(svc, "ACME", q="nothing like this")["counts"]["total"] == 3  # counts are unfiltered
+    for bad in ({"type": "nope"}, {"status": "approved"}):
+        with pytest.raises(Invalid):
+            q.knowledge_list(svc, "ACME", **bad)
+    with pytest.raises(NotFound):
+        q.knowledge_list(svc, "ACME", area="ACME-A99")
+    with pytest.raises(NotFound):
+        q.knowledge_list(svc, "NOPE")
+
+
+def test_knowledge_detail(svc, kb):
+    d = q.knowledge_detail(svc, kb["limit"].item_id)
+    item = d["item"]
+    assert (item["title"], item["status"], item["version"], item["area_key"], item["area_name"]) == (
+        "Cart limit", "confirmed", 2, kb["cart"].key, "Cart")
+    assert [(c["quote"], c["source_title"], c["source_kind"]) for c in item["citations"]] == [
+        ("A cart holds at most 50 items.", "Shop rules", "document")]
+    assert [(h["version"], h["status"]) for h in d["history"]] == [(1, "proposed"), (2, "confirmed")]
+    assert d["tests"] == [{"key": kb["test"].key, "version": 1, "title": "Cart refuses item 51", "status": "draft",
+                           "cites_version": 2}]
+    assert q.knowledge_detail(svc, kb["loose"].item_id)["tests"] == []
+    with pytest.raises(NotFound):
+        q.knowledge_detail(svc, "00000000-0000-0000-0000-000000000000")
+
+
+def test_area_detail_knowledge_includes_sub_areas_and_no_area_count(svc, kb):
+    d = q.area_detail(svc, kb["cart"].key)
+    assert [(k["title"], k["area_key"]) for k in d["knowledge"]] == [
+        ("Apply a coupon", kb["coupons"].key), ("Cart limit", kb["cart"].key)]
+    assert d["no_area_knowledge"] == 1
+    assert [k["title"] for k in q.area_detail(svc, kb["coupons"].key)["knowledge"]] == ["Apply a coupon"]

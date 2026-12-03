@@ -343,7 +343,7 @@ function StoppedBanner() {
 }
 
 const TABS = [
-  ["tests", "Tests"], ["areas", "Areas"], ["sets", "Sets"], ["plans", "Plans"], ["executions", "Executions"],
+  ["tests", "Tests"], ["areas", "Areas"], ["knowledge", "Knowledge"], ["sets", "Sets"], ["plans", "Plans"], ["executions", "Executions"],
   ["approvals", "Approvals"],
 ];
 

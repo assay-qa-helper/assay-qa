@@ -333,6 +333,8 @@ def project_summary(svc, project: str) -> dict:
             "open_executions": c("""select count(*) as n from executions e join projects p on p.id = e.project_id
                                     where p.key = %s and e.status = 'open'"""),
             "approvals": _approvals_count(conn, project),
+            "knowledge": c("""select count(*) as n from knowledge_items i join projects p on p.id = i.project_id
+                              where p.key = %s"""),
         }
 
 
@@ -460,16 +462,22 @@ def area_detail(svc, key: str) -> dict:
         pages = conn.execute("""
             select id, locator, title, environment, role, status, reason, explored_at from frontier_entries
             where area_id = %s order by locator, environment, role""", (area.id,)).fetchall()
-        knowledge = conn.execute("""
+        # The area's knowledge and its sub-areas' (each row names its area; the page shows sub-areas on request),
+        # and how many of the project's items are in no area at all.
+        knowledge = conn.execute(f"""
             select * from (
-              select distinct on (r.item_id) r.item_id, r.version, r.title, r.status, i.type, r.created_at
-              from knowledge_revisions r join knowledge_items i on i.id = r.item_id
-              where i.area_id = %s order by r.item_id, r.version desc) x
-            order by title""", (area.id,)).fetchall()
+              select distinct on (r.item_id) r.item_id, r.version, r.title, r.status, i.type, r.created_at,
+                     a.key as area_key
+              from knowledge_revisions r join knowledge_items i on i.id = r.item_id join areas a on a.id = i.area_id
+              where i.area_id in ({_SUB_AREAS}) order by r.item_id, r.version desc) x
+            order by lower(title), item_id""", {"gkey": key, "project": area.project_key}).fetchall()
+        no_area_knowledge = conn.execute("""
+            select count(*) as n from knowledge_items i join projects p on p.id = i.project_id
+            where p.key = %s and i.area_id is null""", (area.project_key,)).fetchone()["n"]
         suggestions = _suggestions(conn, area.project_key, "open", area.id)
     return {"area": area.to_dict(), "children": [r["key"] for r in children], "tests": tests,
             "pages": [_plain(dict(r)) for r in pages], "knowledge": [_plain(dict(r)) for r in knowledge],
-            "suggestions": suggestions}
+            "no_area_knowledge": no_area_knowledge, "suggestions": suggestions}
 
 
 def _keys_list(value, name) -> list[str]:
@@ -522,3 +530,97 @@ def projects_overview(svc) -> list[dict]:
                  union all select max(s.created_at) from sources s where s.project_id = p.id) a) as last_activity
             from projects p order by p.key""").fetchall()
     return [_plain(dict(r)) for r in rows]
+
+
+# ---- knowledge ----
+
+# The latest revision of every knowledge item of the project, with its area (key and current name) and the number of
+# tests whose latest version cites any revision of it.
+_KNOWLEDGE_CUR = """
+with cur as (
+  select distinct on (r.item_id) r.item_id, r.id, r.version, r.title, r.body, r.status, r.note, r.created_at,
+         i.type, i.area_id, a.key as area_key, u.name as author
+  from knowledge_revisions r join knowledge_items i on i.id = r.item_id join projects p on p.id = i.project_id
+  join users u on u.id = r.author_id left join areas a on a.id = i.area_id
+  where p.key = %(project)s order by r.item_id, r.version desc
+), latest_tests as (
+  select distinct on (v.test_id) v.id, v.test_id from test_versions v join tests t on t.id = v.test_id
+  join projects p on p.id = t.project_id where p.key = %(project)s order by v.test_id, v.version desc
+)
+select cur.*,
+       (select name from area_revisions ar where ar.area_id = cur.area_id order by ar.version desc limit 1) as area_name,
+       (select count(distinct lt.test_id) from latest_tests lt join test_version_knowledge k on k.test_version_id = lt.id
+        join knowledge_revisions kr on kr.id = k.knowledge_revision_id where kr.item_id = cur.item_id) as tests
+from cur where true
+"""
+
+
+def knowledge_list(svc, project: str, *, q: str = "", type: str | None = None, status: str | None = None,
+                   area: str | None = None, include_sub_areas: bool = False) -> dict:
+    """The project's knowledge (each item's latest revision), filtered by text (title or body), type, status and area:
+    an area key (with `include_sub_areas`, its descendants too) or "none" for items in no area. `counts` are over the
+    whole project, unfiltered."""
+    from assay.service.knowledge import KNOWLEDGE_TYPES, STATUSES as KB_STATUSES
+
+    _check(type, KNOWLEDGE_TYPES, "type")
+    _check(status, KB_STATUSES, "status")
+    if not isinstance(include_sub_areas, bool):
+        raise Invalid("include_sub_areas must be true or false")
+    params = {"project": project, "like": _like(q), "type": type, "status": status, "gkey": area}
+    where = """ and (%(like)s::text is null or cur.title ilike %(like)s or cur.body ilike %(like)s)
+                and (%(type)s::text is null or cur.type = %(type)s)
+                and (%(status)s::text is null or cur.status = %(status)s)"""
+    if area == "none":
+        where += " and cur.area_id is null"
+    elif area and include_sub_areas:
+        where += f" and cur.area_id in ({_SUB_AREAS})"
+    elif area:
+        where += " and cur.area_key = %(gkey)s"
+    with svc.db.connect() as conn:
+        _project(conn, project)
+        if area and area != "none" and not conn.execute(
+                "select 1 from areas a join projects p on p.id = a.project_id where a.key = %s and p.key = %s",
+                (area, project)).fetchone():
+            raise NotFound(f"area {area} does not exist in {project}")
+        rows = conn.execute(_KNOWLEDGE_CUR + where + " order by lower(cur.title), cur.item_id", params).fetchall()
+        all_rows = conn.execute(_KNOWLEDGE_CUR, {"project": project}).fetchall()
+    counts = {"total": len(all_rows), "no_area": sum(1 for r in all_rows if r["area_id"] is None)}
+    for s in KB_STATUSES:
+        counts[s] = sum(1 for r in all_rows if r["status"] == s)
+    items = [_plain({k: r[k] for k in ("item_id", "version", "title", "type", "status", "area_key", "area_name",
+                                       "author", "created_at", "tests")}) for r in rows]
+    return {"knowledge": items, "counts": counts}
+
+
+def knowledge_detail(svc, item_id: str) -> dict:
+    """One knowledge item: its latest revision (body, structured part, citations with each source's title), every
+    revision (oldest first) and the tests whose latest version cites it (and which revision)."""
+    history = svc.knowledge_history(item_id)
+    latest = history[-1]
+    with svc.db.connect() as conn:
+        source_ids = list({c.source_id for c in latest.citations})
+        titles = {str(r["id"]): r for r in conn.execute(
+            "select id, title, kind, origin from sources where id = any(%s::uuid[])", (source_ids,))}
+        tests = conn.execute("""
+            select * from (
+              select distinct on (v.test_id) t.key, t.seq, v.id, v.version, v.title, v.status
+              from test_versions v join tests t on t.id = v.test_id order by v.test_id, v.version desc) lt
+            join lateral (select max(kr.version) as cites_version from test_version_knowledge k
+                          join knowledge_revisions kr on kr.id = k.knowledge_revision_id
+                          where k.test_version_id = lt.id and kr.item_id = %s) c on c.cites_version is not null
+            order by lt.seq""", (latest.item_id,)).fetchall()
+        area_name = None
+        if latest.area_key:
+            row = conn.execute("""select ar.name from area_revisions ar join areas a on a.id = ar.area_id
+                                  where a.key = %s order by ar.version desc limit 1""", (latest.area_key,)).fetchone()
+            area_name = row["name"] if row else None
+    item = latest.to_dict()
+    item["area_name"] = area_name
+    item["citations"] = [{**c, "source_title": (titles.get(str(c["source_id"])) or {}).get("title"),
+                          "source_kind": (titles.get(str(c["source_id"])) or {}).get("kind")}
+                         for c in item["citations"]]
+    return {"item": item,
+            "history": [{k: v for k, v in h.to_dict().items() if k in ("id", "version", "title", "status", "author",
+                                                                       "created_at", "note")} for h in history],
+            "tests": [_plain({k: r[k] for k in ("key", "version", "title", "status", "cites_version")})
+                      for r in tests]}
