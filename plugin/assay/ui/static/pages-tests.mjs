@@ -1,0 +1,289 @@
+// Home (projects), the Tests page (group-by panel + TestList) and the test detail page.
+import { useEffect, useState } from "./vendor/htm-preact-standalone.mjs";
+import { post } from "./api.mjs";
+import {
+  html, enc, when, useFetch, useProject, Loading, Marks, attempt, notify, confirmDialog, copyRunCommand,
+} from "./components.mjs";
+import { TestList, EMPTY_FILTER, bulk, pickCollection, needsChangeNote } from "./testlist.mjs";
+
+// ---- #/ home ----
+
+export function HomePage() {
+  const state = useFetch(`/api/projects`);
+  const projects = state.data ? state.data.projects : [];
+  useEffect(() => {
+    if (projects.length === 1) location.replace(`#/p/${enc(projects[0].key)}/tests`);
+  }, [projects.length]);
+  return html`<${Loading} state=${state}>
+    <h1>Projects</h1>
+    ${projects.length ? html`<table class="tbl">
+      <thead><tr><th>Project</th><th>Tests</th><th>Open executions</th><th>Waiting approvals</th>
+        <th>Last activity</th></tr></thead>
+      <tbody>${projects.map((p) => html`<tr key=${p.key}>
+        <td><a href=${`#/p/${enc(p.key)}/tests`}><b>${p.key}</b> · ${p.name}</a></td>
+        <td>${p.tests}</td>
+        <td>${p.open_executions ? html`<span class="warn">${p.open_executions}</span>` : 0}</td>
+        <td>${p.approvals ? html`<span class="badge-red">${p.approvals}</span>` : 0}</td>
+        <td class="muted">${when(p.last_activity) || "—"}</td>
+      </tr>`)}</tbody>
+    </table>` : html`<p class="muted">No projects yet. Create one in Claude Code.</p>`}
+  <//>`;
+}
+
+// ---- #/p/KEY/tests ----
+
+const GROUPS = [["area", "Area"], ["set", "Set"], ["plan", "Plan"], ["none", "None"]];
+// The Tests page's search, filters and grouping survive a visit to a test and back.
+const remembered = new Map();
+
+function GroupPanel({ project, group, groupKey, filter, onGroup, onGroupKey }) {
+  const { summary } = useProject();
+  const params = new URLSearchParams({ group });
+  for (const k of ["q", "status", "marks", "last"]) if (filter[k]) params.set(k, filter[k]);
+  const groups = useFetch(`/api/p/${enc(project)}/groups?${params}`, group !== "none");
+  const searching = !!(filter.q || "").trim();
+  return html`<aside class="groups">
+    <div class="label">Group by</div>
+    <div class="seg" role="group" aria-label="Group by">
+      ${GROUPS.map(([id, label]) => html`<button type="button" key=${id}
+          class=${"btn small" + (group === id ? " on" : "")} aria-pressed=${group === id}
+          onClick=${() => onGroup(id)}>${label}</button>`)}
+    </div>
+    ${group === "none" ? html`<p class="muted small">A flat list of every test, by key.</p>` : html`
+      <button type="button" class=${"group" + (!groupKey ? " on" : "")} onClick=${() => onGroupKey(null)}>
+        <b>All tests</b> <span class="muted">${summary ? summary.tests : ""}</span></button>
+      ${(groups.data ? groups.data.groups : []).map((g) => html`<button type="button" key=${g.key}
+          class=${"group" + (groupKey === g.key ? " on" : "") + (!g.count && !g.matches ? " empty" : "")}
+          onClick=${() => onGroupKey(g.key)}>
+          <span>${g.name || g.key}</span>
+          <span class="muted">${g.count}${searching && g.matches
+            ? ` · ${g.matches} match` : ""}</span></button>`)}
+      ${groups.data && !groups.data.groups.length ? html`<p class="muted small">No ${group}s yet.</p>` : null}
+    `}
+  </aside>`;
+}
+
+export function TestsPage({ project }) {
+  const saved = remembered.get(project) || { group: "area", groupKey: null, filter: EMPTY_FILTER };
+  const [group, setGroup] = useState(saved.group);
+  const [groupKey, setGroupKey] = useState(saved.groupKey);
+  const [filter, setFilter] = useState(saved.filter);
+  useEffect(() => { remembered.set(project, { group, groupKey, filter }); }, [project, group, groupKey, filter]);
+  const fetchParams = group === "none" ? { group: "none" } : { group, group_key: groupKey };
+  return html`<div class="split">
+    <${GroupPanel} project=${project} group=${group} groupKey=${groupKey} filter=${filter}
+      onGroup=${(g) => { setGroup(g); setGroupKey(null); }} onGroupKey=${setGroupKey} />
+    <section class="grow">
+      <${TestList} project=${project} fetchParams=${fetchParams} filter=${filter} onFilterChange=${setFilter}
+        actions=${[bulk.addToSet, bulk.addToPlan, bulk.markObsolete, bulk.markNeedsChange, bulk.copyRunCommand]} />
+    </section>
+  </div>`;
+}
+
+// ---- #/p/KEY/tests/T ----
+
+function VersionHeader({ test, versions }) {
+  const others = versions.filter((v) => v.version !== test.version).sort((a, b) => b.version - a.version);
+  return html`<span class="pill">v${test.version} ${test.status}</span>
+    ${others.length ? html` <span class="muted">${others.map((v) => `v${v.version} ${v.status}`).join(" · ")}</span>` : null}`;
+}
+
+function Basis({ step }) {
+  if (step.basis === "observed") {
+    return html`<span class="pill warn" title="Describes what the app does today; it may include bugs">observed only</span>`;
+  }
+  const quote = step.citation ? step.citation.split("::").slice(1).join("::") : "";
+  return html`<span class="pill" title=${quote || "Backed by knowledge, docs or an answer"}>rule${quote ? " · cited" : ""}</span>`;
+}
+
+function StepsTab({ test }) {
+  return html`${test.preconditions ? html`<p><b>Preconditions:</b> ${test.preconditions}</p>` : null}
+    <table class="tbl">
+      <thead><tr><th>#</th><th>Action</th><th>Expected</th><th>Basis</th></tr></thead>
+      <tbody>${test.steps.map((s, i) => html`<tr key=${i}>
+        <td>${i + 1}</td><td>${s.action}</td><td>${s.expected}</td><td><${Basis} step=${s} /></td></tr>`)}</tbody>
+    </table>`;
+}
+
+// A step diff by longest common subsequence, so an inserted step shows as one added row.
+function diffSteps(a, b) {
+  const sig = (s) => `${s.action}\u0000${s.expected}\u0000${s.basis}`;
+  const n = a.length;
+  const m = b.length;
+  const L = Array.from({ length: n + 1 }, () => new Array(m + 1).fill(0));
+  for (let i = n - 1; i >= 0; i -= 1) {
+    for (let j = m - 1; j >= 0; j -= 1) {
+      L[i][j] = sig(a[i]) === sig(b[j]) ? L[i + 1][j + 1] + 1 : Math.max(L[i + 1][j], L[i][j + 1]);
+    }
+  }
+  const out = [];
+  let i = 0;
+  let j = 0;
+  while (i < n || j < m) {
+    if (i < n && j < m && sig(a[i]) === sig(b[j])) { out.push({ op: "same", step: b[j], at: j + 1 }); i += 1; j += 1; }
+    else if (j < m && (i >= n || L[i][j + 1] >= L[i + 1][j])) { out.push({ op: "added", step: b[j], at: j + 1 }); j += 1; }
+    else { out.push({ op: "removed", step: a[i], at: null }); i += 1; }
+  }
+  return out;
+}
+
+function FieldChange({ label, from, to }) {
+  if ((from || "") === (to || "")) return null;
+  return html`<tr><th>${label}</th><td class="removed">${from || "—"}</td><td class="added">${to || "—"}</td></tr>`;
+}
+
+function ChangesTab({ testKey, versions, latest }) {
+  const nums = versions.map((v) => v.version);
+  const [to, setTo] = useState(latest);
+  const [from, setFrom] = useState(nums.length > 1 ? latest - 1 : latest);
+  const a = useFetch(`/api/tests/${enc(testKey)}/versions/${from}`);
+  const b = useFetch(`/api/tests/${enc(testKey)}/versions/${to}`);
+  if (nums.length < 2) return html`<p class="muted">Only one version so far.</p>`;
+  const pick = (value, set) => html`<select value=${value} onChange=${(e) => set(Number(e.target.value))}>
+    ${versions.map((v) => html`<option key=${v.version} value=${v.version}>v${v.version} ${v.status}</option>`)}</select>`;
+  const ready = a.data && b.data;
+  const A = ready && a.data.test;
+  const B = ready && b.data.test;
+  const rows = ready ? diffSteps(A.steps, B.steps) : [];
+  return html`<div class="row">Compare ${pick(from, setFrom)} → ${pick(to, setTo)}</div>
+    ${ready ? html`
+      <table class="tbl fields"><tbody>
+        <${FieldChange} label="Title" from=${A.title} to=${B.title} />
+        <${FieldChange} label="Preconditions" from=${A.preconditions} to=${B.preconditions} />
+        <${FieldChange} label="Story" from=${A.story_ref} to=${B.story_ref} />
+        <${FieldChange} label="Area" from=${A.area_ref} to=${B.area_ref} />
+      </tbody></table>
+      <table class="tbl">
+        <thead><tr><th></th><th>#</th><th>Action</th><th>Expected</th><th>Basis</th></tr></thead>
+        <tbody>${rows.map((r, i) => html`<tr key=${i} class=${r.op}>
+          <td>${{ same: "", added: "+", removed: "−" }[r.op]}</td><td>${r.at || ""}</td>
+          <td>${r.step.action}</td><td>${r.step.expected}</td><td><${Basis} step=${r.step} /></td></tr>`)}</tbody>
+      </table>
+      ${rows.every((r) => r.op === "same") ? html`<p class="muted">The steps are the same.</p>` : null}`
+    : html`<p class="muted">Loading…</p>`}`;
+}
+
+function ExecutionsTab({ project, executions }) {
+  if (!executions.length) return html`<p class="muted">Not in any execution yet.</p>`;
+  const cls = { pass: "ok", fail: "bad", blocked: "warn" };
+  return html`<table class="tbl">
+    <thead><tr><th>Execution</th><th>Version</th><th>Result</th><th>Runs</th><th>Started</th></tr></thead>
+    <tbody>${executions.map((e) => html`<tr key=${e.execution}>
+      <td><a href=${`#/p/${enc(project)}/executions/${enc(e.execution)}`}>${e.execution}</a>
+        ${e.parent ? html` <span class="muted">rerun of ${e.parent}</span>` : null}</td>
+      <td>v${e.version}</td>
+      <td class=${cls[e.verdict] || "muted"}>${e.verdict ? e.verdict.replace("_", " ") : "not run"}</td>
+      <td>${e.run_ids.length}</td>
+      <td class="muted">${when(e.created_at)}</td></tr>`)}</tbody>
+  </table>`;
+}
+
+function KnowledgeTab({ knowledge }) {
+  if (!knowledge.length) return html`<p class="muted">This version cites no knowledge.</p>`;
+  return knowledge.map((k) => html`<div class="card" key=${k.id}>
+    <div class="row"><b>${k.title}</b><span class="pill">${k.type.replace("_", " ")}</span>
+      <span class=${"pill" + (k.status === "proposed" ? " warn" : "")}>${k.status} v${k.version}</span></div>
+    <p class="body">${k.body}</p></div>`);
+}
+
+function observedSteps(test) {
+  return test.steps.map((s, i) => (s.basis === "observed" ? i + 1 : 0)).filter(Boolean);
+}
+
+function listWords(nums) {
+  return nums.length === 1 ? `Step ${nums[0]}` : `Steps ${nums.slice(0, -1).join(", ")} and ${nums[nums.length - 1]}`;
+}
+
+export function TestDetailPage({ project, testKey }) {
+  const { environments } = useProject();
+  const state = useFetch(`/api/tests/${enc(testKey)}`);
+  const execs = useFetch(`/api/tests/${enc(testKey)}/executions`);
+  const sets = useFetch(`/api/p/${enc(project)}/sets`);
+  const plans = useFetch(`/api/p/${enc(project)}/plans`);
+  const [tab, setTab] = useState("steps");
+  const d = state.data;
+  if (!d) return html`<${Loading} state=${state} />`;
+  const t = d.test;
+  const marks = d.marks || {};
+  const executions = execs.data ? execs.data.executions : [];
+  const latest = d.versions.length ? d.versions[d.versions.length - 1].version : t.version;
+
+  const approve = () => attempt(async () => {
+    const observed = observedSteps(t);
+    if (observed.length) {
+      const ok = await confirmDialog({
+        title: `Approve v${t.version}`, okLabel: "Approve anyway",
+        message: `${listWords(observed)} only ${observed.length === 1 ? "describes" : "describe"} what the app does today. Approve anyway?`,
+      });
+      if (!ok) return;
+    }
+    await post(`/api/tests/${enc(testKey)}/approve`, { version: t.version, accept_observed: observed.length > 0 });
+    notify(`${testKey} v${t.version} approved`);
+  });
+  const addTo = (kind) => attempt(async () => {
+    const target = await pickCollection(project, kind);
+    if (!target) return;
+    await post(`/api/p/${enc(project)}/bulk`, { action: kind === "set" ? "add_to_set" : "add_to_plan", target,
+                                                selection: { keys: [testKey] } });
+    notify(`${testKey} added to ${target}`);
+  });
+  const mark = (body, done) => attempt(async () => {
+    await post(`/api/tests/${enc(testKey)}/mark`, body);
+    notify(done);
+  });
+  const obsolete = () => attempt(async () => {
+    const ok = await confirmDialog({ title: `Mark ${testKey} obsolete`, okLabel: "Mark obsolete",
+                                     message: "It stays in history but is never run. Restore brings it back." });
+    if (ok) await mark({ mark: "obsolete" }, `${testKey} marked obsolete`);
+  });
+  const needsChange = () => attempt(async () => {
+    const note = await needsChangeNote(1);
+    if (note) await mark({ mark: "needs_change", note }, `${testKey} marked needs change`);
+  });
+
+  const area = d.area ? (d.area.name || d.area.key) : null;
+  const named = (keys, list) => (keys.length
+    ? keys.map((k) => ((list || []).find((x) => x.key === k) || { name: k }).name).join(", ") : "—");
+  const tabs = [
+    ["steps", "Steps"],
+    ["changes", d.versions.length > 1 ? `Changes v${latest - 1} → v${latest}` : "Changes"],
+    ["executions", `Executions ${executions.length}`],
+    ["knowledge", `Knowledge ${d.knowledge.length}`],
+  ];
+  return html`<div class=${marks.obsolete ? "detail obsolete" : "detail"}>
+    <div class="muted crumbs"><a href=${`#/p/${enc(project)}/tests`}>Tests</a>${area ? ` › ${area}` : ""} › ${testKey}</div>
+    <div class="headline">
+      <h1>${t.title}</h1>
+      <${VersionHeader} test=${t} versions=${d.versions} />
+    </div>
+    <div class="actions">
+      ${t.status === "draft" ? html`<button type="button" class="btn primary" onClick=${approve}>
+        Approve v${t.version}</button>` : null}
+      <button type="button" class="btn" onClick=${() => addTo("set")}>Add to set ▾</button>
+      <button type="button" class="btn" onClick=${() => addTo("plan")}>Add to plan ▾</button>
+      ${marks.obsolete
+        ? html`<button type="button" class="btn" onClick=${() => mark({ mark: "restore" }, `${testKey} restored`)}>Restore</button>`
+        : html`<button type="button" class="btn" onClick=${obsolete}>Mark obsolete</button>`}
+      <button type="button" class="btn" onClick=${needsChange}>Mark needs change…</button>
+      ${marks.needs_change ? html`<button type="button" class="btn"
+          onClick=${() => mark({ mark: "clear_needs_change" }, `${testKey}: needs change cleared`)}>Clear needs change</button>` : null}
+      <button type="button" class="btn"
+        onClick=${() => attempt(() => copyRunCommand(`tests ${testKey}`, environments))}>Copy run command</button>
+    </div>
+    <div class="muted line">
+      Area: ${area || "—"} · Sets: ${named(d.sets, sets.data && sets.data.sets)} ·
+      Plans: ${named(d.plans, plans.data && plans.data.plans)} · Story: ${t.story_ref || "—"}
+    </div>
+    ${marks.obsolete || marks.needs_change ? html`<div class="marks-line"><${Marks} marks=${marks} />
+      ${marks.needs_change ? html` <span class="muted">· marked by ${marks.needs_change.by || "someone"}
+        ${when(marks.needs_change.at)}</span>` : null}</div>` : null}
+    <div class="tabbar" role="tablist">
+      ${tabs.map(([id, label]) => html`<button type="button" role="tab" key=${id} aria-selected=${tab === id}
+          class=${"btn" + (tab === id ? " on" : "")} onClick=${() => setTab(id)}>${label}</button>`)}
+    </div>
+    ${tab === "steps" ? html`<${StepsTab} test=${t} />` : null}
+    ${tab === "changes" ? html`<${ChangesTab} testKey=${testKey} versions=${d.versions} latest=${latest} />` : null}
+    ${tab === "executions" ? html`<${ExecutionsTab} project=${project} executions=${executions} />` : null}
+    ${tab === "knowledge" ? html`<${KnowledgeTab} knowledge=${d.knowledge} />` : null}
+  </div>`;
+}

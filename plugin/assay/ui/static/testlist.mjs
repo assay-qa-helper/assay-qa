@@ -1,0 +1,263 @@
+// The test list used on the Tests page and (Task 6) inside a set and a plan: search, filters, the selection menu,
+// bulk actions and pagination. Actions are always <button> elements; links only navigate.
+import { useCallback, useEffect, useMemo, useRef, useState } from "./vendor/htm-preact-standalone.mjs";
+import { get, post, query } from "./api.mjs";
+import {
+  html, enc, plural, useFetch, useProject, attempt, notify, confirmDialog, textDialog, pickDialog, copyRunCommand,
+  Marks, Verdict,
+} from "./components.mjs";
+
+export const PAGE_SIZES = [50, 100, 200];
+
+// ---- list controls: selection menu, pagination ----
+
+function SelectionMenu({ pageCount, total, onPage, onAll, onClear, state }) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef(null);
+  useEffect(() => {
+    if (!open) return undefined;
+    const onDoc = (e) => { if (ref.current && !ref.current.contains(e.target)) setOpen(false); };
+    document.addEventListener("click", onDoc);
+    return () => document.removeEventListener("click", onDoc);
+  }, [open]);
+  const pick = (fn) => () => { setOpen(false); fn(); };
+  const glyph = state === "all" ? "☑" : state === "some" ? "◩" : "☐";
+  return html`<span class="menu-wrap" ref=${ref}>
+    <button type="button" class="btn" aria-haspopup="menu" aria-expanded=${open}
+            onClick=${() => setOpen(!open)}>${glyph} ▾</button>
+    ${open ? html`<div class="menu" role="menu">
+      <button type="button" role="menuitem" onClick=${pick(onPage)} disabled=${!pageCount}>
+        Select this page (${pageCount})</button>
+      <button type="button" role="menuitem" onClick=${pick(onAll)} disabled=${!total}>
+        Select all ${total} matching</button>
+      <button type="button" role="menuitem" onClick=${pick(onClear)}>Clear selection</button>
+    </div>` : null}
+  </span>`;
+}
+
+export function Pagination({ page, size, total, onPage, onSize }) {
+  const pages = Math.max(1, Math.ceil(total / size));
+  const first = total ? (page - 1) * size + 1 : 0;
+  const last = Math.min(total, page * size);
+  return html`<div class="pager">
+    <span class="muted">Rows ${first}–${last} of ${total}</span>
+    <span class="spacer"></span>
+    <label>Page size <select value=${size} onChange=${(e) => onSize(Number(e.target.value))}>
+      ${PAGE_SIZES.map((n) => html`<option key=${n} value=${n}>${n}</option>`)}</select></label>
+    <button type="button" class="btn" disabled=${page <= 1} onClick=${() => onPage(page - 1)}>‹ Prev</button>
+    <span>${page} / ${pages}</span>
+    <button type="button" class="btn" disabled=${page >= pages} onClick=${() => onPage(page + 1)}>Next ›</button>
+  </div>`;
+}
+
+// ---- the test list ----
+
+// Columns a TestList can show. Pass `columns` to pick or relabel, e.g. [COLUMNS.key, COLUMNS.title,
+// {...COLUMNS.last, label: "Latest round"}].
+export const COLUMNS = {
+  key: { id: "key", label: "Key", cell: (t, c) => html`<a href=${`#/p/${enc(c.project)}/tests/${enc(t.key)}`}>${t.key}</a>` },
+  title: { id: "title", label: "Title", cell: (t) => html`${t.title} <span class="muted small">v${t.version} ${t.status}</span>` },
+  status: { id: "status", label: "Status", cell: (t) => `${t.status} v${t.version}` },
+  area: { id: "area", label: "Area", cell: (t) => (t.area ? (t.area.name || t.area.key) : html`<span class="muted">—</span>`) },
+  sets: { id: "sets", label: "Sets", cell: (t, c) => names(t.sets, c.setNames) },
+  plans: { id: "plans", label: "Plans", cell: (t, c) => names(t.plans, c.planNames) },
+  marks: { id: "marks", label: "Marks", cell: (t) => html`<${Marks} marks=${t.marks} />` },
+  last: { id: "last", label: "Last result", cell: (t, c) => html`<${Verdict} last=${t.last} project=${c.project} />` },
+};
+export const DEFAULT_COLUMNS = [COLUMNS.key, COLUMNS.title, COLUMNS.area, COLUMNS.sets, COLUMNS.marks, COLUMNS.last];
+
+function names(keys, map) {
+  if (!keys || !keys.length) return html`<span class="muted">—</span>`;
+  return keys.map((k) => (map && map[k]) || k).join(", ");
+}
+
+export const EMPTY_FILTER = { q: "", status: "", marks: "", last: "" };
+
+function Filters({ filter, onChange, show }) {
+  const [q, setQ] = useState(filter.q);
+  const timer = useRef(null);
+  useEffect(() => setQ(filter.q), [filter.q]);
+  const onQ = (e) => {
+    const v = e.target.value;
+    setQ(v);
+    clearTimeout(timer.current);
+    timer.current = setTimeout(() => onChange({ ...filter, q: v }), 250);
+  };
+  const sel = (name, label, opts) => html`<label class="filter">${label}
+    <select value=${filter[name]} onChange=${(e) => onChange({ ...filter, [name]: e.target.value })}>
+      <option value="">any</option>
+      ${opts.map(([v, l]) => html`<option key=${v} value=${v}>${l}</option>`)}
+    </select></label>`;
+  return html`<div class="filters">
+    <input type="search" class="search" placeholder="Search title, steps and expected results…" value=${q}
+           onInput=${onQ} aria-label="Search tests" />
+    ${show ? html`
+      ${sel("status", "Status", [["draft", "draft"], ["approved", "approved"], ["retired", "retired"]])}
+      ${sel("marks", "Marks", [["obsolete", "obsolete"], ["needs_change", "needs change"]])}
+      ${sel("last", "Last result", [["pass", "pass"], ["fail", "fail"], ["blocked", "blocked"], ["not_run", "not run"]])}
+    ` : null}
+  </div>`;
+}
+
+// Every key in a selection: the keys themselves, or each page of the filter.
+async function selectionKeys(project, selection) {
+  if (selection.keys) return selection.keys;
+  const keys = [];
+  for (let page = 1; ; page += 1) {
+    const d = await get(`/api/p/${enc(project)}/tests?${query({ ...selection.filter, page, size: 200 })}`);
+    keys.push(...d.items.map((t) => t.key));
+    if (keys.length >= d.total || !d.items.length) return keys;
+  }
+}
+
+/**
+ * TestList({project, fetchParams, actions, columns, filter, onFilterChange, showFilters, emptyText})
+ *  - fetchParams: fixed list parameters, e.g. {group: "set", group_key: "ACME-S1"} or {group: "none"}.
+ *  - actions: bulk actions, e.g. [bulk.addToSet, bulk.removeFromSet("ACME-S1"), bulk.copyRunCommand].
+ *    Each is {label, run(ctx), primary?, danger?}; ctx = {project, selection, count, keys(), clear(), environments}.
+ *    `selection` is what /api/p/P/bulk takes: {keys: [...]} or {filter: {...}} for "all matching".
+ *  - filter / onFilterChange: optional, to share the search and filters with the page (the Tests page's group
+ *    counts follow them); otherwise the list keeps its own.
+ */
+export function TestList({ project, fetchParams = {}, actions = [], columns = DEFAULT_COLUMNS, filter: outer,
+                           onFilterChange, showFilters = true, emptyText = "No tests match." }) {
+  const ctxProject = useProject();
+  const [inner, setInner] = useState(EMPTY_FILTER);
+  const filter = outer || inner;
+  const setFilter = onFilterChange || setInner;
+  // Empty values are left out: the server reads a missing field as "any" but refuses an empty status.
+  const listFilter = Object.fromEntries(Object.entries({ ...fetchParams, q: (filter.q || "").trim(),
+    status: filter.status, marks: filter.marks, last: filter.last }).filter(([, v]) => v !== "" && v != null));
+  const filterKey = JSON.stringify(listFilter);
+  // The page and "all matching" belong to one filter: a new search or group starts on page 1 with no "all".
+  const [pageState, setPageState] = useState({ key: filterKey, page: 1 });
+  const page = pageState.key === filterKey ? pageState.page : 1;
+  const setPage = (p) => setPageState({ key: filterKey, page: p });
+  const [size, setSize] = useState(50);
+  const [picked, setPicked] = useState(() => new Set());
+  const [allState, setAll] = useState(null); // the filter snapshot when "Select all N matching" is on
+  const all = allState && JSON.stringify(allState) === filterKey ? allState : null;
+  const data = useFetch(`/api/p/${enc(project)}/tests?${query({ ...listFilter, page, size })}`);
+  const sets = useFetch(`/api/p/${enc(project)}/sets`, columns.some((c) => c.id === "sets"));
+  const plans = useFetch(`/api/p/${enc(project)}/plans`, columns.some((c) => c.id === "plans"));
+  const setNames = useMemo(() => Object.fromEntries(((sets.data && sets.data.sets) || []).map((s) => [s.key, s.name])),
+                           [sets.data]);
+  const planNames = useMemo(() => Object.fromEntries(((plans.data && plans.data.plans) || []).map((s) => [s.key, s.name])),
+                            [plans.data]);
+  const d = data.data;
+  const items = d ? d.items : [];
+  const total = d ? d.total : 0;
+  const count = all ? total : picked.size;
+  const clear = useCallback(() => { setPicked(new Set()); setAll(null); }, []);
+  const toggle = (key) => {
+    const next = new Set(picked);
+    if (next.has(key)) next.delete(key); else next.add(key);
+    setPicked(next);
+  };
+  const selection = all ? { filter: all } : { keys: [...picked] };
+  const actx = {
+    project, selection, count, clear, environments: ctxProject.environments || [],
+    keys: () => selectionKeys(project, selection),
+  };
+  const run = (a) => attempt(() => a.run(actx));
+  const cellCtx = { project, setNames, planNames };
+  const state = all ? "all" : picked.size ? "some" : "none";
+  return html`<div class="testlist">
+    <${Filters} filter=${filter} onChange=${setFilter} show=${showFilters} />
+    <div class="muted matchline">${d ? (filter.q.trim()
+      ? `${plural(total, "test")} match “${filter.q.trim()}” in title, steps or expected results`
+      : plural(total, "test")) : " "}${data.loading && d ? " · loading…" : ""}</div>
+    <div class="bulkbar">
+      <${SelectionMenu} pageCount=${items.length} total=${total} state=${state}
+        onPage=${() => { setAll(null); setPicked(new Set([...picked, ...items.map((t) => t.key)])); }}
+        onAll=${() => { setPicked(new Set()); setAll(listFilter); }}
+        onClear=${clear} />
+      <b>${all ? `All ${total} matching selected` : `${count} selected`}</b>
+      <span class="spacer"></span>
+      ${actions.map((a) => html`<button type="button" key=${a.label}
+          class=${"btn" + (a.primary ? " primary" : "") + (a.danger ? " danger" : "")}
+          disabled=${!count} onClick=${() => run(a)}>${a.label}</button>`)}
+    </div>
+    ${data.error && !d ? html`<p class="error">${data.error.message}</p>` : null}
+    <table class="tbl">
+      <thead><tr><th class="check"></th>${columns.map((c) => html`<th key=${c.id}>${c.label}</th>`)}</tr></thead>
+      <tbody>
+        ${items.map((t) => html`<tr key=${t.key} class=${t.marks && t.marks.obsolete ? "obsolete" : ""}>
+          <td class="check"><input type="checkbox" aria-label=${"Select " + t.key}
+              checked=${!!all || picked.has(t.key)} disabled=${!!all} onChange=${() => toggle(t.key)} /></td>
+          ${columns.map((c) => html`<td key=${c.id}>${c.cell(t, cellCtx)}</td>`)}
+        </tr>`)}
+        ${d && !items.length ? html`<tr><td colspan=${columns.length + 1} class="muted">${emptyText}</td></tr>` : null}
+      </tbody>
+    </table>
+    <${Pagination} page=${page} size=${size} total=${total} onPage=${setPage}
+      onSize=${(n) => { setSize(n); setPage(1); }} />
+  </div>`;
+}
+
+// ---- bulk actions (for TestList's `actions`) and the single-test writes they share ----
+
+async function doBulk(ctx, action, extra, done) {
+  const r = await post(`/api/p/${enc(ctx.project)}/bulk`, { action, selection: ctx.selection, ...extra });
+  notify(done(r.applied));
+  ctx.clear();
+  return r;
+}
+
+// Ask for a set or plan of the project (or a new one, created first). Resolves to its key or null.
+export async function pickCollection(project, kind) {
+  const isSet = kind === "set";
+  const d = isSet ? await get(`/api/p/${enc(project)}/sets`) : await get(`/api/p/${enc(project)}/plans`);
+  const list = isSet ? d.sets : d.plans;
+  const choice = await pickDialog({
+    title: isSet ? "Add to set" : "Add to plan",
+    options: list.map((x) => ({ value: x.key, label: x.name,
+                                detail: `${x.key} · ${plural(isSet ? x.test_keys.length : x.entries.length, "test")}` })),
+    okLabel: "Add",
+    newLabel: isSet ? "A new set…" : "A new plan…",
+    emptyText: isSet ? "No sets yet: name a new one." : "No plans yet: name a new one.",
+  });
+  if (!choice) return null;
+  if (choice.value) return choice.value;
+  const made = isSet ? await post(`/api/p/${enc(project)}/sets`, { name: choice.name })
+                     : await post(`/api/p/${enc(project)}/plans`, { name: choice.name });
+  return isSet ? made.set.key : made.plan.key;
+}
+
+async function addTo(ctx, kind) {
+  const target = await pickCollection(ctx.project, kind);
+  if (!target) return;
+  await doBulk(ctx, kind === "set" ? "add_to_set" : "add_to_plan", { target },
+               (n) => `${plural(n, "test")} added to ${target}`);
+}
+
+export const bulk = {
+  addToSet: { label: "Add to set ▾", run: (ctx) => addTo(ctx, "set") },
+  addToPlan: { label: "Add to plan ▾", run: (ctx) => addTo(ctx, "plan") },
+  removeFromSet: (setKey) => ({ label: "Remove from set",
+    run: (ctx) => doBulk(ctx, "remove_from_set", { target: setKey }, (n) => `${plural(n, "test")} removed from ${setKey}`) }),
+  removeFromPlan: (planKey) => ({ label: "Remove from plan",
+    run: (ctx) => doBulk(ctx, "remove_from_plan", { target: planKey }, (n) => `${plural(n, "test")} removed from ${planKey}`) }),
+  markObsolete: { label: "Mark obsolete", run: async (ctx) => {
+    const ok = await confirmDialog({ title: "Mark obsolete", okLabel: "Mark obsolete",
+      message: `${plural(ctx.count, "test")} will stay in history but never run. Restore brings a test back.` });
+    if (ok) await doBulk(ctx, "mark_obsolete", {}, (n) => `${plural(n, "test")} marked obsolete`);
+  } },
+  restore: { label: "Restore", run: (ctx) => doBulk(ctx, "restore", {}, (n) => `${plural(n, "test")} restored`) },
+  markNeedsChange: { label: "Mark needs change…", run: async (ctx) => {
+    const note = await needsChangeNote(ctx.count);
+    if (note) await doBulk(ctx, "mark_needs_change", { note }, (n) => `${plural(n, "test")} marked needs change`);
+  } },
+  copyRunCommand: { label: "Copy run command", run: async (ctx) => {
+    const keys = await ctx.keys();
+    if (keys.length) await copyRunCommand(`tests ${keys.join(" ")}`, ctx.environments);
+  } },
+};
+
+export function needsChangeNote(count) {
+  return textDialog({
+    title: "Mark needs change",
+    label: `What must change? (${plural(count, "test")}; the next agent working on the area drafts a new version)`,
+    okLabel: "Mark needs change", placeholder: "new price rules in 3.4", multiline: true,
+  });
+}

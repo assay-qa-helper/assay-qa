@@ -89,9 +89,26 @@ def _test_detail(svc, key: str) -> dict:
         tid = conn.execute("select id from tests where key = %s", (key,)).fetchone()["id"]
         sets = queries._memberships(conn, "test_set_members", "set_id", "test_id", "test_sets", [tid]).get(tid, [])
         plans = queries._memberships(conn, "test_plan_entries", "plan_id", "ref_id", "test_plans", [tid]).get(tid, [])
+        area = None
+        if latest.area_ref:
+            row = conn.execute("""select a.key, r.name from areas a join area_revisions r on r.area_id = a.id
+                                  where a.key = %s order by r.version desc limit 1""", (latest.area_ref,)).fetchone()
+            area = {"key": row["key"], "name": row["name"]} if row else {"key": latest.area_ref, "name": None}
+        knowledge = conn.execute("""select r.id, r.item_id, r.version, r.title, r.body, r.status, i.type
+                                    from knowledge_revisions r join knowledge_items i on i.id = r.item_id
+                                    where r.id = any(%s) order by r.title""",
+                                 (list(latest.knowledge_revision_ids),)).fetchall()
     test = latest.to_dict()
     return {"test": test, "versions": sorted(versions, key=lambda v: v["version"]), "sets": sets, "plans": plans,
-            "marks": test.get("marks")}
+            "marks": test.get("marks"), "area": area, "knowledge": [_plain(dict(k)) for k in knowledge]}
+
+
+def _summary(svc, key: str) -> dict:
+    summary = queries.project_summary(svc, key)
+    project = svc.get_project(key)
+    envs = (project.settings or {}).get("environments") or {}
+    return {"summary": summary, "project": {"key": project.key, "name": project.name},
+            "environments": sorted(envs) if isinstance(envs, dict) else []}
 
 
 def _run(svc, run_id: str) -> dict:
@@ -112,8 +129,8 @@ def _search(svc, project, q):
 
 
 GET_ROUTES: list[tuple[str, Callable[..., Any]]] = [
-    (r"/api/projects", lambda svc, q: {"projects": queries.projects_overview(svc)}),
-    (rf"/api/p/{KEY}/summary", lambda svc, q, p: {"summary": queries.project_summary(svc, p)}),
+    (r"/api/projects", lambda svc, q: {"projects": queries.projects_overview(svc), "user": svc.actor.name}),
+    (rf"/api/p/{KEY}/summary", lambda svc, q, p: _summary(svc, p)),
     (rf"/api/p/{KEY}/tests", lambda svc, q, p: _search(svc, p, q)),
     (rf"/api/p/{KEY}/groups", lambda svc, q, p: {"groups": queries.group_counts(
         svc, p, group=_one(q, "group") or "area", **_filters(q))}),
