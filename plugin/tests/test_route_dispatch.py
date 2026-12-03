@@ -27,9 +27,16 @@ from assay import dispatch, route
     ("open the ui", "ui"),
     ("show my tests in the browser", "ui"),
     ("open assay ui", "ui"),
+    ("rerun ACME-T5 ACME-T9 from ACME-E7 on staging", "execute"),
 ])
 def test_route_intents(message, intent):
     assert route.route(message)["intent"] == intent
+
+
+@pytest.mark.parametrize("message", ["start ui tests on staging", "launch the ui tests for ACME-12",
+                                     "show the ui bugs for ACME-12", "start the web ui exploration"])
+def test_ui_intent_is_only_opening_the_assay_ui(message):
+    assert route.route(message)["intent"] != "ui"
 
 
 def test_route_extracts_keys():

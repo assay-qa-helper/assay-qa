@@ -81,6 +81,7 @@ class KnowledgeRevision(Record):
     created_at: datetime
     structured: dict = field(default_factory=dict)
     area_key: str | None = None
+    note: str | None = None  # where the status change was made, e.g. "via: ui"
 
 
 @dataclass(frozen=True)
@@ -96,6 +97,7 @@ class Question(Record):
     resolved_by: str | None
     resolved_revision_id: UUID | None
     created_at: datetime
+    note: str | None = None  # where the answer was given, e.g. "via: ui"
 
 
 @dataclass(frozen=True)

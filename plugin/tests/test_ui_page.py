@@ -562,3 +562,49 @@ def test_task6_page_writes_in_node(full):
     assert "Smoke" in add_set["clicked"][0]
     assert f"rerun the failures of {e1}" in rerun["clicked"][0] and "Copied." in rerun["clicked"][1]
     assert f"run plan {plan} on staging" in run["clicked"][1]
+
+
+def test_ui_approvals_record_via_ui(full, svc):
+    """Confirming or disputing knowledge and answering a question from the UI are approvals: each records via: ui."""
+    kb, q = full["kb"], full["question"]
+    other = svc.propose_knowledge("ACME", "domain_rule", "Currency", "Prices show a currency", [])
+
+    def post(path, body):
+        resp, payload = _call(full["port"], "POST", path, body, cookie=full["cookie"])
+        assert resp.status == 200, payload
+        return json.loads(payload)
+
+    assert post(f"/api/knowledge/{kb.item_id}/confirm", {"base_version": 1})["knowledge"]["note"] == "via: ui"
+    assert post(f"/api/knowledge/{other.item_id}/dispute", {"base_version": 1})["knowledge"]["note"] == "via: ui"
+    answered = post(f"/api/questions/{q}/answer", {"resolution": "No, the minimum is 1"})["question"]
+    assert answered["note"] == "via: ui" and answered["resolution"] == "No, the minimum is 1"
+    assert [r.note for r in svc.knowledge_history(kb.item_id)] == [None, "via: ui"]
+
+
+def test_rerun_picker_copies_the_chosen_tests(full):
+    """Rerun…: the round's tests with checkboxes (failed and blocked ticked to start); copies the chat line for a rerun
+    of the chosen tests in the chosen environment. Nothing runs from the UI."""
+    t1, t3, e1, e2 = full["t1"], full["t3"], full["e1"], full["e2"]
+    result = _render(full, [
+        {"hash": f"#/p/ACME/executions/{e1}", "actions": [
+            {"click": "Rerun…"}, {"wait": 100}, {"check": f"Rerun {t3}"}, {"wait": 50}, {"choose": ["Environment", "local"]},
+            {"wait": 50}, {"click": "Copy"}, {"wait": 100}]},
+        {"hash": f"#/p/ACME/executions/{e2}"},
+    ])
+    picker, rerun_page = result["steps"]
+    opened = picker["acted"][1]
+    assert "Rerun tests of " + e1 in opened and t1 in opened and t3 in opened
+    assert f"rerun {t3} from {e1} on local" in picker["after"] and "Copied." in picker["after"]
+    assert result["posts"] == []
+    # A rerun's own page: its version change reads from the round's version, and nothing is left to rerun.
+    assert f"v1 → v2 in {e2}" in rerun_page["text"]
+    assert "Copy rerun command" in rerun_page["disabled"]
+
+
+def test_plan_marks_tests_added_since_the_latest_round(full, svc):
+    t4 = svc.draft_test("ACME", "Coupon on sale item", "", [Step("Apply", "Refused")])
+    svc.add_to_plan(full["plan"], [t4.key])
+    result = _render(full, [{"hash": f"#/p/ACME/plans/{full['plan']}"}])
+    text = result["steps"][0]["text"]
+    assert "○ not run (added since)" in text
+    assert text.count("(added since)") == 1  # T2 was in the plan but skipped in the round (draft only)

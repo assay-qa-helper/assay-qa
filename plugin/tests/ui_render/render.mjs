@@ -169,7 +169,8 @@ for (const step of fixtures.steps) {
       clicked.push(`CLICK FAILED: ${e.message}`);
     }
   }
-  // actions: [{"type": [aria-label, text]}, {"choose": [label text, value]}, {"click": text}, {"wait": ms}],
+  // actions: [{"type": [aria-label, text]}, {"choose": [label text, value]}, {"check": checkbox aria-label},
+  //           {"click": text}, {"wait": ms}],
   // run without settling between them (so a debounce can still be pending), each result recorded.
   const acted = [];
   for (const a of step.actions || []) {
@@ -179,6 +180,12 @@ for (const step of fixtures.steps) {
       if (a.type) fireValue(find(doc.body, (n) => (n.localName === "input" || n.localName === "textarea")
                                              && n.attributes["aria-label"] === a.type[0]),
                             "input", a.type[1]);
+      if (a.check) {
+        const box = find(doc.body, (n) => n.localName === "input" && n.attributes["aria-label"] === a.check);
+        if (!box) throw new Error(`no checkbox "${a.check}" in: ${visible()}`);
+        box.checked = !box.checked;
+        for (const fn of box.listeners.change || []) fn.call(box, { type: "change", target: box, currentTarget: box });
+      }
       if (a.choose) {
         const lab = find(doc.body, (n) => n.localName === "label" && n.textContent.trim().startsWith(a.choose[0]));
         fireValue(lab && find(lab, (n) => n.localName === "select"), "change", a.choose[1]);

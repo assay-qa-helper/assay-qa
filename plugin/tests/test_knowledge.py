@@ -99,8 +99,10 @@ def test_cli_kb_roundtrip(run_cli, tmp_path):
     assert stale["error"]["code"] == "conflict"
     q = run_cli("question", "open", "Can editors share?", "--source", src["id"])["question"]
     assert run_cli("question", "list")["questions"][0]["id"] == q["id"]
-    run_cli("question", "resolve", q["id"], "--resolution", "No.")
-    assert run_cli("kb", "history", rev["item_id"])["revisions"][1]["status"] == "confirmed"
+    resolved = run_cli("question", "resolve", q["id"], "--resolution", "No.")["question"]
+    history = run_cli("kb", "history", rev["item_id"])["revisions"]
+    assert history[1]["status"] == "confirmed"
+    assert history[1]["note"] is None and resolved["note"] is None  # only the UI adds "via: ui"
 
 
 def _obs(svc, text="Menu › Notebooks shows a New notebook button"):

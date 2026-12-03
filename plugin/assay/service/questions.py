@@ -16,7 +16,8 @@ class QuestionsMixin(ServiceBase):
         return Question(r["id"], r["project_key"], r["text"], r["status"], r["resolution"],
                         [l["source_id"] for l in links if l["source_id"]],
                         [l["knowledge_item_id"] for l in links if l["knowledge_item_id"]],
-                        r["author"], r["resolved_by_name"], r["resolved_revision_id"], r["created_at"])
+                        r["author"], r["resolved_by_name"], r["resolved_revision_id"], r["created_at"],
+                        r.get("resolution_note"))
 
     def open_question(self, project: str, text: str, source_ids=(), knowledge_item_ids=()) -> Question:
         if not text.strip():
@@ -38,7 +39,7 @@ class QuestionsMixin(ServiceBase):
                              (qid, self._uuid(kid)))
             return self._question(conn, conn.execute(Q_SELECT + " where q.id = %s", (qid,)).fetchone())
 
-    def resolve_question(self, question_id, resolution: str, knowledge_revision_id=None) -> Question:
+    def resolve_question(self, question_id, resolution: str, knowledge_revision_id=None, note=None) -> Question:
         qid = self._uuid(question_id, "question id")
         if not resolution.strip():
             raise Invalid("a resolution is required")
@@ -52,8 +53,8 @@ class QuestionsMixin(ServiceBase):
             if rid and not conn.execute("select 1 from knowledge_revisions where id = %s", (rid,)).fetchone():
                 raise Invalid(f"knowledge revision {rid} does not exist")
             conn.execute("""update questions set status='resolved', resolution=%s, resolved_by=%s,
-                            resolved_revision_id=%s, resolved_at=now() where id=%s""",
-                         (resolution, self.actor.id, rid, qid))
+                            resolved_revision_id=%s, resolved_at=now(), resolution_note=%s where id=%s""",
+                         (resolution, self.actor.id, rid, note, qid))
             return self._question(conn, conn.execute(Q_SELECT + " where q.id = %s", (qid,)).fetchone())
 
     def list_questions(self, project: str, status: str = "open") -> list[Question]:

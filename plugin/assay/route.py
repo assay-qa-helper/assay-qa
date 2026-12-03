@@ -7,7 +7,10 @@ KEY = re.compile(r"\b[A-Z][A-Z0-9]{1,15}-[TASPE]?\d+\b")
 
 # Order matters: more specific phrases first; first match wins.
 INTENTS: list[tuple[str, list[str]]] = [
-    ("ui", [r"\b(?:open|start|launch|show)(?: me)? (?:the )?(?:assay )?(?:local |web )?ui\b", r"\bassay ui\b",
+    # Only a request to open Assay's own UI: "ui" ends the request ("ui tests", "ui bugs" are ordinary QA work).
+    ("ui", [r"\b(?:open|start|launch|show)(?: me)? (?:the )?(?:assay )?(?:local |web )?ui(?: page)?"
+            r"(?: for [\w-]+)?(?: in (?:the|a|my) browser)?(?: please)?[\s.!?]*$",
+            r"^\s*assay ui\s*$",
             r"\b(?:show|open|see|browse)(?: me)? (?:all )?(?:my |the )?tests? in (?:the|a|my) browser\b"]),
     ("report", [r"\b(?:show|open)(?: me)? the (?:report|results? page)\b", r"^\s*report for\b",
                 r"\breport (?:for|of) (?:the )?(?:area|story|test|run)\b"]),

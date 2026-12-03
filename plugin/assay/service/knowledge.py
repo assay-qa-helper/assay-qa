@@ -58,7 +58,7 @@ class KnowledgeMixin(ServiceBase):
                  conn.execute("select source_id, quote from citations where revision_id = %s order by ctid", (row["id"],))]
         return KnowledgeRevision(row["id"], row["item_id"], row["project_key"], row["type"], row["version"],
                                  row["title"], row["body"], row["status"], cites, row["author"], row["created_at"],
-                                 dict(row.get("structured") or {}), row.get("area_key"))
+                                 dict(row.get("structured") or {}), row.get("area_key"), row.get("note"))
 
     def _check_citations(self, conn, project_id, citations: list[Citation]) -> None:
         for c in citations:
@@ -71,16 +71,17 @@ class KnowledgeMixin(ServiceBase):
             if not c.quote or c.quote not in src["content"]:
                 raise Invalid(f"quote not found in source {sid}; cite the exact text")
 
-    def _insert_revision(self, conn, item_id, version, title, body, status, citations, supersedes=None, structured=None):
+    def _insert_revision(self, conn, item_id, version, title, body, status, citations, supersedes=None, structured=None,
+                         note=None):
         if status not in STATUSES:
             raise Invalid(f"status must be one of {list(STATUSES)}")
         if not title or body is None:
             raise Invalid("knowledge needs a title and a body")
         rid = conn.execute("""insert into knowledge_revisions (item_id, version, title, body, status, author_id, supersedes,
-                                                                structured)
-                              values (%s,%s,%s,%s,%s,%s,%s,%s) returning id""",
+                                                                structured, note)
+                              values (%s,%s,%s,%s,%s,%s,%s,%s,%s) returning id""",
                            (item_id, version, title, body, status, self.actor.id, supersedes,
-                            Jsonb(structured or {}))).fetchone()["id"]
+                            Jsonb(structured or {}), note)).fetchone()["id"]
         for c in citations:
             conn.execute("insert into citations (revision_id, source_id, quote) values (%s,%s,%s)",
                          (rid, self._uuid(c.source_id), c.quote))
@@ -111,7 +112,7 @@ class KnowledgeMixin(ServiceBase):
             return self._insert_revision(conn, item_id, 1, title, body, "proposed", citations, structured=structured)
 
     def revise_knowledge(self, item_id, base_version: int, *, title=None, body=None, status=None,
-                         citations=None, structured=None, area=None) -> KnowledgeRevision:
+                         citations=None, structured=None, area=None, note=None) -> KnowledgeRevision:
         iid = self._uuid(item_id, "knowledge item id")
         with self.db.connect() as conn:
             item = conn.execute("select * from knowledge_items where id = %s for update", (iid,)).fetchone()
@@ -138,7 +139,8 @@ class KnowledgeMixin(ServiceBase):
             return self._insert_revision(conn, iid, current.version + 1,
                                          current.title if title is None else title,
                                          current.body if body is None else body,
-                                         new_status, new_cites, supersedes=current.id, structured=new_structured)
+                                         new_status, new_cites, supersedes=current.id, structured=new_structured,
+                                         note=note)
 
     def list_knowledge(self, project: str, type: str | None = None, status: str | None = None,
                        area: str | None = None) -> list[KnowledgeRevision]:

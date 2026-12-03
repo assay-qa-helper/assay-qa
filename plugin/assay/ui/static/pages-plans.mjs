@@ -68,15 +68,16 @@ function LinkBody({ close }) {
   </form>`;
 }
 
-// The Latest round cell: the test's final result in the plan's latest round that had it ("not run" when no round
-// had it, e.g. added since or skipped as a draft).
-function RoundResult({ standing, project }) {
+// The Latest round cell: the test's final result in the plan's latest round that had it. "Not run (added since)"
+// when no round had it and it joined the plan after the latest round started (a test skipped in that round, e.g. as
+// a draft, is just "not run").
+function RoundResult({ standing, project, addedSince }) {
   if (!standing) return html`<span class="muted">—</span>`;
   const link = standing.execution
     ? html` <span class="muted">·</span> <a href=${`#/p/${enc(project)}/executions/${enc(standing.execution)}`}>
         ${standing.execution}</a>` : null;
   if (standing.verdict === "not_run") {
-    return html`<span class="muted">○ not run</span>${link}`;
+    return html`<span class="muted">○ not run${!standing.execution && addedSince ? " (added since)" : ""}</span>${link}`;
   }
   return html`<span class=${verdictClass(standing.verdict)}>● ${standing.verdict}</span>${link}`;
 }
@@ -107,6 +108,7 @@ export function PlanDetailPage({ project, planKey }) {
   const byKey = useMemo(() => Object.fromEntries(((d && d.standing) || []).map((s) => [s.test_key, s])), [d]);
   if (!d) return html`<${Loading} state=${state} />`;
   const p = d.plan;
+  const latestStart = d.history.length ? Date.parse(d.history[0].created_at) : null; // rounds come newest first
 
   const rename = guard(async () => {
     const v = await nameDialog({ title: `Rename ${planKey}`, okLabel: "Rename", name: p.name, description: p.description });
@@ -140,7 +142,8 @@ export function PlanDetailPage({ project, planKey }) {
 
   const latestRound = {
     id: "round", label: "Latest round",
-    cell: (t) => html`<${RoundResult} standing=${byKey[t.key]} project=${project} />`,
+    cell: (t) => html`<${RoundResult} standing=${byKey[t.key]} project=${project}
+      addedSince=${latestStart !== null && d.added[t.key] && Date.parse(d.added[t.key]) > latestStart} />`,
   };
   return html`<div class="detail">
     <div class="muted crumbs"><a href=${`#/p/${enc(project)}/plans`}>Plans</a> › ${planKey}</div>

@@ -5,7 +5,7 @@ import { useEffect, useState } from "./vendor/htm-preact-standalone.mjs";
 import { getText, fileUrl, query } from "./api.mjs";
 import {
   html, enc, when, plural, useFetch, useProject, useGuard, Loading, copyRunCommand, copyLine, countLine,
-  verdictClass,
+  verdictClass, openDialog, copyText,
 } from "./components.mjs";
 
 const TEXT_LIMIT = 2 * 1024 * 1024; // larger text evidence downloads instead of showing inline
@@ -189,8 +189,8 @@ export function RunView({ runId }) {
       </tr>`)}</tbody>
     </table>` : null}
     ${loose.length ? html`<div class="gallery">${loose.map((ev) => html`<${Shot} key=${ev.id} ev=${ev} />`)}</div>` : null}
-    ${videos.map((ev) => html`<figure key=${ev.id} class="video"><figcaption class="muted small">${ev.label}
-        (a chapter per step)</figcaption>
+    ${videos.map((ev) => html`<figure key=${ev.id} class="video"><figcaption class="muted small">Video · ${ev.label}
+        </figcaption>
       <video src=${fileUrl(`/api/evidence/${enc(ev.id)}`)} controls preload="metadata"></video></figure>`)}
     ${others.map((ev) => (ev.media_type.startsWith("text/") || ev.media_type === "application/json") && ev.size_bytes <= TEXT_LIMIT
       ? html`<${TextEvidence} key=${ev.id} ev=${ev} failed=${failed} />`
@@ -213,9 +213,55 @@ function RunsOfTest({ runs }) {
 
 // ---- #/p/KEY/executions/E ----
 
+// "Rerun…": pick tests of the round (failed and blocked ticked to start) and an environment; copies the chat line
+// "rerun K1 K2 from E on <env>". The rerun itself starts, and is approved, in Claude Code.
+function RerunBody({ round, items, titles, environments, close }) {
+  const [ticked, setTicked] = useState(() => new Set(items.filter((i) => i.final_verdict === "fail"
+                                                                    || i.final_verdict === "blocked").map((i) => i.test_key)));
+  const [env, setEnv] = useState(environments[0] || "");
+  const [copied, setCopied] = useState(null);
+  const keys = items.map((i) => i.test_key).filter((k) => ticked.has(k));
+  const line = `rerun ${keys.join(" ")} from ${round} on ${env.trim() || "<environment>"}`;
+  const toggle = (key) => {
+    const next = new Set(ticked);
+    if (next.has(key)) next.delete(key); else next.add(key);
+    setTicked(next);
+    setCopied(null);
+  };
+  const submit = async (e) => {
+    e.preventDefault();
+    if (keys.length && env.trim()) setCopied(await copyText(line));
+  };
+  return html`<form onSubmit=${submit}>
+    <h3>Rerun tests of ${round}</h3>
+    <p class="muted">Tick the tests to rerun, then paste the line into Claude Code; the rerun starts and is approved there.</p>
+    <div class="choices">${items.map((i) => html`<label key=${i.test_key} class="choice">
+      <input type="checkbox" aria-label=${"Rerun " + i.test_key} checked=${ticked.has(i.test_key)}
+             onChange=${() => toggle(i.test_key)} />
+      <span><b>${i.test_key}</b> ${titles[i.test_key] || ""} <${VerdictText} verdict=${i.final_verdict} /></span>
+    </label>`)}</div>
+    <label class="field">Environment
+      ${environments.length
+        ? html`<select value=${env} onChange=${(e) => { setEnv(e.target.value); setCopied(null); }}>
+            ${environments.map((x) => html`<option key=${x} value=${x}>${x}</option>`)}</select>`
+        : html`<input value=${env} onInput=${(e) => { setEnv(e.target.value); setCopied(null); }} />`}
+    </label>
+    <input class="command" readonly value=${line} onFocus=${(e) => e.target.select()} />
+    ${copied === true ? html`<p class="ok">Copied.</p>` : null}
+    ${copied === false ? html`<p class="warn">Copying is blocked here; select the line above and copy it.</p>` : null}
+    <div class="dialog-buttons">
+      <button type="button" class="btn" onClick=${() => close(null)}>Close</button>
+      <button type="submit" class="btn primary" disabled=${!keys.length || !env.trim()}>Copy</button>
+    </div>
+  </form>`;
+}
+
 export function ExecutionDetailPage({ project, execKey }) {
   const { environments } = useProject();
   const state = useFetch(`/api/executions/${enc(execKey)}`);
+  // A rerun's page reads its round (the top-level execution) for the round's final results and tests.
+  const parentKey = state.data ? state.data.execution.parent_key : null;
+  const parent = useFetch(`/api/executions/${enc(parentKey || "")}`, !!parentKey);
   const [busy, guard] = useGuard();
   const [open, setOpen] = useState(null);
   const d = state.data;
@@ -239,7 +285,9 @@ export function ExecutionDetailPage({ project, execKey }) {
     return { item, runs, change, from };
   });
   const finals = e.items.map((i) => i.final_verdict);
-  const failures = top && finals.some((v) => v === "fail" || v === "blocked");
+  const roundData = top ? d : (parent.data || null);
+  const roundItems = roundData ? roundData.execution.items : [];
+  const failures = roundItems.some((i) => i.final_verdict === "fail" || i.final_verdict === "blocked");
   const allFromPlans = e.plan_keys.length && e.items.every((i) => i.from_plan);
   const subject = allFromPlans ? `plan ${e.plan_keys.join(" ")}` : `tests ${e.items.map((i) => i.test_key).join(" ")}`;
   const envs = [e.environment, ...(environments || []).filter((x) => x !== e.environment)];
@@ -255,11 +303,14 @@ export function ExecutionDetailPage({ project, execKey }) {
       <span class=${"pill" + (e.status === "open" ? " warn" : "")}>${e.status}</span>
     </div>
     <div class="actions">
-      <button type="button" class="btn" disabled=${busy || (top && !failures)}
-        title=${top && !failures ? "Nothing failed or was blocked" : ""}
+      <button type="button" class="btn" disabled=${busy || !failures}
+        title=${roundData && !failures ? "Nothing in the round failed or was blocked" : ""}
         onClick=${guard(() => copyLine({ title: "Copy rerun command", line: `rerun the failures of ${rerunOf}`,
                                          note: "Paste it into Claude Code: it reruns the failed and blocked tests as a sub-execution, approved there." }))}>
         Copy rerun command</button>
+      <button type="button" class="btn" disabled=${busy || !roundItems.length}
+        onClick=${guard(() => openDialog(RerunBody, { round: rerunOf, items: roundItems, titles: roundData.titles,
+                                                      environments: envs }))}>Rerun…</button>
       <button type="button" class="btn" disabled=${busy || !e.items.length}
         onClick=${guard(() => copyRunCommand(subject, envs))}>Copy run command</button>
     </div>
@@ -287,7 +338,8 @@ export function ExecutionDetailPage({ project, execKey }) {
           <td><a href=${`#/p/${enc(project)}/tests/${enc(item.test_key)}`}>${item.test_key}</a>
             ${d.titles[item.test_key] ? ` ${d.titles[item.test_key]}` : ""}
             ${item.needs_change ? html`<div class="warn small">⚠ needs change: “${item.needs_change.note}”</div>` : null}</td>
-          <td>v${item.version}${change ? html` <span class="warn">→ v${change.to} in ${change.in}</span>` : null}</td>
+          <td>v${change ? change.from : item.version}${change
+            ? html` <span class="warn">→ v${change.to} in ${change.in}</span>` : null}</td>
           ${top ? html`<td><${VerdictText} verdict=${item.first_verdict} /></td>
             <td><${VerdictText} verdict=${item.final_verdict} from=${from} /></td>`
             : html`<td><${VerdictText} verdict=${item.verdict} /></td>`}

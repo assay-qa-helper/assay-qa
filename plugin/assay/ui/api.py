@@ -119,9 +119,13 @@ def _run(svc, run_id: str) -> dict:
 
 
 def _plan(svc, key: str) -> dict:
-    """The plan, its tests, where it stands, and its rounds; each round lists its reruns (sub-executions)."""
+    """The plan, its tests (with when each was added), where it stands, and its rounds; each round lists its reruns
+    (sub-executions)."""
     history = _plain(svc.plan_history(key))
     with svc.db.connect() as conn:
+        added = {r["key"]: r["added_at"] for r in conn.execute(
+            """select t.key, e.added_at from test_plan_entries e join tests t on t.id = e.ref_id
+               join test_plans pl on pl.id = e.plan_id where pl.key = %s""", (key,))}
         rows = conn.execute("""select pe.key as parent, e.key from executions e
                                join executions pe on pe.id = e.parent_execution_id
                                where pe.key = any(%s) order by e.created_at, e.seq""",
@@ -132,7 +136,7 @@ def _plan(svc, key: str) -> dict:
     for r in history:
         r["reruns"] = reruns.get(r["execution"], [])
     return {"plan": svc.get_plan(key).to_dict(), "tests": svc.plan_tests(key), "standing": svc.plan_standing(key),
-            "history": history}
+            "history": history, "added": _plain(added)}
 
 
 def _execution(svc, key: str) -> dict:
@@ -231,7 +235,8 @@ def _suggested(svc, b, p):
 
 
 def _knowledge(status):
-    return lambda svc, b, i: {"knowledge": svc.revise_knowledge(i, _int(b, "base_version"), status=status).to_dict()}
+    return lambda svc, b, i: {"knowledge": svc.revise_knowledge(i, _int(b, "base_version"), status=status,
+                                                                note=UI_APPROVAL_NOTE).to_dict()}
 
 
 POST_ROUTES: list[tuple[str, Callable[..., Any]]] = [
@@ -254,7 +259,7 @@ POST_ROUTES: list[tuple[str, Callable[..., Any]]] = [
     (rf"/api/knowledge/{ID}/confirm", _knowledge("confirmed")),
     (rf"/api/knowledge/{ID}/dispute", _knowledge("disputed")),
     (rf"/api/questions/{ID}/answer", lambda svc, b, i: {"question": svc.resolve_question(
-        i, _text(b, "resolution")).to_dict()}),
+        i, _text(b, "resolution"), note=UI_APPROVAL_NOTE).to_dict()}),
 ]
 
 _COMPILED = {method: [(re.compile(pattern + r"\Z"), fn) for pattern, fn in routes]
