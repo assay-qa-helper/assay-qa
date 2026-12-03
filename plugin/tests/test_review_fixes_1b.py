@@ -31,11 +31,12 @@ def proj(svc):
 
 
 # Important 1 — a subagent cannot confirm an area through `area revise`, and edits withdraw confirmation
-def test_area_revise_cannot_set_status_and_edit_withdraws_confirmation(svc, proj, run_cli):
+def test_area_revise_cannot_set_status_and_edit_keeps_confirmation(svc, proj, run_cli):
+    # Only the user revises an area now (agents are denied `area revise`), so an edit keeps its confirmation.
     a = svc.propose_area("ACME", "Sharing")
     svc.confirm_area(a.key, 1)
-    b = svc.revise_area(a.key, 2, description="changed by the explorer")
-    assert b.status == "proposed"
+    b = svc.revise_area(a.key, 2, description="changed by the user")
+    assert b.status == "confirmed"
     out = run_cli("area", "revise", a.key, "--base-version", 3, "--status", "confirmed", ok=False)
     assert out["ok"] is False
 

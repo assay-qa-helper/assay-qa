@@ -113,6 +113,22 @@ class TestsMixin(ServiceBase):
         self._membership_change(conn, t["id"], add=[ids[to_area]], remove=[ids[from_area]])
         return self._areas_of(conn, t["id"])
 
+    def test_area_changes(self, key: str) -> list[dict]:
+        """Every membership change of a test, oldest first: who added or removed which area, and when."""
+        with self.db.connect() as conn:
+            t = conn.execute("select id from tests where key = %s", (key,)).fetchone()
+            if not t:
+                raise NotFound(f"test {key} does not exist")
+            return self._area_changes(conn, t["id"])
+
+    @staticmethod
+    def _area_changes(conn, test_id) -> list[dict]:
+        return [_plain(dict(r)) for r in conn.execute(
+            """select e.action, a.key as area, r.name as area_name, u.name as by, e.at
+               from test_area_events e join areas a on a.id = e.area_id join users u on u.id = e.actor_id
+               join lateral (select name from area_revisions where area_id = a.id order by version desc limit 1) r on true
+               where e.test_id = %s order by e.at, e.id""", (test_id,))]
+
     def test_areas(self, key: str) -> list[dict]:
         with self.db.connect() as conn:
             t = conn.execute("select id from tests where key = %s", (key,)).fetchone()
@@ -236,16 +252,19 @@ class TestsMixin(ServiceBase):
         return t, row
 
     def draft_test(self, project: str, title: str, preconditions: str, steps, story_ref=None,
-                   knowledge_revision_ids=(), areas=(), area_ref=None) -> TestVersion:
+                   knowledge_revision_ids=(), areas=(), area_ref=None, origin=None) -> TestVersion:
         """`areas` become the test's memberships; a legacy `area_ref` is one more area. A test drafted with areas and
-        no story came from exploration (`origin`), which is what the run rule reads."""
+        no story came from exploration (`origin`), which is what the run rule reads. `origin="exploration"` says so
+        for a draft with no areas (only the stricter value can be asked for)."""
+        if origin is not None and origin != "exploration":
+            raise Invalid('origin can only be "exploration" (a test drafted from exploration); leave it out otherwise')
         areas = () if areas is None else areas
         if not isinstance(areas, (list, tuple)) or not all(isinstance(k, str) and k for k in areas):
             raise Invalid("areas are a list of area keys")
         if area_ref is not None and not isinstance(area_ref, str):
             raise Invalid("area_ref is an area key")
         area_keys = list(dict.fromkeys([*(areas or ()), *([area_ref] if area_ref else [])]))
-        origin = "exploration" if area_keys and not story_ref else "story"
+        origin = "exploration" if origin == "exploration" or (area_keys and not story_ref) else "story"
         with self.db.connect() as conn:
             proj = conn.execute("select * from projects where key = %s for update", (project,)).fetchone()
             if not proj:

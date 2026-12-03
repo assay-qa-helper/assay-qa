@@ -244,7 +244,8 @@ def resolve_selection(svc, project: str, selection: dict) -> list[str]:
 
 def bulk(svc, project: str, action: str, selection: dict, target=None, note: str | None = None) -> dict:
     """Apply one action to a selection, all or nothing. The target is a set or plan key, an area key (`add_area`,
-    `remove_area`), or `{"from": area, "to": area}` (`move_area`). Area actions organise: no new test version."""
+    `remove_area`), or `{"from": area, "to": area}` (`move_area`). Area actions organise: no new test version.
+    `remove_area` and `move_area` skip tests not directly in the area and list them as `skipped`."""
     if action not in BULK_ACTIONS:
         raise Invalid(f"action must be one of {list(BULK_ACTIONS)}")
     if action == "move_area":
@@ -263,12 +264,13 @@ def bulk(svc, project: str, action: str, selection: dict, target=None, note: str
     skipped = None
     with svc.db.connect() as conn:  # one transaction: resolve the selection, then write through the service
         keys = _resolve(conn, project, selection)
-        if action == "remove_area":  # tests not directly in the area (e.g. only in a sub-area) are skipped
+        if action in ("remove_area", "move_area"):  # tests not directly in the area (e.g. only in a sub-area) are skipped
+            source = target if action == "remove_area" else target["from"]
             members = {r["key"] for r in conn.execute(
                 """select t.key from test_areas ta join tests t on t.id = ta.test_id join areas a on a.id = ta.area_id
-                   where a.key = %s and t.key = any(%s)""", (target, keys))}
-            if not conn.execute("select 1 from areas where key = %s", (target,)).fetchone():
-                raise NotFound(f"area {target} does not exist")
+                   where a.key = %s and t.key = any(%s)""", (source, keys))}
+            if not conn.execute("select 1 from areas where key = %s", (source,)).fetchone():
+                raise NotFound(f"area {source} does not exist")
             skipped = [k for k in keys if k not in members]
             keys = [k for k in keys if k in members]
         if keys:

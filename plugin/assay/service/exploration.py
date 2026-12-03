@@ -66,19 +66,32 @@ class ExplorationMixin(ServiceBase):
             safety["action_policy"] = "submit_safe"  # `all` exists only per area, on disposable environments
         return safety
 
+    def _exploration_areas(self, exp) -> dict:
+        """{area key: the area that answers for it}: the exploration's areas, or every area of the project. Retired
+        areas stay in (their pages can still be claimed and keep the area's own rules); a merged area answers with
+        its target."""
+        keys = exp.area_keys or [a.key for a in self.list_areas(exp.project_key, include_retired=True)]
+        out = {}
+        with self.db.connect() as conn:
+            for key in keys:
+                out[key] = self.get_area(self._live_area_key(conn, key))
+        return out
+
     def effective_action_policies(self, exploration_id) -> dict:
         """Each area's action policy as it applies in this exploration: `all` only on a disposable environment."""
         exp = self.get_exploration(exploration_id)
         disposable = self.environment_info(exp.project_key, exp.environment)["exploration"] == "disposable"
-        # Retired areas stay in: their pages can still be claimed and must keep the area's own policy.
-        keys = exp.area_keys or [a.key for a in self.list_areas(exp.project_key, include_retired=True)]
-        out = {}
-        for key in keys:
-            with self.db.connect() as conn:
-                live = self._live_area_key(conn, key)  # a merged area answers with its target's policy
-            policy = self.get_area(live).action_policy
-            out[key] = "submit_safe" if policy == "all" and not disposable else policy
-        return out
+        return {key: "submit_safe" if a.action_policy == "all" and not disposable else a.action_policy
+                for key, a in self._exploration_areas(exp).items()}
+
+    def effective_exclusions(self, exploration_id) -> dict:
+        """Each area's exclusions for this exploration: `places` (absolute for its environment: never visit them or
+        below them), `actions` (never perform them) and the list `as_written`."""
+        from assay.service.frontier import classify_exclusions
+
+        exp = self.get_exploration(exploration_id)
+        url = self.environment_info(exp.project_key, exp.environment)["url"]
+        return {key: classify_exclusions(a.exclusions, url) for key, a in self._exploration_areas(exp).items()}
 
     def _exp_row(self, conn, exploration_id, lock=False):
         eid = self._uuid(exploration_id, "exploration id")
@@ -112,10 +125,13 @@ class ExplorationMixin(ServiceBase):
             pid = self._project_row(conn, project)["id"]
             area_ids = []
             for key in areas or ():
+                key = self._live_area_key(conn, key)  # a merged area resolves to its target
                 a = conn.execute("select id, project_id from areas where key = %s", (key,)).fetchone()
                 if not a or a["project_id"] != pid:
                     raise Invalid(f"area {key} is not an area of {project}")
-                area_ids.append(str(a["id"]))
+                self._refuse_retired(conn, key)
+                if str(a["id"]) not in area_ids:
+                    area_ids.append(str(a["id"]))
             eid = conn.execute("""insert into explorations (project_id, environment, roles, area_ids, budget_minutes,
                                                             budget_entries, safety, started_by, goal)
                                   values (%s,%s,%s,%s,%s,%s,%s,%s,%s) returning id""",

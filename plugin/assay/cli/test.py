@@ -18,7 +18,8 @@ def _load(path):
 
 
 @command("test", "draft", help="Draft a new test from a JSON file {title, preconditions, steps:[{action,expected,basis,citation}], "
-                              "story_ref, areas:[area keys], knowledge}",
+                              "story_ref, areas:[area keys], knowledge, origin: \"exploration\" (drafted from "
+                              "exploration)}",
          args=[PROJECT_ARG, arg("--file", required=True)])
 def draft(args):
     d = _load(args.file)
@@ -27,13 +28,16 @@ def draft(args):
         raise Invalid("areas is a list of area keys")
     t = backend().draft_test(project_key(args), d.get("title"), d.get("preconditions", ""), d.get("steps"),
                              d.get("story_ref"), d.get("knowledge_revision_ids", ()), areas=areas,
-                             area_ref=d.get("area_ref"))  # legacy single area: one more membership
+                             area_ref=d.get("area_ref"),  # legacy single area: one more membership
+                             origin=d["origin"] if "origin" in d else None)
     return {"test": t.to_dict()}
 
 
-@command("test", "areas", help="List the areas a test belongs to", args=[arg("key")])
+@command("test", "areas", help="List the areas a test belongs to, and every change to them (who, when)",
+         args=[arg("key")])
 def areas_(args):
-    return {"areas": backend().test_areas(args.key)}
+    svc = backend()
+    return {"areas": svc.test_areas(args.key), "area_changes": svc.test_area_changes(args.key)}
 
 
 @command("test", "area-add", help="Add a test to areas (organising: no new version, no approval)",
@@ -103,9 +107,12 @@ def needs_change(args):
             else svc.mark_needs_change(args.key, args.note)}
 
 
-@command("test", "history", help="All versions of a test", args=[arg("key")])
+@command("test", "history", help="All versions of a test, and its area changes (no versions of their own)",
+         args=[arg("key")])
 def history(args):
-    return {"versions": [t.to_dict() for t in backend().test_history(args.key)]}
+    svc = backend()
+    return {"versions": [t.to_dict() for t in svc.test_history(args.key)],
+            "area_changes": svc.test_area_changes(args.key)}
 
 
 @command("test", "executions", help="Every execution a test was an item of, newest first, with verdict and runs",

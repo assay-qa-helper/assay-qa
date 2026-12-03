@@ -9,10 +9,12 @@ def add(args):
     return {"entries": [e.to_dict() for e in out]}
 
 
-@command("frontier", "claim", help="Claim the next places to explore for an approved exploration",
-         args=[arg("exploration_id"), arg("--limit", type=int, default=1)])
+@command("frontier", "claim", help="Claim the next places to explore for an approved exploration (--area: only in these "
+                                   "areas and their sub-areas)",
+         args=[arg("exploration_id"), arg("--limit", type=int, default=1), arg("--area", action="append", default=[])])
 def claim(args):
-    return {"entries": [e.to_dict() for e in backend().claim_frontier(args.exploration_id, args.limit)]}
+    return {"entries": [e.to_dict() for e in backend().claim_frontier(args.exploration_id, args.limit,
+                                                                      areas=args.area or None)]}
 
 
 @command("frontier", "mark", help="Mark a claimed place explored, linking the observation sources recorded there",

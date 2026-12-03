@@ -236,6 +236,7 @@ def build(svc, scope: str, key: str) -> Path:
             tests = [t for t in svc.list_tests(project) if t.story_ref == key and t.status != "retired"]
             title = f"Story {key}"
         else:
+            key = svc.live_area_key(key)  # a merged area's report is its target's
             area = svc.get_area(key)
             project, title = area.project_key, f"{area.name} ({area.key})"
             tests = [t for t in svc.list_tests(project, area=key) if t.status != "retired"]

@@ -308,12 +308,12 @@ def test_bulk_add_remove_move_area_atomic(svc, world):
     assert out == {"applied": 2, "keys": [t1, t4], "skipped": [t2]}
     assert [a["key"] for a in svc.test_areas(t1)] == [cart] and svc.test_areas(t4) == []
     assert [a["key"] for a in svc.test_areas(t2)] == [cart]
-    # move: T3 is not in Cart, so moving T1, T3 from Cart to Sellers changes nothing
-    with pytest.raises(Invalid, match=t3):
-        q.bulk(svc, "ACME", "move_area", {"keys": [t1, t3]}, target={"from": cart, "to": sell})
-    assert [a["key"] for a in svc.test_areas(t1)] == [cart]
+    # move skips tests not directly in the source area, like remove: T3 is not in Cart
+    out = q.bulk(svc, "ACME", "move_area", {"keys": [t1, t3]}, target={"from": cart, "to": sell})
+    assert out == {"applied": 1, "keys": [t1], "skipped": [t3]}
+    assert [a["key"] for a in svc.test_areas(t1)] == [sell]
     sel = {"filter": {"group": "area", "group_key": cart}}
-    assert q.bulk(svc, "ACME", "move_area", sel, target={"from": cart, "to": sell})["keys"] == [t1, t2]
+    assert q.bulk(svc, "ACME", "move_area", sel, target={"from": cart, "to": sell})["keys"] == [t2]
     assert [a["key"] for a in svc.test_areas(t2)] == [sell]
     # organising is not changing: no new versions
     assert {k: svc.get_test(k).version for k in (t1, t2, t3, t4)} == before

@@ -60,6 +60,10 @@ class AreasMixin(ServiceBase):
             key = cur["merged_key"]
         raise Invalid(f"area {key} sits in a merge chain that is too long or loops")
 
+    def live_area_key(self, key: str) -> str:
+        with self.db.connect() as conn:
+            return self._live_area_key(conn, key)
+
     def _parent_id(self, conn, project_id, parent: str | None):
         """The id of a live parent area. A merged parent resolves to its target; a retired one is refused."""
         if not parent:
@@ -133,20 +137,20 @@ class AreasMixin(ServiceBase):
             parent_id = cur["parent_area_id"] if parent is None else self._parent_id(conn, area["project_id"], parent)
             if parent_id != cur["parent_area_id"]:
                 self._check_not_below(conn, area["id"], parent_id, key)
-            content_changed = ((name is not None and name.strip() != current.name)
-                               or (description is not None and description != current.description)
-                               or parent_id != cur["parent_area_id"])
+            # Only the user revises an area (main session or UI), so a rename or move keeps its status.
             if status is None:
-                # Changing what an area is withdraws its confirmation: only the user re-confirms it.
-                status = "proposed" if content_changed and current.status == "confirmed" else current.status
-            return self._insert_area_revision(
+                status = current.status
+            out = self._insert_area_revision(
                 conn, area["id"], current.version + 1,
                 current.name if name is None else name,
                 current.description if description is None else description,
                 parent_id, status,
                 current.action_policy if action_policy is None else action_policy,
-                current.exclusions if exclusions is None else list(exclusions),
+                current.exclusions if exclusions is None else [x.strip() for x in exclusions],
                 cur["merged_into_area_id"], note)
+            if exclusions is not None:
+                self._mark_excluded(conn, area["id"], current.project_key, out.exclusions)
+            return out
 
     def _check_not_below(self, conn, area_id, parent_id, key):
         """An area cannot sit under itself or under one of its own sub-areas."""
@@ -213,11 +217,13 @@ class AreasMixin(ServiceBase):
         return conn.execute(AREA_SELECT + " where r.parent_area_id = %s" + LATEST + " order by a.seq", (area_id,)).fetchall()
 
     def _revision_like(self, conn, area_id, cur, **changes) -> Area:
-        """The next revision of an area with only `changes` different (status, parent_area_id, merged_into)."""
+        """The next revision of an area with only `changes` different (status, parent_area_id, merged_into,
+        action_policy, exclusions, note)."""
         return self._insert_area_revision(
             conn, area_id, cur["version"] + 1, cur["name"], cur["description"],
             changes.get("parent_area_id", cur["parent_area_id"]), changes.get("status", cur["status"]),
-            cur["action_policy"], cur["exclusions"], changes.get("merged_into", cur["merged_into_area_id"]))
+            changes.get("action_policy", cur["action_policy"]), changes.get("exclusions", cur["exclusions"]),
+            changes.get("merged_into", cur["merged_into_area_id"]), changes.get("note"))
 
     def merge_area(self, key: str, into: str, base_version: int) -> Area:
         """Move everything an area holds into another area of the same project and retire it, in one transaction."""
@@ -242,6 +248,14 @@ class AreasMixin(ServiceBase):
                 self._move_test_area(conn, t["key"], key, into)
             conn.execute("update knowledge_items set area_id = %s where area_id = %s", (dst["id"], src["id"]))
             conn.execute("update frontier_entries set area_id = %s where area_id = %s", (dst["id"], src["id"]))
+            conn.execute("update test_sets set area_id = %s where area_id = %s", (dst["id"], src["id"]))
+            # Merging never loosens safety: the target keeps every exclusion of both and the stricter policy.
+            exclusions = list(dict.fromkeys([*(dcur["exclusions"] or []), *(scur["exclusions"] or [])]))
+            policy = min(dcur["action_policy"], scur["action_policy"], key=ACTION_POLICIES.index)
+            if exclusions != list(dcur["exclusions"] or []) or policy != dcur["action_policy"]:
+                self._revision_like(conn, dst["id"], dcur, exclusions=exclusions, action_policy=policy,
+                                    note=f"merge of {key}: its exclusions and the stricter policy kept")
+            self._mark_excluded(conn, dst["id"], _area(dcur).project_key, exclusions)
             # A running exploration scoped to the source follows its entries to the target.
             conn.execute("""update explorations e set area_ids = (
                                 select coalesce(jsonb_agg(x order by o), '[]'::jsonb) from (

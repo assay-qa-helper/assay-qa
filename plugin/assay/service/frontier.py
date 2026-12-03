@@ -60,16 +60,54 @@ def normalise_locator(raw: str, base_url: str) -> str:
     return urlunsplit((scheme, host + port, path, query, ""))
 
 
+def _place(exclusion: str, base_url: str) -> str | None:
+    """An exclusion naming a place, normalised like a locator (a path is relative to the environment's origin); None
+    for an exclusion that describes an action ("Delete account")."""
+    exclusion = (exclusion or "").strip()
+    if not exclusion or not _is_url(exclusion):
+        return None
+    return normalise_locator(exclusion, base_url)
+
+
+def excluded_by(locator: str, exclusion: str, base_url: str) -> bool:
+    """A web page is excluded by a place at or above it; a named state ("Account › Delete dialog") by an action of
+    the same name, or one it sits inside."""
+    place = _place(exclusion, base_url)
+    if place is not None:
+        if _scheme(place) not in URL_SCHEMES or _scheme(locator) not in URL_SCHEMES:
+            return locator == place
+        return locator == place or locator.startswith(place.rstrip("/") + "/") or locator.startswith(place + "?")
+    if _scheme(locator) is not None:
+        return False
+    name, action = locator.strip().casefold(), exclusion.strip().casefold()
+    return name == action or name.startswith(action + " ›")
+
+
+def exclusion_reason(locator: str, exclusions, base_url: str) -> str | None:
+    for x in exclusions or ():
+        if excluded_by(locator, x, base_url):
+            return f"excluded in its area ({x})"
+    return None
+
+
+def classify_exclusions(exclusions, base_url: str) -> dict:
+    """What the explorer needs: the places (absolute, for this environment), the actions, and the list as written."""
+    exclusions = list(exclusions or [])
+    places = [_place(x, base_url) for x in exclusions]
+    return {"places": [p for p in places if p is not None],
+            "actions": [x for x, p in zip(exclusions, places) if p is None], "as_written": exclusions}
+
+
 def _entry(r) -> FrontierEntry:
     return FrontierEntry(r["id"], r["project_key"], r["area_key"], r["environment"], r["role"], r["locator"], r["title"],
                          r["status"], r["reason"], r["explored_at"], [UUID(str(s)) for s in r["source_ids"] or []])
 
 
 class FrontierMixin(ServiceBase):
-    def _off_limits_reason(self, locator: str, safety: dict, area_exclusions: list[str]) -> str | None:
+    def _off_limits_reason(self, locator: str, safety: dict, area_exclusions: list[str], base_url: str) -> str | None:
         scheme = _scheme(locator)
-        if scheme is None:
-            return None  # a named state inside the app
+        if scheme is None:  # a named state inside the app
+            return exclusion_reason(locator, area_exclusions, base_url)
         if scheme not in URL_SCHEMES:
             return f"not a web page ({scheme})"
         origin = origin_of(locator)
@@ -79,10 +117,7 @@ class FrontierMixin(ServiceBase):
         for pattern in safety.get("exclude_paths") or []:
             if fnmatch.fnmatch(path, pattern):
                 return f"excluded path ({pattern})"
-        for prefix in area_exclusions:
-            if locator == prefix or locator.startswith(prefix.rstrip("/") + "/") or locator.startswith(prefix + "?"):
-                return f"excluded in its area ({prefix})"
-        return None
+        return exclusion_reason(locator, area_exclusions, base_url)
 
     def add_frontier(self, exploration_id, locator: str, title: str = "", area: str | None = None) -> list[FrontierEntry]:
         """One entry per role of the exploration. Places outside the allowed scope are stored off_limits."""
@@ -96,9 +131,10 @@ class FrontierMixin(ServiceBase):
                 a = conn.execute("select id, project_id from areas where key = %s", (area,)).fetchone()
                 if not a or a["project_id"] != exp["project_id"]:
                     raise Invalid(f"area {area} is not an area of {exp['project_key']}")
+                self._refuse_retired(conn, area)  # a retired area that was not merged takes no new places
                 area_id = a["id"]
                 exclusions = list(self._area_row(conn, area)[1]["exclusions"] or [])
-            reason = self._off_limits_reason(norm, exp["safety"], exclusions)
+            reason = self._off_limits_reason(norm, exp["safety"], exclusions, env["url"])
             out = []
             for role in exp["roles"]:
                 row = conn.execute("""insert into frontier_entries (project_id, area_id, environment, role, locator, title,
@@ -114,20 +150,42 @@ class FrontierMixin(ServiceBase):
                 out.append(_entry(conn.execute(FRONTIER_SELECT + " where f.id = %s", (row["id"],)).fetchone()))
             return out
 
-    def claim_frontier(self, exploration_id, limit: int = 1) -> list[FrontierEntry]:
+    def _area_ids_below(self, conn, project_id, keys) -> list[str]:
+        """The ids of the named areas (a merged key resolves to its target) and of every area below them."""
+        roots = []
+        for key in keys:
+            live = self._live_area_key(conn, key)
+            a = conn.execute("select id, project_id from areas where key = %s", (live,)).fetchone()
+            if not a or a["project_id"] != project_id:
+                raise Invalid(f"area {key} is not an area of this project")
+            roots.append(a["id"])
+        rows = conn.execute("""
+            with recursive latest as (
+              select distinct on (r.area_id) r.area_id, r.parent_area_id from area_revisions r
+              join areas a on a.id = r.area_id where a.project_id = %s order by r.area_id, r.version desc
+            ), below(id) as (
+              select unnest(%s::uuid[]) union select l.area_id from below b join latest l on l.parent_area_id = b.id
+            ) select id from below""", (project_id, roots)).fetchall()
+        return [str(r["id"]) for r in rows]
+
+    def claim_frontier(self, exploration_id, limit: int = 1, areas=None) -> list[FrontierEntry]:
         """Next places to explore for this exploration: found, then stale, then explored longer ago than stale_days.
-        Concurrent explorers never get the same entry (row locks, skip locked)."""
+        `areas`: only places in these areas or below them. Concurrent explorers never get the same entry (row locks,
+        skip locked)."""
         with self.db.connect() as conn:
             exp = self._exp_row(conn, exploration_id)
             if exp["status"] != "active":
                 raise NotApproved(f"exploration {exp['id']} is {exp['status']}; the user approves it first "
                                   "(assay explore approve)")
+            wanted = self._area_ids_below(conn, exp["project_id"], areas) if areas else None
         left = self.budget_left(exploration_id)
         if left["entries"] <= 0 or left["minutes"] <= 0:
             return []
         limit = max(0, min(limit, left["entries"]))
         stale_days = int(exp["safety"].get("stale_days", 30))
         area_filter = " and f.area_id::text = any(%(areas)s)" if exp["area_ids"] else ""
+        if wanted is not None:
+            area_filter += " and f.area_id::text = any(%(wanted)s)"
         with self.db.connect() as conn:
             ids = conn.execute(f"""
                 select f.id from frontier_entries f
@@ -140,7 +198,7 @@ class FrontierMixin(ServiceBase):
                 order by case f.status when 'found' then 0 when 'stale' then 1 else 2 end, f.created_at, f.id
                 limit %(n)s for update skip locked""",
                 {"p": exp["project_id"], "env": exp["environment"], "roles": list(exp["roles"]),
-                 "stale": stale_days, "areas": list(exp["area_ids"] or []), "n": limit,
+                 "stale": stale_days, "areas": list(exp["area_ids"] or []), "wanted": wanted or [], "n": limit,
                  "claim_mins": CLAIM_EXPIRY_MINUTES}).fetchall()
             ids = [r["id"] for r in ids]
             if ids:
@@ -186,6 +244,27 @@ class FrontierMixin(ServiceBase):
                 self.revise_area(area.key, area.version, exclusions=[*area.exclusions, row["locator"]])
         with self.db.connect() as conn:
             return _entry(conn.execute(FRONTIER_SELECT + " where f.id = %s", (eid,)).fetchone())
+
+    def _mark_excluded(self, conn, area_id, project_key: str, exclusions) -> int:
+        """An area's exclusions apply to the places already in it: a found, stale or explored place they cover goes
+        off limits with the reason, so it is never claimed again."""
+        if not exclusions:
+            return 0
+        urls: dict = {}
+        n = 0
+        for r in conn.execute("""select id, environment, locator from frontier_entries
+                                 where area_id = %s and status in ('found', 'stale', 'explored')""", (area_id,)).fetchall():
+            if r["environment"] not in urls:
+                try:
+                    urls[r["environment"]] = self.environment_info(project_key, r["environment"])["url"]
+                except (NotFound, Invalid):  # an environment since removed: its paths cannot be resolved
+                    urls[r["environment"]] = None
+            base = urls[r["environment"]]
+            reason = exclusion_reason(r["locator"], exclusions, base) if base else None
+            if reason:
+                n += conn.execute("""update frontier_entries set status = 'off_limits', reason = %s, claimed_by = null,
+                                     claimed_at = null where id = %s""", (reason, r["id"])).rowcount
+        return n
 
     def mark_area_stale(self, area_key: str) -> int:
         with self.db.connect() as conn:
