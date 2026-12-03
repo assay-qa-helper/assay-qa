@@ -92,6 +92,18 @@ def _json_default(v: Any):
     raise TypeError(f"not JSON serialisable: {type(v).__name__}")
 
 
+class _LocalHTTPServer(ThreadingHTTPServer):
+    """No reverse lookup of the bound address: HTTPServer.server_bind calls socket.getfqdn, which can take
+    30 s or more on some macOS hosts, and the UI never uses the name."""
+
+    def server_bind(self):
+        import socketserver
+
+        socketserver.TCPServer.server_bind(self)
+        host, port = self.server_address[:2]
+        self.server_name, self.server_port = host, port
+
+
 class UIServer:
     def __init__(self, service_factory: Callable[[], Any], port: int = 0):
         self._service_factory = service_factory
@@ -121,7 +133,7 @@ class UIServer:
         class Handler(_Handler):
             server_ui = ui
 
-        self._httpd = ThreadingHTTPServer((BIND, self._port), Handler)
+        self._httpd = _LocalHTTPServer((BIND, self._port), Handler)
         self._httpd.daemon_threads = True
         self._thread = threading.Thread(target=self._httpd.serve_forever, name="assay-ui", daemon=True)
         self._thread.start()

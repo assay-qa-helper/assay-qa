@@ -797,3 +797,18 @@ def test_failed_start_reports_exit_code_and_log_tail(monkeypatch):
         ui_cli._spawn(0, "k" * 40)
     msg = str(e.value)
     assert "exit code 3" in msg and "boom: cannot bind" in msg and "k" * 40 not in msg
+
+
+def test_server_start_skips_slow_hostname_lookup(monkeypatch):
+    """HTTPServer.server_bind calls socket.getfqdn, which can take 30 s+ on some macOS hosts; the UI never needs it."""
+    import socket
+
+    def hang(*a, **k):
+        raise AssertionError("getfqdn must not be called")
+
+    monkeypatch.setattr(socket, "getfqdn", hang)
+    srv = UIServer(lambda: None, 0)
+    try:
+        assert srv.start() > 0
+    finally:
+        srv.stop()
