@@ -1,6 +1,6 @@
 // The test list used on the Tests page and (Task 6) inside a set and a plan: search, filters, the selection menu,
 // bulk actions and pagination. Actions are always <button> elements; links only navigate.
-import { useCallback, useEffect, useMemo, useRef, useState } from "./vendor/htm-preact-standalone.mjs";
+import { useEffect, useMemo, useRef, useState } from "./vendor/htm-preact-standalone.mjs";
 import { get, post, query } from "./api.mjs";
 import {
   html, enc, plural, useFetch, useProject, attempt, notify, confirmDialog, textDialog, pickDialog, copyRunCommand,
@@ -71,6 +71,7 @@ function names(keys, map) {
   return keys.map((k) => (map && map[k]) || k).join(", ");
 }
 
+const EMPTY_SET = new Set();
 export const EMPTY_FILTER = { q: "", status: "", marks: "", last: "" };
 export const ALL_FILTERS = ["status", "marks", "last"];
 
@@ -143,7 +144,10 @@ export function TestList({ project, fetchParams = {}, actions = [], columns = DE
   const page = pageState.key === filterKey ? pageState.page : 1;
   const setPage = (p) => setPageState({ key: filterKey, page: p });
   const [size, setSize] = useState(50);
-  const [picked, setPicked] = useState(() => new Set());
+  // Ticked tests belong to the filter (group, search, filters) they were ticked in; paging keeps them.
+  const [pickedState, setPickedState] = useState({ key: filterKey, set: new Set() });
+  const picked = pickedState.key === filterKey ? pickedState.set : EMPTY_SET;
+  const setPicked = (set) => setPickedState({ key: filterKey, set });
   const [allState, setAll] = useState(null); // the filter snapshot when "Select all N matching" is on
   const all = allState && JSON.stringify(allState) === filterKey ? allState : null;
   // "All matching" ends with its filter; it must not come back when the same filter is chosen again.
@@ -166,7 +170,7 @@ export function TestList({ project, fetchParams = {}, actions = [], columns = DE
     }
   }, [d]);
   const count = all ? total : picked.size;
-  const clear = useCallback(() => { setPicked(new Set()); setAll(null); }, []);
+  const clear = () => { setPicked(new Set()); setAll(null); };
   const toggle = (key) => {
     const next = new Set(picked);
     if (next.has(key)) next.delete(key); else next.add(key);

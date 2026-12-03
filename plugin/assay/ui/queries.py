@@ -71,7 +71,8 @@ def _project(conn, key):
 
 
 def _group_filter(group, group_key, params):
-    """An extra where clause (over f) limiting the tests to one area, set or plan."""
+    """An extra where clause (over f) limiting the tests to one area, set or plan. A set or plan named by key is
+    listed even when archived (group counts still leave archived ones out)."""
     _check(group, GROUPS, "group")
     if group == "none" or group_key is None:
         return ""
@@ -80,9 +81,9 @@ def _group_filter(group, group_key, params):
         return "and f.area_ref is null" if group_key == "none" else "and f.area_ref = %(gkey)s"
     if group == "set":
         return """and exists (select 1 from test_set_members m join test_sets s on s.id = m.set_id
-                              where m.test_id = f.test_id and s.key = %(gkey)s and s.archived_at is null)"""
+                              where m.test_id = f.test_id and s.key = %(gkey)s)"""
     return """and exists (select 1 from test_plan_entries m join test_plans s on s.id = m.plan_id
-                          where m.ref_id = f.test_id and s.key = %(gkey)s and s.archived_at is null)"""
+                          where m.ref_id = f.test_id and s.key = %(gkey)s)"""
 
 
 def _marks(row) -> dict:
@@ -102,6 +103,10 @@ def search_tests(svc, project: str, *, q: str = "", group: str = "area", group_k
     params = _params(project, q, status, marks, last)
     gfilter = _group_filter(group, group_key, params)
     params.update(limit=size, offset=(page - 1) * size)
+    order = "f.seq"
+    if group == "plan" and group_key is not None:  # a plan lists its tests in plan order
+        order = ("(select m.position from test_plan_entries m join test_plans s on s.id = m.plan_id "
+                 "where m.ref_id = f.test_id and s.key = %(gkey)s), f.seq")
     with svc.db.connect() as conn:
         _project(conn, project)
         rows = conn.execute(CTE + f"""
@@ -109,7 +114,7 @@ def search_tests(svc, project: str, *, q: str = "", group: str = "area", group_k
                    a.key as area_key,
                    (select r.name from area_revisions r where r.area_id = a.id order by r.version desc limit 1) as area_name
             from f left join users nu on nu.id = f.needs_change_by left join areas a on a.key = f.area_ref
-            where f.match {gfilter} order by f.seq limit %(limit)s offset %(offset)s""", params).fetchall()
+            where f.match {gfilter} order by {order} limit %(limit)s offset %(offset)s""", params).fetchall()
         total = rows[0]["total"] if rows else conn.execute(
             CTE + f"select count(*) as n from f where f.match {gfilter}", params).fetchone()["n"]
         ids = [r["test_id"] for r in rows]

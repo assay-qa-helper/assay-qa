@@ -127,6 +127,12 @@ def test_subagent_denied_set_plan_execution_writes():
         assert not decide(bash(cmd, **SUB)).allow, cmd
 
 
+def test_subagent_denied_set_plan_rename_main_allowed():
+    for cmd in ["assay set rename ACME-S1 --name X", "assay plan rename ACME-P1 --name X"]:
+        assert not decide(bash(cmd, **SUB)).allow, cmd
+        assert decide(bash(cmd)).allow, cmd
+
+
 def test_subagent_may_read_sets_plans_executions():
     for cmd in ["assay set show ACME-S1", "assay plan show ACME-P1", "assay execution show ACME-E1",
                 "assay set suggest"]:

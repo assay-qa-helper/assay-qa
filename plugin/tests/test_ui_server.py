@@ -224,6 +224,54 @@ def test_evidence_served_by_id_only(ui, svc, project, tmp_path):
     assert resp.status == 200 and js(payload)["run"]["evidence"][0]["label"] == "after share"
 
 
+def _evidence(svc, tmp_path, data=b"0123456789"):
+    t = mk(svc)
+    run = svc.start_run(t.key, 1, "local")
+    f = tmp_path / "log.txt"
+    f.write_bytes(data)
+    return svc.add_evidence(run.id, f, "log").id
+
+
+def _range(port, path, cookie, rng):
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+    headers = {"Host": f"127.0.0.1:{port}", "Cookie": cookie}
+    if rng:
+        headers["Range"] = rng
+    conn.request("GET", path, headers=headers)
+    resp = conn.getresponse()
+    payload = resp.read()
+    conn.close()
+    return resp, payload
+
+
+@pytest.mark.parametrize("rng,status,body,crange", [
+    (None, 200, b"0123456789", None),
+    ("bytes=2-5", 206, b"2345", "bytes 2-5/10"),
+    ("bytes=7-", 206, b"789", "bytes 7-9/10"),
+    ("bytes=-3", 206, b"789", "bytes 7-9/10"),
+    ("bytes=5-99", 206, b"56789", "bytes 5-9/10"),
+    ("bytes=10-", 416, b"", "bytes */10"),
+    ("bytes=-0", 416, b"", "bytes */10"),
+    ("bytes=5-2", 416, b"", "bytes */10"),
+    ("bytes=0-1,4-5", 200, b"0123456789", None),
+    ("items=0-1", 200, b"0123456789", None),
+])
+def test_evidence_byte_ranges(ui, svc, project, tmp_path, rng, status, body, crange):
+    srv, port = ui
+    cookie = login(srv, port)
+    eid = _evidence(svc, tmp_path)
+    resp, payload = _range(port, f"/api/evidence/{eid}", cookie, rng)
+    assert resp.status == status
+    if status != 416:
+        assert payload == body
+    assert resp.getheader("Content-Range") == crange
+    assert resp.getheader("Accept-Ranges") == "bytes"
+    assert resp.getheader("X-Content-Type-Options") == "nosniff"
+    assert "sandbox" in resp.getheader("Content-Security-Policy")
+    if status == 206:
+        assert resp.getheader("Content-Length") == str(len(body))
+
+
 def test_evidence_outside_store_refused(ui, svc, project, tmp_path):
     srv, port = ui
     cookie = login(srv, port)
@@ -415,6 +463,18 @@ def test_ui_command_prints_no_key(run_cli, project, opened, capsys, stop_ui):
     cookie = resp.getheader("Set-Cookie").split(";", 1)[0]
     resp, payload = get(st["port"], "/api/projects", cookie)  # the detached server reaches the configured database
     assert resp.status == 200 and [p["key"] for p in js(payload)["projects"]] == ["ACME"]
+
+
+def test_ui_without_a_browser_says_so_and_still_hides_the_key(run_cli, project, monkeypatch, stop_ui):
+    import webbrowser
+
+    urls = []
+    monkeypatch.setattr(webbrowser, "open", lambda url, *a, **k: urls.append(url) or False)
+    out = run_cli("ui")
+    st = _ui_json()
+    assert out == {"ok": True, "url": f"http://127.0.0.1:{st['port']}/", "running": True, "opened": False,
+                   "hint": "No browser could be opened; run assay ui on a machine with a browser"}
+    assert urls[0].split("#", 1)[1] not in json.dumps(out)
 
 
 def test_second_ui_replaces_server_and_old_session_ends(run_cli, project, opened, stop_ui):

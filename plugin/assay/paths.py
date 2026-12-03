@@ -42,5 +42,5 @@ def browser_state_dir() -> Path:
 
 
 def ui_state_file() -> Path:
-    """The running local UI's port, pid and control secret (mode 0600). Never readable by subagents."""
+    """The running local UI's port, pid and instance id (mode 0600). Nothing secret: the login key is never stored."""
     return home() / "state" / "ui.json"

@@ -158,5 +158,8 @@ def ui(args):
     st = _spawn(args.port, key)
     _write_state(st)
     query = f"?project={quote(args.project, safe='')}" if args.project else ""
-    webbrowser.open(f"http://127.0.0.1:{st['port']}/login{query}#{key}")
-    return {"url": f"http://127.0.0.1:{st['port']}/", "running": True}
+    opened = webbrowser.open(f"http://127.0.0.1:{st['port']}/login{query}#{key}")
+    out = {"url": f"http://127.0.0.1:{st['port']}/", "running": True}
+    if not opened:
+        out.update(opened=False, hint="No browser could be opened; run assay ui on a machine with a browser")
+    return out

@@ -59,7 +59,7 @@ def test_group_counts_and_matches(svc, world):
     assert [(g["key"], g["count"], g["matches"]) for g in plans] == [("ACME-P1", 2, 1)]
     svc.archive_set("ACME-S1")
     assert q.group_counts(svc, "ACME", group="set") == []
-    assert keys(q.search_tests(svc, "ACME", group="set", group_key="ACME-S1")) == []
+    assert keys(q.search_tests(svc, "ACME", group="set", group_key="ACME-S1")) == ["ACME-T1", "ACME-T3"]  # named: still listed
 
 
 def test_no_area_group(svc, world):
@@ -212,3 +212,21 @@ def test_bool_page_and_size_rejected(svc, world):
         q.search_tests(svc, "ACME", page=True)
     with pytest.raises(Invalid):
         q.search_tests(svc, "ACME", size=True)
+
+
+def test_plan_group_lists_tests_in_plan_order(svc, world):
+    t1, t2, t3, t4 = [t.key for t in world["t"]]
+    plan = svc.create_plan("ACME", "Ordered")
+    svc.add_to_plan(plan.key, [t4, t1, t3])
+    assert keys(q.search_tests(svc, "ACME", group="plan", group_key=plan.key)) == [t4, t1, t3]
+    assert keys(q.search_tests(svc, "ACME", group="none")) == [t1, t2, t3, t4]  # elsewhere: by seq
+
+
+def test_archived_set_and_plan_still_list_their_tests_when_named(svc, world):
+    t1, t2, t3, _ = [t.key for t in world["t"]]
+    svc.archive_set(world["set"].key)
+    svc.archive_plan(world["plan"].key)
+    assert keys(q.search_tests(svc, "ACME", group="set", group_key=world["set"].key)) == [t1, t3]
+    assert keys(q.search_tests(svc, "ACME", group="plan", group_key=world["plan"].key)) == [t2, t3]
+    assert q.group_counts(svc, "ACME", group="set") == []
+    assert q.group_counts(svc, "ACME", group="plan") == []

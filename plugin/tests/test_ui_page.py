@@ -307,6 +307,22 @@ def test_search_debounce_keeps_a_filter_chosen_meanwhile(seeded):
     assert "0 selected" in second["after"] and "matching selected" not in second["after"]
 
 
+def test_picked_tests_do_not_carry_over_to_another_group_or_filter(seeded):
+    """Ticked tests belong to the filter they were ticked in: changing the group or a filter clears them."""
+    t1 = seeded["t1"]
+    result = _render(seeded, [
+        {"hash": "#/p/ACME/tests", "actions": [{"check": f"Select {t1}"}, {"wait": 100}, {"click": "Set"},
+                                               {"wait": 150}]},
+        {"actions": [{"check": f"Select {t1}"}, {"wait": 100}, {"choose": ["Status", "approved"]}, {"wait": 150}]},
+    ])
+    first, second = result["steps"]
+    assert "1 selected" in first["acted"][1]
+    assert "0 selected" in first["after"]
+    assert "Mark obsolete" in first["disabled"] and "Copy run command" in first["disabled"]
+    assert "1 selected" in second["acted"][1]
+    assert "0 selected" in second["after"]
+
+
 def test_page_is_clamped_when_the_last_page_empties(seeded):
     """After a removal empties the last page, the list moves to the new last page."""
     one = {"ok": True, "total": 51, "page": 1, "size": 50, "items": []}

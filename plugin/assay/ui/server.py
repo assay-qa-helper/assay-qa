@@ -190,6 +190,23 @@ class _Error(Exception):
         self.status, self.code, self.message = status, code, message
 
 
+_RANGE = re.compile(r"bytes=(\d*)-(\d*)")
+
+
+def _byte_range(header: str | None, size: int):
+    """One `bytes=a-b`, `a-` or `-n` range: (first, last, size), "unsatisfiable", or None (serve it all).
+    Several ranges and other units are ignored (the whole file is served)."""
+    m = _RANGE.fullmatch((header or "").strip())
+    if not m or (not m[1] and not m[2]):
+        return None
+    if not m[1]:  # the last n bytes
+        n = int(m[2])
+        return "unsatisfiable" if n == 0 or size == 0 else (max(size - n, 0), size - 1, size)
+    first = int(m[1])
+    last = min(int(m[2]), size - 1) if m[2] else size - 1
+    return "unsatisfiable" if first >= size or last < first else (first, last, size)
+
+
 class _Handler(BaseHTTPRequestHandler):
     server_ui: UIServer
     server_version = "Assay"
@@ -330,7 +347,17 @@ class _Handler(BaseHTTPRequestHandler):
             extra = {"Content-Security-Policy": EVIDENCE_CSP}
             if not media.startswith(INLINE_EVIDENCE):
                 extra["Content-Disposition"] = "attachment"
-            self._send(200, result.path.read_bytes(), media, extra)
+            data = result.path.read_bytes()
+            extra["Accept-Ranges"] = "bytes"
+            status, window = 200, _byte_range(self.headers.get("Range"), len(data))
+            if window == "unsatisfiable":
+                extra["Content-Range"] = f"bytes */{len(data)}"
+                self._send(416, b"", media, extra)
+                return
+            if window:
+                status, data = 206, data[window[0]:window[1] + 1]
+                extra["Content-Range"] = f"bytes {window[0]}-{window[1]}/{window[2]}"
+            self._send(status, data, media, extra)
             return
         self._json(200, {"ok": True, **result})
 
