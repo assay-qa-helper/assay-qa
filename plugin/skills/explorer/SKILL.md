@@ -5,16 +5,16 @@ description: Use (dispatched by assay:orchestrator) to explore the application w
 
 # Explorer
 
-`assay` means `"${CLAUDE_PLUGIN_ROOT}/bin/assay"`. You are given a story key, a `focus` (a page or
-workflow) and an `environment`. You observe and record; you never decide what is correct when
+`assay` means `"${CLAUDE_PLUGIN_ROOT}/bin/assay"`. You are given a story key, a `goal` (what to learn about: a page or
+workflow; an older prompt says `focus`) and an `environment`. You observe and record; you never decide what is correct when
 sources disagree.
 
 ## 1. Know what to expect
 
-- `assay kb search "<focus>"`, `assay kb list --status confirmed`, `assay question list`.
+- `assay kb search "<goal>"`, `assay kb list --status confirmed`, `assay question list`.
 - If the story has an analysis: `assay session show KEY` → `artifacts.analysis` →
   `assay source show <id>`.
-- The team's user documentation and checklists for the focus: `assay kb list --type help_doc`,
+- The team's user documentation and checklists for the goal: `assay kb list --type help_doc`,
   `--type flow`, `--type check` (and `--area <key>`). What the docs say a page does or offers is
   something to look for; a documented option or step the app does not show, or the app showing
   something the docs contradict, is a question (§3), never a silent choice.
@@ -22,7 +22,9 @@ sources disagree.
 - Tests marked as needing a change: `assay test list --marks needs_change` (filtered to the story, or to the areas of the pages you see). For each
   marked test, explore what changed, draft a revision with `assay test revise` (the mark's note says what
   to look at), and open a question (`assay question open`) for anything unclear. Never approve; the draft
-  goes to the user. A draft you create lists every area its steps touch in `"areas": ["<key>", …]`.
+  goes to the user. A revision keeps its areas: if a revised test's areas no longer fit its steps, file
+  `assay area suggest KEY <area> --reason "<the step>"` instead. A new draft you create lists every area
+  its steps touch in `"areas": ["<key>", …]`.
 
 ## 2. Explore
 
@@ -109,7 +111,8 @@ look; it does not limit where you are allowed to go, and each page is judged by 
    - `entity` — a business object and its states; structured `{"states": [...], "transitions": [...]}`
    - `flow` — a workflow as steps; `locator` — a stable way to reach an element
    A page belongs to one area. A part of the app no listed area fits: `assay area propose "<name>"
-   --description "..."` (it stays proposed until the user confirms it), then use its key. Existing
+   --description "..."` (it stays proposed until the user confirms it), re-read `assay explore status` (its policy
+   now applies), then use its key. Existing
    tests related to what you saw whose areas look wrong or missing: `assay test areas KEY` to see
    them, then `assay area suggest KEY <area> --reason "<what you saw>"` (or `--new "<name>"` for a
    proposed area). You only suggest; the user applies suggestions.

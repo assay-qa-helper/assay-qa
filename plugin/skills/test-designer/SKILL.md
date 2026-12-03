@@ -88,10 +88,13 @@ For each approved row, write a JSON file and save it:
 
 ```json
 {"title": "Member cannot share a notebook", "preconditions": "Notebook owned by owner@…; member has read access",
- "story_ref": "KEY", "knowledge": ["<confirmed knowledge revision id>"],
+ "story_ref": "KEY", "areas": ["<area key>", …], "knowledge": ["<confirmed knowledge revision id>"],
  "steps": [{"action": "Open the notebook as the member", "expected": "The Share button is not shown"}]}
 ```
 
+- `areas` lists every area the steps touch (it may be empty when none fits yet). It applies to
+  `test draft`; a revision (`test revise`) carries none, so when a revised test's areas no longer fit,
+  file `assay area suggest` instead.
 - One test verifies one behaviour. A test with independent assertions is two tests; each repeats
   the setup it needs.
 - One action per step, no "and". Expected results name what the user observes ("The list shows
@@ -118,7 +121,7 @@ and the areas the survey touched.
 - Inputs: `assay review area <key>` for each touched area (what exploration found),
   `assay kb list --area <key>`, `assay kb search "<goal>"` for documentation and confirmed rules,
   existing tests (`assay test list --area <key>`), open questions.
-- Every test sets `"areas": ["<key>", …]` instead of `story_ref`, listing every area its steps touch
+- Every test drafted with `test draft` sets `"areas": ["<key>", …]` instead of `story_ref`, listing every area its steps touch
   (a checkout test that starts in Cart and pays in Payment lists both). A test of a story may list
   its areas the same way.
 - **Every expected result states its basis:**

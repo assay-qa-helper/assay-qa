@@ -8,7 +8,7 @@ next_line: "Show the explorer's observations and new questions to the user verba
 ---
 Invoke the assay:explorer skill with the Skill tool first, then follow it exactly.
 
-Explore the application for {key} and record what you observe.
+Explore the application for {key} (story mode takes `goal`, or `focus` in older prompts) and record what you observe.
 
 Context:
 {params_block}

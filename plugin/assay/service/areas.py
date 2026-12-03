@@ -239,6 +239,11 @@ class AreasMixin(ServiceBase):
                 row = self._area_row(conn, area)[1]
                 if row["status"] == "retired" and not row["merged_into_area_id"]:
                     raise Invalid(f"area {area} is retired")
+            dup = conn.execute("""select s.id from area_suggestions s where s.test_id = %s and s.status = 'open'
+                                  and (s.area_id = %s or (s.area_id is null and lower(s.new_name) = lower(%s)))""",
+                               (t["id"], area_id, new_name)).fetchone()
+            if dup:
+                return _suggestion(conn.execute(SUGGESTION_SELECT + " where s.id = %s", (dup["id"],)).fetchone())
             sid = conn.execute("""insert into area_suggestions (project_id, test_id, area_id, new_name, reason, created_by)
                                   values (%s,%s,%s,%s,%s,%s) returning id""",
                                (t["project_id"], t["id"], area_id, new_name, reason.strip(), self.actor.id)).fetchone()["id"]

@@ -246,3 +246,16 @@ def test_writes_naming_a_merged_area_land_in_the_target(svc, proj):
     assert keys(svc, t.key) == [dst.key]
     svc.add_test_areas(t.key, [gone.key])  # retired and not merged: stays as named
     assert keys(svc, t.key) == [dst.key, gone.key]
+
+
+def test_duplicate_open_suggestion_returns_the_existing_one(svc, proj):
+    a, b = mk(svc, "Sharing"), mk(svc, "Billing")
+    t = draft(svc)
+    s = svc.suggest_area(t.key, a.key, None, "first reason")
+    assert svc.suggest_area(t.key, a.key, None, "second reason").id == s.id
+    n = svc.suggest_area(t.key, None, "Checkout", "r")
+    assert svc.suggest_area(t.key, None, " checkout ", "again").id == n.id
+    assert svc.suggest_area(t.key, b.key, None, "r").id not in (s.id, n.id)
+    assert len(svc.list_area_suggestions("ACME")) == 3
+    svc.dismiss_area_suggestion(s.id)
+    assert svc.suggest_area(t.key, a.key, None, "after dismissal").id != s.id

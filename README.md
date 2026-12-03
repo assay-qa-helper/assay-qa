@@ -56,9 +56,9 @@ Group tests into sets (Assay suggests one per area) and plans (for a feature or 
 
 To see everything in one place, run `assay ui` (or say "open the UI"). It opens a local page in your own browser, served only on `127.0.0.1` and signed in by a one-time link. There you browse all projects and search tests, group them into sets and plans, read each execution's first pass against its final results with screenshots, video, console and network evidence, and approve drafts, confirm knowledge and answer questions. The page never runs anything: "Copy run command" gives you the line to paste into Claude Code. `assay ui --stop` stops it.
 
-Without a story: "explore the app" or "learn the sharing area" builds a map of your app (pages, roles,
+Without a story: "explore the app" or "learn how sharing works" builds a map of your app (pages, roles,
 workflows and business objects, each quoting what was on screen) and opens questions where the app
-and your docs disagree; you confirm a whole area in one review. It can then design tests from what was found ("create tests for the sharing area" — explore if needed, review the
+and your docs disagree; the app is mapped into areas (parts of the app such as Cart or Checkout), and you confirm an area in one review. It can then design tests from what was found ("create tests for the sharing feature" — explore if needed, review the
 rules, draft tests, you approve; nothing runs), and "test the sharing feature" goes one step further: it
 also trial-runs the drafts and shows the results before you approve. Each expected result says whether
 it rests on a documented rule or only describes what the app does today. Official runs happen only when

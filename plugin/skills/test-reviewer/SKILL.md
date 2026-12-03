@@ -6,7 +6,7 @@ description: Use to review draft or existing test cases for a story or feature â
 # Test Reviewer
 
 `assay` means `"${CLAUDE_PLUGIN_ROOT}/bin/assay"`. You only read: `assay test list`, `assay test show`,
-`assay test history`, `assay kb search`, `assay kb list`, `assay question list`, `assay session show`,
+`assay test history`, `assay test areas`, `assay kb search`, `assay kb list`, `assay question list`, `assay session show`,
 `assay source show`, `assay area list`. The one write you make is `assay area suggest` (Check 8). Judge what each test verifies by reasoning about its intent, never by matching
 text.
 
