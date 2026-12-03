@@ -130,7 +130,9 @@ def issue_key(payload: dict) -> str | None:
 READ_TOOLS = {"Read", "Grep", "Glob"}
 RAW_READERS = re.compile(r"\b(cat|head|tail|less|more|grep|egrep|rg|ag|jq|sed|awk|python[0-9.]*|node|ruby|perl|base64|"
                          r"xxd|od|strings|cp|mv|tar|zip|curl|scp|rsync|open)\b")
-STATE_LOAD = re.compile(r"^\s*\S*playwright-cli\b[^|;&<>`$]*\sstate-load\s+(?![^\s]*\.\.)\S*/state/browser/\S+\s*$")
+# The path is literal: no `..`, and no `$` or backticks (a substitution could append any file to an allowed path).
+STATE_LOAD = re.compile(
+    r"^\s*\S*playwright-cli\b[^|;&<>`$]*\sstate-load\s+(?![^\s]*\.\.)[^\s$`]*/state/browser/[^\s$`]+\s*$")
 
 
 def _protected(paths_mod) -> list[Path]:

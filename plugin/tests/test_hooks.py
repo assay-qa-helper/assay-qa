@@ -196,6 +196,8 @@ def test_subagent_denied_ui_command_and_local_curl():
                 "curl -s http://127.0.0.1:51234/api/projects", "wget localhost:51234/", "nc 127.0.0.1 51234"]:
         assert not decide(bash(cmd, **SUB)).allow, cmd
     assert decide(bash("assay ui")).allow  # the person's own session may open the UI
+    for cmd in ["python -m assay.ui.server", "python3 -m assay.ui.server --port 5000", "../.venv/bin/python -m assay.ui.server"]:
+        assert not decide(bash(cmd, **SUB)).allow, cmd
     assert decide(bash("curl -s https://staging.app.local/health", **SUB)).allow
     assert decide(bash("assay test show ACME-T1", **SUB)).allow
 
@@ -318,7 +320,11 @@ def test_state_load_only_takes_saved_browser_sessions():
         for cmd in ["playwright-cli -s=x state-load ~/.assay/state/ui.json",
                     f"playwright-cli -s=x state-load {state}/ui.json",
                     f"playwright-cli -s=x state-load {state}/browser/../ui.json",
-                    "playwright-cli -s=x state-load ~/.assay/secrets.yml"]:
+                    "playwright-cli -s=x state-load ~/.assay/secrets.yml",
+                    "playwright-cli -s=x state-load ~/.assay/state/browser/x.json$(cat ~/.assay/state/ui.json)",
+                    "playwright-cli -s=x state-load ~/.assay/state/browser/x.json`cat ~/.assay/state/ui.json`",
+                    "playwright-cli -s=x state-load $HOME/.assay/state/browser/x.json",
+                    "playwright-cli -s=x state-load ~/.assay/state/browser/${X}.json"]:
             assert not decide(bash(cmd, **SUB)).allow, cmd
         for cmd in ["playwright-cli -s=x state-load ~/.assay/state/browser/ACME/staging/member.json",
                     f"playwright-cli -s=assay-member state-load {state}/browser/ACME/staging/member.json"]:

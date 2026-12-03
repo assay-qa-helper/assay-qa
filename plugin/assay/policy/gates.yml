@@ -81,6 +81,7 @@ profiles:
       - '\b(cat|cp|mv|base64|curl|head|tail|less|more|xxd|od|strings|scp|rsync|zip|tar)\b[^|;&]*state/browser'
       - '\bplaywright-cli\b[^|;&]*\s(cookie-(list|get)|(local|session)storage-(list|get)|state-save)\b'
       - '\bassay["'']?\s+ui\b'
+      - '\bassay\.ui\.server\b'
       - '\b(curl|wget|nc)\b[^|;&\n]*(127\.0\.0\.1|localhost)'
 
   subagent-unknown:
