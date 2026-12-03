@@ -14,4 +14,5 @@ Context:
 {params_block}
 
 Follow the assay:explorer skill — story mode, or survey mode when `mode: survey` and an `exploration_id`
-are given (then `{key}` is the area or project being surveyed). Only one browser agent runs at a time.
+are given (then `{key}` is the project being surveyed, and `goal`, when given, is what the user wants learned;
+an older prompt may give `focus` instead). Only one browser agent runs at a time.

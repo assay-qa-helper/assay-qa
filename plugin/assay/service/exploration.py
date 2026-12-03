@@ -35,7 +35,7 @@ def origin_of(url: str) -> str:
 def _exploration(r) -> Exploration:
     return Exploration(r["id"], r["project_key"], r["environment"], list(r["roles"]), list(r["area_keys"] or []),
                        r["budget_minutes"], r["budget_entries"], r["status"], dict(r["safety"]), dict(r["counts"]),
-                       r["started_by_name"], r["approved_by_name"], r["approved_at"], r["created_at"], r["finished_at"])
+                       r["started_by_name"], r["approved_by_name"], r["approved_at"], r["created_at"], r["finished_at"], r.get("goal"))
 
 
 class ExplorationMixin(ServiceBase):
@@ -90,7 +90,8 @@ class ExplorationMixin(ServiceBase):
         return row
 
     def start_exploration(self, project: str, environment: str, roles: list[str], areas=(),
-                          budget_minutes: int | None = None, budget_entries: int | None = None) -> Exploration:
+                          budget_minutes: int | None = None, budget_entries: int | None = None,
+                          goal: str | None = None) -> Exploration:
         env = self.environment_info(project, environment)
         if env["exploration"] == "forbidden":
             raise NotApproved(f"environment {environment} is not open to exploration; mark it allowed or disposable "
@@ -116,10 +117,10 @@ class ExplorationMixin(ServiceBase):
                     raise Invalid(f"area {key} is not an area of {project}")
                 area_ids.append(str(a["id"]))
             eid = conn.execute("""insert into explorations (project_id, environment, roles, area_ids, budget_minutes,
-                                                            budget_entries, safety, started_by)
-                                  values (%s,%s,%s,%s,%s,%s,%s,%s) returning id""",
+                                                            budget_entries, safety, started_by, goal)
+                                  values (%s,%s,%s,%s,%s,%s,%s,%s,%s) returning id""",
                                (pid, environment, Jsonb(list(roles)), Jsonb(area_ids), minutes, entries, Jsonb(safety),
-                                self.actor.id)).fetchone()["id"]
+                                self.actor.id, (goal or "").strip() or None)).fetchone()["id"]
             return _exploration(self._exp_row(conn, eid))
 
     def approve_exploration(self, exploration_id, note: str | None = None) -> Exploration:

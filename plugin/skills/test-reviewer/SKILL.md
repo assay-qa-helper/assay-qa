@@ -7,7 +7,7 @@ description: Use to review draft or existing test cases for a story or feature �
 
 `assay` means `"${CLAUDE_PLUGIN_ROOT}/bin/assay"`. You only read: `assay test list`, `assay test show`,
 `assay test history`, `assay kb search`, `assay kb list`, `assay question list`, `assay session show`,
-`assay source show`. Judge what each test verifies by reasoning about its intent, never by matching
+`assay source show`, `assay area list`. The one write you make is `assay area suggest` (Check 8). Judge what each test verifies by reasoning about its intent, never by matching
 text.
 
 ## Checks
@@ -35,6 +35,11 @@ text.
 7. **Evidence.** Expected results must rest on the story, confirmed knowledge or an answer. An
    expected result that rests on nothing is a finding; so is a test that ignores an open question.
 
+8. **Areas.** For each test with no area (`assay test areas KEY`), or an area that does not fit its
+   steps, or a step that touches an area it is not filed in, suggest one:
+   `assay area suggest TEST <area> --reason "<quote of the step>"`, or `--new "<name>"` when no
+   listed area fits. Quote the step that shows it. You only suggest; the user accepts or dismisses.
+
 ## Report
 
 ```markdown
@@ -46,9 +51,12 @@ text.
 ## Coverage gaps
 - {rule or scenario} — {proposed test}
 
+## Area suggestions
+- {test} → {area or new name} — "{quoted step}"
+
 ## Summary
-{n} tests reviewed · {m} must-fix · {k} gaps
+{n} tests reviewed · {m} must-fix · {k} gaps · {s} area suggestions
 ```
 
-Return the report verbatim. You cannot change tests, approve them, or write to the tracker; the
+Return the report verbatim. You cannot change tests, approve them, or write to the tracker; you only suggest areas; the
 main session applies the fixes the user picks.

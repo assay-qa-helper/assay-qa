@@ -204,3 +204,12 @@ def test_project_set_rejects_bad_agent_model(run_cli):
     assert "sonnet" in str(err)
     err = run_cli("project", "set", "ACME", "agents.explorer", "opus", "--base-version", str(v), ok=False)
     assert "agents.explorer.model" in str(err)
+
+
+def test_explorer_dispatch_accepts_goal(run_cli):
+    run_cli("project", "create", "ACME", "--name", "Acme")
+    run_cli("project", "use", "ACME")
+    run_cli("session", "init", "ACME-12", "--flow", "A", "--mode", "analysis")
+    out = run_cli("dispatch", "start", "explorer", "ACME-12", "--param", "goal=how sharing works for editors")
+    assert "goal: how sharing works for editors" in out["prompt"]
+    dispatch.clear_marker()

@@ -231,6 +231,7 @@ class Exploration(Record):
     approved_at: datetime | None
     created_at: datetime
     finished_at: datetime | None
+    goal: str | None = None
 
 
 @dataclass(frozen=True)

@@ -19,8 +19,11 @@ approves. Nothing you create can run until it is approved.
   **Acceptance criteria vs the change** table. A criterion marked `partial`, `not found` or
   `differs` gets a test that targets exactly that gap; `not code-visible` ones are tested in the app
   like any other.
-- Existing tests: `assay test list`, and `assay test show` for every test that looks related.
-- Tests marked as needing a change: `assay test list --marks needs_change` (filtered to the area or story you work on). For each
+- Existing tests: `assay test list`, and `assay test show` for every test that looks related. A related
+  existing test that sits in the wrong area, or none (`assay test areas KEY`), gets
+  `assay area suggest KEY <area> --reason "<the step that shows it>"` (or `--new "<name>"`); you only
+  suggest, the user applies it. You set areas directly only on drafts you create.
+- Tests marked as needing a change: `assay test list --marks needs_change` (filtered to the story, or to the areas you work on). For each
   marked test, explore what changed, draft a revision with `assay test revise` (the mark's note says what
   to look at), and open a question (`assay question open`) for anything unclear. Never approve; the draft
   goes to the user.
@@ -38,7 +41,7 @@ cover it. A test list that is "the rules I happened to think of" is the failure 
    option**: each choice in a group, each editable section, each input, toggle, dropdown and switch
    (seller, store, account, language). Add the rules (analysis rules, confirmed knowledge) and the
    roles. If the inventory is missing or thin for a page the feature uses, say so and recommend
-   exploring it (`explore the <area> area`) instead of guessing what is there.
+   exploring it (`explore <what the user wants to cover>`) instead of guessing what is there.
 2. **Team checklists.** Every `check` item that applies to the feature is a row. A confirmed one
    is a `rule` basis (cite its source quote); a proposed one is a lead the user confirms like an
    assumption. A checklist line marked vague gets a row with "needs a concrete expected result"
@@ -107,14 +110,17 @@ approve each test. Approved versions are immutable; changes create a new draft v
 - Never approve tests (`approve` is the user's decision, recorded by the orchestrator).
 - Never invent expected results that no source supports; open a question instead.
 
-## Area mode (no story)
+## Goal mode (no story)
 
-Used by the `explore_and_test` flow for existing features without stories. You are given an area key.
+Used by the `explore_and_test` flow for existing features without stories. You are given the user's goal
+and the areas the survey touched.
 
-- Inputs: `assay review area <key>` (what exploration found), `assay kb list --area <key>`,
-  `assay kb search "<area>"` for documentation and confirmed rules, existing tests
-  (`assay test list --area <key>`), open questions.
-- Every test sets `"area_ref": "<key>"` instead of `story_ref`.
+- Inputs: `assay review area <key>` for each touched area (what exploration found),
+  `assay kb list --area <key>`, `assay kb search "<goal>"` for documentation and confirmed rules,
+  existing tests (`assay test list --area <key>`), open questions.
+- Every test sets `"areas": ["<key>", …]` instead of `story_ref`, listing every area its steps touch
+  (a checkout test that starts in Cart and pays in Payment lists both). A test of a story may list
+  its areas the same way.
 - **Every expected result states its basis:**
   - `"basis": "rule"` with `"citation": "<source id>::<exact quote>"` when documentation, confirmed
     knowledge or a user's answer says what should happen;

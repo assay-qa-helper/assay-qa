@@ -58,3 +58,19 @@ def test_explore_cli(run_cli):
     e = run_cli("explore", "start", "--project", "ACME", "--env", "staging", "--role", "member")["exploration"]
     assert run_cli("explore", "approve", e["id"])["exploration"]["status"] == "active"
     assert run_cli("explore", "status", e["id"])["budget_left"]["entries"] == 40
+
+
+def test_exploration_records_goal(svc, explorable):
+    e = svc.start_exploration("ACME", "staging", ["member"], goal="how sharing works for editors")
+    assert e.goal == "how sharing works for editors"
+    assert svc.get_exploration(e.id).goal == "how sharing works for editors"
+    assert svc.start_exploration("ACME", "staging", ["member"]).goal is None
+
+
+def test_explore_cli_goal(run_cli):
+    run_cli("project", "create", "ACME", "--name", "Acme")
+    run_cli("project", "set", "ACME", "environments.staging", "https://staging.app.local", "--base-version", 1)
+    run_cli("project", "set", "ACME", "roles.member.description", "user", "--base-version", 2)
+    e = run_cli("explore", "start", "--project", "ACME", "--env", "staging", "--role", "member",
+                "--goal", "checkout with a coupon")["exploration"]
+    assert e["goal"] == "checkout with a coupon"

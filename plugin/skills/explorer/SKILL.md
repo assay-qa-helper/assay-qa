@@ -1,6 +1,6 @@
 ---
 name: explorer
-description: Use (dispatched by assay:orchestrator) to explore the application with the configured browser driver, guided by documentation and product knowledge — for a story (story mode) or to survey the app or chosen areas without a story (survey mode) — and record what it shows as observations, proposed app-map knowledge and open questions.
+description: Use (dispatched by assay:orchestrator) to explore the application with the configured browser driver, guided by documentation and product knowledge — for a story (story mode) or to survey the app toward the user's goal without a story (survey mode) — and record what it shows as observations, proposed app-map knowledge and open questions.
 ---
 
 # Explorer
@@ -19,10 +19,10 @@ sources disagree.
   something to look for; a documented option or step the app does not show, or the app showing
   something the docs contradict, is a question (§3), never a silent choice.
 - List the rules you expect to see confirmed or contradicted. Treat proposed knowledge as a lead.
-- Tests marked as needing a change: `assay test list --marks needs_change` (filtered to the area or story you explore). For each
+- Tests marked as needing a change: `assay test list --marks needs_change` (filtered to the story, or to the areas of the pages you see). For each
   marked test, explore what changed, draft a revision with `assay test revise` (the mark's note says what
   to look at), and open a question (`assay question open`) for anything unclear. Never approve; the draft
-  goes to the user.
+  goes to the user. A draft you create lists every area its steps touch in `"areas": ["<key>", …]`.
 
 ## 2. Explore
 
@@ -57,21 +57,23 @@ proposed. Do not approve or confirm anything, and do not write to the tracker.
 # Survey mode
 
 You are given `mode: survey`, an `exploration_id` (already approved by the user), and optionally a
-`focus` (area names). There is no story. Your job is to grow the app map: pages, roles, workflows
-and entities, each cited to what you saw.
+`goal`: what the user wants learned, in their words (an older prompt may give `focus` area names
+instead: treat them as the goal). There is no story. Your job is to grow the app map toward that
+goal: pages, roles, workflows and entities, each cited to what you saw. The goal says where to
+look; it does not limit where you are allowed to go, and each page is judged by the area it is in.
 
 ## Before you start
 
-- `assay explore status <exploration_id>` → environment, roles, areas, safety settings, budget left.
-- `assay kb search "<focus>"`, `assay kb list --status confirmed`, `assay question list`, and the
+- `assay explore status <exploration_id>` → environment, roles, goal, safety settings, budget left.
+- `assay area list` (the map so far) and `assay kb search "<goal>"`, `assay kb list --status confirmed`, `assay question list`, and the
   documentation sources and team checklists for the scope (`assay kb list --type help_doc`, `--type
   flow`, `--type check`): what you expect to see. Where docs and the app disagree, that
   is a question, never your call.
 - Read the driver reference (§2 step 1) and its **Saved sessions** section. Each frontier entry has a
   role: load that role's saved session before visiting it.
 - If there are no entries yet, seed the frontier: `assay frontier add <exploration_id> /` (the
-  environment's start page) and the pages the docs name, each with `--area <key>` when it belongs to
-  a known area (`assay area list`).
+  environment's start page) and the pages the docs name, each with `--area <key>` for the area you judge
+  it to be in (`assay area list`).
 
 ## Loop
 
@@ -92,7 +94,8 @@ and entities, each cited to what you saw.
    Record each state you reach **verbatim** as an observation source (`assay source add --kind observation --title "<page or state>"
    --origin "<url> (<environment>, <role>, <date>)" --content-file <file>`).
 3. Add every link, menu item, tab, dialog and form you find: `assay frontier add <exploration_id>
-   <url or "Page › Dialog"> --title "<label>" [--area <key>]`. Places outside the app are recorded
+   <url or "Page › Dialog"> --title "<label>" [--area <key>]`, with the area you judge that
+   page or dialog to be in. Places outside the app are recorded
    off limits automatically; do not visit them.
 4. `assay frontier mark <entry id> --exploration <exploration_id> --source <observation id>`.
 5. Propose knowledge, each citing an exact quote of an observation, with `--area` and, for pages,
@@ -105,7 +108,11 @@ and entities, each cited to what you saw.
    - `role` — what the role can and cannot see or do here; structured `{"can": [...], "cannot": [...]}`
    - `entity` — a business object and its states; structured `{"states": [...], "transitions": [...]}`
    - `flow` — a workflow as steps; `locator` — a stable way to reach an element
-   New feature areas: `assay area propose "<name>" --description "..."` (they stay proposed).
+   A page belongs to one area. A part of the app no listed area fits: `assay area propose "<name>"
+   --description "..."` (it stays proposed until the user confirms it), then use its key. Existing
+   tests related to what you saw whose areas look wrong or missing: `assay test areas KEY` to see
+   them, then `assay area suggest KEY <area> --reason "<what you saw>"` (or `--new "<name>"` for a
+   proposed area). You only suggest; the user applies suggestions.
 6. Where the app contradicts confirmed knowledge or documentation:
    `assay question open "<what differs>" --source <observation id> --knowledge <confirmed item> --knowledge <new item>`
    — link both the contradicted item and anything you proposed from that observation, so neither is
@@ -113,8 +120,9 @@ and entities, each cited to what you saw.
 
 ## Safety (never break)
 
-- Apply the action policy from `assay explore status`: `area_action_policies` gives each area's policy
-  as it applies here (the exploration's `safety.action_policy` for places without an area):
+- Apply the action policy of the area you are in, from `assay explore status`: `area_action_policies`
+  gives each area's policy as it applies here (the exploration's `safety.action_policy` for places
+  without an area). When you move into another area, its policy applies from then on:
   - `look` — fill fields, open dialogs, but never submit a form or press a button whose label or
     role suggests delete, remove, pay, purchase, send, invite, publish, transfer or cancel
     subscription. `submit_safe` — submit forms that are not in that list. `all` — anything (only on
@@ -127,4 +135,5 @@ and entities, each cited to what you saw.
 ## Finish
 
 `assay explore finish <exploration_id> --counts '{"explored": N, "observations": N, "proposed": N, "questions": N}'`
-and return per-area counts, the areas you proposed, the questions you opened, and any expired roles.
+and return per-area counts, the areas you proposed, the area suggestions you made, the questions you
+opened, and any expired roles.
