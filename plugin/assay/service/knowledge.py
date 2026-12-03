@@ -90,6 +90,7 @@ class KnowledgeMixin(ServiceBase):
     def _area_id(self, conn, project_id, area: str | None):
         if not area:
             return None
+        area = self._live_area_key(conn, area)  # a merged area's content lives in its target
         row = conn.execute("select id, project_id from areas where key = %s", (area,)).fetchone()
         if not row:
             raise NotFound(f"area {area} does not exist")

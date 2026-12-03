@@ -70,10 +70,13 @@ class ExplorationMixin(ServiceBase):
         """Each area's action policy as it applies in this exploration: `all` only on a disposable environment."""
         exp = self.get_exploration(exploration_id)
         disposable = self.environment_info(exp.project_key, exp.environment)["exploration"] == "disposable"
-        keys = exp.area_keys or [a.key for a in self.list_areas(exp.project_key)]
+        # Retired areas stay in: their pages can still be claimed and must keep the area's own policy.
+        keys = exp.area_keys or [a.key for a in self.list_areas(exp.project_key, include_retired=True)]
         out = {}
         for key in keys:
-            policy = self.get_area(key).action_policy
+            with self.db.connect() as conn:
+                live = self._live_area_key(conn, key)  # a merged area answers with its target's policy
+            policy = self.get_area(live).action_policy
             out[key] = "submit_safe" if policy == "all" and not disposable else policy
         return out
 

@@ -82,6 +82,7 @@ class TestsMixin(ServiceBase):
         t = self._test_row(conn, key)
         if not area_keys:
             raise Invalid("name at least one area")
+        area_keys = [self._live_area_key(conn, k) if isinstance(k, str) else k for k in area_keys]
         ids = self._project_areas(conn, t["project_id"], area_keys)
         self._membership_change(conn, t["id"], add=list(ids.values()))
         return self._areas_of(conn, t["id"])

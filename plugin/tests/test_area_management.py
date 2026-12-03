@@ -202,3 +202,47 @@ def test_cli_suggest_accept(run_cli, svc, proj):
     assert len(run_cli("area", "suggestions", "--project", "ACME")["suggestions"]) == 2
     assert run_cli("area", "accept", sg["id"])["suggestion"]["status"] == "accepted"
     run_cli("area", "suggest", t.key, "--reason", "none", ok=False)
+
+
+def test_retired_area_keeps_its_policy_in_exploration(svc, proj):
+    a = mk(svc, "Billing")
+    svc.set_area_action_policy(a.key, 1, "submit_safe")
+    svc.retire_area(a.key, 2)
+    e = svc.approve_exploration(svc.start_exploration("ACME", "staging", ["member"]).id)
+    assert svc.effective_action_policies(e.id) == {a.key: "submit_safe"}
+
+
+def test_merged_area_uses_target_policy(svc, proj):
+    src, dst = mk(svc, "Old"), mk(svc, "New")
+    svc.set_area_action_policy(src.key, 1, "submit_safe")
+    svc.merge_area(src.key, dst.key, 2)
+    e = svc.approve_exploration(svc.start_exploration("ACME", "staging", ["member"]).id)
+    assert svc.effective_action_policies(e.id) == {src.key: "look", dst.key: "look"}
+
+
+def test_merge_rewrites_running_exploration_scope(svc, proj):
+    src, dst = mk(svc, "Old"), mk(svc, "New")
+    e = svc.approve_exploration(svc.start_exploration("ACME", "staging", ["member"], areas=[src.key, dst.key]).id)
+    only = svc.approve_exploration(svc.start_exploration("ACME", "staging", ["member"], areas=[src.key]).id)
+    svc.add_frontier(e.id, "/n", "N", area=src.key)
+    svc.merge_area(src.key, dst.key, 1)
+    assert svc.get_exploration(only.id).area_keys == [dst.key]
+    assert svc.get_exploration(e.id).area_keys == [dst.key]
+    assert [x.locator for x in svc.claim_frontier(only.id)] == [BASE + "/n"]
+
+
+def test_writes_naming_a_merged_area_land_in_the_target(svc, proj):
+    src, dst, gone = mk(svc, "Old"), mk(svc, "New"), mk(svc, "Gone")
+    svc.merge_area(src.key, dst.key, 1)
+    svc.retire_area(gone.key, 1)
+    e = svc.approve_exploration(svc.start_exploration("ACME", "staging", ["member"]).id)
+    [f] = svc.add_frontier(e.id, "/n", "N", area=src.key)
+    assert svc.list_frontier("ACME", area=dst.key)[0].id == f.id
+    s = svc.add_source("ACME", "observation", "P", "Menu › Notebooks shows a New notebook button", BASE + "/n")
+    svc.propose_knowledge("ACME", "page", "P", "b", [Citation(s.id, "New notebook")], area=src.key)
+    assert svc.list_knowledge("ACME", area=dst.key)[0].title == "P"
+    t = draft(svc)
+    svc.add_test_areas(t.key, [src.key])
+    assert keys(svc, t.key) == [dst.key]
+    svc.add_test_areas(t.key, [gone.key])  # retired and not merged: stays as named
+    assert keys(svc, t.key) == [dst.key, gone.key]

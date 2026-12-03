@@ -47,6 +47,19 @@ class AreasMixin(ServiceBase):
         row = conn.execute(AREA_SELECT + " where r.area_id = %s" + LATEST, (area["id"],)).fetchone()
         return area, row
 
+    def _live_area_key(self, conn, key: str) -> str:
+        """Follow `merged_into` from a merged area to the area that holds its content. An unknown key, or a retired
+        area that was not merged, comes back unchanged for the caller to judge."""
+        for _ in range(50):
+            area = conn.execute("select id from areas where key = %s", (key,)).fetchone()
+            if not area:
+                return key
+            cur = conn.execute(AREA_SELECT + " where r.area_id = %s" + LATEST, (area["id"],)).fetchone()
+            if cur["status"] != "retired" or not cur["merged_key"]:
+                return key
+            key = cur["merged_key"]
+        raise Invalid(f"area {key} sits in a merge chain that is too long or loops")
+
     def _parent_id(self, conn, project_id, parent: str | None):
         if not parent:
             return None
@@ -194,6 +207,16 @@ class AreasMixin(ServiceBase):
                 self._move_test_area(conn, t["key"], key, into)
             conn.execute("update knowledge_items set area_id = %s where area_id = %s", (dst["id"], src["id"]))
             conn.execute("update frontier_entries set area_id = %s where area_id = %s", (dst["id"], src["id"]))
+            # A running exploration scoped to the source follows its entries to the target.
+            conn.execute("""update explorations e set area_ids = (
+                                select coalesce(jsonb_agg(x order by o), '[]'::jsonb) from (
+                                  select distinct on (x) x, o from (
+                                    select case when v = %s then %s else v end as x, o
+                                    from jsonb_array_elements_text(e.area_ids) with ordinality as t(v, o)) m
+                                  order by x, o) d)
+                            where e.project_id = %s and e.status <> 'finished' and e.area_ids ? %s""",
+                         (str(src["id"]), str(dst["id"]), src["project_id"], str(src["id"])))
+            # Children keep their status: merging is the user's decision, so it does not withdraw their confirmation.
             for child in self._child_rows(conn, src["id"]):
                 self._revision_like(conn, child["area_id"], child, parent_area_id=dst["id"])
             return self._revision_like(conn, src["id"], scur, status="retired", merged_into=dst["id"])
@@ -250,13 +273,9 @@ class AreasMixin(ServiceBase):
             test = conn.execute("select key from tests where id = %s", (row["test_id"],)).fetchone()["key"]
             if row["area_id"]:
                 key = conn.execute("select key from areas where id = %s", (row["area_id"],)).fetchone()["key"]
-                for _ in range(50):  # follow merges to the live area
-                    cur = self._area_row(conn, key)[1]
-                    if cur["status"] != "retired":
-                        break
-                    if not cur["merged_key"]:
-                        raise Invalid(f"area {key} is retired and was not merged into another")
-                    key = cur["merged_key"]
+                key = self._live_area_key(conn, key)
+                if self._area_row(conn, key)[1]["status"] == "retired":
+                    raise Invalid(f"area {key} is retired and was not merged into another")
             else:
                 project = conn.execute("select key from projects where id = %s", (row["project_id"],)).fetchone()["key"]
                 key = self._propose_area(conn, project, row["new_name"]).key
