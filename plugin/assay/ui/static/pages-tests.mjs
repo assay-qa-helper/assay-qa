@@ -146,13 +146,16 @@ function ChangesTab({ testKey, versions, latest }) {
   const A = ready && a.data.test;
   const B = ready && b.data.test;
   const rows = ready ? diffSteps(A.steps, B.steps) : [];
+  // The single area of versions from before areas became memberships: compared only while the newer version still
+  // has one. A newer version without it moved its areas to memberships (shown under Area changes), not out of an area.
+  const showArea = ready && !!(A.version > B.version ? A : B).area_ref;
   return html`<div class="row">Compare ${pick(from, setFrom)} → ${pick(to, setTo)}</div>
     ${ready ? html`
       <table class="tbl fields"><tbody>
         <${FieldChange} label="Title" from=${A.title} to=${B.title} />
         <${FieldChange} label="Preconditions" from=${A.preconditions} to=${B.preconditions} />
         <${FieldChange} label="Story" from=${A.story_ref} to=${B.story_ref} />
-        <${FieldChange} label="Area" from=${A.area_ref} to=${B.area_ref} />
+        ${showArea ? html`<${FieldChange} label="Area" from=${A.area_ref} to=${B.area_ref} />` : null}
       </tbody></table>
       <table class="tbl">
         <thead><tr><th></th><th>#</th><th>Action</th><th>Expected</th><th>Basis</th></tr></thead>
@@ -306,6 +309,10 @@ export function TestDetailPage({ project, testKey }) {
       <button type="button" class="btn small" disabled=${busy} onClick=${addArea}>+ Area</button>
       <span class="muted small"> Changing areas is instant: no new version, no approval.</span>
     </div>
+    ${(d.area_changes || []).length ? html`<details class="muted small line area-changes">
+      <summary>Area changes (${d.area_changes.length})</summary>
+      <ul>${d.area_changes.map((c, i) => html`<li key=${i}>
+        ${`${when(c.at)} · ${c.by} ${c.action} ${c.area_name || c.area}`}</li>`)}</ul></details>` : null}
     <div class="muted line">
       Sets: ${named(d.sets, sets.data && sets.data.sets)} ·
       Plans: ${named(d.plans, plans.data && plans.data.plans)} · Story: ${t.story_ref || "—"}

@@ -99,13 +99,15 @@ def _test_detail(svc, key: str) -> dict:
         sets = queries._memberships(conn, "test_set_members", "set_id", "test_id", "test_sets", [tid]).get(tid, [])
         plans = queries._memberships(conn, "test_plan_entries", "plan_id", "ref_id", "test_plans", [tid]).get(tid, [])
         areas = svc._areas_of(conn, tid)
+        area_changes = svc._area_changes(conn, tid)
         knowledge = conn.execute("""select r.id, r.item_id, r.version, r.title, r.body, r.status, i.type
                                     from knowledge_revisions r join knowledge_items i on i.id = r.item_id
                                     where r.id = any(%s) order by r.title""",
                                  (list(latest.knowledge_revision_ids),)).fetchall()
     test = latest.to_dict()
     return {"test": test, "versions": sorted(versions, key=lambda v: v["version"]), "sets": sets, "plans": plans,
-            "marks": test.get("marks"), "areas": areas, "knowledge": [_plain(dict(k)) for k in knowledge]}
+            "marks": test.get("marks"), "areas": areas, "area_changes": area_changes,
+            "knowledge": [_plain(dict(k)) for k in knowledge]}
 
 
 def _summary(svc, key: str) -> dict:

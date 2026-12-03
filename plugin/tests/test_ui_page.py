@@ -839,3 +839,69 @@ def test_approvals_area_kinds(mapped):
         {"path": f"/api/area-suggestions/{m['coupon']}/accept", "body": {}, "headers": HEADERS},
         {"path": f"/api/area-suggestions/{m['coupon']}/dismiss", "body": {}, "headers": HEADERS},
         {"path": f"/api/areas/{sellers}/merge", "body": {"into": m["checkout"], "base_version": 1}, "headers": HEADERS}]
+
+
+def test_test_detail_lists_area_changes(mapped):
+    """The test detail shows each membership change (who added or removed which area); the API carries them."""
+    m = mapped
+    t2 = m["t2"]
+    resp, payload = _call(m["port"], "GET", f"/api/tests/{t2}", cookie=m["cookie"])
+    changes = json.loads(payload)["area_changes"]
+    assert [(c["action"], c["area"], c["area_name"], c["by"]) for c in changes] == [
+        ("added", m["checkout"], "Checkout", "tester"), ("added", m["payment"], "Payment", "tester")]
+    assert all(c["at"] for c in changes)
+    result = _render(m, [{"hash": f"#/p/ACME/tests/{t2}"}])
+    text = result["steps"][0]["text"]
+    assert "Area changes" in text and "tester added Checkout" in text and "tester added Payment" in text
+
+
+def _versions_with_area_refs(m, key, refs):
+    out = {}
+    for n, ref in enumerate(refs, 1):
+        resp, payload = _call(m["port"], "GET", f"/api/tests/{key}/versions/{n}", cookie=m["cookie"])
+        body = json.loads(payload)
+        body["test"]["area_ref"] = ref
+        out[f"GET /api/tests/{key}/versions/{n}"] = body
+    return out
+
+
+def test_changes_show_area_only_between_versions_before_memberships(seeded):
+    """The old single area shows in Changes only when both versions predate memberships (the newer one still has
+    an area_ref); a newer version with none moved its areas to memberships and shows no Area row."""
+    t1 = seeded["t1"]
+    moved = _render(seeded, [{"hash": f"#/p/ACME/tests/{t1}", "click": ["Changes v1 → v2"]}],
+                    canned=_versions_with_area_refs(seeded, t1, ["ACME-A77", None]))
+    text = moved["steps"][0]["clicked"][0]
+    assert "Compare" in text and "ACME-A77" not in text
+    both = _render(seeded, [{"hash": f"#/p/ACME/tests/{t1}", "click": ["Changes v1 → v2"]}],
+                   canned=_versions_with_area_refs(seeded, t1, ["ACME-A77", "ACME-A78"]))
+    text = both["steps"][0]["clicked"][0]
+    assert "Area" in text and "ACME-A77" in text and "ACME-A78" in text
+
+
+def test_area_dialogs_name_paths_realistic_exclusions_and_merge_outcome(mapped, svc):
+    """New area's parent options carry the area path; the exclusions example fits a test environment; the merge
+    confirm says what the target's policy and exclusions become (stricter policy, both lists); a bulk move names
+    the tests it skipped."""
+    m = mapped
+    sellers, checkout, t2 = m["sellers"], m["checkout"], m["t2"]
+    svc.set_area_action_policy(checkout, m["checkout_v"], "submit_safe")
+    svc.revise_area(sellers, svc.get_area(sellers).version, exclusions=["/admin"])
+    result = _render(m, [
+        {"hash": f"#/p/ACME/areas/{checkout}", "actions": [{"click": "New area"}, {"wait": 100}]},
+        {"hash": f"#/p/ACME/areas/{m['delivery']}", "actions": [{"click": "Edit exclusions…"}, {"wait": 100}]},
+        {"hash": f"#/p/ACME/areas/{sellers}", "click": ["Merge into…", "Merge"]},
+        {"hash": f"#/p/ACME/areas/{checkout}", "actions": [
+            {"check": f"Select {t2}"}, {"wait": 100}, {"click": "Move to area…"}, {"wait": 100}, {"click": "Move"},
+            {"wait": 150}]},
+    ], canned={"POST /api/p/ACME/bulk": {"ok": True, "applied": 0, "keys": [], "skipped": [t2]}})
+    new, excl, merge, move = result["steps"]
+    assert "Checkout › Payment" in new["acted"][1] and "Checkout › Delivery address" in new["acted"][1]
+    dialog = excl["acted"][1]
+    assert "One per line" in dialog and "production" not in dialog.split("Exclusions in")[1]
+    assert "Delete account" in dialog and "/admin" in dialog
+    confirm = merge["clicked"][1]
+    assert "Merge Sellers into Checkout" in confirm
+    assert "Checkout will then explore with Look only" in confirm
+    assert "“Place order on production” · “/admin”" in confirm
+    assert "1 test not directly in Checkout left as it was" in move["after"]

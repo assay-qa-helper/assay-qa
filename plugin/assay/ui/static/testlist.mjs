@@ -344,10 +344,15 @@ export const bulk = {
   moveToArea: (from, fromName) => ({ label: "Move to area…", run: async (ctx) => {
     const a = await pickArea(ctx.project, { title: `Move ${plural(ctx.count, "test")} from ${fromName} to`,
                                             okLabel: "Move", exclude: [from] });
-    if (a) {
-      await doBulk(ctx, "move_area", { target: { from, to: a.key } },
-                   (n) => `${plural(n, "test")} moved from ${fromName} to ${a.name}`);
-    }
+    if (!a) return;
+    // Tests not directly in this area (only in a sub-area) are skipped by the server and counted in the notice.
+    const r = await post(`/api/p/${enc(ctx.project)}/bulk`, { action: "move_area", selection: ctx.selection,
+                                                              target: { from, to: a.key } });
+    const skipped = r.skipped || [];
+    notify(`${plural(r.applied, "test")} moved from ${fromName} to ${a.name}${skipped.length
+      ? `; ${plural(skipped.length, "test")} not directly in ${fromName} left as ${skipped.length === 1 ? "it was" : "they were"}`
+      : ""}`);
+    ctx.clear();
   } }),
   // Tests only in a sub-area (with "Include sub-areas" on) are skipped by the server and counted in the notice.
   removeFromArea: (key, name) => ({ label: "Remove from this area", run: async (ctx) => {

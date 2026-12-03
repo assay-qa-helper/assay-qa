@@ -2,11 +2,11 @@
 // retired"); right, the selected area: its management, its exploration safety, and its tests, pages and knowledge.
 // Organising tests into areas never changes a test: no new version, no approval, no change to where it may run.
 import { useState } from "./vendor/htm-preact-standalone.mjs";
-import { post, query } from "./api.mjs";
+import { get, post, query } from "./api.mjs";
 import {
   html, enc, plural, useFetch, useGuard, Loading, notify, confirmDialog, nameDialog, openDialog,
 } from "./components.mjs";
-import { TestList, COLUMNS, AreaChips, bulk, treeOrder, pickArea } from "./testlist.mjs";
+import { TestList, COLUMNS, AreaChips, bulk, treeOrder, pickArea, areaPath } from "./testlist.mjs";
 
 const POLICIES = [
   ["look", "Look only", "fill fields and open dialogs, but never submit a form"],
@@ -17,15 +17,23 @@ const POLICY_RANK = { look: 0, submit_safe: 1, all: 2 };
 const POLICY_PILL = { submit_safe: "safe submits", all: "anything" }; // the default, look only, needs no mark
 
 // Merge an area into another live area that is not below it. Asks, then posts; resolves to the target or null.
-// Shared with Approvals (a proposed area: Merge into…).
+// Shared with Approvals (a proposed area: Merge into…). Merging never loosens safety: the target keeps the stricter
+// policy and the exclusions of both, and the confirm says what they become.
 export async function mergeArea(project, area) {
   const target = await pickArea(project, { title: `Merge ${area.name} into…`, okLabel: "Merge",
                                            excludeBelow: area.key });
   if (!target) return null;
+  const [src, dst] = await Promise.all([get(`/api/areas/${enc(area.key)}`), get(`/api/areas/${enc(target.key)}`)]);
+  const policies = [src.area.action_policy, dst.area.action_policy];
+  const policy = policies.sort((x, y) => POLICY_RANK[x] - POLICY_RANK[y])[0];
+  const exclusions = [...new Set([...dst.area.exclusions, ...src.area.exclusions])];
+  const label = POLICIES.find((p) => p[0] === policy)[1];
   const ok = await confirmDialog({
     title: `Merge ${area.name} into ${target.name}`, okLabel: "Merge", danger: true,
     message: `Its tests, pages, knowledge and sub-areas move to ${target.name}, and ${area.name} is retired. `
-      + "History keeps it.",
+      + `History keeps it. ${target.name} will then explore with ${label}`
+      + `${policy !== dst.area.action_policy ? " (the stricter policy)" : ""} and never: `
+      + `${exclusions.length ? exclusions.map((x) => `“${x}”`).join(" · ") : "nothing excluded"}.`,
   });
   if (!ok) return null;
   await post(`/api/areas/${enc(area.key)}/merge`, { into: target.key, base_version: area.version });
@@ -54,8 +62,8 @@ function NewAreaBody({ areas, close }) {
     <label class="field">Parent
       <select value=${parent} onChange=${(e) => setParent(e.target.value)}>
         <option value="">Top level</option>
-        ${treeOrder(areas).map(({ area, depth }) => html`<option key=${area.key} value=${area.key}>
-          ${"  ".repeat(depth)}${area.name}</option>`)}
+        ${treeOrder(areas).map(({ area }) => html`<option key=${area.key} value=${area.key}>
+          ${areaPath(areas, area.key)}</option>`)}
       </select></label>
     <div class="dialog-buttons">
       <button type="button" class="btn" onClick=${() => close(null)}>Cancel</button>
@@ -73,8 +81,9 @@ function ExclusionsBody({ area, close }) {
   };
   return html`<form onSubmit=${submit}>
     <h3>Exclusions in ${area.name}</h3>
-    <p class="muted small">One per line: what the explorer must never do here, whatever the policy, e.g.
-      "Place order" on production.</p>
+    <p class="muted small">One per line: what the explorer must never do or open here, whatever the policy. A
+      place starts with "/" (a path on the environment, e.g. "/admin"); anything else is an action, e.g.
+      "Delete account".</p>
     <textarea rows="6" aria-label="Exclusions" value=${text} onInput=${(e) => setText(e.target.value)}></textarea>
     <div class="dialog-buttons">
       <button type="button" class="btn" onClick=${() => close(null)}>Cancel</button>
@@ -215,18 +224,16 @@ function AreaDetail({ project, areaKey, list }) {
   const rename = guard(async () => {
     const v = await nameDialog({ title: `Rename ${a.key}`, okLabel: "Save", name: a.name, description: a.description });
     if (!v) return;
-    const r = await post(`/api/areas/${enc(a.key)}/rename`, { name: v.name, description: v.description,
-                                                              base_version: a.version });
-    notify(`${a.key} renamed to ${v.name}${a.status === "confirmed" && r.area.status === "proposed"
-      ? "; confirm it again in Approvals" : ""}`);
+    await post(`/api/areas/${enc(a.key)}/rename`, { name: v.name, description: v.description,
+                                                    base_version: a.version });
+    notify(`${a.key} renamed to ${v.name}`);
   });
   const moveUnder = guard(async () => {
     const target = await pickArea(project, { title: `Move ${a.name} under…`, okLabel: "Move", excludeBelow: a.key,
                                              exclude: a.parent_key ? [a.parent_key] : [], top: !!a.parent_key });
     if (!target) return;
-    const r = await post(`/api/areas/${enc(a.key)}/move`, { parent: target.key, base_version: a.version });
-    notify(`${a.name} moved under ${target.name}${a.status === "confirmed" && r.area.status === "proposed"
-      ? "; confirm it again in Approvals" : ""}`);
+    await post(`/api/areas/${enc(a.key)}/move`, { parent: target.key, base_version: a.version });
+    notify(`${a.name} moved under ${target.name}`);
   });
   const merge = guard(async () => {
     const target = await mergeArea(project, a);
