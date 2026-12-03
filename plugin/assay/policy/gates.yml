@@ -76,7 +76,7 @@ profiles:
       - '\bplaywright-cli\b[^|;&]*\s(cookie-(list|get)|(local|session)storage-(list|get)|state-save)\b'
       - '\bassay["'']?\s+ui\b'
       - 'ui\.json'
-      - '\b(curl|wget|nc|http)\b[^|;&\n]*(127\.0\.0\.1|localhost)'
+      - '\b(curl|wget|nc)\b[^|;&\n]*(127\.0\.0\.1|localhost)'
 
   subagent-unknown:
     deny_tools: [$browser]

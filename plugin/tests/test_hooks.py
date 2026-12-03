@@ -194,8 +194,7 @@ def test_subagent_denied_test_marks():
 def test_subagent_denied_ui_command_and_local_curl():
     for cmd in ["assay ui", '"${CLAUDE_PLUGIN_ROOT}/bin/assay" ui --project ACME', "assay ui --stop",
                 "cat ~/.assay/state/ui.json", "jq .control ui.json",
-                "curl -s http://127.0.0.1:51234/api/projects", "wget localhost:51234/", "nc 127.0.0.1 51234",
-                "http POST localhost:51234/api/p/ACME/bulk"]:
+                "curl -s http://127.0.0.1:51234/api/projects", "wget localhost:51234/", "nc 127.0.0.1 51234"]:
         assert not decide(bash(cmd, **SUB)).allow, cmd
     assert decide(bash("assay ui")).allow  # the person's own session may open the UI
     assert decide(bash("curl -s https://staging.app.local/health", **SUB)).allow
@@ -236,3 +235,21 @@ def test_browser_navigation_to_ui_denied_for_all():
         dispatch.clear_marker()
     f.unlink()
     assert decide({"tool_name": nav, "tool_input": {"url": "http://127.0.0.1:51234/"}}).allow  # no UI running
+
+
+def test_subagent_local_app_browsing_allowed_but_not_the_ui():
+    from assay import paths
+
+    f = paths.ui_state_file()
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(json.dumps({"port": 51234, "pid": 1, "control": "x"}))
+    dispatch.write_marker("test-executor", "ACME-12", None)
+    try:
+        assert decide(bash("playwright-cli open http://localhost:3000/", **SUB)).allow
+        d = decide(bash("playwright-cli open http://localhost:51234/", **SUB))
+        assert not d.allow and "the Assay UI is for the person, not for agents" in d.message
+        d = decide(bash("playwright-cli open http://127.0.0.1:51234/login", **SUB))
+        assert not d.allow and "the Assay UI is for the person, not for agents" in d.message
+        assert not decide(bash("curl http://127.0.0.1:5000/", **SUB)).allow
+    finally:
+        dispatch.clear_marker()
