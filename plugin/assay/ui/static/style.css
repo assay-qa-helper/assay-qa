@@ -105,3 +105,28 @@ padding:8px 12px;max-width:420px;box-shadow:0 4px 16px rgba(0,0,0,.15)}
 .notice.bad{border-left-color:var(--bad)}
 
 @media (max-width:760px){.split{flex-direction:column}.groups{width:auto;min-width:0;border-right:0;padding:0}}
+
+/* sets, plans, executions, approvals */
+.dialog.wide{width:min(980px,96vw);max-height:84vh;overflow:auto}
+.picker .testlist{margin-top:6px}
+.standing{display:flex;flex-direction:column;gap:2px}
+.pill.link{display:inline-flex;gap:4px;align-items:center}
+.pill .x{font:inherit;line-height:1;color:var(--muted);background:none;border:0;padding:0 2px;cursor:pointer;border-radius:4px}
+.pill .x:hover:not(:disabled){color:var(--bad)}.pill .x:focus-visible{outline:2px solid var(--accent)}
+tr.clickable{cursor:pointer}tr.clickable:hover td,tr.open td{background:var(--sel)}
+tr.runrow>td{background:var(--bg);padding:10px 12px}
+.run .row{margin-top:0}
+.steps td:last-child{width:260px}
+.shot{margin:0 0 6px;display:inline-block;max-width:240px}
+.shot img{max-width:240px;max-height:160px;border:1px solid var(--line);border-radius:4px;display:block}
+.gallery{display:flex;gap:8px;flex-wrap:wrap;margin:8px 0}
+.video{margin:8px 0}.video video{max-width:100%;max-height:420px;border-radius:6px;background:#000}
+details.evidence{margin:6px 0;border:1px solid var(--line);border-radius:6px;padding:4px 8px;background:var(--card)}
+details.evidence summary,details.req summary,.net details summary{cursor:pointer}
+details pre,.net pre{background:var(--code);padding:6px 8px;border-radius:4px;max-height:360px;overflow:auto;
+white-space:pre-wrap;word-break:break-word;font-size:12px}
+.req{margin:4px 0 4px 8px}.req h5{margin:6px 0 2px;font-size:12px;color:var(--muted)}
+.kv td{padding:1px 8px 1px 0;font-size:12px;vertical-align:top}
+.approvals td{vertical-align:top}.approvals .body{white-space:pre-wrap;margin:2px 0}
+.approvals td.buttons{white-space:nowrap;text-align:right}
+.approvals td.buttons a{margin-right:8px}

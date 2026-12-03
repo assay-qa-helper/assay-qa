@@ -100,7 +100,8 @@ globalThis.fetch = async (path, init = {}) => {
   const hit = fixtures.responses[key] || fixtures.responses[`${method} ${path.split("?")[0]}`];
   const status = hit ? 200 : 404;
   const body = hit || { ok: false, error: { code: "not_found", message: `no fixture for ${key}` } };
-  return { status, ok: status === 200, json: async () => body };
+  return { status, ok: status === 200, json: async () => (typeof body === "string" ? JSON.parse(body) : body),
+           text: async () => (typeof body === "string" ? body : JSON.stringify(body)) };
 };
 
 const settle = () => new Promise((r) => setTimeout(r, 60));
@@ -175,7 +176,8 @@ for (const step of fixtures.steps) {
     try {
       if (a.wait) await new Promise((r) => setTimeout(r, a.wait));
       if (a.click) click(a.click);
-      if (a.type) fireValue(find(doc.body, (n) => n.localName === "input" && n.attributes["aria-label"] === a.type[0]),
+      if (a.type) fireValue(find(doc.body, (n) => (n.localName === "input" || n.localName === "textarea")
+                                             && n.attributes["aria-label"] === a.type[0]),
                             "input", a.type[1]);
       if (a.choose) {
         const lab = find(doc.body, (n) => n.localName === "label" && n.textContent.trim().startsWith(a.choose[0]));

@@ -54,6 +54,8 @@ walks through the whole path.
 
 Group tests into sets (Assay suggests one per area) and plans (for a feature or a release, optionally linked to stories or bugs); "run plan ACME-P1 on staging" starts an execution, "rerun the failures of ACME-E3" a sub-execution, and every test and plan keeps its history.
 
+To see everything in one place, run `assay ui` (or say "open the UI"). It opens a local page in your own browser, served only on `127.0.0.1` and signed in by a one-time link. There you browse all projects and search tests, group them into sets and plans, read each execution's first pass against its final results with screenshots, video, console and network evidence, and approve drafts, confirm knowledge and answer questions. The page never runs anything: "Copy run command" gives you the line to paste into Claude Code. `assay ui --stop` stops it.
+
 Without a story: "explore the app" or "learn the sharing area" builds a map of your app (pages, roles,
 workflows and business objects, each quoting what was on screen) and opens questions where the app
 and your docs disagree; you confirm a whole area in one review. It can then design tests from what was found ("create tests for the sharing area" — explore if needed, review the

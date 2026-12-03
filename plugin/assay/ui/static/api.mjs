@@ -85,6 +85,29 @@ export function post(path, body) {
   return call("POST", path, body);
 }
 
+// An evidence file's text (console logs, network captures). Evidence is not JSON-wrapped, so it has its own reader.
+export async function getText(path) {
+  let resp;
+  try {
+    resp = await fetch(path, { method: "GET", credentials: "same-origin", headers: {} });
+  } catch (e) {
+    markStopped();
+    throw new ApiError(0, "stopped", "Assay UI stopped or signed out — run `assay ui` again");
+  }
+  if (resp.status === 401) {
+    markStopped();
+    throw new ApiError(401, "unauthorized", "Assay UI stopped or signed out — run `assay ui` again");
+  }
+  if (!resp.ok) throw new ApiError(resp.status, "error", `could not load the file (${resp.status})`);
+  return resp.text();
+}
+
+// The address of a file the browser loads itself (an <img>, a <video>, a download), written like the calls above:
+// fileUrl(`/api/evidence/${id}`).
+export function fileUrl(path) {
+  return path;
+}
+
 // A query string from an object, leaving out empty values.
 export function query(params) {
   const q = new URLSearchParams();

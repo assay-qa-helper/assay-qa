@@ -24,6 +24,9 @@ from assay import dispatch, route
     ("review tests for ACME-12", "review_tests"),
     ("ACME-12", "auto_route"),
     ("hello there", "ambiguous"),
+    ("open the ui", "ui"),
+    ("show my tests in the browser", "ui"),
+    ("open assay ui", "ui"),
 ])
 def test_route_intents(message, intent):
     assert route.route(message)["intent"] == intent

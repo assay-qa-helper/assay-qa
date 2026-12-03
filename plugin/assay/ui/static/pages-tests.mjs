@@ -186,11 +186,11 @@ function KnowledgeTab({ knowledge }) {
     <p class="body">${k.body}</p></div>`);
 }
 
-function observedSteps(test) {
+export function observedSteps(test) {
   return test.steps.map((s, i) => (s.basis === "observed" ? i + 1 : 0)).filter(Boolean);
 }
 
-function listWords(nums) {
+export function listWords(nums) {
   return nums.length === 1 ? `Step ${nums[0]}` : `Steps ${nums.slice(0, -1).join(", ")} and ${nums[nums.length - 1]}`;
 }
 

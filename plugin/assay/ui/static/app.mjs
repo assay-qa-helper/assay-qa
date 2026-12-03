@@ -1,14 +1,14 @@
-// The page's entry: a hash router over the shell. Routes: #/ home, #/p/KEY/tests, #/p/KEY/tests/T;
-// sets, plans, executions and approvals come next (Task 6) and show a placeholder until then.
+// The page's entry: a hash router over the shell. Routes: #/ home, #/p/KEY/tests[/T], #/p/KEY/sets[/S],
+// #/p/KEY/plans[/P], #/p/KEY/executions[/E] and #/p/KEY/approvals.
 import { render, useEffect, useState } from "./vendor/htm-preact-standalone.mjs";
 import { html, Shell } from "./components.mjs";
 import { HomePage, TestsPage, TestDetailPage } from "./pages-tests.mjs";
+import { SetsPage, SetDetailPage } from "./pages-sets.mjs";
+import { PlansPage, PlanDetailPage } from "./pages-plans.mjs";
+import { ExecutionsPage, ExecutionDetailPage } from "./pages-executions.mjs";
+import { ApprovalsPage } from "./pages-approvals.mjs";
 
 const KEY = "([A-Za-z0-9][A-Za-z0-9_-]*)";
-
-function Pending({ tab }) {
-  return html`<p class="muted">The ${tab} page is not built yet.</p>`;
-}
 
 function NotFound() {
   return html`<p class="muted">There is no such page. <a href="#/">All projects</a></p>`;
@@ -20,8 +20,18 @@ const ROUTES = [
   [new RegExp(`^/p/${KEY}/tests$`), (p) => html`<${Shell} project=${p} tab="tests"><${TestsPage} key=${p} project=${p} /><//>`],
   [new RegExp(`^/p/${KEY}/tests/${KEY}$`),
    (p, t) => html`<${Shell} project=${p} tab="tests"><${TestDetailPage} key=${t} project=${p} testKey=${t} /><//>`],
-  [new RegExp(`^/p/${KEY}/(sets|plans|executions|approvals)(?:/${KEY})?$`),
-   (p, tab) => html`<${Shell} project=${p} tab=${tab}><${Pending} tab=${tab} /><//>`],
+  [new RegExp(`^/p/${KEY}/sets$`), (p) => html`<${Shell} project=${p} tab="sets"><${SetsPage} key=${p} project=${p} /><//>`],
+  [new RegExp(`^/p/${KEY}/sets/${KEY}$`),
+   (p, s) => html`<${Shell} project=${p} tab="sets"><${SetDetailPage} key=${s} project=${p} setKey=${s} /><//>`],
+  [new RegExp(`^/p/${KEY}/plans$`), (p) => html`<${Shell} project=${p} tab="plans"><${PlansPage} key=${p} project=${p} /><//>`],
+  [new RegExp(`^/p/${KEY}/plans/${KEY}$`),
+   (p, x) => html`<${Shell} project=${p} tab="plans"><${PlanDetailPage} key=${x} project=${p} planKey=${x} /><//>`],
+  [new RegExp(`^/p/${KEY}/executions$`),
+   (p) => html`<${Shell} project=${p} tab="executions"><${ExecutionsPage} key=${p} project=${p} /><//>`],
+  [new RegExp(`^/p/${KEY}/executions/${KEY}$`),
+   (p, e) => html`<${Shell} project=${p} tab="executions"><${ExecutionDetailPage} key=${e} project=${p} execKey=${e} /><//>`],
+  [new RegExp(`^/p/${KEY}/approvals$`),
+   (p) => html`<${Shell} project=${p} tab="approvals"><${ApprovalsPage} key=${p} project=${p} /><//>`],
 ];
 
 function currentPath() {

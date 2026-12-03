@@ -92,15 +92,18 @@ def test_every_api_call_in_the_page_exists():
     calls = []
     for name, text in _modules().items():
         assert not re.search(r"\bfetch\(", text) or name == "api.mjs", f"{name}: call the API through api.mjs"
-        for method, path in re.findall(r"\b(get|post|useFetch)\(\s*`(/api/[^`]*)`", text):
+        for method, path in re.findall(r"\b(get|post|useFetch|getText|fileUrl)\(\s*`(/api/[^`]*)`", text):
             method = "POST" if method == "post" else "GET"
             calls.append((name, method, re.sub(r"\$\{[^}]*\}", "X", path.split("?", 1)[0])))
-    assert len(calls) >= 10
+    assert len(calls) >= 30
+    assert {(m, p) for _, m, p in calls} >= {("GET", "/api/evidence/X"), ("GET", "/api/runs/X"),
+                                              ("GET", "/api/p/X/sets/suggested"), ("POST", "/api/questions/X/answer")}
     for name, method, path in calls:
         assert _route_exists(method, path), (name, method, path)
     for name, text in _modules().items():  # every API path is a template literal in a call the scan above sees
         assert not re.search(r"""["']/api/""", text), name
-        assert len(re.findall(r"`/api/", text)) == len(re.findall(r"\b(?:get|post|useFetch)\(\s*`/api/", text)), name
+        assert len(re.findall(r"`/api/", text)) == len(
+            re.findall(r"\b(?:get|post|useFetch|getText|fileUrl)\(\s*`/api/", text)), name
 
 
 @pytest.fixture
@@ -222,7 +225,8 @@ def _render(seeded, steps, canned=None):
             assert method == "GET", call  # these steps make no writes
             resp, payload = _call(port, "GET", target, cookie=cookie)
             assert resp.status == 200, (call, payload)
-            fixtures["responses"][call] = json.loads(payload)
+            evidence = target.startswith("/api/evidence/")  # a file, not JSON-wrapped: kept as text
+            fixtures["responses"][call] = payload.decode() if evidence else json.loads(payload)
     raise AssertionError("the page kept asking for new API paths")
 
 
@@ -253,7 +257,7 @@ def test_pages_render_in_node(seeded):
     assert "Compare" in changes and "Price must be positive" in changes
     assert "Not in any execution yet." in execs
     assert "A price is positive" in knowledge and "domain rule" in knowledge
-    assert "not built yet" in sets["text"]
+    assert "Smoke" in sets["text"] and "New set" in sets["text"]
 
 
 def test_page_writes_in_node(seeded):
@@ -329,3 +333,232 @@ def test_detail_actions_wait_for_the_one_in_flight(seeded):
         assert label in opened["disabled"], (label, opened["disabled"])
         assert label not in closed["disabled"], label
     assert result["posts"] == []
+
+
+# ---- Task 6: sets, plans, executions with evidence, approvals ----
+
+PNG = bytes.fromhex("89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c489"
+                    "0000000d49444154789c6360000002000154a24f5d0000000049454e44ae426082")
+NETWORK = {"assay_network": 1, "requests": [
+    {"method": "POST", "url": "https://staging.invalid/api/price?id=7", "status": 500, "step": 2, "duration": "40ms",
+     "request_headers": {"content-type": "application/json"}, "request_body": "{\"price\": 0}",
+     "response_headers": {}, "response_body": "{\"error\": \"boom\"}"},
+    {"method": "GET", "url": "https://staging.invalid/listing", "status": 200, "step": 1}]}
+
+
+@pytest.fixture
+def full(seeded, svc):
+    """The seeded project plus: a third (approved) test in the plan, an open question, a plan round E1 where T1 fails
+    with a screenshot, console and network evidence, T1 v2 approved, and the rerun E2 where T1 v2 passes."""
+    tmp = Path(seeded["tmp"])
+    t1, plan = seeded["t1"], seeded["plan"]
+    t3 = svc.draft_test("ACME", "Login works", "", [Step("Log in", "Home shown")])
+    svc.approve_test(t3.key, 1)
+    svc.add_to_plan(plan, [t3.key])
+    question = svc.open_question("ACME", "Can a seller set price 0 for giveaways?")
+    e1 = svc.start_execution("ACME", [plan], "staging")["execution"]
+    svc.approve_gate(e1.key, "execution")
+    run = svc.start_run(t1, 1, "staging", execution=e1.key)
+    (tmp / "step1.png").write_bytes(PNG)
+    (tmp / "console.txt").write_text("Error: price rejected by server\n")
+    (tmp / "network.json").write_text(json.dumps(NETWORK))
+    shot = svc.add_evidence(run.id, tmp / "step1.png", "step 1: the edit form")
+    console = svc.add_evidence(run.id, tmp / "console.txt", "console errors")
+    svc.add_evidence(run.id, tmp / "network.json", "network")
+    svc.finish_run(run.id, "Price 0 was saved", "fail", ["price 0 saved without a message"])
+    ok = svc.start_run(t3.key, 1, "staging", execution=e1.key)
+    svc.finish_run(ok.id, "Home shown", "pass")
+    svc.finish_execution(e1.key)
+    svc.approve_test(t1, 2, accept_observed=True)
+    e2 = svc.rerun_execution(e1.key)["execution"]
+    svc.approve_gate(e2.key, "execution")
+    rerun = svc.start_run(t1, 2, "staging", execution=e2.key)
+    svc.finish_run(rerun.id, "Refused", "pass")
+    svc.finish_execution(e2.key)
+    return {**seeded, "t3": t3.key, "question": str(question.id), "e1": e1.key, "e2": e2.key, "run": str(run.id),
+            "rerun": str(rerun.id), "shot": str(shot.id), "console": str(console.id)}
+
+
+def _getter(seeded):
+    def get(path):
+        resp, payload = _call(seeded["port"], "GET", path, cookie=seeded["cookie"])
+        assert resp.status == 200, (path, payload)
+        body = json.loads(payload)
+        assert body["ok"] is True
+        return body
+    return get
+
+
+def test_routes_render_against_seeded_db_part2(full):
+    get = _getter(full)
+    t1, t2, t3, plan, s = full["t1"], full["t2"], full["t3"], full["plan"], full["set"]
+
+    sets = get("/api/p/ACME/sets")["sets"]
+    assert [(x["key"], x["name"], x["test_keys"], x["description"]) for x in sets] == [(s, "Smoke", [t1], "")]
+    assert get(f"/api/sets/{s}")["set"]["test_keys"] == [t1]
+    suggested = get("/api/p/ACME/sets/suggested")["suggestions"]
+    assert [(x["area_key"], x["name"], x["test_keys"]) for x in suggested] == [(full["area"], "Sellers", [t1])]
+
+    plans = get("/api/p/ACME/plans")["plans"]
+    assert [x["key"] for x in plans] == [plan]
+    detail = get(f"/api/plans/{plan}")
+    assert {"plan", "tests", "standing", "history"} <= set(detail)
+    assert detail["tests"] == [t1, t2, t3]
+    assert detail["standing"] == [{"test_key": t1, "verdict": "pass", "execution": full["e1"]},
+                                  {"test_key": t2, "verdict": "not_run", "execution": None},
+                                  {"test_key": t3, "verdict": "pass", "execution": full["e1"]}]
+    [round_] = detail["history"]
+    assert round_["execution"] == full["e1"] and round_["reruns"] == [full["e2"]]
+    assert [(i["test_key"], i["first_verdict"], i["final_verdict"]) for i in round_["items"]] == [
+        (t1, "fail", "pass"), (t3, "pass", "pass")]
+
+    execs = get("/api/p/ACME/executions")["executions"]
+    assert [(e["key"], e["parent_key"]) for e in execs] == [(full["e2"], full["e1"]), (full["e1"], None)]
+    ex = get(f"/api/executions/{full['e1']}")
+    assert {"execution", "reruns", "evidence", "titles"} <= set(ex)
+    assert ex["titles"] == {t1: "Price must be above zero", t3: "Login works"}
+    assert ex["execution"]["sub_keys"] == [full["e2"]] and ex["execution"]["plan_keys"] == [plan]
+    items = {i["test_key"]: i for i in ex["execution"]["items"]}
+    assert (items[t1]["first_verdict"], items[t1]["final_verdict"], items[t1]["version"]) == ("fail", "pass", 1)
+    [sub] = ex["reruns"]
+    assert sub["key"] == full["e2"] and sub["items"][0]["version_changed"] == {"from": 1, "to": 2}
+    assert sub["items"][0]["run_ids"] == [full["rerun"]]
+    evidence = ex["evidence"][full["run"]]
+    assert [(e["label"], e["media_type"]) for e in evidence] == [
+        ("step 1: the edit form", "image/png"), ("console errors", "text/plain"), ("network", "application/json")]
+    assert all("path" not in e for e in evidence)
+    assert ex["evidence"].get(full["rerun"], []) == []
+    assert get(f"/api/executions/{full['e2']}")["execution"]["parent_key"] == full["e1"]
+
+    run = get(f"/api/runs/{full['run']}")["run"]
+    assert (run["test_key"], run["test_version"], run["verdict"]) == (t1, 1, "fail")
+    assert run["observations"] == ["price 0 saved without a message"] and len(run["evidence"]) == 3
+    resp, payload = _call(full["port"], "GET", f"/api/evidence/{full['shot']}", cookie=full["cookie"])
+    assert resp.status == 200 and resp.getheader("Content-Type") == "image/png" and payload == PNG
+    resp, payload = _call(full["port"], "GET", f"/api/evidence/{full['console']}", cookie=full["cookie"])
+    assert resp.status == 200 and payload.startswith(b"Error: price rejected")
+
+    approvals = get("/api/p/ACME/approvals")
+    assert [(x["key"], x["version"]) for x in approvals["tests"]] == [(t2, 1)]
+    assert [(k["title"], k["status"], k["version"]) for k in approvals["knowledge"]] == [("Prices", "proposed", 1)]
+    assert [(q["id"], q["text"]) for q in approvals["questions"]] == [
+        (full["question"], "Can a seller set price 0 for giveaways?")]
+
+
+def _keys_anywhere(value) -> set:
+    if isinstance(value, dict):
+        return set(value) | {k for v in value.values() for k in _keys_anywhere(v)}
+    if isinstance(value, list):
+        return {k for v in value for k in _keys_anywhere(v)}
+    return set()
+
+
+def test_set_endpoints_have_no_verdicts(full):
+    """Sets show no results anywhere: none of the answers a set page reads carries a verdict."""
+    get = _getter(full)
+    s = full["set"]
+    for path in ("/api/p/ACME/sets", f"/api/sets/{s}", "/api/p/ACME/sets/suggested", "/api/p/ACME/groups?group=set"):
+        keys = _keys_anywhere(get(path))
+        assert not keys & {"verdict", "last", "standing", "first_verdict", "final_verdict"}, (path, keys)
+
+
+def test_task6_pages_render_in_node(full):
+    """Sets (no results), a set with its picker, plans with where it stands and rounds, executions with the first
+    pass against final, a rerun's version change and the run view with its evidence, and the approvals inbox."""
+    t1, t2, t3, s, plan, e1, e2 = (full[k] for k in ("t1", "t2", "t3", "set", "plan", "e1", "e2"))
+    result = _render(full, [
+        {"hash": "#/p/ACME/sets", "click": ["Suggest sets from areas (1)"]},
+        {"hash": f"#/p/ACME/sets/{s}", "click": ["Add tests…"]},
+        {"hash": "#/p/ACME/plans"},
+        {"hash": f"#/p/ACME/plans/{plan}", "click": ["Rounds 1"]},
+        {"hash": "#/p/ACME/executions"},
+        {"hash": f"#/p/ACME/executions/{e1}", "click": ["Open run", f"{e1} · run 1"], "actions": [{"wait": 300}]},
+        {"hash": "#/p/ACME/approvals", "click": ["Questions 1"]},
+    ])
+    sets, set_page, plans, plan_page, execs, ex, approvals = result["steps"]
+
+    for want in ("Sets", "New set", "Suggest sets from areas (1)", s, "Smoke", "Tests", "Description"):
+        assert want in sets["text"], want
+    assert "Sellers" in sets["clicked"][0] and "Create 1 set" in sets["clicked"][0]
+    for want in ("Smoke", "1 test", "Rename", "Add tests…", "Add to plan ▾", "Copy run command", "Archive", t1,
+                 "Remove from set", "Rows 1–1 of 1"):
+        assert want in set_page["text"], want
+    for page in (sets, set_page):  # sets show no results anywhere
+        for word in ("Last result", "Latest round", "not run", "● pass", "● fail"):
+            assert word not in page["text"], word
+    picker = set_page["clicked"][0]
+    assert "Add tests to Smoke" in picker and "Add to Smoke" in picker and t2 in picker and t3 in picker
+
+    assert plan in plans["text"] and "Release" in plans["text"]
+    p = plan_page["text"]
+    for want in ("Release", "Add tests…", "Add a set's tests ▾", "Link story or bug…", "Copy run command",
+                 "Where it stands", "2 pass · 1 not run", "Tests 3", "Rounds 1", "Latest round", "● pass",
+                 "○ not run", e1, "Remove from plan"):
+        assert want in p, want
+    rounds = plan_page["clicked"][0]
+    assert "First pass" in rounds and "1 pass · 1 fail" in rounds and e2 in rounds
+
+    x = execs["text"]
+    assert e1 in x and e2 in x and f"rerun of {e1}" in x and "staging" in x and "finished" in x
+    d = ex["text"]
+    for want in ("First pass: 1 pass · 1 fail", "Final: 2 pass", f"Reruns: {e2}", "Copy rerun command",
+                 "Copy run command", "Price must be above zero", f"v1 → v2 in {e2}", f"pass · {e2}",
+                 "📷 1 · console 1 · network 1", "Login works", f"From plan {plan}"):
+        assert want in d, want
+    opened, first_run = ex["clicked"]
+    assert f"{e2} · run 1" in opened and "This run has no evidence." in opened
+    run = ex["after"]
+    for want in ("Actual: Price 0 was saved", "price 0 saved without a message", "Enter 0", "step 1: the edit form",
+                 "console errors", "Error: price rejected by server", "Failed requests (1)", "500", "/api/price?id=7",
+                 "secrets redacted"):
+        assert want in run, want
+
+    a = approvals["text"]
+    for want in ("All 3", "Tests 1", "Knowledge 1", "Questions 1", t2, "Cart total", "Prices", "A price is positive",
+                 "Can a seller set price 0 for giveaways?", "Review", "Approve", "Dispute", "Confirm", "Answer…",
+                 "Execution approvals stay in the chat"):
+        assert want in a, want
+    assert "Can a seller" in approvals["clicked"][0] and "Cart total" not in approvals["clicked"][0]
+    evidence_calls = [c for c in result["calls"] if c.startswith("GET /api/evidence/")]
+    assert len(evidence_calls) >= 2  # console and network read as text; the screenshot is an <img>, not a fetch
+
+
+def test_task6_page_writes_in_node(full):
+    """Each write the new pages make, with its exact body; the server side of each route is tested above."""
+    s, plan, e1, area, kb, q = (full[k] for k in ("set", "plan", "e1", "area", "kb", "question"))
+    bulk_ok = {"ok": True, "applied": 1, "keys": [full["t1"]]}
+    result = _render(full, [
+        {"hash": "#/p/ACME/approvals", "click": ["Approve", "Confirm", "Answer…"],
+         "actions": [{"type": ["Answer the question", "No, the minimum is 1"]}, {"wait": 50}, {"click": "Save answer"},
+                     {"wait": 150}]},
+        {"hash": f"#/p/ACME/plans/{plan}", "click": ["Add a set's tests ▾", "Copy tests in"]},
+        {"actions": [{"click": "Link story or bug…"}, {"wait": 100}, {"type": ["Tracker key", "ACME-58"]}, {"wait": 50},
+                     {"choose": ["Kind", "bug"]}, {"wait": 50}, {"click": "Link"}, {"wait": 150}]},
+        {"hash": f"#/p/ACME/sets/{s}", "click": ["Add to plan ▾", "Add"]},
+        {"hash": "#/p/ACME/sets", "click": ["Suggest sets from areas (1)", "Create 1 set"]},
+        {"hash": f"#/p/ACME/executions/{e1}", "click": ["Copy rerun command", "Copy"]},
+        {"click": ["Close", "Copy run command"]},
+    ], canned={f"POST /api/tests/{full['t2']}/approve": {"ok": True, "test": {}},
+               f"POST /api/knowledge/{kb.item_id}/confirm": {"ok": True, "knowledge": {}},
+               f"POST /api/questions/{q}/answer": {"ok": True, "question": {}},
+               "POST /api/p/ACME/bulk": bulk_ok,
+               f"POST /api/plans/{plan}/link": {"ok": True, "plan": {}},
+               "POST /api/p/ACME/sets/suggested": {"ok": True, "sets": [{"key": "ACME-S2", "name": "Sellers"}]}})
+    approvals, add_set, link, set_to_plan, suggest, rerun, run = result["steps"]
+    headers = {"Content-Type": "application/json", "X-Assay": "1"}
+    by_set = {"filter": {"group": "set", "group_key": s}}
+    assert result["posts"] == [
+        {"path": f"/api/tests/{full['t2']}/approve", "body": {"version": 1, "accept_observed": False}, "headers": headers},
+        {"path": f"/api/knowledge/{kb.item_id}/confirm", "body": {"base_version": 1}, "headers": headers},
+        {"path": f"/api/questions/{q}/answer", "body": {"resolution": "No, the minimum is 1"}, "headers": headers},
+        {"path": "/api/p/ACME/bulk", "body": {"action": "add_to_plan", "target": plan, "selection": by_set},
+         "headers": headers},
+        {"path": f"/api/plans/{plan}/link", "body": {"key": "ACME-58", "kind": "bug"}, "headers": headers},
+        {"path": "/api/p/ACME/bulk", "body": {"action": "add_to_plan", "target": plan, "selection": by_set},
+         "headers": headers},
+        {"path": "/api/p/ACME/sets/suggested", "body": {"area_keys": [area]}, "headers": headers}]
+    assert "Answer saved" in approvals["after"]
+    assert f"copied into {plan}" in add_set["clicked"][1]
+    assert "Smoke" in add_set["clicked"][0]
+    assert f"rerun the failures of {e1}" in rerun["clicked"][0] and "Copied." in rerun["clicked"][1]
+    assert f"run plan {plan} on staging" in run["clicked"][1]

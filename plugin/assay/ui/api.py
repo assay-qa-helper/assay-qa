@@ -119,8 +119,41 @@ def _run(svc, run_id: str) -> dict:
 
 
 def _plan(svc, key: str) -> dict:
+    """The plan, its tests, where it stands, and its rounds; each round lists its reruns (sub-executions)."""
+    history = _plain(svc.plan_history(key))
+    with svc.db.connect() as conn:
+        rows = conn.execute("""select pe.key as parent, e.key from executions e
+                               join executions pe on pe.id = e.parent_execution_id
+                               where pe.key = any(%s) order by e.created_at, e.seq""",
+                            ([r["execution"] for r in history],)).fetchall()
+    reruns: dict[str, list[str]] = {}
+    for r in rows:
+        reruns.setdefault(r["parent"], []).append(r["key"])
+    for r in history:
+        r["reruns"] = reruns.get(r["execution"], [])
     return {"plan": svc.get_plan(key).to_dict(), "tests": svc.plan_tests(key), "standing": svc.plan_standing(key),
-            "history": _plain(svc.plan_history(key))}
+            "history": history}
+
+
+def _execution(svc, key: str) -> dict:
+    """An execution, its reruns (for a top-level one), each test's latest title, and the evidence list of every run in
+    them, by run id (labels and media types only: the page fetches each file by its evidence id)."""
+    execution = svc.get_execution(key)
+    reruns = [svc.get_execution(k) for k in execution.sub_keys]
+    run_ids = [r for e in (execution, *reruns) for i in e.items for r in i.run_ids]
+    with svc.db.connect() as conn:
+        rows = conn.execute("""select id, run_id, label, media_type, size_bytes from evidence
+                               where run_id = any(%s::uuid[]) order by created_at, id""", (run_ids,)).fetchall()
+        titles = {r["key"]: r["title"] for r in conn.execute(
+            """select distinct on (v.test_id) t.key, v.title from test_versions v join tests t on t.id = v.test_id
+               where t.key = any(%s) order by v.test_id, v.version desc""",
+            (list({i.test_key for i in execution.items}),))}
+    evidence: dict[str, list[dict]] = {}
+    for r in rows:
+        evidence.setdefault(str(r["run_id"]), []).append(_plain({k: r[k] for k in ("id", "label", "media_type",
+                                                                                   "size_bytes")}))
+    return {"execution": execution.to_dict(), "reruns": [e.to_dict() for e in reruns], "titles": titles,
+            "evidence": evidence}
 
 
 def _search(svc, project, q):
@@ -138,12 +171,13 @@ GET_ROUTES: list[tuple[str, Callable[..., Any]]] = [
     (rf"/api/tests/{KEY}/versions/(\d{{1,9}})", lambda svc, q, t, n: {"test": svc.get_test(t, int(n)).to_dict()}),
     (rf"/api/tests/{KEY}/executions", lambda svc, q, t: {"executions": _plain(svc.test_executions(t))}),
     (rf"/api/p/{KEY}/sets", lambda svc, q, p: {"sets": [s.to_dict() for s in svc.list_sets(p)]}),
+    (rf"/api/p/{KEY}/sets/suggested", lambda svc, q, p: {"suggestions": svc.suggest_sets(p)}),
     (rf"/api/sets/{KEY}", lambda svc, q, s: {"set": svc.get_set(s).to_dict()}),
     (rf"/api/p/{KEY}/plans", lambda svc, q, p: {"plans": [x.to_dict() for x in svc.list_plans(p)]}),
     (rf"/api/plans/{KEY}", lambda svc, q, p: _plan(svc, p)),
     (rf"/api/p/{KEY}/executions", lambda svc, q, p: {"executions": [e.to_dict() for e in svc.list_executions(
         p, _one(q, "plan"), _one(q, "status"))]}),
-    (rf"/api/executions/{KEY}", lambda svc, q, e: {"execution": svc.get_execution(e).to_dict()}),
+    (rf"/api/executions/{KEY}", lambda svc, q, e: _execution(svc, e)),
     (rf"/api/runs/{ID}", lambda svc, q, r: _run(svc, r)),
     (rf"/api/evidence/{ID}", lambda svc, q, e: File(*svc.evidence_file(e))),
     (rf"/api/p/{KEY}/approvals", lambda svc, q, p: queries.approvals(svc, p)),

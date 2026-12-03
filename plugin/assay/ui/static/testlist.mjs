@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "./vendor/htm-
 import { get, post, query } from "./api.mjs";
 import {
   html, enc, plural, useFetch, useProject, attempt, notify, confirmDialog, textDialog, pickDialog, copyRunCommand,
-  Marks, Verdict,
+  openDialog, Marks, Verdict,
 } from "./components.mjs";
 
 export const PAGE_SIZES = [50, 100, 200];
@@ -285,4 +285,30 @@ export function needsChangeNote(count) {
     label: `What must change? (${plural(count, "test")}; the next agent working on the area drafts a new version)`,
     okLabel: "Mark needs change", placeholder: "new price rules in 3.4", multiline: true,
   });
+}
+
+// "Add tests…" inside a set or a plan: a dialog holding a TestList of every test of the project. Ticked tests (or
+// all matching) are added to the target; the dialog stays open for more until Close.
+function AddTestsBody({ project, kind, target, targetName, close }) {
+  const isSet = kind === "set";
+  const add = {
+    label: `Add to ${targetName || target}`, primary: true,
+    run: async (ctx) => {
+      const r = await post(`/api/p/${enc(project)}/bulk`, { action: isSet ? "add_to_set" : "add_to_plan", target,
+                                                            selection: ctx.selection });
+      notify(`${plural(r.applied, "test")} added to ${target}${isSet ? "" : "; tests already in it are kept once"}`);
+      ctx.clear();
+    },
+  };
+  return html`<div class="picker">
+    <h3>Add tests to ${targetName || target}</h3>
+    <p class="muted small">Search or filter, tick tests (or select all matching), then add them.</p>
+    <${TestList} project=${project} fetchParams=${{ group: "none" }} actions=${[add]} filters=${["status", "marks"]}
+      columns=${[COLUMNS.key, COLUMNS.title, COLUMNS.area, isSet ? COLUMNS.sets : COLUMNS.plans]} />
+    <div class="dialog-buttons"><button type="button" class="btn" onClick=${() => close(null)}>Close</button></div>
+  </div>`;
+}
+
+export function addTestsDialog(project, kind, target, targetName) {
+  return openDialog(AddTestsBody, { project, kind, target, targetName }, { wide: true });
 }

@@ -120,19 +120,25 @@ export function DialogHost() {
   useEffect(() => {
     if (!d) return undefined;
     const onKey = (e) => { if (e.key === "Escape") d.close(null); };
+    const onNav = () => d.close(null); // a dialog belongs to its page: going elsewhere (e.g. Back) cancels it
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    window.addEventListener("hashchange", onNav);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("hashchange", onNav);
+    };
   }, [d]);
   if (!d) return null;
   const onBackdrop = (e) => { if (e.target === e.currentTarget) d.close(null); };
   return html`<div class="overlay" onClick=${onBackdrop}>
-    <div class="dialog" role="dialog" aria-modal="true">${d.body}</div>
+    <div class=${"dialog" + (d.wide ? " wide" : "")} role="dialog" aria-modal="true">${d.body}</div>
   </div>`;
 }
 
 let openClose = null; // the close of the dialog on screen; a new dialog settles the old one's promise with null
 
-export function openDialog(Body, props) {
+// opts.wide: a wider dialog (one holding a test list).
+export function openDialog(Body, props, opts = {}) {
   return new Promise((resolve) => {
     if (!setDialog) { resolve(null); return; }
     if (openClose) openClose(null);
@@ -144,7 +150,7 @@ export function openDialog(Body, props) {
       resolve(value);
     };
     openClose = close;
-    setDialog({ close, body: html`<${Body} ...${props} close=${close} />` });
+    setDialog({ close, wide: !!opts.wide, body: html`<${Body} ...${props} close=${close} />` });
   });
 }
 
@@ -183,7 +189,7 @@ function TextBody({ title, label, okLabel, placeholder, multiline, close }) {
     <h3>${title}</h3>
     <label class="field">${label}
       ${multiline
-        ? html`<textarea rows="3" value=${text} placeholder=${placeholder || ""}
+        ? html`<textarea rows="3" aria-label=${title} value=${text} placeholder=${placeholder || ""}
                          onInput=${(e) => setText(e.target.value)}></textarea>`
         : html`<input value=${text} placeholder=${placeholder || ""} onInput=${(e) => setText(e.target.value)} />`}
     </label>
@@ -234,6 +240,55 @@ function PickBody({ title, options, okLabel, newLabel, emptyText, close }) {
 
 export function pickDialog(opts) {
   return openDialog(PickBody, opts);
+}
+
+// A name and an optional description (New set, Rename, New plan). Resolves to {name, description} or null.
+function NameBody({ title, okLabel, name: name0, description: desc0, close }) {
+  const [name, setName] = useState(name0 || "");
+  const [description, setDescription] = useState(desc0 || "");
+  const submit = (e) => {
+    e.preventDefault();
+    if (name.trim()) close({ name: name.trim(), description: description.trim() });
+  };
+  return html`<${Autofocus}><form onSubmit=${submit}>
+    <h3>${title}</h3>
+    <label class="field">Name <input aria-label="Name" value=${name} onInput=${(e) => setName(e.target.value)} /></label>
+    <label class="field">Description (optional)
+      <textarea rows="2" aria-label="Description" value=${description}
+                onInput=${(e) => setDescription(e.target.value)}></textarea></label>
+    <div class="dialog-buttons">
+      <button type="button" class="btn" onClick=${() => close(null)}>Cancel</button>
+      <button type="submit" class="btn primary" disabled=${!name.trim()}>${okLabel || "Save"}</button>
+    </div>
+  </form><//>`;
+}
+
+export function nameDialog(opts) {
+  return openDialog(NameBody, opts);
+}
+
+// Copy one fixed chat line (e.g. "rerun the failures of ACME-E3").
+function CopyLineBody({ title, line, note, close }) {
+  const [copied, setCopied] = useState(null);
+  const submit = async (e) => {
+    e.preventDefault();
+    setCopied(await copyText(line));
+  };
+  return html`<${Autofocus}><form onSubmit=${submit}>
+    <h3>${title}</h3>
+    <p class="muted">${note || "Paste it into Claude Code; the run starts and is approved there, not here."}</p>
+    <input class="command" readonly value=${line} onFocus=${(e) => e.target.select()} />
+    ${copied === true ? html`<p class="ok">Copied.</p>` : null}
+    ${copied === false ? html`<p class="warn">Copying is blocked here; select the line above and copy it.</p>` : null}
+    <div class="dialog-buttons">
+      <button type="button" class="btn" onClick=${() => close(null)}>Close</button>
+      <button type="submit" class="btn primary">Copy</button>
+    </div>
+  </form><//>`;
+}
+
+export function copyLine(opts) {
+  return openDialog(CopyLineBody, opts);
 }
 
 // "Copy run command": the chat line to paste into Claude Code. The UI never runs anything itself.
@@ -353,6 +408,37 @@ export function Verdict({ last, project }) {
   return html`<span class=${cls}>● ${last.verdict}</span>${last.execution && project
     ? html` <span class="muted">·</span> <a href=${`#/p/${enc(project)}/executions/${enc(last.execution)}`}>${last.execution}</a>`
     : null}`;
+}
+
+const VERDICT_CLASS = { pass: "ok", fail: "bad", blocked: "warn" };
+
+export function verdictClass(verdict) {
+  return VERDICT_CLASS[verdict] || "muted";
+}
+
+// "26 pass · 3 fail · 1 blocked · 2 not run" from a list of verdicts (null counts as not run).
+export function countLine(verdicts) {
+  const n = { pass: 0, fail: 0, blocked: 0, not_run: 0 };
+  for (const v of verdicts) n[v && v in n ? v : "not_run"] += 1;
+  const parts = [["pass", "pass"], ["fail", "fail"], ["blocked", "blocked"], ["not_run", "not run"]]
+    .filter(([k]) => n[k]).map(([k, label]) => html`<span class=${verdictClass(k)}>${n[k]} ${label}</span>`);
+  if (!parts.length) return html`<span class="muted">no tests</span>`;
+  return parts.reduce((acc, p, i) => (i ? [...acc, " · ", p] : [p]), []);
+}
+
+// A one-at-a-time guard for a page's action buttons: busy stays true until the dialog closes and the request answers.
+export function useGuard() {
+  const [busy, setBusy] = useState(false);
+  const guard = (fn) => async () => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      await attempt(fn);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return [busy, guard];
 }
 
 export function Marks({ marks }) {
