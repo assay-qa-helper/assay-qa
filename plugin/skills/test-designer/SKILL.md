@@ -122,8 +122,9 @@ and the areas the survey touched.
   `assay kb list --area <key>`, `assay kb search "<goal>"` for documentation and confirmed rules,
   existing tests (`assay test list --area <key>`), open questions.
 - Every test drafted with `test draft` sets `"areas": ["<key>", …]` instead of `story_ref`, listing every area its steps touch
-  (a checkout test that starts in Cart and pays in Payment lists both). A test of a story may list
-  its areas the same way.
+  (a checkout test that starts in Cart and pays in Payment lists both), and `"origin": "exploration"` — also
+  when no area fits yet (`"areas": []`), so it keeps the exploration run rule and must cite its rules. A test
+  of a story may list its areas the same way (no `origin` then).
 - **Every expected result states its basis:**
   - `"basis": "rule"` with `"citation": "<source id>::<exact quote>"` when documentation, confirmed
     knowledge or a user's answer says what should happen;

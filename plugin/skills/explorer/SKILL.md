@@ -24,7 +24,8 @@ sources disagree.
   to look at), and open a question (`assay question open`) for anything unclear. Never approve; the draft
   goes to the user. A revision keeps its areas: if a revised test's areas no longer fit its steps, file
   `assay area suggest KEY <area> --reason "<the step>"` instead. A new draft you create lists every area
-  its steps touch in `"areas": ["<key>", …]`.
+  its steps touch in `"areas": ["<key>", …]` and sets `"origin": "exploration"` (it came from what you saw, so it
+  keeps the exploration run rule even with no area).
 
 ## 2. Explore
 
@@ -34,7 +35,8 @@ sources disagree.
 2. `assay project show` → `settings.environments[environment]` for the URL.
 3. Walk the workflow as each relevant role. On each page, inventory every control and try every
    option and editable section (as in survey mode, step 2 of the loop), not only the path the story
-   describes. Try the refusal paths, empty and boundary inputs, refresh and back. Note labels,
+   describes. Each area's exclusions (`assay area show <key>` → `exclusions`) hold here as in survey mode
+   (Safety, below). Try the refusal paths, empty and boundary inputs, refresh and back. Note labels,
    messages, values and states **verbatim**, and save the page's control inventory on its `page`
    knowledge.
 
@@ -66,7 +68,8 @@ look; it does not limit where you are allowed to go, and each page is judged by 
 
 ## Before you start
 
-- `assay explore status <exploration_id>` → environment, roles, goal, safety settings, budget left.
+- `assay explore status <exploration_id>` → environment, roles, goal, safety settings, budget left, each area's
+  policy (`area_action_policies`) and its exclusions (`area_exclusions`).
 - `assay area list` (the map so far) and `assay kb search "<goal>"`, `assay kb list --status confirmed`, `assay question list`, and the
   documentation sources and team checklists for the scope (`assay kb list --type help_doc`, `--type
   flow`, `--type check`): what you expect to see. Where docs and the app disagree, that
@@ -79,8 +82,11 @@ look; it does not limit where you are allowed to go, and each page is judged by 
 
 ## Loop
 
-1. `assay frontier claim <exploration_id> --limit 3`. An empty list means the budget is spent or
-   nothing is left: stop.
+1. With a goal, first claim places in the known areas that match it (the `areas` you were given, or those
+   you match in `assay area list`):
+   `assay frontier claim <exploration_id> --limit 3 --area <key> [--area <key> …]` (sub-areas included). When
+   that returns nothing, claim unscoped: `assay frontier claim <exploration_id> --limit 3`. An empty unscoped
+   list means the budget is spent or nothing is left: stop.
 2. For each entry, as its role: open the locator, take a snapshot, and **inventory every control on
    the page** before moving on — a page seen only in its first state is not explored:
    - every choice group and **all** its options (each radio, tab, segmented button, delivery or
@@ -131,6 +137,10 @@ look; it does not limit where you are allowed to go, and each page is judged by 
     subscription. `submit_safe` — submit forms that are not in that list. `all` — anything (only on
     environments marked `disposable`).
   - Record every action you skipped as an observation: "Did not press '<label>': action policy <policy>".
+- Apply the exclusions of the area you are in (`area_exclusions` in `assay explore status`), whatever its
+  policy: never perform an action listed under `actions` (match it by the control's label or what it does),
+  and never visit a place listed under `places` or anything below it. Record each one you skipped as an
+  observation: "Did not press '<label>' / did not open '<url>': excluded in <area>".
 - Never leave the app's origin except a listed login provider.
 - A redirect to the login page or a 401: stop that role and report "session expired: <role>".
 - Stop when the budget is spent; never start a new exploration yourself.

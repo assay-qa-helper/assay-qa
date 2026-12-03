@@ -73,6 +73,10 @@ draft test keys and an environment.
   treat it as `submit_safe` (`assay area show <key>` for each key in the test's `areas`, `assay project show`; with
   several areas, the strictest policy applies). A step the policy does not allow is
   not performed — stop the run with verdict `not_runnable` and record why.
+- Apply the exclusions of each area in the test's `areas` (`assay area show <key>` → `exclusions`): a line
+  starting with `/` or a scheme is a place (a path is on the environment's origin) — never open it or anything
+  below it; any other line is an action — never perform it. A step that needs one is not performed: stop the
+  run with verdict `not_runnable` and record "excluded in <area>: <exclusion>" as an observation.
 - Verdicts: `runnable` (every step could be followed and matched), `mismatch` (the app differed from an
   expected result), `not_runnable` (a step could not be performed).
 - A `mismatch` on a step whose basis is `rule`: `assay question open "<what differs>" --source <observation>`
