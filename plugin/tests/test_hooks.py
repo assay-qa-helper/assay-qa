@@ -193,7 +193,7 @@ def test_subagent_denied_test_marks():
 
 def test_subagent_denied_ui_command_and_local_curl():
     for cmd in ["assay ui", '"${CLAUDE_PLUGIN_ROOT}/bin/assay" ui --project ACME', "assay ui --stop",
-                "cat ~/.assay/state/ui.json", "jq .control ui.json",
+                "cat ~/.assay/state/ui.json",
                 "curl -s http://127.0.0.1:51234/api/projects", "wget localhost:51234/", "nc 127.0.0.1 51234"]:
         assert not decide(bash(cmd, **SUB)).allow, cmd
     assert decide(bash("assay ui")).allow  # the person's own session may open the UI
@@ -251,5 +251,81 @@ def test_subagent_local_app_browsing_allowed_but_not_the_ui():
         d = decide(bash("playwright-cli open http://127.0.0.1:51234/login", **SUB))
         assert not d.allow and "the Assay UI is for the person, not for agents" in d.message
         assert not decide(bash("curl http://127.0.0.1:5000/", **SUB)).allow
+    finally:
+        dispatch.clear_marker()
+
+
+
+def _ui_running(port=51234):
+    from assay import paths
+
+    f = paths.ui_state_file()
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(json.dumps({"port": port, "pid": 1, "control": "x"}))
+    return f
+
+
+REAL_BROWSER_TOOLS = ["mcp__claude-in-chrome__navigate", "mcp__claude-in-chrome__computer",
+                      "mcp__claude-in-chrome__javascript_tool", "mcp__claude-in-chrome__tabs_create_mcp",
+                      "mcp__computer-use__screenshot", "mcp__remote-devices__computer_click",
+                      "mcp__Claude_Browser__navigate", "mcp__remote-devices__Claude_Browser__navigate"]
+
+
+@pytest.mark.parametrize("tool", REAL_BROWSER_TOOLS)
+def test_real_browser_tools_denied_to_subagents(tool):
+    assert not decide({"tool_name": tool, "tool_input": {}, **SUB}).allow
+    dispatch.write_marker("test-executor", "ACME-12", None)
+    try:
+        assert not decide({"tool_name": tool, "tool_input": {}, **SUB}).allow
+    finally:
+        dispatch.clear_marker()
+    assert decide({"tool_name": tool, "tool_input": {"url": "https://staging.app.local/"}}).allow  # main may
+
+
+def test_any_tool_naming_the_ui_url_is_denied_for_all():
+    _ui_running()
+    calls = [("mcp__claude-in-chrome__navigate", {"url": "http://127.0.0.1:51234/"}),
+             ("mcp__claude-in-chrome__javascript_tool", {"text": "location.href = 'http://localhost:51234/#/'"}),
+             ("mcp__Claude_Browser__navigate", {"args": {"target": ["http://localhost:51234/login"]}}),
+             ("Bash", {"command": "open http://127.0.0.1:51234/"}),
+             ("Bash", {"command": "curl -s http://localhost:51234/api/projects"})]
+    for who in ({}, SUB):
+        for tool, ti in calls:
+            d = decide({"tool_name": tool, "tool_input": ti, **who})
+            assert not d.allow and "the Assay UI is for the person, not for agents" in d.message, (who, tool, ti)
+    assert decide({"tool_name": "mcp__claude-in-chrome__navigate", "tool_input": {"url": "http://127.0.0.1:3000/"}}).allow
+
+
+def test_ui_url_spellings_all_denied():
+    _ui_running()
+    nav = "mcp__plugin_playwright_playwright__browser_navigate"
+    for url in ("http://127.1:51234/", "http://127.0.0.1:051234/", "http://2130706433:51234/",
+                "http://localhost.:51234/", "http://0x7f000001:51234/", "http://0:51234/", "http://[::1]:51234/",
+                "http://app.localhost:51234/", "http://user@127.0.0.1:51234/"):
+        d = decide({"tool_name": nav, "tool_input": {"url": url}})
+        assert not d.allow, url
+    for url in ("http://10.0.0.5:51234/", "https://staging.app.local:51234/", "http://127.0.0.1:5123/"):
+        assert decide({"tool_name": nav, "tool_input": {"url": url}}).allow, url
+
+
+def test_subagent_denied_any_reference_to_assay_state(tmp_path):
+    from assay import paths
+
+    state = str(paths.home() / "state")
+    for cmd in ["cat ~/.assay/state/*", "cat ~/.assay/state/ui.js?n", "cat ~/.assay/st*/ui.json",
+                "cat ~/.assay/s?ate/x", "cat ~/.assay/{state,tmp}/ui.json", 'cat ~/.assay/"state"/ui.json',
+                "cat $ASSAY_HOME/state/ui.json", "cat ${ASSAY_HOME}/state/ui.json", f"cat {state}/ui.json",
+                "cd ~/.assay && cat state/ui.json", "cat ~/.assay/tmp/../state/ui.json", "cat ~/.assay/*/ui.json",
+                "D=state; cat ~/.assay/$D/ui.json", "ls ~/.assay/state"]:
+        assert not decide(bash(cmd, **SUB)).allow, cmd
+        assert decide(bash(cmd)).allow, cmd  # the main session is not limited
+    load = f"playwright-cli -s=assay-member state-load {state}/browser/ACME/staging/member.json"
+    dispatch.write_marker("test-executor", "ACME-12", None)
+    try:
+        for cmd in ["cat src/locales/ui.json", "git show main:src/locales/ui.json", "jq . web/ui.json",
+                    "ls ~/.assay/tmp/run-1/", "playwright-cli -s=x screenshot --filename ~/.assay/tmp/run-1/step-1.png",
+                    "playwright-cli -s=x video-start ~/.assay/tmp/run-1/run.webm", "assay test show ACME-T1"]:
+            assert decide(bash(cmd, **SUB)).allow, cmd
+        assert decide(bash(load, **SUB)).allow
     finally:
         dispatch.clear_marker()

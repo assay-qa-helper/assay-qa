@@ -160,6 +160,8 @@ def _qa_home_access(tool: str, ti: dict, profile: str = "") -> str | None:
             return "raw network captures hold secrets until `assay run network` redacts them; agents never read them."
         if ("state/browser" in command or "secrets.yml" in command) and not STATE_LOAD.match(command):
             return "secrets and saved browser sessions are never readable by agents; the browser driver loads them itself."
+        if not STATE_LOAD.match(command) and _touches_state(command, paths):
+            return "Assay's state folder (UI control secret, saved browser sessions) is reserved for the main session."
         if re.search(r"\b(grep|rg|ag|ack|find|tar|zip|rsync|cp)\b[^|;&]*(\.assay\b|ASSAY_HOME)", command):
             return "searching or copying Assay's home folder is reserved for the main session."
         return None
@@ -193,7 +195,7 @@ def _qa_home_access(tool: str, ti: dict, profile: str = "") -> str | None:
 
 
 UI_MSG = "the Assay UI is for the person, not for agents"
-LOCAL_ADDRESS = re.compile(r"(?i)(?<![\w.-])(127\.0\.0\.1|localhost):(\d{1,5})(?!\d)")
+HOST_PORT = re.compile(r"(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9_.-]+):(\d{1,10})(?!\d)")
 
 
 def _ui_port() -> int | None:
@@ -211,25 +213,101 @@ def _strings(v: Any):
     if isinstance(v, str):
         yield v
     elif isinstance(v, dict):
-        for x in v.values():
+        for k, x in v.items():
+            yield str(k)
             yield from _strings(x)
-    elif isinstance(v, list):
+    elif isinstance(v, (list, tuple)):
         for x in v:
             yield from _strings(x)
 
 
-def _navigates_to_ui(tool: str, ti: dict) -> bool:
-    """A browser tool call (or playwright-cli command) that names 127.0.0.1:<ui port> or localhost:<ui port>."""
-    if fnmatch.fnmatchcase(tool, "mcp__*__browser_*"):
-        texts = list(_strings(ti))
-    elif tool == "Bash" and re.search(r"\bplaywright-cli\b", str(ti.get("command") or "")):
-        texts = [str(ti.get("command") or "")]
-    else:
-        return False
+def _loopback(host: str) -> bool:
+    """Any spelling a browser or HTTP client would take to this machine: localhost (with a trailing dot or as a
+    *.localhost name), loopback or unspecified IPv4/IPv6, and the short, integer and hex IPv4 forms (127.1,
+    2130706433, 0x7f000001, 0)."""
+    import ipaddress
+    import socket
+
+    h = host.strip("[]").rstrip(".").lower()
+    if h == "localhost" or h.endswith(".localhost"):
+        return True
+    try:
+        ip = ipaddress.ip_address(h)
+    except ValueError:
+        try:
+            ip = ipaddress.IPv4Address(socket.inet_aton(h))
+        except (OSError, ValueError):
+            return False
+    mapped = getattr(ip, "ipv4_mapped", None)
+    if mapped is not None:
+        ip = mapped
+    return ip.is_loopback or ip.is_unspecified
+
+
+def _names_ui(ti: Any) -> bool:
+    """Any string in the tool input naming <loopback host>:<ui port>, whatever the tool."""
     port = _ui_port()
     if port is None:
         return False
-    return any(int(m.group(2)) == port for t in texts for m in LOCAL_ADDRESS.finditer(t))
+    for text in _strings(ti):
+        for m in HOST_PORT.finditer(text):
+            if int(m.group(2)) == port and _loopback(m.group(1)):
+                return True
+    return False
+
+
+STATE_NAME = "state"
+HOME_REF = re.compile(r"(?<![\w-])\.assay(?![\w-])|\$\{?ASSAY_HOME\}?")
+SPLIT = re.compile(r"[\s/;|&()<>=]+")
+
+
+def _braces(word: str) -> list:
+    m = re.search(r"\{([^{}]*)\}", word)
+    if not m:
+        return [word]
+    out = []
+    for alt in m.group(1).split(","):
+        out.extend(_braces(word[:m.start()] + alt + word[m.end():]))
+    return out
+
+
+def _could_be_state(word: str, top_level: bool) -> bool:
+    """True when a path component may name Assay's state folder: literally, through a glob or brace pattern, or
+    (right below Assay's home) through a variable, a command substitution or `..`."""
+    word = re.sub(r"[\\'\"]", "", word)
+    if top_level and (not word or "$" in word or "`" in word or word in ("..", ".")):
+        return True
+    if word == "..":
+        return True
+    for alt in _braces(word):
+        if alt == STATE_NAME:
+            return True
+        if any(c in alt for c in "*?[") and alt.strip("*?") and fnmatch.fnmatchcase(STATE_NAME, alt):
+            return True
+        if top_level and any(c in alt for c in "*?[") and fnmatch.fnmatchcase(STATE_NAME, alt):
+            return True
+    return False
+
+
+def _touches_state(command: str, paths_mod) -> bool:
+    """A command that may reach ~/.assay/state (ui.json with the UI's control secret, saved browser sessions,
+    the agent marker), in any spelling a shell would expand."""
+    home_spellings = {str(paths_mod.home()), str(paths_mod.home().expanduser().resolve())}
+    refs = [m.end() for m in HOME_REF.finditer(command)]
+    for h in home_spellings:
+        start = command.find(h)
+        while start != -1:
+            refs.append(start + len(h))
+            start = command.find(h, start + 1)
+    if not refs:
+        return False
+    for end in refs:
+        rest = command[end:]
+        if rest.startswith("/"):
+            top = SPLIT.split(rest[1:], maxsplit=1)[0]
+            if _could_be_state(top, top_level=True):
+                return True
+    return any(_could_be_state(w, top_level=False) for w in SPLIT.split(command) if w)
 
 
 def pre_tool_use(payload: dict, policy: dict, backend_factory: Callable[[], Any]) -> Decision:
@@ -241,7 +319,7 @@ def pre_tool_use(payload: dict, policy: dict, backend_factory: Callable[[], Any]
     def deny(why: str) -> Decision:
         return Decision(False, f"[assay gate] profile={profile} tool={tool}: {why}")
 
-    if _navigates_to_ui(tool, _tool_input(payload)):  # every profile, the main session included
+    if _names_ui(payload.get("tool_input")):  # any tool, every profile, the main session included
         return deny(UI_MSG)
     if profile != "main":
         denied = _qa_home_access(tool, _tool_input(payload), profile)

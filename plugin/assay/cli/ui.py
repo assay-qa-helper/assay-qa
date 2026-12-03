@@ -39,12 +39,15 @@ def _read_state() -> dict | None:
 def _write_state(st: dict) -> None:
     f = paths.ui_state_file()
     f.parent.mkdir(parents=True, exist_ok=True)
-    tmp = f.with_name(f".ui.json.{os.getpid()}.tmp")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as fh:
-        json.dump(st, fh)
-    os.chmod(tmp, 0o600)
-    os.replace(tmp, f)
+    tmp = f.with_name(f".ui.json.{secrets.token_hex(8)}.tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(st, fh)
+        os.replace(tmp, f)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 def _alive(pid: int) -> bool:
@@ -92,7 +95,9 @@ def _spawn(port: int) -> dict:
     control = secrets.token_urlsafe(32)
     log_dir = paths.home() / "state"
     log_dir.mkdir(parents=True, exist_ok=True)
-    with open(log_dir / "ui.log", "ab") as log:
+    log_fd = os.open(log_dir / "ui.log", os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    os.fchmod(log_fd, 0o600)
+    with os.fdopen(log_fd, "ab") as log:
         proc = subprocess.Popen([sys.executable, "-m", "assay.ui.server", "--port", str(port)],
                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log,
                                 start_new_session=True, close_fds=True)

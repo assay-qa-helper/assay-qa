@@ -40,6 +40,9 @@ from assay.ui import api
 
 BIND = "127.0.0.1"
 KEY_TTL_SECONDS = 600
+SESSION_IDLE_SECONDS = 8 * 3600  # a session unused this long is forgotten; the person runs assay ui again
+MEDIA_TYPE = re.compile(r"[\w.+-]+/[\w.+-]+", re.ASCII)
+_now = time.monotonic
 MAX_BODY = 1 << 20
 _SEGMENT_OK = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*\Z")
 CONTENT_TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8",
@@ -87,14 +90,6 @@ def _json_default(v: Any):
     raise TypeError(f"not JSON serialisable: {type(v).__name__}")
 
 
-def _in(token: str, pool) -> bool:
-    """Constant-time membership test for secrets."""
-    found = False
-    for candidate in list(pool):
-        found |= hmac.compare_digest(token.encode(), candidate.encode())
-    return found
-
-
 class UIServer:
     def __init__(self, service_factory: Callable[[], Any], port: int = 0, control_secret: str | None = None):
         self._service_factory = service_factory
@@ -102,7 +97,7 @@ class UIServer:
         self._port = port
         self._control = control_secret
         self._keys: dict[str, float] = {}
-        self._sessions: set[str] = set()
+        self._sessions: dict[str, float] = {}
         self._lock = threading.Lock()
         self._httpd: ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
@@ -146,14 +141,14 @@ class UIServer:
 
     def new_login_key(self) -> str:
         key = secrets.token_urlsafe(32)
-        now = time.monotonic()
+        now = _now()
         with self._lock:
             self._keys = {k: t for k, t in self._keys.items() if now - t < KEY_TTL_SECONDS}
             self._keys[key] = now
         return key
 
     def _spend_key(self, key: str) -> bool:
-        now = time.monotonic()
+        now = _now()
         with self._lock:
             match = next((k for k in list(self._keys) if hmac.compare_digest(k.encode(), key.encode())), None)
             if match is None:
@@ -164,12 +159,20 @@ class UIServer:
     def _new_session(self) -> str:
         token = secrets.token_urlsafe(32)
         with self._lock:
-            self._sessions.add(token)
+            self._sessions[token] = _now()
         return token
 
     def _has_session(self, token: str) -> bool:
+        """A known session used within SESSION_IDLE_SECONDS; using it keeps it alive."""
+        now = _now()
         with self._lock:
-            return _in(token, self._sessions)
+            for stale in [t for t, seen in self._sessions.items() if now - seen >= SESSION_IDLE_SECONDS]:
+                del self._sessions[stale]
+            match = next((t for t in list(self._sessions) if hmac.compare_digest(t.encode(), token.encode())), None)
+            if match is None:
+                return False
+            self._sessions[match] = max(self._sessions[match], now)
+            return True
 
     def _control_ok(self, given: str | None) -> bool:
         return bool(self._control) and given is not None and hmac.compare_digest(given.encode(), self._control.encode())
@@ -256,7 +259,9 @@ class _Handler(BaseHTTPRequestHandler):
         if self.headers.get("Transfer-Encoding"):
             raise _Error(411, "invalid", "send a Content-Length")
         raw_len = self.headers.get("Content-Length") or "0"
-        if not raw_len.isdigit() or int(raw_len) > MAX_BODY:
+        if not re.fullmatch(r"\d{1,8}", raw_len, re.ASCII):
+            raise _Error(400, "invalid", "Content-Length must be a number")
+        if int(raw_len) > MAX_BODY:
             raise _Error(413, "invalid", "request body too large")
         raw = self.rfile.read(int(raw_len)) if int(raw_len) else b""
         if not raw:
@@ -315,7 +320,7 @@ class _Handler(BaseHTTPRequestHandler):
     def _api(self, method: str, path: str, query: str, body: dict | None):
         result = api.handle(self.server_ui.service, method, path, query, body)
         if isinstance(result, api.File):
-            media = result.media_type or "application/octet-stream"
+            media = result.media_type if MEDIA_TYPE.fullmatch(result.media_type or "") else "application/octet-stream"
             extra = {"Content-Security-Policy": EVIDENCE_CSP}
             if not media.startswith(INLINE_EVIDENCE):
                 extra["Content-Disposition"] = "attachment"

@@ -41,6 +41,12 @@ tool_groups:
     - mcp__*__executeDestructive
   browser:
     - mcp__*__browser_*
+  # Tools that drive the person's own browser or desktop, where the Assay UI is signed in.
+  real_browser:
+    - mcp__claude-in-chrome__*
+    - mcp__computer-use__*
+    - mcp__remote-devices__*
+    - mcp__*Claude_Browser__*
 
 bash_patterns:
   approve: '\bassay["'']?\s+(gate\s+(approve|clear)|test\s+(approve|obsolete|restore|needs-change)|kb\s+(confirm|dispute)|bug\s+create|explore\s+approve|area\s+(policy|confirm)|review\s+confirm|frontier\s+exclude|role\s+forget|project\s+reset)\b'
@@ -58,7 +64,7 @@ profiles:
         message: "Writing to {key} in the tracker needs the user's approval first: assay gate approve {key} tracker_write"
 
   _subagent:
-    deny_tools: [$tracker_write, mcp__*__browser_run_code_unsafe, mcp__*__createConfluenceContent,
+    deny_tools: [$tracker_write, $real_browser, mcp__*__browser_run_code_unsafe, mcp__*__createConfluenceContent,
                  mcp__*__updateConfluenceContent]
     deny_bash:
       - $approve
@@ -75,7 +81,6 @@ profiles:
       - '\b(cat|cp|mv|base64|curl|head|tail|less|more|xxd|od|strings|scp|rsync|zip|tar)\b[^|;&]*state/browser'
       - '\bplaywright-cli\b[^|;&]*\s(cookie-(list|get)|(local|session)storage-(list|get)|state-save)\b'
       - '\bassay["'']?\s+ui\b'
-      - 'ui\.json'
       - '\b(curl|wget|nc)\b[^|;&\n]*(127\.0\.0\.1|localhost)'
 
   subagent-unknown:

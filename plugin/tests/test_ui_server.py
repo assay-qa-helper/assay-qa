@@ -468,3 +468,72 @@ def test_ui_stop(run_cli, project, opened):
         time.sleep(0.1)
     assert not _alive(st["pid"])
     assert run_cli("ui", "--stop")["running"] is False  # nothing running: still fine
+
+
+def test_session_expires_when_idle(ui, project, monkeypatch):
+    from assay.ui import server as server_mod
+
+    srv, port = ui
+    cookie = login(srv, port)
+    now = server_mod._now()
+    monkeypatch.setattr(server_mod, "_now", lambda: now + server_mod.SESSION_IDLE_SECONDS - 60)
+    assert get(port, "/api/projects", cookie)[0].status == 200  # use refreshes the session
+    monkeypatch.setattr(server_mod, "_now", lambda: now + 2 * server_mod.SESSION_IDLE_SECONDS - 120)
+    assert get(port, "/api/projects", cookie)[0].status == 200
+    monkeypatch.setattr(server_mod, "_now", lambda: now + 4 * server_mod.SESSION_IDLE_SECONDS)
+    assert get(port, "/api/projects", cookie)[0].status == 401
+    monkeypatch.setattr(server_mod, "_now", lambda: now)
+    assert get(port, "/api/projects", cookie)[0].status == 401  # an expired session is gone for good
+
+
+def test_content_length_must_be_ascii_digits(ui, project):
+    srv, port = ui
+    cookie = login(srv, port)
+    for bad in ("\u0661\u0662", "+5", "1e3", "999999999"):
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+        conn.putrequest("POST", "/api/p/ACME/sets", skip_host=True)
+        conn.putheader("Host", f"127.0.0.1:{port}")
+        conn.putheader("Cookie", cookie)
+        conn.putheader("Origin", f"http://127.0.0.1:{port}")
+        conn.putheader("X-Assay", "1")
+        conn.putheader("Content-Length", bad.encode("utf-8"))
+        conn.endheaders()
+        resp = conn.getresponse()
+        assert resp.status in (400, 413), bad
+        conn.close()
+
+
+def test_evidence_media_type_is_sanitised(ui, svc, project, tmp_path):
+    srv, port = ui
+    cookie = login(srv, port)
+    t = mk(svc)
+    run = svc.start_run(t.key, 1, "local")
+    f = tmp_path / "shot.png"
+    f.write_bytes(PNG)
+    ev = svc.add_evidence(run.id, f, "after share")
+    with svc.db.connect() as conn:
+        conn.execute("update evidence set media_type = %s where id = %s", ("text/html; x=\"y\"", ev.id))
+    resp, _ = get(port, f"/api/evidence/{ev.id}", cookie)
+    assert resp.status == 200 and resp.getheader("Content-Type") == "application/octet-stream"
+    assert resp.getheader("Content-Disposition") == "attachment"
+
+
+def test_ui_files_are_private(run_cli, project, opened, stop_ui):
+    run_cli("ui")
+    assert oct(paths.ui_state_file().stat().st_mode & 0o777) == "0o600"
+    assert oct((paths.home() / "state" / "ui.log").stat().st_mode & 0o777) == "0o600"
+    assert [p.name for p in paths.ui_state_file().parent.iterdir() if p.name.startswith(".ui")] == []
+
+
+def test_ui_json_temp_never_follows_a_symlink(run_cli, project, opened, stop_ui, monkeypatch, tmp_path):
+    from assay.cli import ui as ui_cli
+
+    target = tmp_path / "victim"
+    target.write_text("keep")
+    monkeypatch.setattr(ui_cli.secrets, "token_hex", lambda n=8: "fixed")
+    link = paths.ui_state_file().with_name(".ui.json.fixed.tmp")
+    link.parent.mkdir(parents=True, exist_ok=True)
+    link.symlink_to(target)
+    with pytest.raises(OSError):
+        ui_cli._write_state({"port": 1, "pid": 1, "control": "c"})
+    assert target.read_text() == "keep"
