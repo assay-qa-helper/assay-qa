@@ -18,13 +18,39 @@ def _load(path):
 
 
 @command("test", "draft", help="Draft a new test from a JSON file {title, preconditions, steps:[{action,expected,basis,citation}], "
-                              "story_ref, area_ref, knowledge}",
+                              "story_ref, areas:[area keys], knowledge}",
          args=[PROJECT_ARG, arg("--file", required=True)])
 def draft(args):
     d = _load(args.file)
+    areas = d.get("areas") or []
+    if not isinstance(areas, list):
+        raise Invalid("areas is a list of area keys")
     t = backend().draft_test(project_key(args), d.get("title"), d.get("preconditions", ""), d.get("steps"),
-                             d.get("story_ref"), d.get("knowledge_revision_ids", ()), d.get("area_ref"))
+                             d.get("story_ref"), d.get("knowledge_revision_ids", ()), areas=areas,
+                             area_ref=d.get("area_ref"))  # legacy single area: one more membership
     return {"test": t.to_dict()}
+
+
+@command("test", "areas", help="List the areas a test belongs to", args=[arg("key")])
+def areas_(args):
+    return {"areas": backend().test_areas(args.key)}
+
+
+@command("test", "area-add", help="Add a test to areas (organising: no new version, no approval)",
+         args=[arg("key"), arg("areas", nargs="+")])
+def area_add(args):
+    return {"areas": backend().add_test_areas(args.key, args.areas)}
+
+
+@command("test", "area-remove", help="Remove a test from areas", args=[arg("key"), arg("areas", nargs="+")])
+def area_remove(args):
+    return {"areas": backend().remove_test_areas(args.key, args.areas)}
+
+
+@command("test", "area-move", help="Move a test from one area to another",
+         args=[arg("key"), arg("--from", dest="from_area", required=True), arg("--to", dest="to_area", required=True)])
+def area_move(args):
+    return {"areas": backend().move_test_area(args.key, args.from_area, args.to_area)}
 
 
 @command("test", "revise", help="Create a new draft version from a JSON file with the fields to change",

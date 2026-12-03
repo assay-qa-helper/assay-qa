@@ -21,15 +21,14 @@ class ResetMixin(ServiceBase):
                 counts[name] = counts.get(name, 0) + conn.execute(sql, p).rowcount
 
             # What goes: areas, explorations, frontier, knowledge in areas or of app-map types,
-            # tests without a story that belong to an area, and observations the frontier produced.
+            # tests that came from exploration, and observations the frontier produced.
             conn.execute("""create temp table r_items on commit drop as
                 select id from knowledge_items where project_id = %(p)s
                   and (area_id is not null or type = any(%(types)s))""", {**p, "types": list(APP_MAP_TYPES)})
             conn.execute("""create temp table r_revs on commit drop as
                 select id from knowledge_revisions where item_id in (select id from r_items)""")
             conn.execute("""create temp table r_tests on commit drop as
-                select t.id from tests t where t.project_id = %(p)s and exists (
-                  select 1 from test_versions v where v.test_id = t.id and v.area_ref is not null)
+                select t.id from tests t where t.project_id = %(p)s and t.origin = 'exploration'
                   and not exists (select 1 from test_versions v where v.test_id = t.id and v.story_ref is not null)""", p)
             conn.execute("""create temp table r_versions on commit drop as
                 select id from test_versions where test_id in (select id from r_tests)""")
@@ -64,6 +63,12 @@ class ResetMixin(ServiceBase):
                                  and e.standalone
                                  and not exists (select 1 from sessions s where s.story_key = e.key)""")
             conn.execute("delete from test_set_members where test_id in (select id from r_tests)")
+            # Areas go, so every membership in them goes too (story tests stay, without those areas).
+            conn.execute("""delete from area_suggestions where project_id = %(p)s""", p)
+            conn.execute("""delete from test_area_events where test_id in (select id from r_tests)
+                            or area_id in (select id from areas where project_id = %(p)s)""", p)
+            conn.execute("""delete from test_areas where test_id in (select id from r_tests)
+                            or area_id in (select id from areas where project_id = %(p)s)""", p)
             conn.execute("delete from test_plan_entries where kind = 'test' and ref_id in (select id from r_tests)")
             run("test_versions", "delete from test_versions where id in (select id from r_versions)")
             run("tests", "delete from tests where id in (select id from r_tests)")

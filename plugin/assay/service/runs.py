@@ -61,7 +61,7 @@ class RunsMixin(ServiceBase):
         if not environment:
             raise Invalid("a run needs an environment")
         with self.db.connect() as conn:
-            v = conn.execute("""select v.id, v.test_id, v.status, v.story_ref, v.area_ref, p.id as project_id,
+            v = conn.execute("""select v.id, v.test_id, v.status, t.origin, p.id as project_id,
                                        p.key as project_key
                                 from test_versions v join tests t on t.id = v.test_id join projects p on p.id = t.project_id
                                 where t.key = %s and v.version = %s""", (test_key, version)).fetchone()
@@ -74,7 +74,7 @@ class RunsMixin(ServiceBase):
                     raise Invalid(f"{test_key} v{version} is {v['status']}; only drafts get trial runs")
             elif v["status"] != "approved":
                 raise NotApproved(f"{test_key} v{version} is {v['status']}; only approved versions can be run")
-            if kind == "trial" or (v["area_ref"] and not v["story_ref"]):
+            if kind == "trial" or v["origin"] == "exploration":
                 env = self.environment_info(v["project_key"], environment)
                 if env["exploration"] == "forbidden":
                     raise NotApproved(f"environment {environment} is not open to exploration; tests that came from "

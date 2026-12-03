@@ -78,7 +78,7 @@ def test_cli_test_lifecycle(run_cli, tmp_path):
 def test_area_only_test_allowed(svc, project):
     area = svc.propose_area("ACME", "Sharing")
     t = svc.draft_test("ACME", "Owner shares", "", [Step("Share", "Shared", "observed")], area_ref=area.key)
-    assert t.area_ref == area.key and t.story_ref is None
+    assert t.areas == [area.key] and t.story_ref is None
     assert [x.key for x in svc.list_tests("ACME", area=area.key)] == [t.key]
     with pytest.raises(Invalid):
         svc.draft_test("ACME", "x", "", [Step("Share", "Shared", "observed")], area_ref="ACME-A99")
@@ -111,10 +111,10 @@ def test_cli_area_test_and_accept_observed(run_cli, tmp_path):
     run_cli("project", "create", "ACME", "--name", "Acme")
     run_cli("area", "propose", "Sharing", "--project", "ACME")
     f = tmp_path / "t.json"
-    f.write_text(json.dumps({"title": "Share list", "area_ref": "ACME-A1",
+    f.write_text(json.dumps({"title": "Share list", "areas": ["ACME-A1"],
                              "steps": [{"action": "Open", "expected": "Shows 1 person", "basis": "observed"}]}))
     t = run_cli("test", "draft", "--file", f, "--project", "ACME")["test"]
-    assert t["area_ref"] == "ACME-A1"
+    assert t["areas"] == ["ACME-A1"]
     assert run_cli("test", "approve", t["key"], "--version", 1, ok=False)["error"]["code"] == "not_approved"
     assert run_cli("test", "approve", t["key"], "--version", 1, "--accept-observed")["test"]["status"] == "approved"
     assert len(run_cli("test", "list", "--project", "ACME", "--area", "ACME-A1")["tests"]) == 1

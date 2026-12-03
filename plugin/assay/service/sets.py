@@ -132,9 +132,10 @@ class SetsPlansMixin(ServiceBase):
                 from areas a join projects p on p.id = a.project_id
                 join area_revisions r on r.area_id = a.id
                   and r.version = (select max(version) from area_revisions where area_id = a.id)
-                join test_versions v on v.area_ref = a.key
-                  and v.version = (select max(version) from test_versions where test_id = v.test_id)
-                join tests t on t.id = v.test_id
+                join test_areas ta on ta.area_id = a.id
+                join tests t on t.id = ta.test_id
+                join test_versions v on v.test_id = t.id
+                  and v.version = (select max(version) from test_versions where test_id = t.id)
                 where p.key = %s and v.status <> 'retired'
                   and not exists (select 1 from test_sets s where s.area_id = a.id and s.archived_at is null)
                 order by a.seq, t.seq""", (project,)).fetchall()

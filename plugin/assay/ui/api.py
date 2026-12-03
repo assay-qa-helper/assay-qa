@@ -89,11 +89,8 @@ def _test_detail(svc, key: str) -> dict:
         tid = conn.execute("select id from tests where key = %s", (key,)).fetchone()["id"]
         sets = queries._memberships(conn, "test_set_members", "set_id", "test_id", "test_sets", [tid]).get(tid, [])
         plans = queries._memberships(conn, "test_plan_entries", "plan_id", "ref_id", "test_plans", [tid]).get(tid, [])
-        area = None
-        if latest.area_ref:
-            row = conn.execute("""select a.key, r.name from areas a join area_revisions r on r.area_id = a.id
-                                  where a.key = %s order by r.version desc limit 1""", (latest.area_ref,)).fetchone()
-            area = {"key": row["key"], "name": row["name"]} if row else {"key": latest.area_ref, "name": None}
+        areas = svc._areas_of(conn, tid)
+        area = {"key": areas[0]["key"], "name": areas[0]["name"]} if areas else None
         knowledge = conn.execute("""select r.id, r.item_id, r.version, r.title, r.body, r.status, i.type
                                     from knowledge_revisions r join knowledge_items i on i.id = r.item_id
                                     where r.id = any(%s) order by r.title""",

@@ -125,8 +125,9 @@ class TestVersion(Record):
     approved_by: str | None
     approved_at: datetime | None
     created_at: datetime
-    area_ref: str | None = None
+    area_ref: str | None = None  # legacy: the single area old versions carried; never written now
     marks: dict | None = None  # {'obsolete': bool, 'needs_change': {note, at, by} | None}
+    areas: list[str] = field(default_factory=list)  # area keys of the test's current membership
 
 
 @dataclass(frozen=True)

@@ -19,7 +19,7 @@ BULK_ACTIONS = ("add_to_set", "remove_from_set", "add_to_plan", "remove_from_pla
 # The latest version of every test of the project, and each test's latest finished official run.
 CTE = """
 with cur as (
-  select distinct on (v.test_id) v.test_id, v.version, v.title, v.status, v.area_ref, v.steps,
+  select distinct on (v.test_id) v.test_id, v.version, v.title, v.status, v.steps,
          t.key, t.seq, t.obsolete_at, t.needs_change_at, t.needs_change_note, t.needs_change_by
   from test_versions v join tests t on t.id = v.test_id join projects p on p.id = t.project_id
   where p.key = %(project)s order by v.test_id, v.version desc
@@ -78,7 +78,10 @@ def _group_filter(group, group_key, params):
         return ""
     params["gkey"] = group_key
     if group == "area":
-        return "and f.area_ref is null" if group_key == "none" else "and f.area_ref = %(gkey)s"
+        if group_key == "none":
+            return "and not exists (select 1 from test_areas ta where ta.test_id = f.test_id)"
+        return """and exists (select 1 from test_areas ta join areas a on a.id = ta.area_id
+                              where ta.test_id = f.test_id and a.key = %(gkey)s)"""
     if group == "set":
         return """and exists (select 1 from test_set_members m join test_sets s on s.id = m.set_id
                               where m.test_id = f.test_id and s.key = %(gkey)s)"""
@@ -113,7 +116,9 @@ def search_tests(svc, project: str, *, q: str = "", group: str = "area", group_k
             select f.*, count(*) over () as total, nu.name as needs_change_by_name,
                    a.key as area_key,
                    (select r.name from area_revisions r where r.area_id = a.id order by r.version desc limit 1) as area_name
-            from f left join users nu on nu.id = f.needs_change_by left join areas a on a.key = f.area_ref
+            from f left join users nu on nu.id = f.needs_change_by
+            left join lateral (select a.id, a.key from test_areas ta join areas a on a.id = ta.area_id
+                               where ta.test_id = f.test_id order by a.seq limit 1) a on true
             where f.match {gfilter} order by {order} limit %(limit)s offset %(offset)s""", params).fetchall()
         total = rows[0]["total"] if rows else conn.execute(
             CTE + f"select count(*) as n from f where f.match {gfilter}", params).fetchone()["n"]
@@ -151,10 +156,13 @@ def group_counts(svc, project: str, *, group: str, q: str = "", status=None, mar
                 select a.key, (select r.name from area_revisions r where r.area_id = a.id order by r.version desc limit 1) as name,
                        (select r.status from area_revisions r where r.area_id = a.id order by r.version desc limit 1) as astatus,
                        {agg}
-                from areas a join projects p on p.id = a.project_id left join f on f.area_ref = a.key
+                from areas a join projects p on p.id = a.project_id
+                left join test_areas ta on ta.area_id = a.id left join f on f.test_id = ta.test_id
                 where p.key = %(project)s group by a.id order by a.seq""", params).fetchall()
             rows = [r for r in rows if r["astatus"] != "retired" or r["count"]]
-            none = conn.execute(CTE + f"select {agg} from f where f.area_ref is null", params).fetchone()
+            none = conn.execute(CTE + f"""select {agg} from f
+                                          where not exists (select 1 from test_areas ta where ta.test_id = f.test_id)""",
+                                params).fetchone()
             out = [{"key": r["key"], "name": r["name"], "count": r["count"], "matches": r["matches"]} for r in rows]
             out.append({"key": "none", "name": "No area", "count": none["count"], "matches": none["matches"]})
             return out
@@ -267,7 +275,7 @@ def approvals(svc, project: str) -> dict:
         _project(conn, project)
         tests = conn.execute("""
             select * from (
-              select distinct on (v.test_id) t.key, t.seq, v.version, v.title, v.story_ref, v.area_ref, v.created_at, u.name as author,
+              select distinct on (v.test_id) t.key, t.seq, v.version, v.title, v.story_ref, v.created_at, u.name as author,
                      v.status
               from test_versions v join tests t on t.id = v.test_id join projects p on p.id = t.project_id
               join users u on u.id = v.author_id where p.key = %s order by v.test_id, v.version desc) x

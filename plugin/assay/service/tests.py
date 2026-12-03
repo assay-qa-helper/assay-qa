@@ -13,7 +13,7 @@ TV_SELECT = """select v.*, t.key, p.key as project_key, u.name as author,
                left join lateral (select au.name as approver, a.created_at from approvals a join users au on au.id = a.approver_id
                                   where a.subject_kind = 'test_version' and a.subject_id = v.id
                                   order by a.created_at limit 1) ap on true"""
-FIELDS = ("title", "preconditions", "steps", "story_ref", "knowledge_revision_ids", "area_ref")
+FIELDS = ("title", "preconditions", "steps", "story_ref", "knowledge_revision_ids")
 BASES = ("rule", "observed")
 
 
@@ -37,7 +37,95 @@ class TestsMixin(ServiceBase):
             "select knowledge_revision_id from test_version_knowledge where test_version_id = %s order by ctid", (r["id"],))]
         return TestVersion(r["id"], r["key"], r["project_key"], r["version"], r["title"], r["preconditions"],
                            [Step(**s) for s in r["steps"]], r["story_ref"], r["status"], kids, r["author"],
-                           r["approved_by"], r["approved_at"], r["created_at"], r.get("area_ref"), self._marks(conn, r["test_id"]))
+                           r["approved_by"], r["approved_at"], r["created_at"], r.get("area_ref"), self._marks(conn, r["test_id"]),
+                           [a["key"] for a in self._areas_of(conn, r["test_id"])])
+
+    # ---- areas: a membership beside the test; changing it makes no new version and needs no approval ----
+
+    @staticmethod
+    def _areas_of(conn, test_id) -> list[dict]:
+        return [dict(r) for r in conn.execute(
+            """select a.key, r.name, r.status from test_areas ta join areas a on a.id = ta.area_id
+               join lateral (select name, status from area_revisions where area_id = a.id
+                             order by version desc limit 1) r on true
+               where ta.test_id = %s order by a.seq""", (test_id,))]
+
+    @staticmethod
+    def _project_areas(conn, project_id, area_keys) -> dict:
+        """{key: area id} for the named areas, in the order given, duplicates dropped; every key must be an area of
+        the project."""
+        if not isinstance(area_keys, (list, tuple)) or not all(isinstance(k, str) and k for k in area_keys):
+            raise Invalid("areas are a list of area keys")
+        keys = list(dict.fromkeys(area_keys))
+        found = {r["key"]: r for r in conn.execute("select id, key, project_id from areas where key = any(%s)", (keys,))}
+        for k in keys:
+            if k not in found or found[k]["project_id"] != project_id:
+                raise Invalid(f"area {k} is not an area of this project")
+        return {k: found[k]["id"] for k in keys}
+
+    def _membership_change(self, conn, test_id, add=(), remove=()):
+        for aid in remove:
+            conn.execute("delete from test_areas where test_id = %s and area_id = %s", (test_id, aid))
+            conn.execute("insert into test_area_events (test_id, area_id, action, actor_id) values (%s,%s,'removed',%s)",
+                         (test_id, aid, self.actor.id))
+        for aid in add:
+            if conn.execute("""insert into test_areas (test_id, area_id, added_by) values (%s,%s,%s)
+                               on conflict do nothing""", (test_id, aid, self.actor.id)).rowcount:
+                conn.execute("insert into test_area_events (test_id, area_id, action, actor_id) values (%s,%s,'added',%s)",
+                             (test_id, aid, self.actor.id))
+
+    def _member_ids(self, conn, test_id) -> set:
+        return {r["area_id"] for r in conn.execute("select area_id from test_areas where test_id = %s", (test_id,))}
+
+    def _add_test_areas(self, conn, key: str, area_keys) -> list[dict]:
+        """Add memberships on the caller's connection (for bulk actions); the whole call is checked first."""
+        t = self._test_row(conn, key)
+        if not area_keys:
+            raise Invalid("name at least one area")
+        ids = self._project_areas(conn, t["project_id"], area_keys)
+        self._membership_change(conn, t["id"], add=list(ids.values()))
+        return self._areas_of(conn, t["id"])
+
+    def _remove_test_areas(self, conn, key: str, area_keys) -> list[dict]:
+        t = self._test_row(conn, key)
+        if not area_keys:
+            raise Invalid("name at least one area")
+        ids = self._project_areas(conn, t["project_id"], area_keys)
+        have = self._member_ids(conn, t["id"])
+        missing = [k for k, aid in ids.items() if aid not in have]
+        if missing:
+            raise Invalid(f"test {key} is not in area(s) {', '.join(missing)}")
+        self._membership_change(conn, t["id"], remove=list(ids.values()))
+        return self._areas_of(conn, t["id"])
+
+    def _move_test_area(self, conn, key: str, from_area: str, to_area: str) -> list[dict]:
+        t = self._test_row(conn, key)
+        ids = self._project_areas(conn, t["project_id"], [from_area, to_area])
+        if from_area == to_area:
+            raise Invalid("moving a test needs two different areas")
+        if ids[from_area] not in self._member_ids(conn, t["id"]):
+            raise Invalid(f"test {key} is not in area {from_area}")
+        self._membership_change(conn, t["id"], add=[ids[to_area]], remove=[ids[from_area]])
+        return self._areas_of(conn, t["id"])
+
+    def test_areas(self, key: str) -> list[dict]:
+        with self.db.connect() as conn:
+            t = conn.execute("select id from tests where key = %s", (key,)).fetchone()
+            if not t:
+                raise NotFound(f"test {key} does not exist")
+            return self._areas_of(conn, t["id"])
+
+    def add_test_areas(self, key: str, area_keys: list[str]) -> list[dict]:
+        with self.db.connect() as conn:
+            return self._add_test_areas(conn, key, area_keys)
+
+    def remove_test_areas(self, key: str, area_keys: list[str]) -> list[dict]:
+        with self.db.connect() as conn:
+            return self._remove_test_areas(conn, key, area_keys)
+
+    def move_test_area(self, key: str, from_area: str, to_area: str) -> list[dict]:
+        with self.db.connect() as conn:
+            return self._move_test_area(conn, key, from_area, to_area)
 
     def _marks(self, conn, test_id) -> dict:
         t = conn.execute("""select t.obsolete_at, t.needs_change_note, t.needs_change_at, u.name as by
@@ -104,17 +192,13 @@ class TestsMixin(ServiceBase):
         conn.execute("update tests set needs_change_note = null, needs_change_at = null, needs_change_by = null "
                      "where id = %s", (test_id,))
 
-    def _insert_version(self, conn, test_id, version, title, preconditions, steps, story_ref, knowledge_ids, status="draft",
-                        area_ref=None):
+    def _insert_version(self, conn, test_id, version, title, preconditions, steps, story_ref, knowledge_ids, status="draft"):
         if not title or not title.strip():
             raise Invalid("a test needs a title")
         steps = _steps(steps)
-        project_id = conn.execute("select project_id from tests where id = %s", (test_id,)).fetchone()["project_id"]
-        if area_ref:
-            a = conn.execute("select project_id from areas where key = %s", (area_ref,)).fetchone()
-            if not a or a["project_id"] != project_id:
-                raise Invalid(f"area {area_ref} is not an area of this project")
-        if area_ref and not story_ref:
+        t = conn.execute("select project_id, origin from tests where id = %s", (test_id,)).fetchone()
+        project_id = t["project_id"]
+        if t["origin"] == "exploration" and not story_ref:
             uncited = [i for i, s in enumerate(steps, 1) if s.basis == "rule" and not s.citation]
             if uncited:
                 raise Invalid(f"step(s) {', '.join(map(str, uncited))} of a test without a story claim a rule but cite "
@@ -128,11 +212,10 @@ class TestsMixin(ServiceBase):
                 cites.append(Citation(sid.strip(), quote))
         if cites:
             self._check_citations(conn, project_id, cites)
-        vid = conn.execute("""insert into test_versions (test_id, version, title, preconditions, steps, story_ref, status, author_id,
-                                                         area_ref)
-                              values (%s,%s,%s,%s,%s,%s,%s,%s,%s) returning id""",
+        vid = conn.execute("""insert into test_versions (test_id, version, title, preconditions, steps, story_ref, status, author_id)
+                              values (%s,%s,%s,%s,%s,%s,%s,%s) returning id""",
                            (test_id, version, title, preconditions or "", Jsonb([s.to_dict() for s in steps]),
-                            story_ref, status, self.actor.id, area_ref)).fetchone()["id"]
+                            story_ref, status, self.actor.id)).fetchone()["id"]
         for kid in knowledge_ids or []:
             kid = self._uuid(kid, "knowledge revision id")
             if not conn.execute("select 1 from knowledge_revisions where id = %s", (kid,)).fetchone():
@@ -148,19 +231,33 @@ class TestsMixin(ServiceBase):
         return t, row
 
     def draft_test(self, project: str, title: str, preconditions: str, steps, story_ref=None,
-                   knowledge_revision_ids=(), area_ref=None) -> TestVersion:
+                   knowledge_revision_ids=(), areas=(), area_ref=None) -> TestVersion:
+        """`areas` become the test's memberships; a legacy `area_ref` is one more area. A test drafted with areas and
+        no story came from exploration (`origin`), which is what the run rule reads."""
+        if isinstance(areas, str):
+            raise Invalid("areas are a list of area keys")
+        area_keys = list(dict.fromkeys([*(areas or ()), *([area_ref] if area_ref else [])]))
+        origin = "exploration" if area_keys and not story_ref else "story"
         with self.db.connect() as conn:
             proj = conn.execute("select * from projects where key = %s for update", (project,)).fetchone()
             if not proj:
                 self._project_row(conn, project)
+            self._project_areas(conn, proj["id"], area_keys)
             seq = conn.execute("select coalesce(max(seq), 0) + 1 as n from tests where project_id = %s",
                                (proj["id"],)).fetchone()["n"]
-            tid = conn.execute("insert into tests (project_id, key, seq) values (%s,%s,%s) returning id",
-                               (proj["id"], f"{project}-T{seq}", seq)).fetchone()["id"]
-            return self._insert_version(conn, tid, 1, title, preconditions, steps, story_ref, knowledge_revision_ids,
-                                        area_ref=area_ref)
+            key = f"{project}-T{seq}"
+            tid = conn.execute("insert into tests (project_id, key, seq, origin) values (%s,%s,%s,%s) returning id",
+                               (proj["id"], key, seq, origin)).fetchone()["id"]
+            tv = self._insert_version(conn, tid, 1, title, preconditions, steps, story_ref, knowledge_revision_ids)
+            if area_keys:
+                self._add_test_areas(conn, key, area_keys)
+                tv = self._tv(conn, conn.execute(TV_SELECT + " where v.id = %s", (tv.id,)).fetchone())
+            return tv
 
     def revise_test(self, key: str, base_version: int, **fields) -> TestVersion:
+        if {"areas", "area_ref"} & set(fields):
+            raise Invalid("areas are not part of a test version; change them with assay test area-add, area-remove "
+                          "or area-move")
         unknown = set(fields) - set(FIELDS)
         if unknown:
             raise Invalid(f"unknown test fields: {sorted(unknown)}")
@@ -172,8 +269,7 @@ class TestsMixin(ServiceBase):
             merged = {f: getattr(current, f) for f in FIELDS}
             merged.update({k: v for k, v in fields.items() if v is not None})
             return self._insert_version(conn, t["id"], current.version + 1, merged["title"], merged["preconditions"],
-                                        merged["steps"], merged["story_ref"], merged["knowledge_revision_ids"],
-                                        area_ref=merged["area_ref"])
+                                        merged["steps"], merged["story_ref"], merged["knowledge_revision_ids"])
 
     def approve_test(self, key: str, version: int, accept_observed: bool = False,
                      note: str | None = None) -> TestVersion:
@@ -208,8 +304,7 @@ class TestsMixin(ServiceBase):
             if current.version != base_version:
                 raise Conflict(f"test {key} is at version {current.version}, not {base_version}", current=current.to_dict())
             return self._insert_version(conn, t["id"], current.version + 1, current.title, current.preconditions,
-                                        current.steps, current.story_ref, current.knowledge_revision_ids, status="retired",
-                                        area_ref=current.area_ref)
+                                        current.steps, current.story_ref, current.knowledge_revision_ids, status="retired")
 
     def get_test(self, key: str, version: int | None = None) -> TestVersion:
         with self.db.connect() as conn:
@@ -229,14 +324,19 @@ class TestsMixin(ServiceBase):
             self._project_row(conn, project)
             rows = conn.execute(f"""select * from (select distinct on (x.test_id) x.* from ({TV_SELECT}) x
                                     where x.project_key = %s order by x.test_id, x.version desc) cur
-                                    where (%s::text is null or status = %s) and (%s::text is null or area_ref = %s)
+                                    where (%s::text is null or status = %s)
+                                    and (%s::text is null
+                                         or (%s = 'none' and not exists (select 1 from test_areas ta
+                                                                         where ta.test_id = cur.test_id))
+                                         or exists (select 1 from test_areas ta join areas a on a.id = ta.area_id
+                                                    where ta.test_id = cur.test_id and a.key = %s))
                                     and (%s::text is null
                                          or (%s = 'obsolete' and exists (select 1 from tests m where m.id = cur.test_id
                                                                          and m.obsolete_at is not null))
                                          or (%s = 'needs_change' and exists (select 1 from tests m where m.id = cur.test_id
                                                                              and m.needs_change_at is not null)))
                                     order by (select seq from tests where id = cur.test_id)""",
-                                (project, status, status, area, area, marks, marks, marks)).fetchall()
+                                (project, status, status, area, area, area, marks, marks, marks)).fetchall()
             return [self._tv(conn, r) for r in rows]
 
     def test_history(self, key: str) -> list[TestVersion]:

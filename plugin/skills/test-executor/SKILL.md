@@ -70,7 +70,8 @@ draft test keys and an environment.
 
 - `assay run start <KEY> --version N --env <environment> --trial`. Trial runs never count as results.
 - Apply the area's action policy: `all` only counts on an environment marked `disposable`, otherwise
-  treat it as `submit_safe` (`assay area show <area_ref>`, `assay project show`). A step the policy does not allow is
+  treat it as `submit_safe` (`assay area show <key>` for each key in the test's `areas`, `assay project show`; with
+  several areas, the strictest policy applies). A step the policy does not allow is
   not performed — stop the run with verdict `not_runnable` and record why.
 - Verdicts: `runnable` (every step could be followed and matched), `mismatch` (the app differed from an
   expected result), `not_runnable` (a step could not be performed).

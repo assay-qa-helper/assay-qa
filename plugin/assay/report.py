@@ -180,7 +180,8 @@ class _Builder:
             f"<tr><td>{i}</td><td>{_e(s.action)}</td><td>{_e(s.expected)}{self.quote(s.citation)}</td>"
             f'<td><span class="chip">{_e(s.basis)}</span></td></tr>' for i, s in enumerate(t.steps, 1))
         ref = " · ".join(x for x in (f"story {_e(t.story_ref)}" if t.story_ref else "",
-                                     f"area {_e(t.area_ref)}" if t.area_ref else "") if x)
+                                     ("area " if len(t.areas) == 1 else "areas ") + _e(", ".join(t.areas))
+                                     if t.areas else "") if x)
         approved = f"approved by {_e(t.approved_by)} {_when(t.approved_at)}" if t.approved_by else _e(t.status)
         runs_html = "".join(self.run(r) for r in runs) or '<p class="muted">No runs yet.</p>'
         latest = runs[0] if runs else None
