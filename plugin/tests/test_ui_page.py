@@ -98,6 +98,12 @@ def test_every_api_call_in_the_page_exists():
     assert len(calls) >= 30
     assert {(m, p) for _, m, p in calls} >= {("GET", "/api/evidence/X"), ("GET", "/api/runs/X"),
                                               ("GET", "/api/p/X/sets/suggested"), ("POST", "/api/questions/X/answer")}
+    assert {(m, p) for _, m, p in calls} >= {  # the Areas tab, area chips and the area approvals
+        ("GET", "/api/p/X/areas"), ("GET", "/api/areas/X"), ("POST", "/api/p/X/areas"),
+        *(("POST", f"/api/areas/X/{verb}") for verb in ("rename", "move", "merge", "retire", "confirm", "policy",
+                                                         "exclusions")),
+        ("POST", "/api/tests/X/areas"), ("POST", "/api/area-suggestions/X/accept"),
+        ("POST", "/api/area-suggestions/X/dismiss")}
     for name, method, path in calls:
         assert _route_exists(method, path), (name, method, path)
     for name, text in _modules().items():  # every API path is a template literal in a call the scan above sees
@@ -160,8 +166,10 @@ def test_routes_render_against_seeded_db(seeded):
     tests = get("/api/p/ACME/tests?q=price&group=area&page=1&size=50")
     assert tests["total"] == 1 and {"total", "page", "size", "items"} <= set(tests)
     item = tests["items"][0]
-    assert {"key", "title", "version", "status", "area", "sets", "plans", "marks", "last"} <= set(item)
-    assert item["area"] == {"key": seeded["area"], "name": "Sellers"} and item["sets"] == [seeded["set"]]
+    assert {"key", "title", "version", "status", "areas", "sets", "plans", "marks", "last"} <= set(item)
+    assert "area" not in item  # the page reads `areas`
+    assert item["areas"] == [{"key": seeded["area"], "name": "Sellers", "status": "proposed"}]
+    assert item["sets"] == [seeded["set"]]
     assert get(f"/api/p/ACME/tests?group=plan&group_key={seeded['plan']}&size=100")["total"] == 2
 
     groups = get("/api/p/ACME/groups?group=area&q=price")["groups"]
@@ -169,13 +177,14 @@ def test_routes_render_against_seeded_db(seeded):
     assert get("/api/p/ACME/groups?group=set")["groups"][0]["key"] == seeded["set"]
 
     detail = get(f"/api/tests/{t1}")
-    assert {"test", "versions", "sets", "plans", "marks", "area", "knowledge"} <= set(detail)
+    assert {"test", "versions", "sets", "plans", "marks", "areas", "knowledge"} <= set(detail)
+    assert "area" not in detail
     assert detail["versions"] == [{"version": 1, "status": "approved"}, {"version": 2, "status": "draft"}]
-    assert detail["area"] == {"key": seeded["area"], "name": "Sellers"}
+    assert detail["areas"] == [{"key": seeded["area"], "name": "Sellers", "status": "proposed"}]
     assert [s["basis"] for s in detail["test"]["steps"]] == ["rule", "observed"]
     assert [(k["title"], k["type"], k["status"]) for k in detail["knowledge"]] == [("Prices", "domain_rule",
                                                                                     "proposed")]
-    assert get(f"/api/tests/{seeded['t2']}")["area"] is None
+    assert get(f"/api/tests/{seeded['t2']}")["areas"] == []
 
     assert get(f"/api/tests/{t1}/versions/1")["test"]["title"] == "Price must be positive"
     assert get(f"/api/tests/{t1}/executions")["executions"] == []
@@ -250,7 +259,7 @@ def test_pages_render_in_node(seeded):
     assert "All 2 matching selected" in tests["clicked"][1]
     d = detail["text"]
     for want in ("Price must be above zero", "v2 draft", "v1 approved", "Approve v2", "Add to set ▾", "Add to plan ▾",
-                 "Mark obsolete", "Mark needs change…", "Copy run command", "Area: Sellers", "Sets: Smoke",
+                 "Mark obsolete", "Mark needs change…", "Copy run command", "Areas: Sellers", "Sets: Smoke",
                  "Plans: Release", "Story: ACME-41", "observed only", "Enter -5"):
         assert want in d, want
     changes, execs, knowledge = detail["clicked"]
@@ -530,7 +539,7 @@ def test_task6_pages_render_in_node(full):
         assert want in run, want
 
     a = approvals["text"]
-    for want in ("All 3", "Tests 1", "Knowledge 1", "Questions 1", t2, "Cart total", "Prices", "A price is positive",
+    for want in ("All 4", "Tests 1", "Knowledge 1", "Questions 1", "Areas 1", t2, "Cart total", "Prices", "A price is positive",
                  "Can a seller set price 0 for giveaways?", "Review", "Approve", "Dispute", "Confirm", "Answer…",
                  "Execution approvals stay in the chat"):
         assert want in a, want
@@ -624,3 +633,209 @@ def test_plan_marks_tests_added_since_the_latest_round(full, svc):
     text = result["steps"][0]["text"]
     assert "○ not run (added since)" in text
     assert text.count("(added since)") == 1  # T2 was in the plan but skipped in the round (draft only)
+
+
+# ---- Task 5 (areas): the Areas tab, area chips, area approvals ----
+
+HEADERS = {"Content-Type": "application/json", "X-Assay": "1"}
+
+
+@pytest.fixture
+def mapped(seeded, svc):
+    """The seeded project mapped into areas: Sellers (proposed, holds T1), Checkout (confirmed, an exclusion, holds T2)
+    with the sub-areas Payment (safe submits, holds T2) and Delivery address, the retired Old wizard, T3 in no area,
+    and two open suggestions: T2 + a new area Coupons, and T3 + Checkout."""
+    t2 = seeded["t2"]
+    checkout = svc.create_area("ACME", "Checkout", "From the order summary until the order is placed.")
+    payment = svc.create_area("ACME", "Payment", "", parent=checkout.key)
+    svc.set_area_action_policy(payment.key, payment.version, "submit_safe")
+    delivery = svc.create_area("ACME", "Delivery address", "", parent=checkout.key)
+    old = svc.create_area("ACME", "Old wizard")
+    svc.retire_area(old.key, old.version)
+    checkout = svc.revise_area(checkout.key, checkout.version, exclusions=["Place order on production"])
+    svc.add_test_areas(t2, [checkout.key, payment.key])
+    t3 = svc.draft_test("ACME", "Login works", "", [Step("Log in", "Home shown")])
+    coupon = svc.suggest_area(t2, None, "Coupons", "steps apply a coupon code")
+    pays = svc.suggest_area(t3.key, checkout.key, None, "the user pays at the end")
+    return {**seeded, "sellers": seeded["area"], "checkout": checkout.key, "checkout_v": checkout.version,
+            "payment": payment.key, "delivery": delivery.key, "old": old.key, "t3": t3.key,
+            "coupon": str(coupon.id), "pays": str(pays.id)}
+
+
+def test_areas_page_renders_tree_and_detail(mapped):
+    m = mapped
+    checkout, t2, t3 = m["checkout"], m["t2"], m["t3"]
+    result = _render(m, [
+        {"hash": f"#/p/ACME/areas/{checkout}", "click": ["Show retired (1)"]},
+        {"actions": [{"check": "Include sub-areas"}, {"wait": 200}]},
+        {"hash": f"#/p/ACME/areas/{m['payment']}"},
+        {"hash": "#/p/ACME/areas/none"},
+        {"hash": f"#/p/ACME/areas/{checkout}", "click": ["Pages 0", "Knowledge 0"]},
+    ])
+    area, sub, payment, none, tabs = result["steps"]
+    text = area["text"]
+    for want in ("Tests 3", "Areas", "Sets 1", "New area", "Sellers", "proposed", "Checkout", "Payment", "safe submits",
+                 "Delivery address", "No area · 1 test", "Show retired (1)", f"{checkout} · confirmed",
+                 "From the order summary until the order is placed.", "Rename", "Move under…", "Merge into…", "Retire",
+                 "Exploration safety here", "Never:", "Place order on production", "Edit exclusions…", "Tests 1",
+                 "Pages 0", "Knowledge 0", "Include sub-areas", "Add area…", "Move to area…", "Remove from this area",
+                 "Add to set ▾", t2, "Cart total", "+ Coupons? (suggested by reviewer)", "Accept",
+                 "Suggested for this area", t3, "the user pays at the end", "Dismiss"):
+        assert want in text, want
+    assert "Old wizard" not in text
+    assert "Retire" in area["disabled"] and "move or merge its sub-areas first" in text
+    shown = area["clicked"][0]
+    assert "Old wizard" in shown and "retired" in shown and "Hide retired" in shown
+    assert (f"GET /api/p/ACME/tests?group=area&group_key={checkout}&include_sub_areas=true&page=1&size=50"
+            in result["calls"])
+    assert "Retire" not in payment["disabled"] and f"{m['payment']} · confirmed" in payment["text"]
+    n = none["text"]
+    assert "No area" in n and t3 in n and "Login works" in n and "Add area…" in n
+    assert "Remove from this area" not in n and "Rename" not in n
+    pages, knowledge = tabs["clicked"]
+    assert "No pages explored in this area yet." in pages
+    assert "No knowledge in this area yet." in knowledge
+    assert result["posts"] == []
+
+
+def test_area_chips_add_remove_post_bodies(mapped):
+    """The Tests list shows each test's area chips; the test detail adds an area with "+ Area" (live areas it is not
+    in) and removes one with its ×, at once: no version, no approval."""
+    m = mapped
+    t2 = m["t2"]
+    result = _render(m, [
+        {"hash": "#/p/ACME/tests"},
+        {"hash": f"#/p/ACME/tests/{t2}", "click": ["+ Area", "Add"]},
+        {"click": ["×"]},
+    ], canned={f"POST /api/tests/{t2}/areas": {"ok": True, "areas": []}})
+    tests, detail, removed = result["steps"]
+    assert "Areas" in tests["text"] and "Checkout" in tests["text"] and "Payment" in tests["text"]
+    assert "Areas: Checkout" in detail["text"] and "Payment" in detail["text"] and "+ Area" in detail["text"]
+    picker = detail["clicked"][0]
+    assert m["sellers"] in picker and m["delivery"] in picker
+    for gone in (m["checkout"], m["payment"], m["old"]):  # its own areas and retired ones are not offered
+        assert gone not in picker, gone
+    assert f"{t2} added to Sellers" in detail["clicked"][1]
+    assert f"{t2} removed from Checkout" in removed["clicked"][0]
+    assert result["posts"] == [
+        {"path": f"/api/tests/{t2}/areas", "body": {"add": [m["sellers"]]}, "headers": HEADERS},
+        {"path": f"/api/tests/{t2}/areas", "body": {"remove": [m["checkout"]]}, "headers": HEADERS}]
+
+
+def test_bulk_move_area_body(mapped):
+    m = mapped
+    checkout, t2 = m["checkout"], m["t2"]
+    pick = [{"check": f"Select {t2}"}, {"wait": 100}]
+    result = _render(m, [
+        {"hash": f"#/p/ACME/areas/{checkout}",
+         "actions": [*pick, {"click": "Move to area…"}, {"wait": 100}, {"click": "Move"}, {"wait": 150}]},
+        {"actions": [*pick, {"click": "Add area…"}, {"wait": 100}, {"click": "Add"}, {"wait": 150}]},
+        {"actions": [*pick, {"click": "Remove from this area"}, {"wait": 150}]},
+    ], canned={"POST /api/p/ACME/bulk": {"ok": True, "applied": 1, "keys": [t2], "skipped": []}})
+    move, add, remove = result["steps"]
+    picker = move["acted"][3]
+    assert "Move 1 test from Checkout to" in picker and m["sellers"] in picker and m["payment"] in picker
+    assert m["old"] not in picker
+    assert "1 test moved from Checkout to Sellers" in move["after"]
+    assert "1 test added to Sellers" in add["after"]
+    assert "1 test removed from Checkout" in remove["after"]
+    sel = {"keys": [t2]}
+    assert result["posts"] == [
+        {"path": "/api/p/ACME/bulk", "headers": HEADERS,
+         "body": {"action": "move_area", "selection": sel, "target": {"from": checkout, "to": m["sellers"]}}},
+        {"path": "/api/p/ACME/bulk", "headers": HEADERS,
+         "body": {"action": "add_area", "selection": sel, "target": m["sellers"]}},
+        {"path": "/api/p/ACME/bulk", "headers": HEADERS,
+         "body": {"action": "remove_area", "selection": sel, "target": checkout}}]
+
+
+def test_merge_dialog_excludes_self_and_descendants(mapped):
+    """Move under… and Merge into… offer live areas only, never the area itself or one below it."""
+    m = mapped
+    checkout, sellers = m["checkout"], m["sellers"]
+    area_ok = {"ok": True, "area": {"key": checkout, "name": "Checkout", "status": "proposed"}}
+    result = _render(m, [
+        {"hash": f"#/p/ACME/areas/{checkout}", "click": ["Move under…", "Move"]},
+        {"click": ["Merge into…", "Merge", "Merge"]},
+        {"hash": f"#/p/ACME/areas/{m['payment']}", "click": ["Merge into…"]},
+    ], canned={f"POST /api/areas/{checkout}/move": area_ok, f"POST /api/areas/{checkout}/merge": area_ok})
+    move, merge, payment = result["steps"]
+    for dialog, page in ((move["clicked"][0], move["text"]), (merge["clicked"][0], merge["text"])):
+        assert sellers in dialog
+        for gone in (m["payment"], m["delivery"], m["old"]):
+            assert gone not in dialog, gone
+        assert dialog.count(checkout) == page.count(checkout)  # not offered itself
+    assert "Move Checkout under…" in move["clicked"][0]
+    assert "Merge Checkout into…" in merge["clicked"][0]
+    assert "is retired" in merge["clicked"][1]  # the confirm says what merging does
+    offered = payment["clicked"][0]
+    assert sellers in offered and checkout in offered and m["delivery"] in offered and m["old"] not in offered
+    assert offered.count(m["payment"]) == payment["text"].count(m["payment"])
+    assert result["posts"] == [
+        {"path": f"/api/areas/{checkout}/move", "body": {"parent": sellers, "base_version": m["checkout_v"]},
+         "headers": HEADERS},
+        {"path": f"/api/areas/{checkout}/merge", "body": {"into": sellers, "base_version": m["checkout_v"]},
+         "headers": HEADERS}]
+
+
+def test_area_management_post_bodies(mapped):
+    """Safety policy (a looser one asks first), exclusions, rename, retire and New area, each with its exact body."""
+    m = mapped
+    delivery, checkout = m["delivery"], m["checkout"]
+    area_ok = {"ok": True, "area": {"key": delivery, "name": "Delivery", "status": "confirmed"}}
+    result = _render(m, [
+        {"hash": f"#/p/ACME/areas/{delivery}", "actions": [
+            {"choose": ["Exploration safety", "submit_safe"]}, {"wait": 100}, {"click": "Change policy"}, {"wait": 150},
+            {"click": "Edit exclusions…"}, {"wait": 100}, {"type": ["Exclusions", "Delete address\n\n  Place order  "]},
+            {"wait": 50}, {"click": "Save exclusions"}, {"wait": 150},
+            {"click": "Rename"}, {"wait": 100}, {"type": ["Name", "Delivery"]}, {"wait": 50}, {"click": "Save"},
+            {"wait": 150}, {"click": "Retire"}, {"wait": 100}, {"click": "Retire area"}, {"wait": 150}]},
+        {"hash": f"#/p/ACME/areas/{checkout}", "actions": [
+            {"click": "New area"}, {"wait": 100}, {"type": ["Name", "Coupons"]}, {"choose": ["Parent", checkout]},
+            {"wait": 50}, {"click": "Create area"}, {"wait": 150}]},
+    ], canned={f"POST /api/areas/{delivery}/policy": area_ok, f"POST /api/areas/{delivery}/exclusions": area_ok,
+               f"POST /api/areas/{delivery}/rename": area_ok, f"POST /api/areas/{delivery}/retire": area_ok,
+               "POST /api/p/ACME/areas": {"ok": True, "area": {"key": "ACME-A9", "name": "Coupons"}}})
+    manage, new = result["steps"]
+    assert "may then submit forms" in manage["acted"][1] and "Change policy" in manage["acted"][1]
+    assert "One per line" in manage["acted"][5]
+    assert "Coupons created" in new["after"] and new["hash"] == "#/p/ACME/areas/ACME-A9"
+    assert result["posts"] == [
+        {"path": f"/api/areas/{delivery}/policy", "body": {"policy": "submit_safe", "base_version": 1},
+         "headers": HEADERS},
+        {"path": f"/api/areas/{delivery}/exclusions",
+         "body": {"exclusions": ["Delete address", "Place order"], "base_version": 1}, "headers": HEADERS},
+        {"path": f"/api/areas/{delivery}/rename", "body": {"name": "Delivery", "description": "", "base_version": 1},
+         "headers": HEADERS},
+        {"path": f"/api/areas/{delivery}/retire", "body": {"base_version": 1}, "headers": HEADERS},
+        {"path": "/api/p/ACME/areas", "body": {"name": "Coupons", "description": "", "parent": checkout},
+         "headers": HEADERS}]
+
+
+def test_approvals_area_kinds(mapped):
+    """A proposed area (Rename…, Merge into…, Confirm) and each open area suggestion (Dismiss, Accept)."""
+    m = mapped
+    sellers, t2, t3 = m["sellers"], m["t2"], m["t3"]
+    result = _render(m, [
+        {"hash": "#/p/ACME/approvals", "click": ["Areas 3", "Confirm", "Accept", "Dismiss"]},
+        {"click": ["Merge into…", "Merge", "Merge"]},
+    ], canned={f"POST /api/areas/{sellers}/confirm": {"ok": True, "area": {}},
+               f"POST /api/areas/{sellers}/merge": {"ok": True, "area": {}},
+               f"POST /api/area-suggestions/{m['coupon']}/accept": {"ok": True, "suggestion": {}},
+               f"POST /api/area-suggestions/{m['coupon']}/dismiss": {"ok": True, "suggestion": {}}})
+    inbox, merge = result["steps"]
+    text = inbox["text"]
+    for want in ("All 7", "Areas 3", "area", "Sellers", "proposed by tester", "Rename…", "Merge into…", "Confirm",
+                 "area suggestion", f"{t2} + Coupons", "(new area)", "“steps apply a coupon code”", f"{t3} + Checkout",
+                 "“the user pays at the end”", "Dismiss", "Accept"):
+        assert want in text, want
+    areas_only = inbox["clicked"][0]
+    assert "Cart total" not in areas_only.split("everything waiting")[1].split("Sellers")[0]  # no test rows first
+    assert "Sellers confirmed" in inbox["clicked"][1]
+    picker = merge["clicked"][0]
+    assert "Merge Sellers into…" in picker and m["checkout"] in picker and m["old"] not in picker
+    assert result["posts"] == [
+        {"path": f"/api/areas/{sellers}/confirm", "body": {"base_version": 1}, "headers": HEADERS},
+        {"path": f"/api/area-suggestions/{m['coupon']}/accept", "body": {}, "headers": HEADERS},
+        {"path": f"/api/area-suggestions/{m['coupon']}/dismiss", "body": {}, "headers": HEADERS},
+        {"path": f"/api/areas/{sellers}/merge", "body": {"into": m["checkout"], "base_version": 1}, "headers": HEADERS}]

@@ -1,5 +1,6 @@
-// The test list used on the Tests page and (Task 6) inside a set and a plan: search, filters, the selection menu,
-// bulk actions and pagination. Actions are always <button> elements; links only navigate.
+// The test list used on the Tests page, inside an area, a set and a plan: search, filters, the selection menu,
+// bulk actions and pagination. Also the area picker the area writes share. Actions are always <button> elements;
+// links only navigate.
 import { useEffect, useMemo, useRef, useState } from "./vendor/htm-preact-standalone.mjs";
 import { get, post, query } from "./api.mjs";
 import {
@@ -58,13 +59,20 @@ export const COLUMNS = {
   key: { id: "key", label: "Key", cell: (t, c) => html`<a href=${`#/p/${enc(c.project)}/tests/${enc(t.key)}`}>${t.key}</a>` },
   title: { id: "title", label: "Title", cell: (t) => html`${t.title} <span class="muted small">v${t.version} ${t.status}</span>` },
   status: { id: "status", label: "Status", cell: (t) => `${t.status} v${t.version}` },
-  area: { id: "area", label: "Area", cell: (t) => (t.area ? (t.area.name || t.area.key) : html`<span class="muted">—</span>`) },
+  areas: { id: "areas", label: "Areas", cell: (t) => html`<${AreaChips} areas=${t.areas} />` },
   sets: { id: "sets", label: "Sets", cell: (t, c) => names(t.sets, c.setNames) },
   plans: { id: "plans", label: "Plans", cell: (t, c) => names(t.plans, c.planNames) },
   marks: { id: "marks", label: "Marks", cell: (t) => html`<${Marks} marks=${t.marks} />` },
   last: { id: "last", label: "Last result", cell: (t, c) => html`<${Verdict} last=${t.last} project=${c.project} />` },
 };
-export const DEFAULT_COLUMNS = [COLUMNS.key, COLUMNS.title, COLUMNS.area, COLUMNS.sets, COLUMNS.marks, COLUMNS.last];
+export const DEFAULT_COLUMNS = [COLUMNS.key, COLUMNS.title, COLUMNS.areas, COLUMNS.sets, COLUMNS.marks, COLUMNS.last];
+
+// A test's areas as chips (a retired one greyed). Organising only: a chip says nothing about where a test may run.
+export function AreaChips({ areas }) {
+  if (!areas || !areas.length) return html`<span class="muted">—</span>`;
+  return areas.map((a) => html`<span key=${a.key} class=${"pill" + (a.status === "retired" ? " grey" : "")}
+      title=${a.status === "confirmed" ? a.key : `${a.key} · ${a.status}`}>${a.name || a.key}</span> `);
+}
 
 function names(keys, map) {
   if (!keys || !keys.length) return html`<span class="muted">—</span>`;
@@ -260,7 +268,97 @@ async function addTo(ctx, kind) {
                (n) => `${plural(n, "test")} added to ${target}`);
 }
 
+// ---- areas: the tree's order and paths, and the area picker ----
+
+// The areas in tree order (each parent before its sub-areas), each with its depth. An area whose parent is not in
+// the list starts a branch of its own.
+export function treeOrder(areas) {
+  const keys = new Set(areas.map((a) => a.key));
+  const kids = new Map();
+  for (const a of areas) {
+    const parent = a.parent && keys.has(a.parent) ? a.parent : null;
+    if (!kids.has(parent)) kids.set(parent, []);
+    kids.get(parent).push(a);
+  }
+  const out = [];
+  const seen = new Set();
+  const walk = (parent, depth) => {
+    for (const a of kids.get(parent) || []) {
+      if (seen.has(a.key)) continue; // a loop in the data cannot hang the page
+      seen.add(a.key);
+      out.push({ area: a, depth });
+      walk(a.key, depth + 1);
+    }
+  };
+  walk(null, 0);
+  for (const a of areas) if (!seen.has(a.key)) out.push({ area: a, depth: 0 });
+  return out;
+}
+
+// "Checkout › Payment": an area's name with the names of the areas above it.
+export function areaPath(areas, key) {
+  const byKey = new Map(areas.map((a) => [a.key, a]));
+  const names = [];
+  for (let a = byKey.get(key); a && names.length < 50; a = byKey.get(a.parent)) names.unshift(a.name);
+  return names.join(" › ");
+}
+
+// The area and every area below it.
+export function withDescendants(areas, key) {
+  const out = new Set([key]);
+  for (let grew = true; grew;) {
+    grew = false;
+    for (const a of areas) if (a.parent && out.has(a.parent) && !out.has(a.key)) { out.add(a.key); grew = true; }
+  }
+  return out;
+}
+
+// Pick a live area of the project (proposed or confirmed; never a retired one). `exclude`: keys not offered;
+// `excludeBelow`: an area not offered, nor any area below it (a move or merge target). `top`: also offer "Top level"
+// (resolves to {key: null}). Resolves to {key, name} or null.
+export async function pickArea(project, { title, okLabel, exclude = [], excludeBelow = null, top = false,
+                                          emptyText } = {}) {
+  const d = await get(`/api/p/${enc(project)}/areas`);
+  const live = d.areas.filter((a) => a.status !== "retired");
+  const skip = new Set([...exclude, ...(excludeBelow ? withDescendants(live, excludeBelow) : [])]);
+  const options = treeOrder(live).filter(({ area }) => !skip.has(area.key)).map(({ area }) => ({
+    value: area.key, label: areaPath(live, area.key),
+    detail: area.status === "proposed" ? `${area.key} · proposed` : area.key }));
+  if (top) options.unshift({ value: "__top__", label: "Top level", detail: "no parent" });
+  const choice = await pickDialog({ title, okLabel: okLabel || "OK", options,
+                                    emptyText: emptyText || "There is no other live area to choose." });
+  if (!choice || !choice.value) return null;
+  if (choice.value === "__top__") return { key: null, name: "the top level" };
+  return { key: choice.value, name: (live.find((a) => a.key === choice.value) || {}).name || choice.value };
+}
+
+async function addArea(ctx, except) {
+  const a = await pickArea(ctx.project, { title: `Add ${plural(ctx.count, "test")} to an area`, okLabel: "Add",
+                                          exclude: except ? [except] : [] });
+  if (a) await doBulk(ctx, "add_area", { target: a.key }, (n) => `${plural(n, "test")} added to ${a.name}`);
+}
+
 export const bulk = {
+  // Organising only: adding, moving or removing an area makes no new version and needs no approval.
+  addArea: (except) => ({ label: "Add area…", run: (ctx) => addArea(ctx, except) }),
+  moveToArea: (from, fromName) => ({ label: "Move to area…", run: async (ctx) => {
+    const a = await pickArea(ctx.project, { title: `Move ${plural(ctx.count, "test")} from ${fromName} to`,
+                                            okLabel: "Move", exclude: [from] });
+    if (a) {
+      await doBulk(ctx, "move_area", { target: { from, to: a.key } },
+                   (n) => `${plural(n, "test")} moved from ${fromName} to ${a.name}`);
+    }
+  } }),
+  // Tests only in a sub-area (with "Include sub-areas" on) are skipped by the server and counted in the notice.
+  removeFromArea: (key, name) => ({ label: "Remove from this area", run: async (ctx) => {
+    const r = await post(`/api/p/${enc(ctx.project)}/bulk`, { action: "remove_area", selection: ctx.selection,
+                                                              target: key });
+    const skipped = r.skipped || [];
+    notify(`${plural(r.applied, "test")} removed from ${name}${skipped.length
+      ? `; ${plural(skipped.length, "test")} only in a sub-area left as ${skipped.length === 1 ? "it was" : "they were"}`
+      : ""}`);
+    ctx.clear();
+  } }),
   addToSet: { label: "Add to set ▾", run: (ctx) => addTo(ctx, "set") },
   addToPlan: { label: "Add to plan ▾", run: (ctx) => addTo(ctx, "plan") },
   removeFromSet: (setKey) => ({ label: "Remove from set",
@@ -308,7 +406,7 @@ function AddTestsBody({ project, kind, target, targetName, close }) {
     <h3>Add tests to ${targetName || target}</h3>
     <p class="muted small">Search or filter, tick tests (or select all matching), then add them.</p>
     <${TestList} project=${project} fetchParams=${{ group: "none" }} actions=${[add]} filters=${["status", "marks"]}
-      columns=${[COLUMNS.key, COLUMNS.title, COLUMNS.area, isSet ? COLUMNS.sets : COLUMNS.plans]} />
+      columns=${[COLUMNS.key, COLUMNS.title, COLUMNS.areas, isSet ? COLUMNS.sets : COLUMNS.plans]} />
     <div class="dialog-buttons"><button type="button" class="btn" onClick=${() => close(null)}>Close</button></div>
   </div>`;
 }

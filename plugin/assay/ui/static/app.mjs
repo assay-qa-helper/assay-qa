@@ -1,8 +1,9 @@
-// The page's entry: a hash router over the shell. Routes: #/ home, #/p/KEY/tests[/T], #/p/KEY/sets[/S],
-// #/p/KEY/plans[/P], #/p/KEY/executions[/E] and #/p/KEY/approvals.
+// The page's entry: a hash router over the shell. Routes: #/ home, #/p/KEY/tests[/T], #/p/KEY/areas[/A],
+// #/p/KEY/sets[/S], #/p/KEY/plans[/P], #/p/KEY/executions[/E] and #/p/KEY/approvals.
 import { render, useEffect, useState } from "./vendor/htm-preact-standalone.mjs";
 import { html, Shell } from "./components.mjs";
 import { HomePage, TestsPage, TestDetailPage } from "./pages-tests.mjs";
+import { AreasPage } from "./pages-areas.mjs";
 import { SetsPage, SetDetailPage } from "./pages-sets.mjs";
 import { PlansPage, PlanDetailPage } from "./pages-plans.mjs";
 import { ExecutionsPage, ExecutionDetailPage } from "./pages-executions.mjs";
@@ -20,6 +21,11 @@ const ROUTES = [
   [new RegExp(`^/p/${KEY}/tests$`), (p) => html`<${Shell} project=${p} tab="tests"><${TestsPage} key=${p} project=${p} /><//>`],
   [new RegExp(`^/p/${KEY}/tests/${KEY}$`),
    (p, t) => html`<${Shell} project=${p} tab="tests"><${TestDetailPage} key=${t} project=${p} testKey=${t} /><//>`],
+  // One AreasPage per project (its tree keeps "Show retired" and what is folded while another area is chosen).
+  // "none" is the tests in no area.
+  [new RegExp(`^/p/${KEY}/areas$`), (p) => html`<${Shell} project=${p} tab="areas"><${AreasPage} key=${p} project=${p} /><//>`],
+  [new RegExp(`^/p/${KEY}/areas/${KEY}$`),
+   (p, a) => html`<${Shell} project=${p} tab="areas"><${AreasPage} key=${p} project=${p} areaKey=${a} /><//>`],
   [new RegExp(`^/p/${KEY}/sets$`), (p) => html`<${Shell} project=${p} tab="sets"><${SetsPage} key=${p} project=${p} /><//>`],
   [new RegExp(`^/p/${KEY}/sets/${KEY}$`),
    (p, s) => html`<${Shell} project=${p} tab="sets"><${SetDetailPage} key=${s} project=${p} setKey=${s} /><//>`],

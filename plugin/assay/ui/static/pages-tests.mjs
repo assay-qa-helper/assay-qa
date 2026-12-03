@@ -4,7 +4,7 @@ import { post } from "./api.mjs";
 import {
   html, enc, when, useFetch, useProject, Loading, Marks, attempt, notify, confirmDialog, copyRunCommand,
 } from "./components.mjs";
-import { TestList, EMPTY_FILTER, bulk, pickCollection, needsChangeNote } from "./testlist.mjs";
+import { TestList, EMPTY_FILTER, bulk, pickCollection, pickArea, needsChangeNote } from "./testlist.mjs";
 
 // ---- #/ home ----
 
@@ -75,7 +75,8 @@ export function TestsPage({ project }) {
       onGroup=${(g) => { setGroup(g); setGroupKey(null); }} onGroupKey=${setGroupKey} />
     <section class="grow">
       <${TestList} project=${project} fetchParams=${fetchParams} filter=${filter} onFilterChange=${setFilter}
-        actions=${[bulk.addToSet, bulk.addToPlan, bulk.markObsolete, bulk.markNeedsChange, bulk.copyRunCommand]} />
+        actions=${[bulk.addToSet, bulk.addToPlan, bulk.addArea(), bulk.markObsolete, bulk.markNeedsChange,
+                   bulk.copyRunCommand]} />
     </section>
   </div>`;
 }
@@ -252,7 +253,20 @@ export function TestDetailPage({ project, testKey }) {
     if (note) await mark({ mark: "needs_change", note }, `${testKey} marked needs change`);
   });
 
-  const area = d.area ? (d.area.name || d.area.key) : null;
+  // Areas: organising only, so a change is instant (no new version, no approval).
+  const areas = d.areas || [];
+  const addArea = guard(async () => {
+    const a = await pickArea(project, { title: `Add ${testKey} to an area`, okLabel: "Add",
+                                        exclude: areas.map((x) => x.key) });
+    if (!a) return;
+    await post(`/api/tests/${enc(testKey)}/areas`, { add: [a.key] });
+    notify(`${testKey} added to ${a.name}`);
+  });
+  const removeArea = (a) => guard(async () => {
+    await post(`/api/tests/${enc(testKey)}/areas`, { remove: [a.key] });
+    notify(`${testKey} removed from ${a.name || a.key}`);
+  });
+  const area = areas.length ? (areas[0].name || areas[0].key) : null;
   const named = (keys, list) => (keys.length
     ? keys.map((k) => ((list || []).find((x) => x.key === k) || { name: k }).name).join(", ") : "—");
   const tabs = [
@@ -283,8 +297,17 @@ export function TestDetailPage({ project, testKey }) {
       <button type="button" class="btn" disabled=${busy}
         onClick=${guard(() => copyRunCommand(`tests ${testKey}`, environments))}>Copy run command</button>
     </div>
+    <div class="line areas-line">${"Areas: "}
+      ${areas.map((a) => html`<span class=${"pill link" + (a.status === "retired" ? " grey" : "")} key=${a.key}
+          title=${a.status === "confirmed" ? a.key : `${a.key} · ${a.status}`}>${a.name || a.key}
+          <button type="button" class="x" aria-label=${`Remove from ${a.name || a.key}`}
+            title=${`Remove from ${a.name || a.key}`} disabled=${busy} onClick=${removeArea(a)}>×</button></span> `)}
+      ${areas.length ? null : html`<span class="muted">none </span>`}
+      <button type="button" class="btn small" disabled=${busy} onClick=${addArea}>+ Area</button>
+      <span class="muted small"> Changing areas is instant: no new version, no approval.</span>
+    </div>
     <div class="muted line">
-      Area: ${area || "—"} · Sets: ${named(d.sets, sets.data && sets.data.sets)} ·
+      Sets: ${named(d.sets, sets.data && sets.data.sets)} ·
       Plans: ${named(d.plans, plans.data && plans.data.plans)} · Story: ${t.story_ref || "—"}
     </div>
     ${marks.obsolete || marks.needs_change ? html`<div class="marks-line"><${Marks} marks=${marks} />

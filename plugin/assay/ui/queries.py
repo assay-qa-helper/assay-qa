@@ -140,9 +140,6 @@ def search_tests(svc, project: str, *, q: str = "", group: str = "area", group_k
         areas = _test_areas(conn, ids)
     items = [{"key": r["key"], "title": r["title"], "version": r["version"], "status": r["status"],
               "areas": areas.get(r["test_id"], []),
-              # `area` (the first membership) stays until the page reads `areas`
-              "area": ({"key": areas[r["test_id"]][0]["key"], "name": areas[r["test_id"]][0]["name"]}
-                       if areas.get(r["test_id"]) else None),
               "sets": sets.get(r["test_id"], []), "plans": plans.get(r["test_id"], []),
               "marks": _marks(r),
               "last": {"verdict": r["verdict"], "execution": r["execution"]} if r["verdict"] else None}

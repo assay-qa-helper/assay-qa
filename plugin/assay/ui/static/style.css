@@ -130,3 +130,21 @@ white-space:pre-wrap;word-break:break-word;font-size:12px}
 .approvals td{vertical-align:top}.approvals .body{white-space:pre-wrap;margin:2px 0}
 .approvals td.buttons{white-space:nowrap;text-align:right}
 .approvals td.buttons a{margin-right:8px}
+
+/* areas: the tree, the selected area, chips */
+.area-tree{width:250px;min-width:250px}
+.tree-row{display:flex;gap:4px;align-items:baseline;flex-wrap:wrap;border-radius:4px;padding:1px 4px}
+.tree-row.on{background:var(--sel)}.tree-row.on>a{font-weight:700}
+.tree-row.retired>a{color:var(--muted)}
+.tree-row.extra{margin-top:6px}.tree-row.extra a{color:var(--muted)}
+.fold{display:inline-block;width:16px;font:inherit;color:var(--muted);background:none;border:0;padding:0;cursor:pointer}
+.fold:focus-visible,.linkish:focus-visible{outline:2px solid var(--accent)}
+.linkish{font:inherit;color:var(--muted);background:none;border:0;padding:0;cursor:pointer;text-decoration:underline}
+.area-head h1{margin-right:4px}
+.safety{display:flex;flex-direction:column;gap:4px}
+.safety .filter{color:var(--fg)}
+.subareas{margin:4px 0}
+.pill.suggested{background:var(--sel)}
+.suggest{display:inline-flex;gap:4px;align-items:baseline}
+.areas-line{display:flex;gap:4px;align-items:baseline;flex-wrap:wrap}
+@media (max-width:760px){.area-tree{width:auto;min-width:0}}

@@ -343,7 +343,8 @@ function StoppedBanner() {
 }
 
 const TABS = [
-  ["tests", "Tests"], ["sets", "Sets"], ["plans", "Plans"], ["executions", "Executions"], ["approvals", "Approvals"],
+  ["tests", "Tests"], ["areas", "Areas"], ["sets", "Sets"], ["plans", "Plans"], ["executions", "Executions"],
+  ["approvals", "Approvals"],
 ];
 
 function TabCount({ id, summary }) {
@@ -355,6 +356,7 @@ function TabCount({ id, summary }) {
   if (id === "approvals") {
     return summary.approvals ? html`<span class="badge-red">${summary.approvals}</span>` : html`<span class="count">0</span>`;
   }
+  if (summary[id] === undefined) return null; // Areas has no count in the summary
   return html`<span class="count">${summary[id]}</span>`;
 }
 

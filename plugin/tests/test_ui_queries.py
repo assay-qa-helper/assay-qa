@@ -40,11 +40,12 @@ def test_search_spans_areas_sets_plans(svc, world):
     assert res["total"] == 2 and res["page"] == 1 and res["size"] == 50
     item = res["items"][1]
     assert item["title"] == "List item" and item["version"] == 1 and item["status"] == "approved"
-    assert item["area"] == {"key": world["sell"].key, "name": "Sellers"}
+    assert item["areas"] == [{"key": world["sell"].key, "name": "Sellers", "status": world["sell"].status}]
+    assert "area" not in item  # the page reads `areas`
     assert item["sets"] == ["ACME-S1"] and item["plans"] == ["ACME-P1"]
     assert item["marks"] == {"obsolete": False, "needs_change": None}
     assert item["last"] is None
-    assert [i["area"] for i in q.search_tests(svc, "ACME")["items"]][3] is None
+    assert [i["areas"] for i in q.search_tests(svc, "ACME")["items"]][3] == []
     assert keys(q.search_tests(svc, "ACME", q="LOOSE")) == ["ACME-T4"]
 
 

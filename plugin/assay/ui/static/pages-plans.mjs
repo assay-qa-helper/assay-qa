@@ -176,7 +176,7 @@ export function PlanDetailPage({ project, planKey }) {
           class=${"btn" + (tab === id ? " on" : "")} onClick=${() => setTab(id)}>${label}</button>`)}
     </div>
     ${tab === "tests" ? html`<${TestList} project=${project} fetchParams=${{ group: "plan", group_key: planKey }}
-      columns=${[COLUMNS.key, COLUMNS.title, COLUMNS.area, latestRound]} filters=${["status", "marks"]}
+      columns=${[COLUMNS.key, COLUMNS.title, COLUMNS.areas, latestRound]} filters=${["status", "marks"]}
       actions=${[bulk.removeFromPlan(planKey), bulk.copyRunCommand]}
       emptyText=${d.tests.length ? "No test of this plan matches." : "No tests in this plan yet: Add tests… or Add a set's tests."} />`
       : html`<${RoundsTab} project=${project} history=${d.history} />`}
