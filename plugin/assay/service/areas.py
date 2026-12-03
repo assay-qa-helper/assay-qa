@@ -61,14 +61,22 @@ class AreasMixin(ServiceBase):
         raise Invalid(f"area {key} sits in a merge chain that is too long or loops")
 
     def _parent_id(self, conn, project_id, parent: str | None):
+        """The id of a live parent area. A merged parent resolves to its target; a retired one is refused."""
         if not parent:
             return None
+        parent = self._live_area_key(conn, parent)
         row = conn.execute("select id, project_id from areas where key = %s", (parent,)).fetchone()
         if not row:
             raise NotFound(f"parent area {parent} does not exist")
         if row["project_id"] != project_id:
             raise Invalid(f"parent area {parent} belongs to another project")
+        self._refuse_retired(conn, parent, "parent area")
         return row["id"]
+
+    def _refuse_retired(self, conn, key: str, what: str = "area"):
+        """A retired area is history: it takes no decisions, no sub-areas and no new tests."""
+        if self._area_row(conn, key)[1]["status"] == "retired":
+            raise Invalid(f"{what} {key} is retired")
 
     def _insert_area_revision(self, conn, area_id, version, name, description, parent_id, status, policy, exclusions,
                               merged_into=None, note=None):
@@ -85,7 +93,8 @@ class AreasMixin(ServiceBase):
                       Jsonb(list(exclusions or [])), self.actor.id, merged_into, note))
         return _area(conn.execute(AREA_SELECT + " where r.area_id = %s and r.version = %s", (area_id, version)).fetchone())
 
-    def _propose_area(self, conn, project: str, name: str, description: str = "", parent: str | None = None) -> Area:
+    def _propose_area(self, conn, project: str, name: str, description: str = "", parent: str | None = None,
+                      status: str = "proposed", note: str | None = None) -> Area:
         p = self._project_row(conn, project)
         parent_id = self._parent_id(conn, p["id"], parent)
         conn.execute("select id from projects where id = %s for update", (p["id"],))
@@ -93,11 +102,17 @@ class AreasMixin(ServiceBase):
                            (p["id"],)).fetchone()["n"]
         aid = conn.execute("insert into areas (project_id, key, seq) values (%s,%s,%s) returning id",
                            (p["id"], f"{project}-A{seq}", seq)).fetchone()["id"]
-        return self._insert_area_revision(conn, aid, 1, name, description, parent_id, "proposed", "look", [])
+        return self._insert_area_revision(conn, aid, 1, name, description, parent_id, status, "look", [], note=note)
 
     def propose_area(self, project: str, name: str, description: str = "", parent: str | None = None) -> Area:
         with self.db.connect() as conn:
             return self._propose_area(conn, project, name, description, parent)
+
+    def create_area(self, project: str, name: str, description: str = "", parent: str | None = None,
+                    note: str | None = None) -> Area:
+        """An area the user creates themselves is their decision: confirmed at once (main session or UI only)."""
+        with self.db.connect() as conn:
+            return self._propose_area(conn, project, name, description, parent, status="confirmed", note=note)
 
     def revise_area(self, key: str, base_version: int, *, name=None, description=None, parent=None, status=None,
                     exclusions=None, action_policy=None, note=None) -> Area:
@@ -112,6 +127,9 @@ class AreasMixin(ServiceBase):
             if current.version != base_version:
                 raise Conflict(f"area {key} is at version {current.version}, not {base_version}",
                                current=current.to_dict())
+            if current.status == "retired":
+                into = f" (merged into {current.merged_into})" if current.merged_into else ""
+                raise Invalid(f"area {key} is retired{into}; it takes no more changes")
             parent_id = cur["parent_area_id"] if parent is None else self._parent_id(conn, area["project_id"], parent)
             if parent_id != cur["parent_area_id"]:
                 self._check_not_below(conn, area["id"], parent_id, key)
@@ -215,11 +233,10 @@ class AreasMixin(ServiceBase):
                 raise Invalid(f"area {into} belongs to another project")
             if dcur["status"] == "retired":
                 raise Invalid(f"area {into} is retired; merge into a live area")
-            node = dcur["parent_area_id"]
-            while node:  # the target may not sit below the source
-                if node == src["id"]:
-                    raise Invalid(f"area {into} is inside {key}; it cannot take {key} in")
-                node = conn.execute(AREA_SELECT + " where r.area_id = %s" + LATEST, (node,)).fetchone()["parent_area_id"]
+            try:  # the target may not sit below the source
+                self._check_not_below(conn, src["id"], dst["id"], key)
+            except Invalid:
+                raise Invalid(f"area {into} is inside {key}; it cannot take {key} in") from None
             for t in conn.execute("""select t.key from test_areas ta join tests t on t.id = ta.test_id
                                      where ta.area_id = %s order by t.seq""", (src["id"],)).fetchall():
                 self._move_test_area(conn, t["key"], key, into)

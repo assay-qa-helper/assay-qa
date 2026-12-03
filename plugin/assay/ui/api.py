@@ -272,9 +272,10 @@ def _exclusions(b) -> list[str]:
 
 
 AREA_POSTS: list[tuple[str, Callable[..., Any]]] = [
-    (rf"/api/p/{KEY}/areas", lambda svc, b, p: {"area": svc.propose_area(
+    # an area the person creates is their own decision: confirmed at once, via: ui
+    (rf"/api/p/{KEY}/areas", lambda svc, b, p: {"area": svc.create_area(
         p, _text(b, "name"), _text(b, "description", required=False) or "",
-        _text(b, "parent", required=False) or None).to_dict()}),
+        _text(b, "parent", required=False) or None, note=UI_APPROVAL_NOTE).to_dict()}),
     (rf"/api/areas/{KEY}/rename", _area(lambda svc, b, a: svc.revise_area(
         a, _int(b, "base_version"), name=_text(b, "name"), description=_text(b, "description", required=False)))),
     (rf"/api/areas/{KEY}/move", _area(lambda svc, b, a: svc.revise_area(a, _int(b, "base_version"), parent=_parent(b)))),

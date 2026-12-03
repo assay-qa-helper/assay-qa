@@ -302,11 +302,11 @@ def test_bulk_add_remove_move_area_atomic(svc, world):
     assert out == {"applied": 2, "keys": [t1, t4]}
     assert [a["key"] for a in svc.test_areas(t1)] == [cart, sell] and [a["key"] for a in svc.test_areas(t4)] == [sell]
     # T2 is not in Sellers: removing from T1 and T2 fails naming T2, and nothing is removed
-    with pytest.raises(Invalid, match=t2):
-        q.bulk(svc, "ACME", "remove_area", {"keys": [t1, t2]}, target=sell)
-    assert [a["key"] for a in svc.test_areas(t1)] == [cart, sell]
-    assert q.bulk(svc, "ACME", "remove_area", {"keys": [t1, t4]}, target=sell)["applied"] == 2
-    assert svc.test_areas(t4) == []
+    # remove_area skips tests that are not direct members (so "Remove from this area" works with sub-areas on)
+    out = q.bulk(svc, "ACME", "remove_area", {"keys": [t1, t2, t4]}, target=sell)
+    assert out == {"applied": 2, "keys": [t1, t4], "skipped": [t2]}
+    assert [a["key"] for a in svc.test_areas(t1)] == [cart] and svc.test_areas(t4) == []
+    assert [a["key"] for a in svc.test_areas(t2)] == [cart]
     # move: T3 is not in Cart, so moving T1, T3 from Cart to Sellers changes nothing
     with pytest.raises(Invalid, match=t3):
         q.bulk(svc, "ACME", "move_area", {"keys": [t1, t3]}, target={"from": cart, "to": sell})
@@ -336,21 +336,27 @@ def test_area_tree_and_approvals_kinds(svc, world):
         (cart.key, "Cart", None, "confirmed", "look", 2),
         (sell.key, "Sellers", None, "proposed", "look", 2),
         (sub.key, "Cart totals", cart.key, "proposed", "look", 0)]
+    # tests_subtree: distinct tests in the area and below it (T1 sits in Cart and Cart totals: counted once)
+    deep = svc.propose_area("ACME", "Coupons", parent=sub.key)
+    svc.add_test_areas(world["t"][0].key, [sub.key])
+    svc.add_test_areas(world["t"][3].key, [deep.key])
+    sub_tree = {a["key"]: a["tests_subtree"] for a in q.area_tree(svc, "ACME")}
+    assert sub_tree == {cart.key: 3, sell.key: 2, sub.key: 2, deep.key: 1}
     assert all({"key", "name", "parent", "status", "policy", "tests"} <= set(a) for a in tree)
     with pytest.raises(NotFound):
         q.area_tree(svc, "NOPE")
     s1 = svc.suggest_area("ACME-T4", sell.key, None, "steps list an item")
     s2 = svc.suggest_area("ACME-T4", None, "Coupons", "step 2 applies a coupon")
     a = q.approvals(svc, "ACME")
-    assert [x["key"] for x in a["areas"]] == [sell.key, sub.key]
+    assert [x["key"] for x in a["areas"]] == [sell.key, sub.key, deep.key]
     assert a["areas"][1]["parent"] == cart.key and a["areas"][1]["version"] == 1
     sug = {x["id"]: x for x in a["area_suggestions"]}
     assert set(sug) == {str(s1.id), str(s2.id)}
     assert sug[str(s1.id)]["test_key"] == "ACME-T4" and sug[str(s1.id)]["area"] == sell.key
     assert sug[str(s1.id)]["area_name"] == "Sellers" and sug[str(s1.id)]["test_title"] == "Loose test"
     assert sug[str(s2.id)]["new_name"] == "Coupons" and sug[str(s2.id)]["reason"] == "step 2 applies a coupon"
-    assert q.project_summary(svc, "ACME")["approvals"] == 4  # two proposed areas, two open suggestions
-    assert {p["key"]: p for p in q.projects_overview(svc)}["ACME"]["approvals"] == 4
+    assert q.project_summary(svc, "ACME")["approvals"] == 5  # three proposed areas, two open suggestions
+    assert {p["key"]: p for p in q.projects_overview(svc)}["ACME"]["approvals"] == 5
     svc.dismiss_area_suggestion(s1.id)
     assert [x["id"] for x in q.approvals(svc, "ACME")["area_suggestions"]] == [str(s2.id)]
 
@@ -364,12 +370,14 @@ def test_area_detail_pages_and_knowledge(svc, world):
                         select p.id, a.id, 'staging', 'buyer', '/cart', 'Cart page'
                         from projects p join areas a on a.project_id = p.id where a.key = %s""", (cart.key,))
     s = svc.suggest_area("ACME-T4", cart.key, None, "adds to cart")
+    new = svc.suggest_area("ACME-T1", None, "Coupons", "applies a coupon")  # T1 is in Cart: shown inline too
+    svc.suggest_area("ACME-T3", None, "Payments", "pays")  # T3 is not in Cart
     d = q.area_detail(svc, cart.key)
     assert d["area"]["key"] == cart.key and d["area"]["action_policy"] == "look" and d["area"]["exclusions"] == []
     assert d["tests"] == 2
     assert [(p["locator"], p["title"], p["environment"], p["role"], p["status"]) for p in d["pages"]] == [
         ("/cart", "Cart page", "staging", "buyer", "found")]
     assert [(k["item_id"], k["title"], k["status"]) for k in d["knowledge"]] == [(str(kb.item_id), "Cart limit", "proposed")]
-    assert [x["id"] for x in d["suggestions"]] == [str(s.id)]
+    assert [(x["id"], x["test_key"]) for x in d["suggestions"]] == [(str(s.id), "ACME-T4"), (str(new.id), "ACME-T1")]
     with pytest.raises(NotFound):
         q.area_detail(svc, "ACME-A99")

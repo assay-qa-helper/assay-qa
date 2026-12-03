@@ -666,6 +666,8 @@ def test_area_write_routes(ui, svc, project):
     ok = lambda r: (r[0].status, js(r[1]))  # noqa: E731
     st, b = ok(post(port, "/api/p/ACME/areas", {"name": "Checkout", "description": "Pay", "parent": cart.key}, cookie))
     assert st == 200 and b["area"]["name"] == "Checkout" and b["area"]["parent_key"] == cart.key
+    # an area the person creates in the UI is their decision: confirmed at once, via: ui
+    assert (b["area"]["status"], b["area"]["version"], b["area"]["note"]) == ("confirmed", 1, "via: ui")
     co = b["area"]["key"]
     assert ok(post(port, "/api/p/ACME/areas", {"name": " "}, cookie))[0] == 400
     st, b = ok(post(port, f"/api/areas/{co}/rename", {"name": "Checkout flow", "base_version": 1}, cookie))
@@ -706,6 +708,10 @@ def test_area_write_routes(ui, svc, project):
     st, b = ok(post(port, f"/api/areas/{co}/merge", {"into": sell.key, "base_version": 7}, cookie))
     assert st == 200 and b["area"]["status"] == "retired" and b["area"]["merged_into"] == sell.key
     assert [a["key"] for a in svc.test_areas(t2.key)] == [sell.key]
+    # a merged area is history: confirming it would revive it
+    st, b = ok(post(port, f"/api/areas/{co}/confirm", {"base_version": 8}, cookie))
+    assert st == 400 and "retired" in b["error"]["message"]
+    assert svc.get_area(co).status == "retired"
     st, b = ok(post(port, f"/api/areas/{cart.key}/retire", {"base_version": 1}, cookie))
     assert st == 200 and b["area"]["status"] == "retired"
     assert ok(post(port, f"/api/areas/{cart.key}/retire", {"base_version": "2"}, cookie))[0] == 400

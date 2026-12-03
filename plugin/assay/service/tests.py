@@ -84,6 +84,8 @@ class TestsMixin(ServiceBase):
             raise Invalid("name at least one area")
         area_keys = [self._live_area_key(conn, k) if isinstance(k, str) else k for k in area_keys]
         ids = self._project_areas(conn, t["project_id"], area_keys)
+        for k in ids:
+            self._refuse_retired(conn, k)
         self._membership_change(conn, t["id"], add=list(ids.values()))
         return self._areas_of(conn, t["id"])
 
@@ -101,7 +103,9 @@ class TestsMixin(ServiceBase):
 
     def _move_test_area(self, conn, key: str, from_area: str, to_area: str) -> list[dict]:
         t = self._test_row(conn, key)
+        to_area = self._live_area_key(conn, to_area) if isinstance(to_area, str) else to_area
         ids = self._project_areas(conn, t["project_id"], [from_area, to_area])
+        self._refuse_retired(conn, to_area)
         if from_area == to_area:
             raise Invalid("moving a test needs two different areas")
         if ids[from_area] not in self._member_ids(conn, t["id"]):

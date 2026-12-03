@@ -244,8 +244,9 @@ def test_writes_naming_a_merged_area_land_in_the_target(svc, proj):
     t = draft(svc)
     svc.add_test_areas(t.key, [src.key])
     assert keys(svc, t.key) == [dst.key]
-    svc.add_test_areas(t.key, [gone.key])  # retired and not merged: stays as named
-    assert keys(svc, t.key) == [dst.key, gone.key]
+    with pytest.raises(Invalid, match="retired"):  # retired and not merged: no new tests filed there
+        svc.add_test_areas(t.key, [gone.key])
+    assert keys(svc, t.key) == [dst.key]
 
 
 def test_duplicate_open_suggestion_returns_the_existing_one(svc, proj):
@@ -259,3 +260,70 @@ def test_duplicate_open_suggestion_returns_the_existing_one(svc, proj):
     assert len(svc.list_area_suggestions("ACME")) == 3
     svc.dismiss_area_suggestion(s.id)
     assert svc.suggest_area(t.key, a.key, None, "after dismissal").id != s.id
+
+
+# ---- a retired area is history: no decisions, no new children, no new tests ----
+
+@pytest.mark.parametrize("merged", [False, True])
+def test_retired_area_refuses_confirm_policy_exclusions_rename_move(svc, proj, merged):
+    a, b, c = mk(svc, "Old"), mk(svc, "Target"), mk(svc, "Elsewhere")
+    gone = svc.merge_area(a.key, b.key, 1) if merged else svc.retire_area(a.key, 1)
+    v = gone.version
+    for call in (lambda: svc.confirm_area(a.key, v),
+                 lambda: svc.set_area_action_policy(a.key, v, "all"),
+                 lambda: svc.revise_area(a.key, v, exclusions=["/pay"]),
+                 lambda: svc.revise_area(a.key, v, name="Renamed"),
+                 lambda: svc.revise_area(a.key, v, parent=c.key)):
+        with pytest.raises(Invalid, match="retired"):
+            call()
+    cur = svc.get_area(a.key)
+    assert (cur.version, cur.status) == (v, "retired")
+    assert cur.merged_into == (b.key if merged else None)
+
+
+def test_retired_parent_refused_and_merged_parent_resolves(svc, proj):
+    old, live, target = mk(svc, "Old"), mk(svc, "Live"), mk(svc, "Target")
+    svc.retire_area(old.key, 1)
+    with pytest.raises(Invalid, match="retired"):
+        mk(svc, "Child", parent=old.key)
+    with pytest.raises(Invalid, match="retired"):
+        svc.revise_area(live.key, 1, parent=old.key)
+    merged = mk(svc, "Merged")
+    svc.merge_area(merged.key, target.key, 1)
+    assert mk(svc, "Kid", parent=merged.key).parent_key == target.key
+    assert svc.revise_area(live.key, 1, parent=merged.key).parent_key == target.key
+
+
+def test_tests_not_filed_into_retired_areas(svc, proj):
+    old, a, target = mk(svc, "Old"), mk(svc, "A"), mk(svc, "Target")
+    merged = mk(svc, "Merged")
+    t = draft(svc)
+    svc.add_test_areas(t.key, [a.key])
+    svc.retire_area(old.key, 1)
+    svc.merge_area(merged.key, target.key, 1)
+    with pytest.raises(Invalid, match="retired"):
+        svc.add_test_areas(t.key, [old.key])
+    with pytest.raises(Invalid, match="retired"):
+        svc.move_test_area(t.key, a.key, old.key)
+    assert keys(svc, t.key) == [a.key]
+    assert svc.move_test_area(t.key, a.key, merged.key) == svc.test_areas(t.key)
+    assert keys(svc, t.key) == [target.key]
+
+
+def test_exclude_frontier_in_retired_area_leaves_area_alone(svc, proj):
+    a = mk(svc, "Old")
+    with svc.db.connect() as conn:
+        eid = conn.execute("""insert into frontier_entries (project_id, area_id, environment, role, locator)
+                              select a.project_id, a.id, 'staging', 'member', '/pay' from areas a where a.key = %s
+                              returning id""", (a.key,)).fetchone()["id"]
+    svc.retire_area(a.key, 1)
+    assert svc.exclude_frontier(eid, "payments").status == "off_limits"
+    assert svc.get_area(a.key).exclusions == []
+
+
+def test_review_confirm_refuses_a_retired_area(svc, proj):
+    a, b = mk(svc, "Old"), mk(svc, "Target")
+    gone = svc.merge_area(a.key, b.key, 1)
+    with pytest.raises(Invalid, match="retired"):
+        svc.confirm_area_review(a.key, gone.version)
+    assert svc.get_area(a.key).status == "retired"

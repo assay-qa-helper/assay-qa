@@ -263,8 +263,17 @@ def bulk(svc, project: str, action: str, selection: dict, target=None, note: str
         raise Invalid(f"{action} needs a target area")
     if action == "mark_needs_change" and not (note and note.strip()):
         raise Invalid("a needs-change mark needs a note saying what must change")
+    skipped = None
     with svc.db.connect() as conn:  # one transaction: resolve the selection, then write through the service
         keys = _resolve(conn, project, selection)
+        if action == "remove_area":  # tests not directly in the area (e.g. only in a sub-area) are skipped
+            members = {r["key"] for r in conn.execute(
+                """select t.key from test_areas ta join tests t on t.id = ta.test_id join areas a on a.id = ta.area_id
+                   where a.key = %s and t.key = any(%s)""", (target, keys))}
+            if not conn.execute("select 1 from areas where key = %s", (target,)).fetchone():
+                raise NotFound(f"area {target} does not exist")
+            skipped = [k for k in keys if k not in members]
+            keys = [k for k in keys if k in members]
         if keys:
             if action in ("mark_obsolete", "restore", "mark_needs_change"):
                 svc._apply_marks(conn, keys, action, note)
@@ -279,7 +288,10 @@ def bulk(svc, project: str, action: str, selection: dict, target=None, note: str
                     svc._move_test_area(conn, key, target["from"], target["to"])
             else:
                 getattr(svc, "_" + action)(conn, target, keys)
-    return {"applied": len(keys), "keys": keys}
+    out = {"applied": len(keys), "keys": keys}
+    if skipped is not None:
+        out["skipped"] = skipped
+    return out
 
 
 def _count(conn, sql: str, project: str) -> int:
@@ -368,7 +380,8 @@ SUGGESTION_STATUSES = ("open", "accepted", "dismissed", "all")
 
 
 def _suggestions(conn, project: str, status: str = "open", area_id=None) -> list[dict]:
-    """Area suggestions with the test's latest title and the suggested area's latest name."""
+    """Area suggestions with the test's latest title and the suggested area's latest name. With `area_id`: the ones
+    naming that area, and the new-name ones for tests in that area."""
     if status not in SUGGESTION_STATUSES:
         raise Invalid(f"suggestion status must be one of {list(SUGGESTION_STATUSES)}")
     rows = conn.execute("""
@@ -381,7 +394,9 @@ def _suggestions(conn, project: str, status: str = "open", area_id=None) -> list
         left join lateral (select name from area_revisions where area_id = a.id order by version desc limit 1) ar on true
         join users cu on cu.id = s.created_by left join users du on du.id = s.decided_by
         where p.key = %(project)s and (%(status)s = 'all' or s.status = %(status)s)
-          and (%(area)s::uuid is null or s.area_id = %(area)s::uuid)
+          and (%(area)s::uuid is null or s.area_id = %(area)s::uuid
+               or (s.area_id is null and exists (select 1 from test_areas ta
+                                                 where ta.test_id = s.test_id and ta.area_id = %(area)s::uuid)))
         order by s.created_at, s.id""", {"project": project, "status": status, "area": area_id}).fetchall()
     return [_plain(dict(r)) for r in rows]
 
@@ -397,8 +412,22 @@ def area_tree(svc, project: str, include_retired: bool = False) -> list[dict]:
     retired areas only when asked for. The page builds the nesting from `parent`."""
     with svc.db.connect() as conn:
         _project(conn, project)
+        # distinct tests in each area and every area below it (by latest revisions; `union` stops on a loop)
+        subtree = {r["key"]: r["n"] for r in conn.execute("""
+            with recursive latest as (
+              select distinct on (r.area_id) r.area_id, r.parent_area_id from area_revisions r
+              join areas a on a.id = r.area_id join projects p on p.id = a.project_id
+              where p.key = %s order by r.area_id, r.version desc
+            ), below(root, id) as (
+              select area_id, area_id from latest
+              union
+              select b.root, l.area_id from below b join latest l on l.parent_area_id = b.id
+            )
+            select a.key, count(distinct ta.test_id) as n from below b join areas a on a.id = b.root
+            left join test_areas ta on ta.area_id = b.id group by a.key""", (project,))}
     return [{"key": a.key, "name": a.name, "parent": a.parent_key, "status": a.status, "policy": a.action_policy,
-             "tests": a.test_count, "version": a.version, "merged_into": a.merged_into}
+             "tests": a.test_count, "tests_subtree": subtree.get(a.key, 0), "version": a.version,
+             "merged_into": a.merged_into}
             for a in svc.list_areas(project, include_retired=include_retired)]
 
 

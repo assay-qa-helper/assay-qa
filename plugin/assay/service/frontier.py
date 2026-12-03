@@ -182,7 +182,7 @@ class FrontierMixin(ServiceBase):
                             where project_id = %s and locator = %s""", (reason, row["project_id"], row["locator"]))
         if row["area_key"]:
             area = self.get_area(row["area_key"])
-            if row["locator"] not in area.exclusions:
+            if row["locator"] not in area.exclusions and area.status != "retired":  # a retired area takes no changes
                 self.revise_area(area.key, area.version, exclusions=[*area.exclusions, row["locator"]])
         with self.db.connect() as conn:
             return _entry(conn.execute(FRONTIER_SELECT + " where f.id = %s", (eid,)).fetchone())

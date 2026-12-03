@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from assay.errors import Conflict
+from assay.errors import Conflict, Invalid
 from assay.service.areas import _area
 from assay.service.base import ServiceBase
 from assay.service.knowledge import REV_SELECT
@@ -86,6 +86,8 @@ class ReviewMixin(ServiceBase):
             if current.version != base_version:
                 raise Conflict(f"area {area_key} is at version {current.version}, not {base_version}",
                                current=current.to_dict())
+            if current.status == "retired":
+                raise Invalid(f"area {area_key} is retired; it takes no more changes")
             blocked = self._review_blocked(conn, area_row["id"])
             items = conn.execute("""select distinct on (r.item_id) r.* from knowledge_revisions r
                                     join knowledge_items i on i.id = r.item_id where i.area_id = %s
