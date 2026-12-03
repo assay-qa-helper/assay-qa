@@ -1,8 +1,10 @@
-"""`assay ui`: start (or reuse) the local web UI and open the person's browser with a one-time login link.
+"""`assay ui`: start the local web UI and open the person's browser with a one-time login link.
 
-The login key is never printed or written: it goes only into the URL fragment handed to the browser. The running
-server is recorded in ~/.assay/state/ui.json ({port, pid, control}, mode 0600); the control secret lets a later
-`assay ui` ask the same server for a fresh login key, and `assay ui --stop` stop it.
+The login key is minted here, handed to the new server process on stdin, and otherwise goes only into the URL
+fragment given to the browser: it is never printed, put in argv or env, or written to a file. No other credential
+exists. The running server is recorded in ~/.assay/state/ui.json ({port, pid, instance}, mode 0600); the instance id
+grants nothing and only proves that a recorded pid is still our server before it is signalled. A second `assay ui`
+replaces the running server (open UI tabs are signed out), and `assay ui --stop` stops it.
 """
 from __future__ import annotations
 
@@ -31,7 +33,7 @@ def _read_state() -> dict | None:
     except (OSError, ValueError):
         return None
     if not isinstance(st, dict) or not all(isinstance(st.get(k), t) for k, t in
-                                           (("port", int), ("pid", int), ("control", str))):
+                                           (("port", int), ("pid", int), ("instance", str))):
         return None
     return st
 
@@ -66,33 +68,21 @@ def _alive(pid: int) -> bool:
     return True
 
 
-def _control(st: dict, path: str) -> tuple[int, bytes] | None:
-    """POST to the running server's control endpoint; None when it cannot be reached."""
+def _instance(st: dict) -> str | None:
+    """The instance id the server on the recorded port reports; None when nothing answers."""
     try:
         conn = http.client.HTTPConnection("127.0.0.1", st["port"], timeout=5)
-        conn.request("POST", path, body=b"", headers={"X-Control": st["control"]})
+        conn.request("GET", "/instance")
         resp = conn.getresponse()
         data = resp.read()
         conn.close()
-        return resp.status, data
-    except (OSError, http.client.HTTPException):
+        return json.loads(data).get("instance") if resp.status == 200 else None
+    except (OSError, ValueError, AttributeError, http.client.HTTPException):
         return None
 
 
-def _login_key(st: dict) -> str | None:
-    got = _control(st, "/control/login-key")
-    if not got or got[0] != 200:
-        return None
-    try:
-        key = json.loads(got[1]).get("key")
-    except ValueError:
-        return None
-    return key if isinstance(key, str) and key else None
-
-
-def _spawn(port: int) -> dict:
-    """Start `python -m assay.ui.server` detached; the control secret goes on stdin, never argv or env."""
-    control = secrets.token_urlsafe(32)
+def _spawn(port: int, key: str) -> dict:
+    """Start `python -m assay.ui.server` detached; the login key goes on stdin, never argv or env."""
     log_dir = paths.home() / "state"
     log_dir.mkdir(parents=True, exist_ok=True)
     log_fd = os.open(log_dir / "ui.log", os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0), 0o600)
@@ -102,7 +92,7 @@ def _spawn(port: int) -> dict:
                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log,
                                 start_new_session=True, close_fds=True)
     try:
-        proc.stdin.write((control + "\n").encode())
+        proc.stdin.write((key + "\n").encode())
         proc.stdin.close()
         line = b""
         sel = selectors.DefaultSelector()
@@ -118,10 +108,11 @@ def _spawn(port: int) -> dict:
         proc.stdout.close()
     except OSError:
         line = b""
-    if not line.strip().isdigit():
+    parts = line.decode("ascii", "replace").split()
+    if len(parts) != 2 or not parts[0].isdigit():
         proc.kill()
         raise Unavailable(f"the UI server did not start; see {log_dir / 'ui.log'}")
-    return {"port": int(line.strip()), "pid": proc.pid, "control": control}
+    return {"port": int(parts[0]), "pid": proc.pid, "instance": parts[1]}
 
 
 def _is_ui_process(pid: int) -> bool:
@@ -132,41 +123,40 @@ def _is_ui_process(pid: int) -> bool:
     return "assay.ui.server" in out.stdout
 
 
-def _stop() -> dict:
-    st = _read_state()
-    f = paths.ui_state_file()
-    if st is None:
-        f.unlink(missing_ok=True)
-        return {"running": False}
-    acknowledged = (_control(st, "/control/stop") or (0,))[0] == 204
-    deadline = time.monotonic() + 3
+def _stop_running(st: dict | None) -> None:
+    """Stop the recorded server, signalling its pid only when it is proven to be ours (a recycled pid may belong to
+    anything): the server on the recorded port reports the recorded instance id, or the process is assay.ui.server."""
+    if st is None or not _alive(st["pid"]):
+        return
+    ours = _instance(st) == st["instance"] or _is_ui_process(st["pid"])
+    if not ours:
+        return
+    try:
+        os.kill(st["pid"], signal.SIGTERM)
+    except OSError:
+        return
+    deadline = time.monotonic() + 5
     while _alive(st["pid"]) and time.monotonic() < deadline:
         time.sleep(0.05)
-    # Only signal a pid proven to be our server: a recycled pid may belong to anything.
-    if _alive(st["pid"]) and (acknowledged or _is_ui_process(st["pid"])):
-        try:
-            os.kill(st["pid"], signal.SIGTERM)
-        except OSError:
-            pass
-    f.unlink(missing_ok=True)
+
+
+def _stop() -> dict:
+    _stop_running(_read_state())
+    paths.ui_state_file().unlink(missing_ok=True)
     return {"running": False}
 
 
-@command("ui", "", help="Open the local web UI in your browser (starts it if needed; --stop stops it)",
+@command("ui", "", help="Open the local web UI in your browser (starts a fresh server; --stop stops it)",
          args=[arg("--project", default=None, help="open this project's tests"),
                arg("--port", type=int, default=0, help="port for a new server (default: any free port)"),
                arg("--stop", action="store_true", help="stop the running UI server")])
 def ui(args):
     if args.stop:
         return _stop()
-    st = _read_state()
-    key = _login_key(st) if st and _alive(st["pid"]) else None
-    if key is None:
-        st = _spawn(args.port)
-        _write_state(st)
-        key = _login_key(st)
-        if key is None:
-            raise Unavailable("the UI server started but does not answer; run assay ui --stop, then assay ui")
+    _stop_running(_read_state())
+    key = secrets.token_urlsafe(32)
+    st = _spawn(args.port, key)
+    _write_state(st)
     query = f"?project={quote(args.project, safe='')}" if args.project else ""
     webbrowser.open(f"http://127.0.0.1:{st['port']}/login{query}#{key}")
     return {"url": f"http://127.0.0.1:{st['port']}/", "running": True}

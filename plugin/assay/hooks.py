@@ -130,12 +130,11 @@ def issue_key(payload: dict) -> str | None:
 READ_TOOLS = {"Read", "Grep", "Glob"}
 RAW_READERS = re.compile(r"\b(cat|head|tail|less|more|grep|egrep|rg|ag|jq|sed|awk|python[0-9.]*|node|ruby|perl|base64|"
                          r"xxd|od|strings|cp|mv|tar|zip|curl|scp|rsync|open)\b")
-STATE_LOAD = re.compile(r"^\s*\S*playwright-cli\b[^|;&<>`$]*\sstate-load\s+\S+\s*$")
+STATE_LOAD = re.compile(r"^\s*\S*playwright-cli\b[^|;&<>`$]*\sstate-load\s+(?![^\s]*\.\.)\S*/state/browser/\S+\s*$")
 
 
 def _protected(paths_mod) -> list[Path]:
-    return [paths_mod.secrets_file().expanduser().resolve(), paths_mod.browser_state_dir().expanduser().resolve(),
-            paths_mod.ui_state_file().expanduser().resolve()]
+    return [paths_mod.secrets_file().expanduser().resolve(), paths_mod.browser_state_dir().expanduser().resolve()]
 
 
 def _touches_protected(target: Path, home: Path, protected: list[Path]) -> bool:
@@ -160,8 +159,8 @@ def _qa_home_access(tool: str, ti: dict, profile: str = "") -> str | None:
             return "raw network captures hold secrets until `assay run network` redacts them; agents never read them."
         if ("state/browser" in command or "secrets.yml" in command) and not STATE_LOAD.match(command):
             return "secrets and saved browser sessions are never readable by agents; the browser driver loads them itself."
-        if not STATE_LOAD.match(command) and _touches_state(command, paths):
-            return "Assay's state folder (UI control secret, saved browser sessions) is reserved for the main session."
+        if re.search(r"\bstate-load\b", command) and not STATE_LOAD.match(command):
+            return "state-load takes only a saved browser session (a file under state/browser/)."
         if re.search(r"\b(grep|rg|ag|ack|find|tar|zip|rsync|cp)\b[^|;&]*(\.assay\b|ASSAY_HOME)", command):
             return "searching or copying Assay's home folder is reserved for the main session."
         return None
@@ -249,65 +248,19 @@ def _names_ui(ti: Any) -> bool:
     port = _ui_port()
     if port is None:
         return False
-    for text in _strings(ti):
-        for m in HOST_PORT.finditer(text):
+    from urllib.parse import unquote
+
+    for raw in _strings(ti):
+        text = raw
+        for _ in range(3):  # %XX escapes, possibly nested (%2531 -> %31 -> 1)
+            decoded = unquote(text)
+            if decoded == text:
+                break
+            text = decoded
+        for m in HOST_PORT.finditer(raw + "\n" + text):
             if int(m.group(2)) == port and _loopback(m.group(1)):
                 return True
     return False
-
-
-STATE_NAME = "state"
-HOME_REF = re.compile(r"(?<![\w-])\.assay(?![\w-])|\$\{?ASSAY_HOME\}?")
-SPLIT = re.compile(r"[\s/;|&()<>=]+")
-
-
-def _braces(word: str) -> list:
-    m = re.search(r"\{([^{}]*)\}", word)
-    if not m:
-        return [word]
-    out = []
-    for alt in m.group(1).split(","):
-        out.extend(_braces(word[:m.start()] + alt + word[m.end():]))
-    return out
-
-
-def _could_be_state(word: str, top_level: bool) -> bool:
-    """True when a path component may name Assay's state folder: literally, through a glob or brace pattern, or
-    (right below Assay's home) through a variable, a command substitution or `..`."""
-    word = re.sub(r"[\\'\"]", "", word)
-    if top_level and (not word or "$" in word or "`" in word or word in ("..", ".")):
-        return True
-    if word == "..":
-        return True
-    for alt in _braces(word):
-        if alt == STATE_NAME:
-            return True
-        if any(c in alt for c in "*?[") and alt.strip("*?") and fnmatch.fnmatchcase(STATE_NAME, alt):
-            return True
-        if top_level and any(c in alt for c in "*?[") and fnmatch.fnmatchcase(STATE_NAME, alt):
-            return True
-    return False
-
-
-def _touches_state(command: str, paths_mod) -> bool:
-    """A command that may reach ~/.assay/state (ui.json with the UI's control secret, saved browser sessions,
-    the agent marker), in any spelling a shell would expand."""
-    home_spellings = {str(paths_mod.home()), str(paths_mod.home().expanduser().resolve())}
-    refs = [m.end() for m in HOME_REF.finditer(command)]
-    for h in home_spellings:
-        start = command.find(h)
-        while start != -1:
-            refs.append(start + len(h))
-            start = command.find(h, start + 1)
-    if not refs:
-        return False
-    for end in refs:
-        rest = command[end:]
-        if rest.startswith("/"):
-            top = SPLIT.split(rest[1:], maxsplit=1)[0]
-            if _could_be_state(top, top_level=True):
-                return True
-    return any(_could_be_state(w, top_level=False) for w in SPLIT.split(command) if w)
 
 
 def pre_tool_use(payload: dict, policy: dict, backend_factory: Callable[[], Any]) -> Decision:

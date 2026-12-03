@@ -193,21 +193,11 @@ def test_subagent_denied_test_marks():
 
 def test_subagent_denied_ui_command_and_local_curl():
     for cmd in ["assay ui", '"${CLAUDE_PLUGIN_ROOT}/bin/assay" ui --project ACME', "assay ui --stop",
-                "cat ~/.assay/state/ui.json",
                 "curl -s http://127.0.0.1:51234/api/projects", "wget localhost:51234/", "nc 127.0.0.1 51234"]:
         assert not decide(bash(cmd, **SUB)).allow, cmd
     assert decide(bash("assay ui")).allow  # the person's own session may open the UI
     assert decide(bash("curl -s https://staging.app.local/health", **SUB)).allow
     assert decide(bash("assay test show ACME-T1", **SUB)).allow
-
-
-def test_subagent_cannot_read_ui_json_with_tools():
-    from assay import paths
-
-    read = {"tool_name": "Read", "tool_input": {"file_path": str(paths.ui_state_file())}, **SUB}
-    assert not decide(read).allow
-    grep = {"tool_name": "Grep", "tool_input": {"pattern": "control", "path": str(paths.home() / "state")}, **SUB}
-    assert not decide(grep).allow
 
 
 def test_browser_navigation_to_ui_denied_for_all():
@@ -308,24 +298,37 @@ def test_ui_url_spellings_all_denied():
         assert decide({"tool_name": nav, "tool_input": {"url": url}}).allow, url
 
 
-def test_subagent_denied_any_reference_to_assay_state(tmp_path):
-    from assay import paths
-
-    state = str(paths.home() / "state")
-    for cmd in ["cat ~/.assay/state/*", "cat ~/.assay/state/ui.js?n", "cat ~/.assay/st*/ui.json",
-                "cat ~/.assay/s?ate/x", "cat ~/.assay/{state,tmp}/ui.json", 'cat ~/.assay/"state"/ui.json',
-                "cat $ASSAY_HOME/state/ui.json", "cat ${ASSAY_HOME}/state/ui.json", f"cat {state}/ui.json",
-                "cd ~/.assay && cat state/ui.json", "cat ~/.assay/tmp/../state/ui.json", "cat ~/.assay/*/ui.json",
-                "D=state; cat ~/.assay/$D/ui.json", "ls ~/.assay/state"]:
-        assert not decide(bash(cmd, **SUB)).allow, cmd
-        assert decide(bash(cmd)).allow, cmd  # the main session is not limited
-    load = f"playwright-cli -s=assay-member state-load {state}/browser/ACME/staging/member.json"
+def test_subagent_everyday_commands_mentioning_state_are_allowed():
     dispatch.write_marker("test-executor", "ACME-12", None)
     try:
-        for cmd in ["cat src/locales/ui.json", "git show main:src/locales/ui.json", "jq . web/ui.json",
-                    "ls ~/.assay/tmp/run-1/", "playwright-cli -s=x screenshot --filename ~/.assay/tmp/run-1/step-1.png",
-                    "playwright-cli -s=x video-start ~/.assay/tmp/run-1/run.webm", "assay test show ACME-T1"]:
+        for cmd in ['assay run evidence 7 ~/.assay/tmp/7/step-4.png --label "step 4: empty state"',
+                    "cd .. && ls ~/.assay/tmp/run-1", "cat src/locales/ui.json", "git show main:src/locales/ui.json",
+                    "playwright-cli -s=x screenshot --filename ~/.assay/tmp/run-1/step-1.png"]:
             assert decide(bash(cmd, **SUB)).allow, cmd
-        assert decide(bash(load, **SUB)).allow
     finally:
         dispatch.clear_marker()
+
+
+def test_state_load_only_takes_saved_browser_sessions():
+    from assay import paths
+
+    state = paths.home() / "state"
+    dispatch.write_marker("test-executor", "ACME-12", None)
+    try:
+        for cmd in ["playwright-cli -s=x state-load ~/.assay/state/ui.json",
+                    f"playwright-cli -s=x state-load {state}/ui.json",
+                    f"playwright-cli -s=x state-load {state}/browser/../ui.json",
+                    "playwright-cli -s=x state-load ~/.assay/secrets.yml"]:
+            assert not decide(bash(cmd, **SUB)).allow, cmd
+        for cmd in ["playwright-cli -s=x state-load ~/.assay/state/browser/ACME/staging/member.json",
+                    f"playwright-cli -s=assay-member state-load {state}/browser/ACME/staging/member.json"]:
+            assert decide(bash(cmd, **SUB)).allow, cmd
+    finally:
+        dispatch.clear_marker()
+
+
+def test_percent_encoded_ui_address_denied():
+    _ui_running()
+    nav = "mcp__plugin_playwright_playwright__browser_navigate"
+    for url in ("http://127.0.0.1%3A51234/", "http://%31%32%37.0.0.1:51234/", "http://localhost%253A51234/"):
+        assert not decide({"tool_name": nav, "tool_input": {"url": url}}).allow, url

@@ -7,10 +7,12 @@ Protection, because the UI can approve tests and confirm knowledge and no agent 
   is spent on first use and expires; it is never printed, logged or written to a file;
 - the session cookie is HttpOnly, SameSite=Strict, Path=/ and lives only in memory;
 - /api/ needs the session cookie; writes also need an Origin equal to the request's own origin and `X-Assay: 1`;
-- `/control/*` (used only by `assay ui`) needs the control secret the server was started with.
+- there is no other credential: `assay ui` hands the server its first login key on stdin at start, and
+  `GET /instance` returns only a random instance id (it grants nothing) so `assay ui` can tell its own server from
+  an unrelated process before signalling a recorded pid.
 
-Run detached as `python -m assay.ui.server [--port N]`: the control secret is read from stdin (never argv or env),
-the bound port is printed on stdout, then the server runs until stopped.
+Run detached as `python -m assay.ui.server [--port N]`: the one-time login key is read from stdin (never argv, env,
+files or logs), `<port> <instance id>` is printed on stdout, then the server runs until it is signalled.
 """
 from __future__ import annotations
 
@@ -91,11 +93,11 @@ def _json_default(v: Any):
 
 
 class UIServer:
-    def __init__(self, service_factory: Callable[[], Any], port: int = 0, control_secret: str | None = None):
+    def __init__(self, service_factory: Callable[[], Any], port: int = 0):
         self._service_factory = service_factory
         self._service = None
         self._port = port
-        self._control = control_secret
+        self.instance = secrets.token_hex(16)
         self._keys: dict[str, float] = {}
         self._sessions: dict[str, float] = {}
         self._lock = threading.Lock()
@@ -141,11 +143,17 @@ class UIServer:
 
     def new_login_key(self) -> str:
         key = secrets.token_urlsafe(32)
+        self.add_login_key(key)
+        return key
+
+    def add_login_key(self, key: str) -> None:
+        """Register a one-time key minted elsewhere (`assay ui` passes it on stdin at start)."""
+        if len(key) < 32:
+            raise ValueError("a login key needs at least 32 characters")
         now = _now()
         with self._lock:
             self._keys = {k: t for k, t in self._keys.items() if now - t < KEY_TTL_SECONDS}
             self._keys[key] = now
-        return key
 
     def _spend_key(self, key: str) -> bool:
         now = _now()
@@ -174,8 +182,6 @@ class UIServer:
             self._sessions[match] = max(self._sessions[match], now)
             return True
 
-    def _control_ok(self, given: str | None) -> bool:
-        return bool(self._control) and given is not None and hmac.compare_digest(given.encode(), self._control.encode())
 
 
 class _Error(Exception):
@@ -300,8 +306,8 @@ class _Handler(BaseHTTPRequestHandler):
                 self._send(200, LOGIN_PAGE, "text/html; charset=utf-8", {"Content-Security-Policy": LOGIN_CSP})
             elif method == "POST" and path == "/login":
                 self._login(host)
-            elif method == "POST" and path.startswith("/control/"):
-                self._control(path)
+            elif method == "GET" and path == "/instance":
+                self._json(200, {"ok": True, "instance": self.server_ui.instance})
             else:
                 raise _Error(404, "not_found", "not found")
         except _Error as exc:
@@ -352,27 +358,13 @@ class _Handler(BaseHTTPRequestHandler):
         cookie = f"{self.server_ui.cookie_name}={token}; HttpOnly; SameSite=Strict; Path=/"
         self._headers(204, "text/plain", 0, {"Set-Cookie": cookie})
 
-    def _control(self, path: str):
-        if self.headers.get("Origin") is not None or not self.server_ui._control_ok(self.headers.get("X-Control")):
-            raise _Error(403, "forbidden", "control requests come only from assay ui")
-        if path == "/control/login-key":
-            self._json(200, {"ok": True, "key": self.server_ui.new_login_key()})
-        elif path == "/control/stop":
-            self._headers(204, "text/plain", 0)
-            threading.Thread(target=self.server_ui.stop, daemon=True).start()
-        else:
-            raise _Error(404, "not_found", "not found")
-
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m assay.ui.server")
     parser.add_argument("--port", type=int, default=0)
     args = parser.parse_args(argv)
-    secret = sys.stdin.readline().strip()
+    key = sys.stdin.readline().strip()
     sys.stdin.close()
-    if not secret:
-        sys.stderr.write("assay ui server: no control secret on stdin\n")
-        return 2
 
     def service():
         from assay import config
@@ -380,9 +372,15 @@ def main(argv: list[str] | None = None) -> int:
 
         return get_backend(config.load())
 
-    srv = UIServer(service, args.port, control_secret=secret)
+    srv = UIServer(service, args.port)
+    try:
+        srv.add_login_key(key)
+    except ValueError:
+        sys.stderr.write("assay ui server: no login key on stdin\n")
+        return 2
+    del key
     port = srv.start()
-    sys.stdout.write(f"{port}\n")
+    sys.stdout.write(f"{port} {srv.instance}\n")
     sys.stdout.flush()
     devnull = os.open(os.devnull, os.O_WRONLY)
     os.dup2(devnull, 1)  # assay ui stops reading; nothing more goes to its pipe

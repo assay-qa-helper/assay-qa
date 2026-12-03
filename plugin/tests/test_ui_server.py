@@ -343,33 +343,14 @@ def test_no_route_runs_tests(ui, svc, project):
     assert call(port, "PUT", "/api/p/ACME/sets", {}, cookie=cookie)[0].status in (404, 405)
 
 
-def test_control_endpoint_needs_secret(svc):
-    srv = UIServer(lambda: svc, control_secret="s3cret")
-    port = srv.start()
-    try:
-        resp, _ = call(port, "POST", "/control/login-key")
-        assert resp.status == 403
-        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
-        conn.request("POST", "/control/login-key", body=b"", headers={"X-Control": "wrong"})
-        assert conn.getresponse().status == 403
-        conn.close()
-        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
-        conn.request("POST", "/control/login-key", body=b"", headers={"X-Control": "s3cret"})
-        r = conn.getresponse()
-        key = json.loads(r.read())["key"]
-        conn.close()
-        assert r.status == 200 and key
-        login(srv, port, key)
-    finally:
-        srv.stop()
-    srv2 = UIServer(lambda: svc)  # no control secret: the endpoint does not exist
-    port2 = srv2.start()
-    try:
-        conn = http.client.HTTPConnection("127.0.0.1", port2, timeout=10)
-        conn.request("POST", "/control/login-key", body=b"", headers={"X-Control": ""})
-        assert conn.getresponse().status in (403, 404)
-    finally:
-        srv2.stop()
+def test_no_control_routes_and_instance_grants_nothing(ui, svc):
+    srv, port = ui
+    for path in ("/control/login-key", "/control/stop"):
+        assert call(port, "POST", path)[0].status == 404, path
+    resp, payload = call(port, "GET", "/instance")
+    assert resp.status == 200 and js(payload)["instance"] == srv.instance and len(srv.instance) == 32
+    assert call(port, "GET", "/api/projects", cookie=f"assay_{port}={srv.instance}")[0].status == 401
+    assert call(port, "GET", "/instance", host=f"evil.example:{port}")[0].status == 403
 
 
 # ---- `assay ui` ----
@@ -422,7 +403,9 @@ def test_ui_command_prints_no_key(run_cli, project, opened, capsys, stop_ui):
     assert len(key) >= 32
     assert key not in json.dumps(out)
     assert oct(paths.ui_state_file().stat().st_mode & 0o777) == "0o600"
-    assert set(st) == {"port", "pid", "control"}
+    assert set(st) == {"port", "pid", "instance"}
+    ps = subprocess.run(["ps", "-p", str(st["pid"]), "-o", "command="], capture_output=True, text=True).stdout
+    assert "assay.ui.server" in ps and key not in ps  # never in the server's argv
     for f in paths.home().rglob("*"):
         if f.is_file() and f.stat().st_size < 10_000_000:
             assert key.encode() not in f.read_bytes(), f
@@ -434,13 +417,42 @@ def test_ui_command_prints_no_key(run_cli, project, opened, capsys, stop_ui):
     assert resp.status == 200 and [p["key"] for p in js(payload)["projects"]] == ["ACME"]
 
 
-def test_second_ui_reuses_server_and_mints_new_login(run_cli, project, opened, stop_ui):
+def test_second_ui_replaces_server_and_old_session_ends(run_cli, project, opened, stop_ui):
     run_cli("ui")
     first = _ui_json()
+    old_key = opened[0].split("#", 1)[1]
+    origin = f"http://127.0.0.1:{first['port']}"
+    resp, _ = call(first["port"], "POST", "/login", {"key": old_key}, origin=origin)
+    old_cookie = resp.getheader("Set-Cookie").split(";", 1)[0]
     run_cli("ui")
-    assert _ui_json() == first
+    second = _ui_json()
+    assert second["pid"] != first["pid"] and second["instance"] != first["instance"]
+    for _ in range(50):
+        if not _alive(first["pid"]):
+            break
+        time.sleep(0.1)
+    assert not _alive(first["pid"])
     assert len(opened) == 2 and opened[0] != opened[1]
-    assert opened[1].startswith(f"http://127.0.0.1:{first['port']}/login#")
+    assert opened[1].startswith(f"http://127.0.0.1:{second['port']}/login#")
+    resp, _ = get(second["port"], "/api/projects", old_cookie)
+    assert resp.status == 401
+    new_key = opened[1].split("#", 1)[1]
+    resp, _ = call(second["port"], "POST", "/login", {"key": new_key}, origin=f"http://127.0.0.1:{second['port']}")
+    assert resp.status == 204
+
+
+def test_ui_never_signals_a_pid_that_is_not_its_server(run_cli, project, opened, stop_ui):
+    other = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    try:
+        f = paths.ui_state_file()
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(json.dumps({"port": 1, "pid": other.pid, "instance": "x" * 32}))
+        run_cli("ui")
+        assert other.poll() is None  # a recycled pid is left alone
+        assert _ui_json()["pid"] != other.pid
+    finally:
+        other.kill()
+        other.wait()
 
 
 def test_stale_ui_json_is_replaced(run_cli, project, opened, stop_ui):
@@ -448,10 +460,10 @@ def test_stale_ui_json_is_replaced(run_cli, project, opened, stop_ui):
     dead.wait()
     f = paths.ui_state_file()
     f.parent.mkdir(parents=True, exist_ok=True)
-    f.write_text(json.dumps({"port": 1, "pid": dead.pid, "control": "old"}))
+    f.write_text(json.dumps({"port": 1, "pid": dead.pid, "instance": "old"}))
     run_cli("ui")
     st = _ui_json()
-    assert st["pid"] != dead.pid and st["control"] != "old" and st["port"] != 1
+    assert st["pid"] != dead.pid and st["instance"] != "old" and st["port"] != 1
     assert _alive(st["pid"])
     assert opened[0].startswith(f"http://127.0.0.1:{st['port']}/login#")
 
@@ -535,5 +547,5 @@ def test_ui_json_temp_never_follows_a_symlink(run_cli, project, opened, stop_ui,
     link.parent.mkdir(parents=True, exist_ok=True)
     link.symlink_to(target)
     with pytest.raises(OSError):
-        ui_cli._write_state({"port": 1, "pid": 1, "control": "c"})
+        ui_cli._write_state({"port": 1, "pid": 1, "instance": "c"})
     assert target.read_text() == "keep"
