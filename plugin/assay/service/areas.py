@@ -1,25 +1,42 @@
 """Feature areas: named parts of the app that group knowledge, frontier entries, tests and explorations."""
 from __future__ import annotations
 
+from dataclasses import replace
+
 from psycopg.types.json import Jsonb
 
 from assay.errors import Conflict, Invalid, NotFound
-from assay.models import Area
+from assay.models import Area, AreaSuggestion
 from assay.service.base import ServiceBase
 
 AREA_STATUSES = ("proposed", "confirmed", "retired")
 ACTION_POLICIES = ("look", "submit_safe", "all")
 
-AREA_SELECT = """select r.*, a.key, p.key as project_key, pa.key as parent_key, u.name as author
+AREA_SELECT = """select r.*, a.key, p.key as project_key, pa.key as parent_key, ma.key as merged_key,
+                        u.name as author
                  from area_revisions r join areas a on a.id = r.area_id join projects p on p.id = a.project_id
-                 left join areas pa on pa.id = r.parent_area_id join users u on u.id = r.author_id"""
+                 left join areas pa on pa.id = r.parent_area_id left join areas ma on ma.id = r.merged_into_area_id
+                 join users u on u.id = r.author_id"""
 LATEST = " and r.version = (select max(version) from area_revisions where area_id = r.area_id)"
 
 
 def _area(r) -> Area:
     return Area(r["area_id"], r["key"], r["project_key"], r["version"], r["name"], r["description"],
                 r["parent_key"], r["status"], r["action_policy"], list(r["exclusions"] or []), r["author"],
-                r["created_at"])
+                r["created_at"], r["merged_key"])
+
+
+SUGGESTION_SELECT = """select s.*, p.key as project_key, t.key as test_key, a.key as area_key, cu.name as creator,
+                               du.name as decider
+                        from area_suggestions s join projects p on p.id = s.project_id join tests t on t.id = s.test_id
+                        left join areas a on a.id = s.area_id join users cu on cu.id = s.created_by
+                        left join users du on du.id = s.decided_by"""
+SUGGESTION_STATUSES = ("open", "accepted", "dismissed")
+
+
+def _suggestion(r) -> AreaSuggestion:
+    return AreaSuggestion(r["id"], r["project_key"], r["test_key"], r["area_key"], r["new_name"], r["reason"],
+                          r["status"], r["creator"], r["created_at"], r["decider"], r["decided_at"], r["decision_note"])
 
 
 class AreasMixin(ServiceBase):
@@ -40,7 +57,8 @@ class AreasMixin(ServiceBase):
             raise Invalid(f"parent area {parent} belongs to another project")
         return row["id"]
 
-    def _insert_area_revision(self, conn, area_id, version, name, description, parent_id, status, policy, exclusions):
+    def _insert_area_revision(self, conn, area_id, version, name, description, parent_id, status, policy, exclusions,
+                              merged_into=None):
         if not name or not name.strip():
             raise Invalid("an area needs a name")
         if status not in AREA_STATUSES:
@@ -48,22 +66,25 @@ class AreasMixin(ServiceBase):
         if policy not in ACTION_POLICIES:
             raise Invalid(f"action policy must be one of {list(ACTION_POLICIES)}")
         conn.execute("""insert into area_revisions (area_id, version, name, description, parent_area_id, status,
-                                                    action_policy, exclusions, author_id)
-                        values (%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+                                                    action_policy, exclusions, author_id, merged_into_area_id)
+                        values (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
                      (area_id, version, name.strip(), description or "", parent_id, status, policy,
-                      Jsonb(list(exclusions or [])), self.actor.id))
+                      Jsonb(list(exclusions or [])), self.actor.id, merged_into))
         return _area(conn.execute(AREA_SELECT + " where r.area_id = %s and r.version = %s", (area_id, version)).fetchone())
+
+    def _propose_area(self, conn, project: str, name: str, description: str = "", parent: str | None = None) -> Area:
+        p = self._project_row(conn, project)
+        parent_id = self._parent_id(conn, p["id"], parent)
+        conn.execute("select id from projects where id = %s for update", (p["id"],))
+        seq = conn.execute("select coalesce(max(seq), 0) + 1 as n from areas where project_id = %s",
+                           (p["id"],)).fetchone()["n"]
+        aid = conn.execute("insert into areas (project_id, key, seq) values (%s,%s,%s) returning id",
+                           (p["id"], f"{project}-A{seq}", seq)).fetchone()["id"]
+        return self._insert_area_revision(conn, aid, 1, name, description, parent_id, "proposed", "look", [])
 
     def propose_area(self, project: str, name: str, description: str = "", parent: str | None = None) -> Area:
         with self.db.connect() as conn:
-            p = self._project_row(conn, project)
-            parent_id = self._parent_id(conn, p["id"], parent)
-            conn.execute("select id from projects where id = %s for update", (p["id"],))
-            seq = conn.execute("select coalesce(max(seq), 0) + 1 as n from areas where project_id = %s",
-                               (p["id"],)).fetchone()["n"]
-            aid = conn.execute("insert into areas (project_id, key, seq) values (%s,%s,%s) returning id",
-                               (p["id"], f"{project}-A{seq}", seq)).fetchone()["id"]
-            return self._insert_area_revision(conn, aid, 1, name, description, parent_id, "proposed", "look", [])
+            return self._propose_area(conn, project, name, description, parent)
 
     def revise_area(self, key: str, base_version: int, *, name=None, description=None, parent=None, status=None,
                     exclusions=None, action_policy=None) -> Area:
@@ -86,7 +107,8 @@ class AreasMixin(ServiceBase):
                 current.description if description is None else description,
                 parent_id, status,
                 current.action_policy if action_policy is None else action_policy,
-                current.exclusions if exclusions is None else exclusions)
+                current.exclusions if exclusions is None else exclusions,
+                cur["merged_into_area_id"])
 
     def confirm_area(self, key: str, base_version: int) -> Area:
         return self.revise_area(key, base_version, status="confirmed")
@@ -105,12 +127,142 @@ class AreasMixin(ServiceBase):
         with self.db.connect() as conn:
             return _area(self._area_row(conn, key)[1])
 
-    def list_areas(self, project: str, status: str | None = None) -> list[Area]:
+    def list_areas(self, project: str, status: str | None = None, include_retired: bool = False) -> list[Area]:
+        """Areas in key order with `test_count`; retired ones only when asked for (or when filtering on retired)."""
         with self.db.connect() as conn:
             rows = conn.execute(AREA_SELECT + " where p.key = %s" + LATEST + " order by r.area_id", (project,)).fetchall()
-        areas = sorted((_area(r) for r in rows), key=lambda a: int(a.key.rsplit("-A", 1)[1]))
-        return [a for a in areas if status is None or a.status == status]
+            counts = {r["area_id"]: r["n"] for r in conn.execute(
+                """select ta.area_id, count(*) as n from test_areas ta join areas a on a.id = ta.area_id
+                   join projects p on p.id = a.project_id where p.key = %s group by ta.area_id""", (project,))}
+        areas = sorted((replace(_area(r), test_count=counts.get(r["area_id"], 0)) for r in rows),
+                       key=lambda a: int(a.key.rsplit("-A", 1)[1]))
+        show_retired = include_retired or status == "retired"
+        return [a for a in areas if (status is None or a.status == status) and (show_retired or a.status != "retired")]
 
     def find_area(self, project: str, name: str) -> Area | None:
         wanted = (name or "").strip().lower()
         return next((a for a in self.list_areas(project) if a.name.lower() == wanted), None)
+
+    # ---- retire and merge: organising an existing map; main session or UI only ----
+
+    def retire_area(self, key: str, base_version: int) -> Area:
+        with self.db.connect() as conn:
+            area, cur = self._area_row(conn, key, lock=True)
+            self._check_base(key, cur, base_version)
+            if cur["status"] == "retired":
+                raise Invalid(f"area {key} is already retired")
+            live = [r["key"] for r in self._child_rows(conn, area["id"]) if r["status"] != "retired"]
+            if live:
+                raise Invalid(f"area {key} still has child areas ({', '.join(live)}); retire or merge them first")
+            return self._revision_like(conn, area["id"], cur, status="retired")
+
+    def _check_base(self, key, cur, base_version):
+        if cur["version"] != base_version:
+            raise Conflict(f"area {key} is at version {cur['version']}, not {base_version}", current=_area(cur).to_dict())
+
+    def _child_rows(self, conn, area_id):
+        return conn.execute(AREA_SELECT + " where r.parent_area_id = %s" + LATEST + " order by a.seq", (area_id,)).fetchall()
+
+    def _revision_like(self, conn, area_id, cur, **changes) -> Area:
+        """The next revision of an area with only `changes` different (status, parent_area_id, merged_into)."""
+        return self._insert_area_revision(
+            conn, area_id, cur["version"] + 1, cur["name"], cur["description"],
+            changes.get("parent_area_id", cur["parent_area_id"]), changes.get("status", cur["status"]),
+            cur["action_policy"], cur["exclusions"], changes.get("merged_into", cur["merged_into_area_id"]))
+
+    def merge_area(self, key: str, into: str, base_version: int) -> Area:
+        """Move everything an area holds into another area of the same project and retire it, in one transaction."""
+        with self.db.connect() as conn:
+            if key == into:
+                raise Invalid("an area cannot be merged into itself")
+            src, scur = self._area_row(conn, key, lock=True)
+            dst, dcur = self._area_row(conn, into, lock=True)
+            self._check_base(key, scur, base_version)
+            if scur["status"] == "retired":
+                raise Invalid(f"area {key} is already retired")
+            if src["project_id"] != dst["project_id"]:
+                raise Invalid(f"area {into} belongs to another project")
+            if dcur["status"] == "retired":
+                raise Invalid(f"area {into} is retired; merge into a live area")
+            node = dcur["parent_area_id"]
+            while node:  # the target may not sit below the source
+                if node == src["id"]:
+                    raise Invalid(f"area {into} is inside {key}; it cannot take {key} in")
+                node = conn.execute(AREA_SELECT + " where r.area_id = %s" + LATEST, (node,)).fetchone()["parent_area_id"]
+            for t in conn.execute("""select t.key from test_areas ta join tests t on t.id = ta.test_id
+                                     where ta.area_id = %s order by t.seq""", (src["id"],)).fetchall():
+                self._move_test_area(conn, t["key"], key, into)
+            conn.execute("update knowledge_items set area_id = %s where area_id = %s", (dst["id"], src["id"]))
+            conn.execute("update frontier_entries set area_id = %s where area_id = %s", (dst["id"], src["id"]))
+            for child in self._child_rows(conn, src["id"]):
+                self._revision_like(conn, child["area_id"], child, parent_area_id=dst["id"])
+            return self._revision_like(conn, src["id"], scur, status="retired", merged_into=dst["id"])
+
+    # ---- suggestions: anyone may suggest; accepting or dismissing is a main-session or UI decision ----
+
+    def suggest_area(self, test_key: str, area: str | None, new_name: str | None, reason: str) -> AreaSuggestion:
+        new_name = (new_name or "").strip() or None
+        if bool(area) == bool(new_name):
+            raise Invalid("name exactly one of an existing area or a new area name")
+        if not (reason or "").strip():
+            raise Invalid("a suggestion needs a reason")
+        with self.db.connect() as conn:
+            t = conn.execute("select id, project_id from tests where key = %s", (test_key,)).fetchone()
+            if not t:
+                raise NotFound(f"test {test_key} does not exist")
+            area_id = None
+            if area:
+                area_id = self._project_areas(conn, t["project_id"], [area])[area]
+                row = self._area_row(conn, area)[1]
+                if row["status"] == "retired" and not row["merged_into_area_id"]:
+                    raise Invalid(f"area {area} is retired")
+            sid = conn.execute("""insert into area_suggestions (project_id, test_id, area_id, new_name, reason, created_by)
+                                  values (%s,%s,%s,%s,%s,%s) returning id""",
+                               (t["project_id"], t["id"], area_id, new_name, reason.strip(), self.actor.id)).fetchone()["id"]
+            return _suggestion(conn.execute(SUGGESTION_SELECT + " where s.id = %s", (sid,)).fetchone())
+
+    def list_area_suggestions(self, project: str, status: str | None = "open") -> list[AreaSuggestion]:
+        if status not in (None, "all", *SUGGESTION_STATUSES):
+            raise Invalid(f"suggestion status must be one of {[*SUGGESTION_STATUSES, 'all']}")
+        with self.db.connect() as conn:
+            self._project_row(conn, project)
+            rows = conn.execute(SUGGESTION_SELECT + " where p.key = %s" + ("" if status in (None, "all") else " and s.status = %s")
+                                + " order by s.created_at, s.id",
+                                (project,) if status in (None, "all") else (project, status)).fetchall()
+        return [_suggestion(r) for r in rows]
+
+    def _open_suggestion(self, conn, sid):
+        row = conn.execute("select * from area_suggestions where id = %s for update", (self._uuid(sid, "suggestion id"),)).fetchone()
+        if not row:
+            raise NotFound(f"area suggestion {sid} does not exist")
+        if row["status"] != "open":
+            raise Invalid(f"area suggestion {sid} is already {row['status']}")
+        return row
+
+    def _decide_suggestion(self, conn, row, status, note) -> AreaSuggestion:
+        conn.execute("""update area_suggestions set status = %s, decided_by = %s, decided_at = now(), decision_note = %s
+                        where id = %s""", (status, self.actor.id, note, row["id"]))
+        return _suggestion(conn.execute(SUGGESTION_SELECT + " where s.id = %s", (row["id"],)).fetchone())
+
+    def accept_area_suggestion(self, suggestion_id, note: str | None = None) -> AreaSuggestion:
+        with self.db.connect() as conn:
+            row = self._open_suggestion(conn, suggestion_id)
+            test = conn.execute("select key from tests where id = %s", (row["test_id"],)).fetchone()["key"]
+            if row["area_id"]:
+                key = conn.execute("select key from areas where id = %s", (row["area_id"],)).fetchone()["key"]
+                for _ in range(50):  # follow merges to the live area
+                    cur = self._area_row(conn, key)[1]
+                    if cur["status"] != "retired":
+                        break
+                    if not cur["merged_key"]:
+                        raise Invalid(f"area {key} is retired and was not merged into another")
+                    key = cur["merged_key"]
+            else:
+                project = conn.execute("select key from projects where id = %s", (row["project_id"],)).fetchone()["key"]
+                key = self._propose_area(conn, project, row["new_name"]).key
+            self._add_test_areas(conn, test, [key])
+            return self._decide_suggestion(conn, row, "accepted", note)
+
+    def dismiss_area_suggestion(self, suggestion_id, note: str | None = None) -> AreaSuggestion:
+        with self.db.connect() as conn:
+            return self._decide_suggestion(conn, self._open_suggestion(conn, suggestion_id), "dismissed", note)

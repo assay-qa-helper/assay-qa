@@ -69,6 +69,8 @@ profiles:
     deny_bash:
       - $approve
       - $tracker_write
+      - '\bassay["'']?\s+area\s+(retire|merge|accept|dismiss|revise)\b'
+      - '\bassay["'']?\s+test\s+area-(add|remove|move)\b'
       - '\bassay["'']?\s+(dispatch|session\s+(init|set))\b'
       - '\bassay["'']?\s+(set|plan)\s+(create|add|remove|archive|link|unlink|rename)\b'
       - '\bassay["'']?\s+execution\s+(start|rerun|finish)\b'

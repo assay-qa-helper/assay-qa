@@ -358,3 +358,22 @@ def test_percent_encoded_ui_address_denied():
     nav = "mcp__plugin_playwright_playwright__browser_navigate"
     for url in ("http://127.0.0.1%3A51234/", "http://%31%32%37.0.0.1:51234/", "http://localhost%253A51234/"):
         assert not decide({"tool_name": nav, "tool_input": {"url": url}}).allow, url
+
+
+def test_subagent_may_suggest_but_not_manage_areas():
+    for cmd in ['assay area suggest ACME-T1 ACME-A1 --reason "touches it"', 'assay area propose "Billing"',
+                'assay area suggest ACME-T1 --new "Billing" --reason x', "assay area suggestions"]:
+        assert decide(bash(cmd, **SUB)).allow, cmd
+    for cmd in ["assay area retire ACME-A1 --base-version 1", "assay area merge ACME-A1 --into ACME-A2 --base-version 1",
+                "assay area accept 1234", "assay area dismiss 1234", "assay area revise ACME-A1 --base-version 1",
+                "assay area confirm ACME-A1 --base-version 1", "assay area policy ACME-A1 --policy all --base-version 1"]:
+        assert not decide(bash(cmd, **SUB)).allow, cmd
+        assert decide(bash(cmd)).allow, cmd
+
+
+def test_subagent_denied_test_area_writes():
+    for cmd in ["assay test area-add ACME-T1 ACME-A1", "assay test area-remove ACME-T1 ACME-A1",
+                "assay test area-move ACME-T1 --from ACME-A1 --to ACME-A2"]:
+        assert not decide(bash(cmd, **SUB)).allow, cmd
+        assert decide(bash(cmd)).allow, cmd
+    assert decide(bash("assay test areas ACME-T1", **SUB)).allow

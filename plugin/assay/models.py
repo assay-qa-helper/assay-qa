@@ -194,6 +194,24 @@ class Area(Record):
     exclusions: list[str]
     author: str
     created_at: datetime
+    merged_into: str | None = None
+    test_count: int | None = None
+
+
+@dataclass(frozen=True)
+class AreaSuggestion(Record):
+    id: UUID
+    project_key: str
+    test_key: str
+    area: str | None
+    new_name: str | None
+    reason: str
+    status: str
+    created_by: str
+    created_at: datetime
+    decided_by: str | None = None
+    decided_at: datetime | None = None
+    decision_note: str | None = None
 
 
 @dataclass(frozen=True)
