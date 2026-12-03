@@ -975,3 +975,69 @@ def test_trial_runs_on_executions_page_and_test_detail(seeded, svc):
     assert "The total ignores the coupon" in opened and "Hide" in opened
     assert "mismatch" in detail["clicked"][0] and "Show" in detail["clicked"][0]
     assert result["posts"] == []
+
+
+def test_edit_knowledge_and_test_in_the_page(seeded):
+    """Edit… opens the user's own editor: Save posts the new wording (the server confirms or approves it as theirs),
+    Save as draft posts draft: true. A test edit can rewrite and add steps."""
+    item, t2 = str(seeded["kb"].item_id), seeded["t2"]
+    result = _render(seeded, [
+        {"hash": f"#/p/ACME/knowledge/{item}", "click": ["Edit…"]},
+        {"actions": [{"type": ["Title", "Prices are positive"]}, {"type": ["Text", "A price is above zero."]}]},
+        {"click": ["Save"]},
+        {"hash": f"#/p/ACME/tests/{t2}", "click": ["Edit…"]},
+        {"actions": [{"type": ["Action 1", "Add two items"]}, {"wait": 50}, {"click": "+ Add step"}, {"wait": 50},
+                     {"type": ["Action 2", "Open the cart"]}, {"wait": 50},
+                     {"type": ["Expected 2", "The total is the sum"]}, {"wait": 50}]},
+        {"click": ["Save as draft"]},
+    ], canned={f"POST /api/knowledge/{item}/edit": {"ok": True, "knowledge": {}},
+               f"POST /api/tests/{t2}/edit": {"ok": True, "test": {"version": 2}}})
+    kopen, _, ksave, topen, tedit, tsave = result["steps"]
+    assert "Edit “Prices”" in kopen["clicked"][0] and "Save as draft" in kopen["clicked"][0]
+    assert "“Prices are positive” saved and confirmed" in ksave["clicked"][0]
+    assert f"Edit {t2} (v1)" in topen["clicked"][0] and "+ Add step" in topen["clicked"][0]
+    assert f"{t2} v2 saved as a draft" in tsave["clicked"][0]
+    kpost, tpost = result["posts"]
+    assert kpost == {"path": f"/api/knowledge/{item}/edit", "headers": HEADERS, "body": {
+        "base_version": 1, "title": "Prices are positive", "body": "A price is above zero.", "draft": False}}
+    assert tpost["path"] == f"/api/tests/{t2}/edit"
+    assert tpost["body"] == {"base_version": 1, "title": "Cart total", "preconditions": "", "draft": True,
+                             "accept_observed": False, "steps": [
+                                 {"action": "Add two items", "expected": "Total shown", "basis": "rule",
+                                  "citation": None},
+                                 {"action": "Open the cart", "expected": "The total is the sum", "basis": "rule",
+                                  "citation": None}]}
+
+
+def test_edits_through_the_api_are_the_users_decision(seeded, svc):
+    port, cookie, item, t1, t2 = seeded["port"], seeded["cookie"], str(seeded["kb"].item_id), seeded["t1"], seeded["t2"]
+
+    def post(path, body):
+        resp, payload = _call(port, "POST", path, body, cookie)
+        return resp.status, json.loads(payload)
+
+    status, body = post(f"/api/knowledge/{item}/edit", {"base_version": 1, "title": "Prices", "body": "Above zero"})
+    k = body["knowledge"]
+    assert status == 200 and (k["version"], k["status"], k["body"], k["note"]) == (2, "confirmed", "Above zero", "via: ui")
+    status, body = post(f"/api/knowledge/{item}/edit", {"base_version": 2, "title": "Prices", "body": "x",
+                                                        "draft": True})
+    assert status == 200 and body["knowledge"]["status"] == "proposed"
+    assert post(f"/api/knowledge/{item}/edit", {"base_version": 2, "title": "P", "body": "y"})[0] == 409
+
+    steps = [{"action": "Add an item", "expected": "Total shown"}]
+    status, body = post(f"/api/tests/{t2}/edit", {"base_version": 1, "title": "Cart total", "steps": steps})
+    assert status == 200 and (body["test"]["version"], body["test"]["status"]) == (2, "approved")
+    status, body = post(f"/api/tests/{t2}/edit", {"base_version": 2, "title": "Cart total", "steps": steps,
+                                                  "draft": True})
+    assert status == 200 and (body["test"]["version"], body["test"]["status"]) == (3, "draft")
+    assert svc.get_test(t2, 2).status == "approved"  # the approved version never changes
+    observed = [{"action": "Enter -5", "expected": "Refused", "basis": "observed"}]
+    status, _ = post(f"/api/tests/{t1}/edit", {"base_version": 2, "title": "Price", "steps": observed})
+    assert status == 403 and svc.get_test(t1).version == 2  # refused before any version is written
+    status, body = post(f"/api/tests/{t1}/edit", {"base_version": 2, "title": "Price", "steps": observed,
+                                                  "accept_observed": True})
+    assert status == 200 and (body["test"]["version"], body["test"]["status"]) == (3, "approved")
+    for bad in ({"steps": []}, {"steps": [{"action": "a"}]}, {"steps": [{"action": "a", "expected": "b", "x": 1}]},
+                {"steps": [{"action": "a", "expected": "b", "basis": "guess"}]}):
+        assert post(f"/api/tests/{t2}/edit", {"base_version": 3, "title": "T", **bad})[0] == 400, bad
+    assert post(f"/api/tests/{t2}/edit", {"base_version": 1, "title": "T", "steps": steps})[0] == 409

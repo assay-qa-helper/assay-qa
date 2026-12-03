@@ -2,7 +2,7 @@
 import { useEffect, useState } from "./vendor/htm-preact-standalone.mjs";
 import { post } from "./api.mjs";
 import {
-  html, enc, when, useFetch, useProject, Loading, Marks, attempt, notify, confirmDialog, copyRunCommand,
+  html, enc, when, useFetch, useProject, Loading, Marks, attempt, notify, confirmDialog, copyRunCommand, openDialog,
 } from "./components.mjs";
 import { TestList, EMPTY_FILTER, bulk, pickCollection, pickArea, needsChangeNote } from "./testlist.mjs";
 import { TrialRunList } from "./pages-executions.mjs";
@@ -191,6 +191,63 @@ function KnowledgeTab({ knowledge }) {
     <p class="body">${k.body}</p></div>`);
 }
 
+// The user's own edit of a test: title, preconditions and steps (add, remove, reorder; each step's basis). Always a
+// new version. Save approves it (their decision); Save as draft leaves it a draft. A step's citation is kept.
+function EditTestBody({ test, close }) {
+  const [title, setTitle] = useState(test.title);
+  const [pre, setPre] = useState(test.preconditions || "");
+  const [steps, setSteps] = useState(test.steps.map((s) => ({ ...s })));
+  // Each change builds on the latest steps (several quick edits never undo one another).
+  const put = (i, field, value) => setSteps((all) => all.map((s, j) => (j === i ? { ...s, [field]: value } : s)));
+  const move = (i, by) => setSteps((all) => {
+    const next = [...all];
+    [next[i], next[i + by]] = [next[i + by], next[i]];
+    return next;
+  });
+  const ok = !!title.trim() && steps.length > 0 && steps.every((s) => s.action.trim() && s.expected.trim());
+  const done = (draft) => close({ title: title.trim(), preconditions: pre, draft,
+    steps: steps.map((s) => ({ action: s.action, expected: s.expected, basis: s.basis || "rule",
+                               citation: s.citation || null })) });
+  return html`<form onSubmit=${(e) => { e.preventDefault(); if (ok) done(false); }}>
+    <h3>Edit ${test.key} (v${test.version})</h3>
+    <label class="field">Title <input aria-label="Title" value=${title} onInput=${(e) => setTitle(e.target.value)} />
+    </label>
+    <label class="field">Preconditions <textarea aria-label="Preconditions" rows="2" value=${pre}
+      onInput=${(e) => setPre(e.target.value)}></textarea></label>
+    <table class="tbl steps-edit">
+      <thead><tr><th>#</th><th>Action</th><th>Expected</th><th>Basis</th><th></th></tr></thead>
+      <tbody>${steps.map((s, i) => html`<tr key=${i}>
+        <td>${i + 1}</td>
+        <td><textarea aria-label=${`Action ${i + 1}`} rows="2" value=${s.action}
+          onInput=${(e) => put(i, "action", e.target.value)}></textarea></td>
+        <td><textarea aria-label=${`Expected ${i + 1}`} rows="2" value=${s.expected}
+          onInput=${(e) => put(i, "expected", e.target.value)}></textarea>
+          ${s.citation ? html`<div class="muted small">cited</div>` : null}</td>
+        <td><select aria-label=${`Basis ${i + 1}`} value=${s.basis || "rule"}
+          onChange=${(e) => put(i, "basis", e.target.value)}>
+          <option value="rule">rule</option><option value="observed">observed</option></select></td>
+        <td class="nowrap">
+          <button type="button" class="btn small" aria-label=${`Move step ${i + 1} up`} disabled=${i === 0}
+            onClick=${() => move(i, -1)}>↑</button>
+          <button type="button" class="btn small" aria-label=${`Move step ${i + 1} down`}
+            disabled=${i === steps.length - 1} onClick=${() => move(i, 1)}>↓</button>
+          <button type="button" class="btn small" aria-label=${`Remove step ${i + 1}`} disabled=${steps.length === 1}
+            onClick=${() => setSteps((all) => all.filter((_, j) => j !== i))}>✕</button></td>
+      </tr>`)}</tbody>
+    </table>
+    <button type="button" class="btn small"
+      onClick=${() => setSteps((all) => [...all, { action: "", expected: "", basis: "rule", citation: null }])}>
+      + Add step</button>
+    <p class="muted small">Every edit is a new version; v${test.version} stays as it is. Save approves the new version as
+      yours.</p>
+    <div class="dialog-buttons">
+      <button type="button" class="btn" onClick=${() => close(null)}>Cancel</button>
+      <button type="button" class="btn" disabled=${!ok} onClick=${() => done(true)}>Save as draft</button>
+      <button type="submit" class="btn primary" disabled=${!ok}>Save</button>
+    </div>
+  </form>`;
+}
+
 export function observedSteps(test) {
   return test.steps.map((s, i) => (s.basis === "observed" ? i + 1 : 0)).filter(Boolean);
 }
@@ -237,6 +294,21 @@ export function TestDetailPage({ project, testKey }) {
     }
     await post(`/api/tests/${enc(testKey)}/approve`, { version: t.version, accept_observed: observed.length > 0 });
     notify(`${testKey} v${t.version} approved`);
+  });
+  const edit = guard(async () => {
+    const v = await openDialog(EditTestBody, { test: { ...t, key: testKey } }, { wide: true });
+    if (!v) return;
+    const observed = observedSteps(v);
+    if (observed.length && !v.draft) {
+      const ok = await confirmDialog({
+        title: `Save and approve ${testKey}`, okLabel: "Save anyway",
+        message: `${listWords(observed)} only ${observed.length === 1 ? "describes" : "describe"} what the app does today. Approve anyway?`,
+      });
+      if (!ok) return;
+    }
+    const r = await post(`/api/tests/${enc(testKey)}/edit`, { base_version: t.version, ...v,
+                                                              accept_observed: observed.length > 0 && !v.draft });
+    notify(v.draft ? `${testKey} v${r.test.version} saved as a draft` : `${testKey} v${r.test.version} saved and approved`);
   });
   const addTo = (kind) => guard(async () => {
     const target = await pickCollection(project, kind);
@@ -289,6 +361,8 @@ export function TestDetailPage({ project, testKey }) {
       <${VersionHeader} test=${t} versions=${d.versions} />
     </div>
     <div class="actions">
+      ${t.status !== "retired" ? html`<button type="button" class="btn" disabled=${busy} onClick=${edit}>Edit…</button>`
+        : null}
       ${t.status === "draft" ? html`<button type="button" class="btn primary" disabled=${busy} onClick=${approve}>
         Approve v${t.version}</button>` : null}
       <button type="button" class="btn" disabled=${busy} onClick=${addTo("set")}>Add to set ▾</button>

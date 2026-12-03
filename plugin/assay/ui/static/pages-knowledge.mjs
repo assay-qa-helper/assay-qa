@@ -4,7 +4,7 @@
 import { useEffect, useState } from "./vendor/htm-preact-standalone.mjs";
 import { post } from "./api.mjs";
 import {
-  html, enc, when, plural, useFetch, useGuard, Loading, notify, confirmDialog,
+  html, enc, when, plural, useFetch, useGuard, Loading, notify, confirmDialog, openDialog,
 } from "./components.mjs";
 import { pickArea } from "./testlist.mjs";
 
@@ -88,6 +88,27 @@ function Structured({ value }) {
     <div>${show(value[k])}</div></div>`)}</div>`;
 }
 
+// The user's own wording. Save confirms it (it is their decision); Save as draft leaves it proposed. Its sources stay.
+function EditKnowledgeBody({ k, close }) {
+  const [title, setTitle] = useState(k.title);
+  const [body, setBody] = useState(k.body);
+  const ok = !!(title.trim() && body.trim());
+  const done = (draft) => close({ title: title.trim(), body, draft });
+  return html`<form onSubmit=${(e) => { e.preventDefault(); if (ok) done(false); }}>
+    <h3>Edit “${k.title}”</h3>
+    <label class="field">Title <input aria-label="Title" value=${title} onInput=${(e) => setTitle(e.target.value)} />
+    </label>
+    <label class="field">Text <textarea aria-label="Text" rows="10" value=${body}
+      onInput=${(e) => setBody(e.target.value)}></textarea></label>
+    <p class="muted small">Save records it as confirmed by you. Its sources stay: check they still back what it says.</p>
+    <div class="dialog-buttons">
+      <button type="button" class="btn" onClick=${() => close(null)}>Cancel</button>
+      <button type="button" class="btn" disabled=${!ok} onClick=${() => done(true)}>Save as draft</button>
+      <button type="submit" class="btn primary" disabled=${!ok}>Save</button>
+    </div>
+  </form>`;
+}
+
 function KnowledgeDetail({ project, itemId }) {
   const state = useFetch(`/api/knowledge/${enc(itemId)}`);
   const [busy, guard] = useGuard();
@@ -105,6 +126,12 @@ function KnowledgeDetail({ project, itemId }) {
     else await post(`/api/knowledge/${enc(k.item_id)}/dispute`, body);
     notify(`“${k.title}” ${verb === "confirm" ? "confirmed" : "disputed"}`);
   });
+  const edit = guard(async () => {
+    const v = await openDialog(EditKnowledgeBody, { k }, { wide: true });
+    if (!v) return;
+    await post(`/api/knowledge/${enc(k.item_id)}/edit`, { base_version: k.version, ...v });
+    notify(v.draft ? `“${v.title}” saved as proposed` : `“${v.title}” saved and confirmed`);
+  });
   const setArea = guard(async () => {
     const a = await pickArea(project, { title: `Area of “${k.title}”`, okLabel: "Save",
                                         exclude: k.area_key ? [k.area_key] : [],
@@ -118,6 +145,7 @@ function KnowledgeDetail({ project, itemId }) {
     <div class="headline"><h1>${k.title}</h1><span class="pill">${words(k.type)}</span><${StatusPill} k=${k} /></div>
     <div class="row muted">Area: <${AreaCell} project=${project} k=${k} /> · by ${k.author} · ${when(k.created_at)}</div>
     <div class="actions">
+      <button type="button" class="btn" disabled=${busy} onClick=${edit}>Edit…</button>
       ${k.status !== "confirmed" ? html`<button type="button" class="btn primary" disabled=${busy}
           onClick=${decide("confirm")}>Confirm</button>` : null}
       ${k.status !== "disputed" ? html`<button type="button" class="btn" disabled=${busy}

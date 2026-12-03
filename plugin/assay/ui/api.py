@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import parse_qs
 
-from assay.errors import Invalid, NotFound, QAError
+from assay.errors import Invalid, NotApproved, NotFound, QAError
 from assay.models import _plain
 from assay.ui import queries
 
@@ -258,6 +258,56 @@ def _knowledge(status):
                                                                 note=UI_APPROVAL_NOTE).to_dict()}
 
 
+def _edit_knowledge(svc, b, i):
+    """The user's own wording of a knowledge item. Saving is their decision: the new revision is confirmed, or with
+    `draft` stays proposed. Citations and the structured part are kept."""
+    status = "proposed" if _bool(b, "draft") else "confirmed"
+    return {"knowledge": svc.revise_knowledge(i, _int(b, "base_version"), title=_text(b, "title"),
+                                              body=_text(b, "body"), status=status, note=UI_APPROVAL_NOTE).to_dict()}
+
+
+STEP_KEYS = ("action", "expected", "basis", "citation")
+
+
+def _edit_steps(b) -> list[dict]:
+    steps = b.get("steps")
+    if not isinstance(steps, list) or not steps:
+        raise Invalid("steps must be a non-empty list of {action, expected, basis, citation}")
+    out = []
+    for i, s in enumerate(steps, 1):
+        if not isinstance(s, dict) or set(s) - set(STEP_KEYS):
+            raise Invalid(f"step {i} must be an object with only {', '.join(STEP_KEYS)}")
+        for k in ("action", "expected"):
+            if not isinstance(s.get(k), str) or not s[k].strip():
+                raise Invalid(f"step {i} needs an {k}")
+        if s.get("basis", "rule") not in ("rule", "observed"):
+            raise Invalid(f"step {i}: basis must be rule or observed")
+        if s.get("citation") is not None and not isinstance(s["citation"], str):
+            raise Invalid(f"step {i}: citation must be text")
+        out.append({"action": s["action"].strip(), "expected": s["expected"].strip(),
+                    "basis": s.get("basis", "rule"), "citation": s.get("citation") or None})
+    return out
+
+
+def _edit_test(svc, b, t):
+    """The user's own edit of a test: always a new version (approved versions never change). Saving is their decision:
+    the new version is approved at once (with `accept_observed` when a step only describes current behaviour), or with
+    `draft` it stays a draft."""
+    preconditions = b.get("preconditions", "")
+    if not isinstance(preconditions, str):
+        raise Invalid("preconditions must be text")
+    steps, draft, accept = _edit_steps(b), _bool(b, "draft"), _bool(b, "accept_observed")
+    observed = [i for i, s in enumerate(steps, 1) if s["basis"] == "observed"]
+    if observed and not draft and not accept:  # refused before any version is written
+        raise NotApproved(f"step(s) {', '.join(map(str, observed))} only describe current behaviour (observed), which "
+                          "may include bugs; save with accept_observed, or save as a draft")
+    tv = svc.revise_test(t, _int(b, "base_version"), title=_text(b, "title"), preconditions=preconditions.strip(),
+                         steps=steps)
+    if not draft:
+        tv = svc.approve_test(t, tv.version, accept, note=UI_APPROVAL_NOTE)
+    return {"test": tv.to_dict()}
+
+
 def _knowledge_area(svc, b, i):
     """Put a knowledge item in an area (an area key) or in none (null or ""). A new revision records the change; what
     the item says is unchanged, so it keeps its status."""
@@ -334,6 +384,8 @@ POST_ROUTES: list[tuple[str, Callable[..., Any]]] = [
     (rf"/api/knowledge/{ID}/confirm", _knowledge("confirmed")),
     (rf"/api/knowledge/{ID}/dispute", _knowledge("disputed")),
     (rf"/api/knowledge/{ID}/area", _knowledge_area),
+    (rf"/api/knowledge/{ID}/edit", _edit_knowledge),
+    (rf"/api/tests/{KEY}/edit", _edit_test),
     (rf"/api/questions/{ID}/answer", lambda svc, b, i: {"question": svc.resolve_question(
         i, _text(b, "resolution"), note=UI_APPROVAL_NOTE).to_dict()}),
     *AREA_POSTS,
