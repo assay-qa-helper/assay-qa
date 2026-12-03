@@ -50,7 +50,8 @@ WITH latest AS (
 INSERT INTO test_area_events (test_id, area_id, action, actor_id, at)
 SELECT test_id, area_id, 'added', added_by, added_at FROM m;
 
--- A test came from exploration when its first version had an area and no story.
+-- A test came from exploration when any of its versions had an area and no story: the old run rule gated such a
+-- version, and no gate gets weaker.
 UPDATE tests t SET origin = 'exploration'
-FROM test_versions v
-WHERE v.test_id = t.id AND v.version = 1 AND v.area_ref IS NOT NULL AND v.story_ref IS NULL;
+WHERE EXISTS (SELECT 1 FROM test_versions v
+              WHERE v.test_id = t.id AND v.area_ref IS NOT NULL AND v.story_ref IS NULL);

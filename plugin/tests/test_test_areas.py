@@ -201,9 +201,11 @@ def test_migration_0009_backfills_membership_and_origin(pg_uri, request):
         # test seq -> [(story_ref, area_ref) per version]
         cases = {1: [(None, "ACME-A1"), (None, "ACME-A2")],      # exploration; latest area A2
                  2: [("ACME-9", "ACME-A1")],                     # story with an area
-                 3: [(None, None), (None, "ACME-A1")],           # first version had no area: story
+                 3: [(None, None), (None, "ACME-A1")],           # a later version had an area and no story: exploration
                  4: [(None, None)],                              # nothing
-                 5: [(None, "ACME-A1"), (None, None)]}           # exploration; latest version has no area
+                 5: [(None, "ACME-A1"), (None, None)],           # exploration; latest version has no area
+                 6: [("ACME-9", "ACME-A1"), ("ACME-9", "ACME-A2")],  # areas only beside a story: story
+                 7: [(None, None), (None, "ACME-A2"), ("ACME-9", None)]}  # once area-only: stays gated
         for seq, versions in cases.items():
             tid = conn.execute("insert into tests (project_id, key, seq) values (%s, %s, %s) returning id",
                                (pid, f"ACME-T{seq}", seq)).fetchone()["id"]
@@ -220,10 +222,22 @@ def test_migration_0009_backfills_membership_and_origin(pg_uri, request):
                                left join areas a on a.id = ta.area_id group by t.id order by t.seq""").fetchall()
         assert [(r["key"], r["origin"], r["areas"]) for r in rows] == [
             ("ACME-T1", "exploration", ["ACME-A2"]), ("ACME-T2", "story", ["ACME-A1"]),
-            ("ACME-T3", "story", ["ACME-A1"]), ("ACME-T4", "story", []), ("ACME-T5", "exploration", [])]
+            ("ACME-T3", "exploration", ["ACME-A1"]), ("ACME-T4", "story", []), ("ACME-T5", "exploration", []),
+            ("ACME-T6", "story", ["ACME-A2"]), ("ACME-T7", "exploration", [])]
         assert {r["added_by"] for r in conn.execute("select added_by from test_areas")} == {uid}
         for table in ("test_area_events", "area_suggestions"):
             assert conn.execute(f"select to_regclass('{table}') as t").fetchone()["t"] is not None
     svc = Service.for_local_user(db, "tester")
     assert svc.get_test("ACME-T1").areas == ["ACME-A2"]
     assert [t.key for t in svc.list_tests("ACME", area="ACME-A1")] == ["ACME-T2", "ACME-T3"]
+
+
+def test_draft_rejects_malformed_areas(svc, areas, run_cli, tmp_path):
+    steps = [{"action": "Open", "expected": "Shown", "basis": "observed"}]
+    for bad in ({"areas": [1]}, {"areas": [areas[0], None]}, {"area_ref": 5}, {"areas": [["ACME-A1"]]}):
+        f = tmp_path / "t.json"
+        f.write_text(json.dumps({"title": "Bad", "steps": steps, **bad}))
+        assert run_cli("test", "draft", "--file", f, "--project", "ACME", ok=False)["error"]["code"] == "invalid"
+    with pytest.raises(Invalid):
+        svc.draft_test("ACME", "Bad", "", [Step("Open", "Shown", "observed")], areas=[{"k": 1}])
+    assert svc.list_tests("ACME") == []

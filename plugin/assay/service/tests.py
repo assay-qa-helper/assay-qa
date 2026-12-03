@@ -65,9 +65,9 @@ class TestsMixin(ServiceBase):
 
     def _membership_change(self, conn, test_id, add=(), remove=()):
         for aid in remove:
-            conn.execute("delete from test_areas where test_id = %s and area_id = %s", (test_id, aid))
-            conn.execute("insert into test_area_events (test_id, area_id, action, actor_id) values (%s,%s,'removed',%s)",
-                         (test_id, aid, self.actor.id))
+            if conn.execute("delete from test_areas where test_id = %s and area_id = %s", (test_id, aid)).rowcount:
+                conn.execute("insert into test_area_events (test_id, area_id, action, actor_id) values (%s,%s,'removed',%s)",
+                             (test_id, aid, self.actor.id))
         for aid in add:
             if conn.execute("""insert into test_areas (test_id, area_id, added_by) values (%s,%s,%s)
                                on conflict do nothing""", (test_id, aid, self.actor.id)).rowcount:
@@ -234,8 +234,11 @@ class TestsMixin(ServiceBase):
                    knowledge_revision_ids=(), areas=(), area_ref=None) -> TestVersion:
         """`areas` become the test's memberships; a legacy `area_ref` is one more area. A test drafted with areas and
         no story came from exploration (`origin`), which is what the run rule reads."""
-        if isinstance(areas, str):
+        areas = () if areas is None else areas
+        if not isinstance(areas, (list, tuple)) or not all(isinstance(k, str) and k for k in areas):
             raise Invalid("areas are a list of area keys")
+        if area_ref is not None and not isinstance(area_ref, str):
+            raise Invalid("area_ref is an area key")
         area_keys = list(dict.fromkeys([*(areas or ()), *([area_ref] if area_ref else [])]))
         origin = "exploration" if area_keys and not story_ref else "story"
         with self.db.connect() as conn:

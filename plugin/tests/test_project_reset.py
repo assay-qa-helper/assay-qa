@@ -80,3 +80,18 @@ def test_reset_with_area_linked_set(svc, explored):
     assert s.archived is True or getattr(s, "archived_at", None)
     with svc.db.connect() as conn:
         assert conn.execute("select area_id from test_sets where key = %s", (kept.key,)).fetchone()["area_id"] is None
+
+
+def test_reset_drops_story_test_memberships_and_keeps_the_test(svc, explored):
+    area = svc.list_areas("DEMO")[0].key
+    svc.add_test_areas(explored["story_test"], [area])
+    with svc.db.connect() as conn:
+        conn.execute("""insert into area_suggestions (project_id, test_id, area_id, reason, created_by)
+                        select t.project_id, t.id, a.id, 'fits', %s from tests t, areas a
+                        where t.key = %s and a.key = %s""", (svc.actor.id, explored["story_test"], area))
+    assert svc.reset_project_exploration("DEMO", confirm=True)["deleted"] is True
+    t = svc.get_test(explored["story_test"])
+    assert (t.status, t.areas) == ("approved", [])
+    with svc.db.connect() as conn:
+        for table in ("test_areas", "test_area_events", "area_suggestions"):
+            assert conn.execute(f"select count(*) as n from {table}").fetchone()["n"] == 0
