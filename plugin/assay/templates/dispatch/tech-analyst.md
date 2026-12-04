@@ -8,10 +8,11 @@ next_line: "Show the analyst's summary, open questions and proposed knowledge to
 Invoke the assay:tech-analyst skill with the Skill tool first, then follow it exactly.
 
 Establish code truth for {key}: how the affected area works today, and what the change under review does.
+With mode `pr`, judge only the pull request named by `change` and draft the verdict as a PR comment.
 
 Context:
 {params_block}
 
-Follow the assay:tech-analyst skill in `impact` mode. Repositories come from `assay project show`
+Follow the assay:tech-analyst skill in the mode given above (`impact` when none is given). Repositories come from `assay project show`
 (`settings.code.repos`). Read them through refs only and never change them. Save the analysis with
 `assay source add --kind code`, propose knowledge citing it, and return the summary.

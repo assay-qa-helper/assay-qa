@@ -220,3 +220,25 @@ def test_a_bug_draft_key_routes_to_triage():
 
     assert route.route("file bug ACME-B3") == {"intent": "bug_triage", "mode": None, "key": "ACME-B3",
                                                "keys": ["ACME-B3"]}
+
+
+@pytest.mark.parametrize("msg,key", [("check PR 123", None), ("review the pull request for ACME-12", "ACME-12"),
+                                     ("https://github.com/acme/shop/pull/45", None),
+                                     ("is PR 12 safe to merge?", None), ("check the PR #77 for RND-866", "RND-866")])
+def test_route_pr_check(msg, key):
+    from assay import route
+
+    r = route.route(msg)
+    assert (r["intent"], r["key"]) == ("pr_check", key)
+
+
+def test_pr_check_dispatch_needs_no_session_but_a_pull_request(run_cli, project):
+    run_cli("project", "use", "ACME")
+    err = run_cli("dispatch", "start", "tech-analyst", "PR-45", "--mode", "pr", ok=False)
+    assert "--param change=" in err["error"]["message"]
+    out = run_cli("dispatch", "start", "tech-analyst", "PR-45", "--mode", "pr",
+                  "--param", "change=https://github.com/acme/shop/pull/45")
+    assert "mode `pr`" in out["prompt"] and "change: https://github.com/acme/shop/pull/45" in out["prompt"]
+    assert "- mode: pr" in out["prompt"]
+    run_cli("dispatch", "done", "tech-analyst", "PR-45")
+    assert run_cli("dispatch", "start", "tech-analyst", "ACME-99", ok=False)["error"]["code"] == "not_found"

@@ -22,6 +22,10 @@ INTENTS: list[tuple[str, list[str]]] = [
                    r"articles?|user guides?|help pages?|manuals?)\b"]),
     ("design_from_exploration", [r"\b(?:create|design|write) tests? (?:from|based on) (?:the )?exploration\b",
                                  r"\btests? from (?:the )?exploration\b"]),
+    # A verdict on one pull request (safe to merge without manual QA?), drafted as a PR comment.
+    ("pr_check", [r"\b(?:check|review|verify|assess|analy[sz]e)\b[^.?!]{0,30}\b(?:pr|pull request|merge request|mr)\b",
+                  r"\b(?:pr|pull request)\b[^.?!]{0,30}\b(?:ready|safe) to merge\b",
+                  r"\bgithub\.com/[\w.-]+/[\w.-]+/pull/\d+"]),
     ("review_tests", [r"\breview tests?\b", r"\bqa review\b"]),
     ("design_tests", [r"\bcreate tests?\b", r"\bdesign tests?\b", r"\btest design\b", r"\bwrite tests?\b"]),
     ("tech_analysis", [r"\bacceptance criteria\b.*\b(?:branch|code|pr|pull request|diff|merge request)\b",

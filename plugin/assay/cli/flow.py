@@ -27,9 +27,14 @@ def _params(values):
          args=[arg("agent"), arg("key"), PROJECT_ARG, arg("--mode"), arg("--param", action="append", default=[])])
 def start(args):
     svc = backend()
-    svc.get_session(args.key)
+    params = _params(args.param)
+    if args.mode == "pr":  # a pull-request check is about the pull request only: no story session needed
+        if not params.get("change"):
+            raise Invalid("a pr check needs --param change=<pull request URL, number or branch>")
+    else:
+        svc.get_session(args.key)
     project = project_key(args)
-    return dispatch.build(args.agent, args.key, project, args.mode, _params(args.param),
+    return dispatch.build(args.agent, args.key, project, args.mode, params,
                           project_agents=(svc.get_project(project).settings or {}).get("agents"),
                           personal_agents=config.load().get("agents"))
 
