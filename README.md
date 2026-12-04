@@ -96,8 +96,7 @@ role logs in once; Assay reuses the saved browser session and never sees the pas
 
 ## Status
 
-Stages 1 and 1b (solo, end to end, plus self-exploration), with pull-request checks and bugs — see the [roadmap](ROADMAP.md) and the
-[design](docs/superpowers/specs/2026-11-24-assay-core-design.md). Trackers: YouTrack and Jira, each by API token or MCP.
+Stages 1 and 1b (solo, end to end, plus self-exploration), with pull-request checks and bugs — see the [roadmap](ROADMAP.md). Trackers: YouTrack and Jira, each by API token or MCP.
 Tests and runs live in Assay's own database; external test-management connectors are planned.
 
 ## Develop
