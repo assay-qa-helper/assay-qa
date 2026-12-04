@@ -15,4 +15,5 @@ Context:
 
 Follow the assay:tech-analyst skill in the mode given above (`impact` when none is given). Repositories come from `assay project show`
 (`settings.code.repos`). Read them through refs only and never change them. Save the analysis with
-`assay source add --kind code`, propose knowledge citing it, and return the summary.
+`assay source add --kind code` and return the summary. In `impact` mode also propose knowledge citing
+it; in `pr` mode propose none and return the PR comment draft in full with its path.
