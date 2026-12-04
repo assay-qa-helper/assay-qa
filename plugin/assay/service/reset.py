@@ -51,6 +51,7 @@ class ResetMixin(ServiceBase):
             # Bugs are findings (often already in the tracker): they stay, without the runs and tests that go.
             conn.execute("delete from bug_runs where run_id in (select id from r_runs)")
             conn.execute("delete from bug_tests where test_id in (select id from r_tests)")
+            conn.execute("delete from trial_round_tests where test_id in (select id from r_tests)")
             run("evidence", "delete from evidence where run_id in (select id from r_runs)")
             run("runs", "delete from runs where id in (select id from r_runs)")
             run("approvals", """delete from approvals where subject_id in (select id from r_versions)
@@ -90,6 +91,12 @@ class ResetMixin(ServiceBase):
             run("sources", "delete from sources where id in (select id from r_sources)")
             run("gate_approvals", """delete from gate_approvals where exploration_id in
                                      (select id from explorations where project_id = %(p)s)""")
+            # Rounds keep their goal and drafts left; they only lose the link to the forgotten exploration. A round
+            # left with no drafts and no runs goes.
+            conn.execute("""update trial_rounds set exploration_id = null where project_id = %(p)s""", p)
+            run("trial_rounds", """delete from trial_rounds r where r.project_id = %(p)s
+                                   and not exists (select 1 from trial_round_tests rt where rt.round_id = r.id)
+                                   and not exists (select 1 from runs x where x.trial_round_id = r.id)""")
             run("explorations", "delete from explorations where project_id = %(p)s")
             conn.execute("delete from area_revisions where area_id in (select id from areas where project_id = %(p)s)", p)
             # Sets tied to a forgotten area lose the link; a set left with no members is archived.

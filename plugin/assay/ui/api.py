@@ -185,7 +185,7 @@ GET_ROUTES: list[tuple[str, Callable[..., Any]]] = [
     (rf"/api/tests/{KEY}/executions", lambda svc, q, t: {"executions": _plain(svc.test_executions(t))}),
     (rf"/api/tests/{KEY}/trial-runs", lambda svc, q, t: queries.trial_runs(svc, svc.get_test(t).project_key, t)),
     (rf"/api/p/{KEY}/trial-rounds", lambda svc, q, p: queries.trial_rounds(svc, p)),
-    (rf"/api/p/{KEY}/trial-rounds/{ID}", lambda svc, q, p, r: queries.trial_round(svc, p, r)),
+    (rf"/api/p/{KEY}/trial-rounds/{KEY}", lambda svc, q, p, r: queries.trial_round(svc, p, r)),
     (rf"/api/p/{KEY}/sets", lambda svc, q, p: {"sets": [s.to_dict() for s in svc.list_sets(p)]}),
     (rf"/api/p/{KEY}/sets/suggested", lambda svc, q, p: {"suggestions": svc.suggest_sets(p)}),
     (rf"/api/sets/{KEY}", lambda svc, q, s: {"set": svc.get_set(s).to_dict()}),

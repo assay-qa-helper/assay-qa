@@ -74,6 +74,7 @@ profiles:
       - '\bassay["'']?\s+(dispatch|session\s+(init|set))\b'
       - '\bassay["'']?\s+(set|plan)\s+(create|add|remove|archive|link|unlink|rename)\b'
       - '\bassay["'']?\s+execution\s+(start|rerun|finish)\b'
+      - '\bassay["'']?\s+trial\s+(start|finish)\b'
       - '\bassay["'']?\s+run\s+start\b(?![^|;&\n]*\s--(execution|trial)\b)'
       - '\bassay["'']?\s+(project\s+set|config\s+set|secret\s+set|kb\s+revise)\b'
       - 'python[0-9.]*\s+(-c\b|-\s|-$|<<)'

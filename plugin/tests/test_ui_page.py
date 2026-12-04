@@ -1120,3 +1120,19 @@ def test_execution_rows_link_their_bugs(full, svc):
     draft = svc.draft_bug("ACME", "Another", run_ids=[full["run"]])
     text = _render(full, [{"hash": f"#/p/ACME/executions/{full['e1']}"}])["steps"][0]["text"]
     assert "SHOP-7 ↗" in text and f"{draft.key} · draft" in text
+
+
+def test_a_real_trial_round_shows_its_author_and_untried_drafts(seeded, svc):
+    t2 = seeded["t2"]
+    t3 = svc.draft_test("ACME", "Checkout total", "", [Step("Pay", "Total shown")]).key
+    rnd = svc.start_trial_round("ACME", "staging", [t2, t3], goal="test the cart")
+    svc.finish_run(svc.start_run(t2, 1, "staging", kind="trial", trial_round=rnd["key"]).id, "fine", "runnable")
+    result = _render(seeded, [
+        {"hash": "#/p/ACME/executions"},
+        {"hash": f"#/p/ACME/executions/trial/{rnd['key']}"},
+    ])
+    page, round_ = result["steps"]
+    for want in ("test the cart", f"{rnd['key']} · trial round · started by tester", "1 runnable", "1 not run yet"):
+        assert want in page["text"], want
+    for want in ("test the cart", "open", t2, "runnable", t3, "Checkout total", "not run"):
+        assert want in round_["text"], want

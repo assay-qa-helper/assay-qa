@@ -47,13 +47,16 @@ class RunsMixin(ServiceBase):
         return row
 
     def start_run(self, test_key: str, version: int, environment: str, method: str = "agent_browser",
-                  driver: str | None = None, kind: str = "official", execution: str | None = None) -> Run:
+                  driver: str | None = None, kind: str = "official", execution: str | None = None,
+                  trial_round: str | None = None) -> Run:
         """An official run belongs to an item of `execution` (gate approved on that key); without one it gets a
         one-item execution of its own, finished with the run. Trial runs stay outside executions."""
         if kind not in RUN_KINDS:
             raise Invalid(f"run kind must be one of {list(RUN_KINDS)}")
         if kind == "trial" and execution:
             raise Invalid("trial runs stay outside executions; drop --execution or --trial")
+        if trial_round and kind != "trial":
+            raise Invalid("only trial runs belong to a trial round")
         if method not in METHODS:
             raise Invalid(f"method must be one of {list(METHODS)}")
         if driver not in (None, "mcp", "cli"):
@@ -79,6 +82,7 @@ class RunsMixin(ServiceBase):
                 if env["exploration"] == "forbidden":
                     raise NotApproved(f"environment {environment} is not open to exploration; tests that came from "
                                       "exploration and trial runs need an environment marked allowed or disposable")
+            round_id = self._round_for_run(conn, trial_round, test_key, environment) if trial_round else None
             item_id = None
             if execution:
                 item_id = self._execution_item_for_run(conn, execution, test_key, version, environment)
@@ -89,9 +93,10 @@ class RunsMixin(ServiceBase):
                                           values (%s,%s,%s,1) returning id""",
                                        (eid, v["test_id"], v["id"])).fetchone()["id"]
             rid = conn.execute("""insert into runs (test_version_id, environment, method, driver, author_id, kind,
-                                                    execution_item_id)
-                                  values (%s,%s,%s,%s,%s,%s,%s) returning id""",
-                               (v["id"], environment, method, driver, self.actor.id, kind, item_id)).fetchone()["id"]
+                                                    execution_item_id, trial_round_id)
+                                  values (%s,%s,%s,%s,%s,%s,%s,%s) returning id""",
+                               (v["id"], environment, method, driver, self.actor.id, kind, item_id,
+                                round_id)).fetchone()["id"]
             return self._run(conn, self._run_row(conn, rid))
 
     def _execution_item_for_run(self, conn, execution: str, test_key: str, version: int, environment: str):

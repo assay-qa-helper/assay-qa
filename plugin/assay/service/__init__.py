@@ -18,12 +18,13 @@ from assay.service.sets import SetsPlansMixin
 from assay.service.sessions import SessionsMixin
 from assay.service.sources import SourcesMixin
 from assay.service.tests import TestsMixin
+from assay.service.trials import TrialsMixin
 from assay.storage.db import Database
 
 
 class Service(ProjectsMixin, SourcesMixin, KnowledgeMixin, QuestionsMixin, TestsMixin, RunsMixin, SessionsMixin,
               AreasMixin, ExplorationMixin, FrontierMixin, ReviewMixin, CoverageMixin,
-              SetsPlansMixin, ExecutionsMixin, ResetMixin, BugsMixin):
+              SetsPlansMixin, ExecutionsMixin, ResetMixin, BugsMixin, TrialsMixin):
     @classmethod
     def for_local_user(cls, db: Database, name: str, email: str | None = None) -> "Service":
         with db.connect() as conn:

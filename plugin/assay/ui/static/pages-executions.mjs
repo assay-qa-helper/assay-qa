@@ -58,23 +58,24 @@ export function TrialRunList({ project, runs, showTest = true }) {
     <thead><tr>${showTest ? html`<th>Test</th><th>Title</th>` : null}<th>Version</th><th>Verdict</th>
       <th>Environment</th><th>Evidence</th><th>When</th><th></th></tr></thead>
     <tbody>${runs.map((r) => html`
-      <tr key=${r.id}>
+      <tr key=${r.id || r.test_key}>
         ${showTest ? html`<td><a href=${`#/p/${enc(project)}/tests/${enc(r.test_key)}`}>${r.test_key}</a></td>
           <td>${r.title}</td>` : null}
         <td>v${r.test_version}</td><td><${VerdictText} verdict=${r.verdict || r.status} />${r.tries > 1
           ? html` <span class="muted small">· tried ${r.tries}×</span>` : null}<${BugChips} project=${project}
           bugs=${r.bugs} /></td>
-        <td>${r.environment}</td><td>${r.evidence || "—"}</td><td class="muted">${when(r.finished_at || r.created_at)}</td>
-        <td><button type="button" class="btn small" onClick=${() => setOpen(open === r.id ? null : r.id)}>
-          ${open === r.id ? "Hide" : "Show"}</button></td>
+        <td>${r.environment}</td><td>${r.evidence || "—"}</td>
+        <td class="muted">${r.id ? when(r.finished_at || r.created_at) : "—"}</td>
+        <td>${r.id ? html`<button type="button" class="btn small" onClick=${() => setOpen(open === r.id ? null : r.id)}>
+          ${open === r.id ? "Hide" : "Show"}</button>` : null}</td>
       </tr>
-      ${open === r.id ? html`<tr key=${r.id + "-view"}><td colspan=${showTest ? 8 : 6}>
+      ${r.id && open === r.id ? html`<tr key=${r.id + "-view"}><td colspan=${showTest ? 8 : 6}>
         <${RunView} runId=${r.id} /></td></tr>` : null}`)}</tbody>
   </table>`;
 }
 
 const TRIAL_WORDS = [["runnable", "runnable"], ["mismatch", "mismatch"], ["not_runnable", "not runnable"],
-                     ["unfinished", "unfinished"]];
+                     ["unfinished", "unfinished"], ["not_run", "not run yet"]];
 
 function TrialCounts({ verdicts }) {
   const parts = TRIAL_WORDS.filter(([k]) => verdicts[k]).map(([k, label]) => html`<span class=${verdictClass(k)}>
@@ -84,6 +85,12 @@ function TrialCounts({ verdicts }) {
 
 const TRIAL_LEGEND = "Trial verdicts: runnable — the draft ran as written; mismatch — the app did something else; "
   + "not runnable — it could not be run. A trial round is no execution: drafts tried before approval count for no result.";
+
+// A round started for its drafts names who started it; older runs without a round are only grouped by time.
+function roundLabel(r) {
+  return r.kind === "round" ? `${r.id} · trial round · started by ${r.author}`
+    : `older trial runs, grouped by time · first by ${r.author}`;
+}
 
 // Trial rounds: one per "explore and test" pass (the drafts tried one after another on one environment).
 function TrialRounds({ project }) {
@@ -96,7 +103,7 @@ function TrialRounds({ project }) {
         <thead><tr><th>Round</th><th>Environment</th><th>Tests</th><th>Verdicts</th><th>Started</th></tr></thead>
         <tbody>${d.rounds.map((r) => html`<tr key=${r.id}>
           <td><a href=${`#/p/${enc(project)}/executions/trial/${enc(r.id)}`}><b>${r.goal || `Trial · ${when(r.started_at)}`}</b></a>
-            <div class="muted small">trial round · by ${r.author}</div></td>
+            <div class="muted small">${roundLabel(r)}</div></td>
           <td>${r.environment}</td><td>${r.tests}</td><td><${TrialCounts} verdicts=${r.verdicts} /></td>
           <td class="muted">${when(r.started_at)}</td></tr>`)}</tbody></table>`
       : html`<p class="muted">No trial rounds yet.</p>`) : null}<//>
@@ -113,7 +120,8 @@ export function TrialRoundPage({ project, roundId }) {
   return html`<div class="detail">
     <div class="muted crumbs"><a href=${`#/p/${enc(project)}/executions`}>Executions</a> › Trial round</div>
     <div class="headline"><h1>${r.goal || `Trial · ${when(r.started_at)}`}</h1>
-      <span class="muted">trial round · ${r.environment} · by ${r.author} · ${when(r.started_at)} – ${when(r.finished_at)}</span></div>
+      <span class="muted">${roundLabel(r)} · ${r.environment} · ${when(r.started_at)}${r.status === "open" ? " · open"
+        : ` – ${when(r.finished_at)}`}</span></div>
     <p><${TrialCounts} verdicts=${r.verdicts} /> <span class="muted">· ${plural(r.tests, "test")}</span></p>
     <p class="muted small">${TRIAL_LEGEND}</p>
     <${TrialRunList} project=${project} runs=${d.runs} />

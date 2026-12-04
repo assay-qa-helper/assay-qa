@@ -73,7 +73,48 @@ def test_trial_cli(run_cli, tmp_path):
     f = tmp_path / "t.json"
     f.write_text(json.dumps({"title": "t", "steps": [{"action": "a", "expected": "b"}]}))
     key = run_cli("test", "draft", "--file", f, "--project", "ACME")["test"]["key"]
-    r = run_cli("run", "start", key, "--version", 1, "--env", "staging", "--trial")["run"]
+    err = run_cli("run", "start", key, "--version", 1, "--env", "staging", "--trial", ok=False)["error"]
+    assert "trial start" in err["message"]  # a trial run always names its round
+    rnd = run_cli("trial", "start", "--env", "staging", "--test", key, "--project", "ACME")["round"]
+    r = run_cli("run", "start", key, "--version", 1, "--env", "staging", "--trial", "--round", rnd["key"])["run"]
     assert r["kind"] == "trial"
     assert run_cli("run", "list", "--project", "ACME")["runs"] == []
     assert len(run_cli("run", "list", "--project", "ACME", "--kind", "all")["runs"]) == 1
+
+
+
+def test_trial_rounds_know_their_drafts(svc, run_cli, tmp_path):
+    """A round names its drafts, environment, author and goal; a run outside it is refused; finished rounds take no
+    more runs; an exploration gives the round its goal."""
+    import json
+
+    from assay.errors import Conflict, Invalid, NotFound
+
+    svc.create_project("ACME", "Acme", {"environments": {"staging": "https://staging.app.local",
+                                                          "prod": {"url": "https://app", "exploration": "forbidden"}}})
+    a = svc.draft_test("ACME", "A", "", [Step("a", "b")]).key
+    b = svc.draft_test("ACME", "B", "", [Step("a", "b")]).key
+    other = svc.draft_test("ACME", "Other", "", [Step("a", "b")]).key
+    rnd = svc.start_trial_round("ACME", "staging", [a, b, a], goal="try the cart")
+    assert (rnd["key"], rnd["test_keys"], rnd["goal"], rnd["started_by"], rnd["status"]) == (
+        "ACME-R1", [a, b], "try the cart", "tester", "open")
+    run = svc.start_run(a, 1, "staging", kind="trial", trial_round="ACME-R1")
+    assert svc.get_trial_round("ACME-R1")["run_ids"] == [str(run.id)]
+    with pytest.raises(Invalid):
+        svc.start_run(other, 1, "staging", kind="trial", trial_round="ACME-R1")  # not one of its drafts
+    with pytest.raises(Invalid):
+        svc.start_trial_round("ACME", "prod", [a])  # closed to exploration
+    with pytest.raises(Invalid):
+        svc.start_trial_round("ACME", "staging", [])
+    with pytest.raises(NotFound):
+        svc.start_trial_round("ACME", "staging", ["ACME-T99"])
+    svc.finish_trial_round("ACME-R1")
+    with pytest.raises(Conflict):
+        svc.start_run(b, 1, "staging", kind="trial", trial_round="ACME-R1")
+    with svc.db.connect() as conn:
+        eid = conn.execute("""insert into explorations (project_id, environment, roles, budget_minutes, budget_entries,
+                                                        safety, started_by, goal)
+                              select p.id, 'staging', '[]', 20, 40, '{}', u.id, 'explore the cart'
+                              from projects p, users u where p.key = 'ACME' and u.name = 'tester'
+                              returning id""").fetchone()["id"]
+    assert svc.start_trial_round("ACME", "staging", [b], exploration_id=str(eid))["goal"] == "explore the cart"

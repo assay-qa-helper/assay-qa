@@ -11,6 +11,6 @@ Invoke the assay:test-executor skill with the Skill tool first, then follow it e
 Context:
 {params_block}
 
-Official runs come with `execution`; trial runs come with `test_keys` and mode `trial`.
+Official runs come with `execution`; trial runs come with `round`, `test_keys` and mode `trial` (every trial run passes `--round <round>`).
 
 Run only approved test versions. Never decide a PASS when you recorded an observation.

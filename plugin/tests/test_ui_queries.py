@@ -508,3 +508,32 @@ def test_trial_rounds_group_runs_by_environment_and_time(svc, project):
     assert q.trial_round(svc, "ACME", first["id"])["round"]["goal"] == "explore and test the cart"
     with pytest.raises(NotFound):
         q.trial_round(svc, "ACME", str(runs[1].id))  # not the first run of a round
+
+
+def test_real_rounds_keep_their_author_and_drafts_while_older_runs_are_grouped(svc, project, db):
+    """Two testers on one environment minutes apart: each round keeps its own author and drafts (a draft not tried
+    yet included); only runs without a round are grouped by time, and say so."""
+    from assay.service import Service
+
+    a = svc.draft_test("ACME", "A", "", [Step("a", "b")]).key
+    b = svc.draft_test("ACME", "B", "", [Step("a", "b")]).key
+    old = svc.start_run(a, 1, "staging", kind="trial")  # from before rounds: no round
+    svc.finish_run(old.id, "ok", "runnable")
+    mine = svc.start_trial_round("ACME", "staging", [a, b], goal="cart")
+    r1 = svc.start_run(a, 1, "staging", kind="trial", trial_round=mine["key"])
+    svc.finish_run(r1.id, "seen", "mismatch")
+    other = Service.for_local_user(db, "second-tester")
+    theirs = other.start_trial_round("ACME", "staging", [b], goal="sharing")
+    other.finish_run(other.start_run(b, 1, "staging", kind="trial", trial_round=theirs["key"]).id, "ok", "runnable")
+    rounds = {r["id"]: r for r in q.trial_rounds(svc, "ACME")["rounds"]}
+    assert (rounds["ACME-R1"]["kind"], rounds["ACME-R1"]["author"], rounds["ACME-R1"]["goal"]) == (
+        "round", "tester", "cart")
+    assert rounds["ACME-R1"]["verdicts"] == {"runnable": 0, "mismatch": 1, "not_runnable": 0, "unfinished": 0,
+                                             "not_run": 1}
+    assert (rounds["ACME-R2"]["author"], rounds["ACME-R2"]["tests"]) == ("second-tester", 1)
+    grouped = [r for r in rounds.values() if r["kind"] == "grouped"]
+    assert len(grouped) == 1 and grouped[0]["runs"] == 1  # only the old run is grouped by time
+    d = q.trial_round(svc, "ACME", "ACME-R1")
+    assert [(r["test_key"], r["verdict"], r["status"], r["tries"]) for r in d["runs"]] == [
+        (a, "mismatch", "finished", 1), (b, None, "not_run", 0)]
+    assert q.project_summary(svc, "ACME")["trial_rounds"] == 3

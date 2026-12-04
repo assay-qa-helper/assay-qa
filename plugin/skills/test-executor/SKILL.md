@@ -66,9 +66,10 @@ session does that with the user.
 ## Trial mode (drafts)
 
 Used by the `explore_and_test` flow to check drafts before the user approves them. You are given
-draft test keys and an environment.
+a trial round (`round`), its draft test keys and an environment (`assay trial show <round>` lists them).
 
-- `assay run start <KEY> --version N --env <environment> --trial`. Trial runs never count as results.
+- `assay run start <KEY> --version N --env <environment> --trial --round <round>`. Every trial run
+  belongs to its round; a draft outside the round is refused. Trial runs never count as results.
 - Apply the area's action policy: `all` only counts on an environment marked `disposable`, otherwise
   treat it as `submit_safe` (`assay area show <key>` for each key in the test's `areas`, `assay project show`; with
   several areas, the strictest policy applies). A step the policy does not allow is

@@ -340,7 +340,8 @@ def project_summary(svc, project: str) -> dict:
             "approvals": _approvals_count(conn, project),
             "knowledge": c("""select count(*) as n from knowledge_items i join projects p on p.id = i.project_id
                               where p.key = %s"""),
-            "trial_rounds": len(_rounds(_trial_rows(conn, project))),
+            "trial_rounds": len(_rounds(_trial_rows(conn, project))) + c(
+                """select count(*) as n from trial_rounds r join projects p on p.id = r.project_id where p.key = %s"""),
             "bugs": c("""select count(*) as n from bugs b join projects p on p.id = b.project_id
                          where p.key = %s and b.status <> 'dismissed'"""),
         }
@@ -667,6 +668,7 @@ def trial_runs(svc, project: str, test_key: str | None = None, limit: int = 200)
 # this between one run and the next (an "explore and test" pass tries its drafts one after another).
 TRIAL_ROUND_GAP_S = 30 * 60
 TRIAL_VERDICTS = ("runnable", "mismatch", "not_runnable")
+# Older trial runs (from before trial rounds existed) have no round: they are grouped by environment and time.
 
 
 def _trial_rows(conn, project):
@@ -676,7 +678,8 @@ def _trial_rows(conn, project):
                (select count(*) from evidence e where e.run_id = r.id) as evidence
         from runs r join test_versions v on v.id = r.test_version_id join tests t on t.id = v.test_id
         join projects p on p.id = t.project_id join users u on u.id = r.author_id
-        where p.key = %s and r.kind = 'trial' order by r.created_at, r.id""", (project,)).fetchall()
+        where p.key = %s and r.kind = 'trial' and r.trial_round_id is null order by r.created_at, r.id""",
+        (project,)).fetchall()
 
 
 def _rounds(rows) -> list[list[dict]]:
@@ -696,7 +699,8 @@ def _round_summary(runs) -> dict:
         latest[r["test_key"]] = r  # runs are in time order: the last one per test wins
     counts = {v: sum(1 for r in latest.values() if r["verdict"] == v) for v in TRIAL_VERDICTS}
     counts["unfinished"] = sum(1 for r in latest.values() if r["verdict"] is None)
-    return _plain({"id": str(runs[0]["id"]), "environment": runs[0]["environment"], "author": runs[0]["author"],
+    return _plain({"id": str(runs[0]["id"]), "kind": "grouped", "status": "finished",
+                   "environment": runs[0]["environment"], "author": runs[0]["author"],
                    "started_at": runs[0]["created_at"], "finished_at": max(r["finished_at"] or r["created_at"]
                                                                            for r in runs),
                    "tests": len(latest), "runs": len(runs), "verdicts": counts})
@@ -719,38 +723,86 @@ def _round_goals(conn, project, rounds) -> dict[str, str]:
     return out
 
 
+_ROUND_ITEMS = """
+    select rt.position, t.key as test_key, t.seq, lv.version as latest_version, lv.title as latest_title,
+           run.id, run.test_version, run.title, run.environment, run.status, run.verdict, run.created_at,
+           run.finished_at, run.author, run.evidence, coalesce(run.tries, 0) as tries
+    from trial_round_tests rt join tests t on t.id = rt.test_id
+    join lateral (select v.version, v.title from test_versions v where v.test_id = t.id
+                  order by v.version desc limit 1) lv on true
+    left join lateral (
+      select r.id, v.version as test_version, v.title, r.environment, r.status, r.verdict, r.created_at, r.finished_at,
+             u.name as author, (select count(*) from evidence e where e.run_id = r.id) as evidence,
+             count(*) over () as tries
+      from runs r join test_versions v on v.id = r.test_version_id join users u on u.id = r.author_id
+      where r.trial_round_id = rt.round_id and v.test_id = t.id order by r.created_at desc limit 1) run on true
+    where rt.round_id = %s order by rt.position"""
+
+
+def _explicit_rounds(conn, project) -> list[dict]:
+    rounds = []
+    for r in conn.execute("""select r.id, r.key, r.environment, r.goal, r.status, r.created_at, r.finished_at,
+                                    u.name as author from trial_rounds r join projects p on p.id = r.project_id
+                             join users u on u.id = r.started_by where p.key = %s order by r.seq""", (project,)):
+        items = conn.execute(_ROUND_ITEMS, (r["id"],)).fetchall()
+        counts = {v: sum(1 for i in items if i["verdict"] == v) for v in TRIAL_VERDICTS}
+        counts["unfinished"] = sum(1 for i in items if i["id"] is not None and i["verdict"] is None)
+        counts["not_run"] = sum(1 for i in items if i["id"] is None)
+        rounds.append({"row": r, "items": items, "summary": _plain({
+            "id": r["key"], "kind": "round", "status": r["status"], "environment": r["environment"],
+            "author": r["author"], "goal": r["goal"], "started_at": r["created_at"],
+            "finished_at": r["finished_at"] or max([i["finished_at"] or i["created_at"] for i in items
+                                                    if i["id"] is not None] or [r["created_at"]]),
+            "tests": len(items), "runs": sum(i["tries"] for i in items), "verdicts": counts})})
+    return rounds
+
+
 def trial_rounds(svc, project: str) -> dict:
-    """The project's trial rounds, newest first: environment, when, how many tests and the latest trial verdict of
-    each test counted (runnable, mismatch, not runnable, unfinished). A round's id is its first run's id."""
+    """The project's trial rounds, newest first. A round started with `assay trial start` knows its drafts, its
+    author and its goal; older trial runs without a round are grouped by environment and time (`kind: grouped`),
+    named after the exploration before them. Verdicts count each draft's latest trial run (or `not_run`)."""
     with svc.db.connect() as conn:
         _project(conn, project)
+        explicit = [x["summary"] for x in _explicit_rounds(conn, project)]
         rounds = _rounds(_trial_rows(conn, project))
         goals = _round_goals(conn, project, rounds)
-    return {"rounds": [{**_round_summary(r), "goal": goals.get(str(r[0]["id"]))} for r in reversed(rounds)]}
+    grouped = [{**_round_summary(r), "goal": goals.get(str(r[0]["id"]))} for r in rounds]
+    return {"rounds": sorted(explicit + grouped, key=lambda r: r["started_at"], reverse=True)}
 
 
 def trial_round(svc, project: str, round_id: str) -> dict:
-    """One trial round: its summary and each test's latest run in it (in test order), with how many times the test was
-    tried in the round."""
+    """One trial round: its summary and each draft with its latest trial run in it (drafts not tried yet too), with
+    how many times it was tried. `round_id` is a round's key, or for older runs the first run's id."""
     with svc.db.connect() as conn:
         _project(conn, project)
+        explicit = next((x for x in _explicit_rounds(conn, project) if x["row"]["key"] == round_id), None)
+        if explicit:
+            ids = [i["id"] for i in explicit["items"] if i["id"] is not None]
+            bugs = _bugs_by_run(conn, ids)
+            runs = [_plain({"id": i["id"], "test_key": i["test_key"],
+                            "test_version": i["test_version"] or i["latest_version"],
+                            "title": i["title"] or i["latest_title"], "environment": i["environment"] or
+                            explicit["row"]["environment"], "status": i["status"] or "not_run",
+                            "verdict": i["verdict"], "created_at": i["created_at"], "finished_at": i["finished_at"],
+                            "author": i["author"], "evidence": i["evidence"] or 0, "tries": i["tries"],
+                            "bugs": bugs.get(str(i["id"]), []) if i["id"] else []}) for i in explicit["items"]]
+            return {"round": explicit["summary"], "runs": runs}
         rounds = _rounds(_trial_rows(conn, project))
         goals = _round_goals(conn, project, rounds)
-        runs = next((r for r in rounds if str(r[0]["id"]) == round_id), None)
-        bugs = _bugs_by_run(conn, [r["id"] for r in runs]) if runs else {}
-    if runs is None:
+        found = next((r for r in rounds if str(r[0]["id"]) == round_id), None)
+        bugs = _bugs_by_run(conn, [r["id"] for r in found]) if found else {}
+    if found is None:
         raise NotFound(f"no trial round {round_id} in {project}")
     tries: dict[str, int] = {}
     latest = {}
-    for r in runs:
+    for r in found:
         tries[r["test_key"]] = tries.get(r["test_key"], 0) + 1
         latest[r["test_key"]] = r
     items = sorted(latest.values(), key=lambda r: r["seq"])
-    return {"round": {**_round_summary(runs), "goal": goals.get(round_id)},
+    return {"round": {**_round_summary(found), "goal": goals.get(round_id)},
             "runs": [_plain({**{k: r[k] for k in ("id", "test_key", "test_version", "title", "environment", "status",
                                                   "verdict", "created_at", "finished_at", "author", "evidence")},
                              "tries": tries[r["test_key"]], "bugs": bugs.get(str(r["id"]), [])}) for r in items]}
-
 
 
 # ---- bugs ----
