@@ -11,7 +11,7 @@ import {
 const TEXT_LIMIT = 2 * 1024 * 1024; // larger text evidence downloads instead of showing inline
 
 function VerdictText({ verdict, from }) {
-  const label = !verdict || verdict === "not_run" ? "not run" : verdict;
+  const label = !verdict || verdict === "not_run" ? "not run" : verdict.replace(/_/g, " ");
   return html`<span class=${verdictClass(verdict)}>${label}</span>${from ? html` <span class="muted">· ${from}</span>` : null}`;
 }
 
@@ -45,7 +45,7 @@ export function ExecutionsPage({ project }) {
         </tr>`)}</tbody>
       </table>` : html`<p class="muted">No executions${status ? ` ${status}` : ""} yet.</p>`}
     <//>
-    <${TrialRuns} project=${project} />
+    <${TrialRounds} project=${project} />
   </div>`;
 }
 
@@ -60,7 +60,8 @@ export function TrialRunList({ project, runs, showTest = true }) {
       <tr key=${r.id}>
         ${showTest ? html`<td><a href=${`#/p/${enc(project)}/tests/${enc(r.test_key)}`}>${r.test_key}</a></td>
           <td>${r.title}</td>` : null}
-        <td>v${r.test_version}</td><td><${VerdictText} verdict=${r.verdict || r.status} /></td>
+        <td>v${r.test_version}</td><td><${VerdictText} verdict=${r.verdict || r.status} />${r.tries > 1
+          ? html` <span class="muted small">· tried ${r.tries}×</span>` : null}</td>
         <td>${r.environment}</td><td>${r.evidence || "—"}</td><td class="muted">${when(r.finished_at || r.created_at)}</td>
         <td><button type="button" class="btn small" onClick=${() => setOpen(open === r.id ? null : r.id)}>
           ${open === r.id ? "Hide" : "Show"}</button></td>
@@ -70,16 +71,50 @@ export function TrialRunList({ project, runs, showTest = true }) {
   </table>`;
 }
 
-function TrialRuns({ project }) {
-  const state = useFetch(`/api/p/${enc(project)}/trial-runs`);
+const TRIAL_WORDS = [["runnable", "runnable"], ["mismatch", "mismatch"], ["not_runnable", "not runnable"],
+                     ["unfinished", "unfinished"]];
+
+function TrialCounts({ verdicts }) {
+  const parts = TRIAL_WORDS.filter(([k]) => verdicts[k]).map(([k, label]) => html`<span class=${verdictClass(k)}>
+    ${verdicts[k]} ${label}</span>`);
+  return parts.length ? parts.reduce((acc, x, i) => (i ? [...acc, " · ", x] : [x]), []) : html`<span class="muted">—</span>`;
+}
+
+const TRIAL_LEGEND = "Trial verdicts: runnable — the draft ran as written; mismatch — the app did something else; "
+  + "not runnable — it could not be run. A trial round is no execution: drafts tried before approval count for no result.";
+
+// Trial rounds: one per "explore and test" pass (the drafts tried one after another on one environment).
+function TrialRounds({ project }) {
+  const state = useFetch(`/api/p/${enc(project)}/trial-rounds`);
   const d = state.data;
   return html`<div>
-    <h2>Trial runs</h2>
-    <p class="muted">Drafts tried before approval. They are not executions and are not test results.</p>
-    <${Loading} state=${state}>${d ? (d.runs.length
-      ? html`${d.total > d.runs.length ? html`<p class="muted small">The latest ${d.runs.length} of ${d.total}.</p>`
-          : null}<${TrialRunList} project=${project} runs=${d.runs} />`
-      : html`<p class="muted">No trial runs yet.</p>`) : null}<//>
+    <h2>Trial rounds</h2>
+    <p class="muted">${TRIAL_LEGEND}</p>
+    <${Loading} state=${state}>${d ? (d.rounds.length ? html`<table class="tbl">
+        <thead><tr><th>Round</th><th>Environment</th><th>Tests</th><th>Verdicts</th><th>Started</th></tr></thead>
+        <tbody>${d.rounds.map((r) => html`<tr key=${r.id}>
+          <td><a href=${`#/p/${enc(project)}/executions/trial/${enc(r.id)}`}><b>${r.goal || `Trial · ${when(r.started_at)}`}</b></a>
+            <div class="muted small">trial round · by ${r.author}</div></td>
+          <td>${r.environment}</td><td>${r.tests}</td><td><${TrialCounts} verdicts=${r.verdicts} /></td>
+          <td class="muted">${when(r.started_at)}</td></tr>`)}</tbody></table>`
+      : html`<p class="muted">No trial rounds yet.</p>`) : null}<//>
+  </div>`;
+}
+
+// ---- #/p/KEY/executions/trial/R ----
+
+export function TrialRoundPage({ project, roundId }) {
+  const state = useFetch(`/api/p/${enc(project)}/trial-rounds/${enc(roundId)}`);
+  const d = state.data;
+  if (!d) return html`<${Loading} state=${state} />`;
+  const r = d.round;
+  return html`<div class="detail">
+    <div class="muted crumbs"><a href=${`#/p/${enc(project)}/executions`}>Executions</a> › Trial round</div>
+    <div class="headline"><h1>${r.goal || `Trial · ${when(r.started_at)}`}</h1>
+      <span class="muted">trial round · ${r.environment} · by ${r.author} · ${when(r.started_at)} – ${when(r.finished_at)}</span></div>
+    <p><${TrialCounts} verdicts=${r.verdicts} /> <span class="muted">· ${plural(r.tests, "test")}</span></p>
+    <p class="muted small">${TRIAL_LEGEND}</p>
+    <${TrialRunList} project=${project} runs=${d.runs} />
   </div>`;
 }
 

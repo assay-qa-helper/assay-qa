@@ -1,5 +1,5 @@
 // The page's entry: a hash router over the shell. Routes: #/ home, #/p/KEY/tests[/T], #/p/KEY/areas[/A],
-// #/p/KEY/knowledge[/ITEM | /in/AREA], #/p/KEY/sets[/S], #/p/KEY/plans[/P], #/p/KEY/executions[/E] and
+// #/p/KEY/knowledge[/ITEM | /in/AREA], #/p/KEY/sets[/S], #/p/KEY/plans[/P], #/p/KEY/executions[/E | /trial/R] and
 // #/p/KEY/approvals.
 import { render, useEffect, useState } from "./vendor/htm-preact-standalone.mjs";
 import { html, Shell } from "./components.mjs";
@@ -7,7 +7,7 @@ import { HomePage, TestsPage, TestDetailPage } from "./pages-tests.mjs";
 import { AreasPage } from "./pages-areas.mjs";
 import { SetsPage, SetDetailPage } from "./pages-sets.mjs";
 import { PlansPage, PlanDetailPage } from "./pages-plans.mjs";
-import { ExecutionsPage, ExecutionDetailPage } from "./pages-executions.mjs";
+import { ExecutionsPage, ExecutionDetailPage, TrialRoundPage } from "./pages-executions.mjs";
 import { ApprovalsPage } from "./pages-approvals.mjs";
 import { KnowledgePage } from "./pages-knowledge.mjs";
 
@@ -43,6 +43,8 @@ const ROUTES = [
    (p, x) => html`<${Shell} project=${p} tab="plans"><${PlanDetailPage} key=${x} project=${p} planKey=${x} /><//>`],
   [new RegExp(`^/p/${KEY}/executions$`),
    (p) => html`<${Shell} project=${p} tab="executions"><${ExecutionsPage} key=${p} project=${p} /><//>`],
+  [new RegExp(`^/p/${KEY}/executions/trial/${KEY}$`),
+   (p, r) => html`<${Shell} project=${p} tab="executions"><${TrialRoundPage} key=${r} project=${p} roundId=${r} /><//>`],
   [new RegExp(`^/p/${KEY}/executions/${KEY}$`),
    (p, e) => html`<${Shell} project=${p} tab="executions"><${ExecutionDetailPage} key=${e} project=${p} execKey=${e} /><//>`],
   [new RegExp(`^/p/${KEY}/approvals$`),

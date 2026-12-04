@@ -351,7 +351,8 @@ function TabCount({ id, summary }) {
   if (!summary) return null;
   if (id === "executions") {
     return html`<span class="count">${summary.executions}</span>
-      ${summary.open_executions ? html`<span class="warn"> · ${summary.open_executions} open</span>` : null}`;
+      ${summary.open_executions ? html`<span class="warn"> · ${summary.open_executions} open</span>` : null}
+      ${summary.trial_rounds ? html`<span class="count"> · ${summary.trial_rounds} trial</span>` : null}`;
   }
   if (id === "approvals") {
     return summary.approvals ? html`<span class="badge-red">${summary.approvals}</span>` : html`<span class="count">0</span>`;

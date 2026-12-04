@@ -167,7 +167,7 @@ def test_project_summary_and_approvals(svc, world):
     s = q.project_summary(svc, "ACME")
     # a draft test, a proposed knowledge item, an open question, and the two proposed areas
     assert s == {"tests": 5, "sets": 1, "plans": 1, "executions": 1, "open_executions": 1, "approvals": 5,
-                 "knowledge": 1}
+                 "knowledge": 1, "trial_rounds": 0}
     a = q.approvals(svc, "ACME")
     assert [t["key"] for t in a["tests"]] == ["ACME-T5"] and a["tests"][0]["version"] == 1
     assert [k["title"] for k in a["knowledge"]] == ["Euros"] and a["knowledge"][0]["status"] == "proposed"
@@ -471,3 +471,40 @@ def test_trial_runs_list_drafts_tried_outside_executions(svc, project):
     assert q.trial_runs(svc, "ACME", limit=1)["total"] == 2 and len(q.trial_runs(svc, "ACME", limit=1)["runs"]) == 1
     with pytest.raises(NotFound):
         q.trial_runs(svc, "NOPE")
+
+
+def test_trial_rounds_group_runs_by_environment_and_time(svc, project):
+    a = svc.draft_test("ACME", "A", "", [Step("a", "b")])
+    b = svc.draft_test("ACME", "B", "", [Step("a", "b")])
+    runs = []
+    for key, verdict in ((a.key, "mismatch"), (b.key, "runnable"), (a.key, "runnable")):  # A tried twice
+        r = svc.start_run(key, 1, "staging", kind="trial")
+        runs.append(svc.finish_run(r.id, "seen", verdict))
+    late = svc.start_run(b.key, 1, "staging", kind="trial")  # two hours later: a new round
+    other = svc.start_run(a.key, 1, "staging", kind="trial")
+    with svc.db.connect() as conn:
+        conn.execute("update runs set created_at = created_at + interval '2 hours' where id = %s", (late.id,))
+        conn.execute("""update runs set created_at = created_at + interval '2 hours 1 minute', environment = 'local'
+                        where id = %s""", (other.id,))  # right after, on another environment: a new round
+    rounds = q.trial_rounds(svc, "ACME")["rounds"]
+    assert [(r["environment"], r["tests"], r["runs"]) for r in rounds] == [("local", 1, 1), ("staging", 1, 1),
+                                                                         ("staging", 2, 3)]
+    first = rounds[-1]
+    assert first["id"] == str(runs[0].id)
+    assert first["verdicts"] == {"runnable": 2, "mismatch": 0, "not_runnable": 0, "unfinished": 0}  # latest per test
+    assert rounds[0]["verdicts"]["unfinished"] == 1
+    d = q.trial_round(svc, "ACME", first["id"])
+    assert [(r["test_key"], r["verdict"], r["tries"]) for r in d["runs"]] == [(a.key, "runnable", 2),
+                                                                              (b.key, "runnable", 1)]
+    assert q.project_summary(svc, "ACME")["trial_rounds"] == 3
+    assert [r["goal"] for r in rounds] == [None, None, None]
+    with svc.db.connect() as conn:  # an exploration with a goal on staging, just before the first round
+        conn.execute("""insert into explorations (project_id, environment, roles, budget_minutes, budget_entries,
+                                                  safety, started_by, goal, created_at)
+                        select p.id, 'staging', '[]', 30, 50, '{}', u.id, 'explore and test the cart',
+                               now() - interval '10 minutes' from projects p, users u where p.key = 'ACME' limit 1""")
+    named = q.trial_rounds(svc, "ACME")["rounds"]
+    assert [r["goal"] for r in named] == [None, "explore and test the cart", "explore and test the cart"]
+    assert q.trial_round(svc, "ACME", first["id"])["round"]["goal"] == "explore and test the cart"
+    with pytest.raises(NotFound):
+        q.trial_round(svc, "ACME", str(runs[1].id))  # not the first run of a round
