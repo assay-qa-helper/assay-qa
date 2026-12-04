@@ -254,6 +254,15 @@ analysis, Assay question, proposed knowledge or test design comes out of this ch
    ran against a version that already contains this change. They are a plus, never a requirement:
    without them the PR's tests decide. A recorded bug for the item that this PR claims to fix must be
    matched by a criterion or the root-cause step.
+7b. **Likely defects in this change.** Review the diff as a careful tester-developer would, at full
+   depth with the code around it: unhandled errors and empty, null or missing values; boundaries
+   (off-by-one, limits, lengths, rounding, time zones); state that goes stale (a count or list not
+   refreshed, a cache not invalidated); duplicates and idempotency (double submit, the same item
+   twice); permissions checked only in the UI and not on the server; input that is not validated or
+   escaped; concurrency and ordering; anything the change makes inconsistent with the code it calls or
+   that calls it. Each finding: `file:line` at the head, what a user would see and how to trigger it,
+   `certain` / `likely` / `possible`, and whether a test in the pull request would catch it. Never
+   report style or naming here.
 8. **Regression risk and side effects.** Callers of changed functions, shared components, data and
    schema changes, API and event contracts, configuration and defaults, permissions, performance on
    hot paths. Each finding cited, with who would notice and how.
@@ -263,7 +272,8 @@ analysis, Assay question, proposed knowledge or test design comes out of this ch
      no regression finding above low.
    - **Ready with concerns**: mergeable, with named follow-ups (a missing test, a minor ungated change,
      an assumed criterion).
-   - **Needs QA or changes**: any `partial`, `not found` or `differs` criterion, a symptom-only bug fix,
+   - **Needs QA or changes**: any `partial`, `not found` or `differs` criterion, a `certain` or `likely`
+     defect (step 7b) that no test in the pull request catches, a symptom-only bug fix,
      an untested risky change, ungated user-visible change behind an otherwise flagged feature, or an
      `unclear` criterion on changed behaviour.
 10. **Save and draft.** Save the full analysis: `assay source add --kind code --title "PR check
@@ -287,6 +297,10 @@ analysis, Assay question, proposed knowledge or test design comes out of this ch
 
 ### Feature flag
 {no flag: ships to everyone on merge | flag `X` (default …): every user-visible change gated? list of ungated hunks}
+
+### Likely defects
+| # | where | what a user would see (how to trigger) | confidence | caught by a test? |
+{or "none found"}
 
 ### Tests in this PR
 {what is covered; what is not}
