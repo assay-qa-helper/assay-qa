@@ -15,11 +15,15 @@ everything it learns in a versioned knowledge base.
   tracker before you said yes.
 - **Your browser, your rules.** Execution uses the Playwright MCP plugin or the Playwright CLI,
   whichever your company approves.
+- **Pull requests checked against the item.** "Check PR 45" says whether a change is safe to merge
+  without manual QA — criteria, root cause, feature flags, the PR's own tests, likely defects — and
+  drafts the verdict as a PR comment for you to post.
 
 ## Install
 
-Prerequisites: Claude Code, Python 3.11 or 3.12 (on macOS: `brew install uv` and setup finds or
-installs one), and Node.js 20+ for the browser driver.
+Prerequisites: Claude Code, any Python 3 (Assay's database needs 3.11 or 3.12; when the machine has
+neither, setup installs uv and a Python 3.12 inside `~/.assay` by itself, changing nothing else), and
+Node.js 20+ for the browser driver.
 
 ```
 /plugin marketplace add <this repository URL or a local clone>
@@ -31,7 +35,10 @@ with a token or through the tracker's MCP server, its URL and token, your projec
 driver (Playwright MCP or Playwright CLI, whichever your company approves) and your test environments.
 On the next start Assay installs itself in the background: a private Python environment and a local
 PostgreSQL database (`pgserver`) under `~/.assay/`. Run `/assay:setup` to finish anything still
-missing, such as the browser driver install. Change your answers with `/plugin configure assay@assay`.
+missing, such as the browser driver install; your install answers are kept, so it never asks for them
+again, even after a failed first install. If Claude Code already reaches your tracker through its MCP
+server (YouTrack's, or the Atlassian plugin for Jira), Assay uses that and needs no token. Change your
+answers with `/plugin configure assay@assay`.
 
 Tokens stay on your machine (the system keychain and `~/.assay/secrets.yml`, mode 0600) and never
 enter the chat or the database. To use your own PostgreSQL, enter its URL in the install form
@@ -49,12 +56,27 @@ screenshots, video, console and network evidence, and the coverage table; it nev
 YouTrack article KB-A-1 and its children", "import our release checklist" (each line becomes a check
 that test design covers) or "interview me about sharing". "Are the ACs of ACME-12 met in the branch?"
 gives a per-criterion verdict from the code; a report from another tool can be loaded as a lead the
-analysts verify. The [Acme Notes example](examples/acme-notes/README.md)
-walks through the whole path.
+analysts verify.
+
+"Check PR 45" (or a pull-request link) judges **only that pull request**: is it safe to merge without
+manual QA? It reads the linked story or bug and everything Assay already knows about it (analysis,
+answered questions, knowledge, tests, recorded bugs), assumes criteria where none are written, and
+reports each criterion against the code, whether a bug's root cause is healed, whether a feature flag
+gates every user-visible change (or that there is none), what the PR's own tests really assert, likely
+defects in the diff and regression risk. The verdict — ready, ready with concerns, or needs QA or
+changes — comes as a comment draft; it is posted to the PR only on your yes.
+
+Bugs live in Assay from their first draft, next to the runs and tests that found them: "file bug
+ACME-B3" shows the draft and, after your yes, files it in the tracker and keeps the issue's key and
+link; an issue filed by hand is linked with `assay bug link`, and `assay bug import` picks up the ones
+filed before.
+
+The [Acme Notes example](examples/acme-notes/README.md) walks through the whole path, and comes with a
+runnable demo app with known bugs and a half-done pull request, plus an answer key for grading Assay.
 
 Group tests into sets (Assay suggests one per area) and plans (for a feature or a release, optionally linked to stories or bugs); "run plan ACME-P1 on staging" starts an execution, "rerun the failures of ACME-E3" a sub-execution, and every test and plan keeps its history.
 
-To see everything in one place, run `assay ui` (or say "open the UI"). It opens a local page in your own browser, served only on `127.0.0.1` and signed in by a one-time link. There you browse all projects and search tests, group them into sets and plans, read each execution's first pass against its final results with screenshots, video, console and network evidence, and approve drafts, confirm knowledge and answer questions. The Areas tab maps the app: a tree of areas with their tests, pages and knowledge, where you file tests into several areas at once (no new version, no approval), rename, move, merge or retire an area, set its exploration safety, and accept the reviewer's area suggestions. The page never runs anything: "Copy run command" gives you the line to paste into Claude Code. `assay ui --stop` stops it.
+To see everything in one place, run `assay ui` (or say "open the UI"). It opens a local page in your own browser, served only on `127.0.0.1` and signed in by a one-time link. There you browse all projects and search tests, group them into sets and plans, read each execution's first pass against its final results with screenshots, video, console and network evidence, and approve drafts, confirm knowledge and answer questions. The Knowledge tab lists everything Assay knows (search, type, status, area — including items in no area), each item with its sources, the tests that cite it and its revisions. You can edit knowledge and tests there: your edit is your decision, so it is saved confirmed or approved (or as a draft if you choose), and an approved test version never changes — an edit makes a new one. Trial runs of drafts are grouped into trial rounds under Executions, named after the exploration's goal; the Bugs tab shows drafts and filed bugs, and each run shows its bug as the draft or as a link to the tracker issue. The Areas tab maps the app: a tree of areas with their tests, pages and knowledge, where you file tests into several areas at once (no new version, no approval), rename, move, merge or retire an area, set its exploration safety, and accept the reviewer's area suggestions. The page never runs anything: "Copy run command" gives you the line to paste into Claude Code. `assay ui --stop` stops it.
 
 Without a story: "explore the app" or "learn how sharing works" builds a map of your app (pages, roles,
 workflows and business objects, each quoting what was on screen) and opens questions where the app
@@ -74,7 +96,7 @@ role logs in once; Assay reuses the saved browser session and never sees the pas
 
 ## Status
 
-Stages 1 and 1b (solo, end to end, plus self-exploration) — see the [roadmap](ROADMAP.md) and the
+Stages 1 and 1b (solo, end to end, plus self-exploration), with pull-request checks and bugs — see the [roadmap](ROADMAP.md) and the
 [design](docs/superpowers/specs/2026-11-24-assay-core-design.md). Trackers: YouTrack and Jira, each by API token or MCP.
 Tests and runs live in Assay's own database; external test-management connectors are planned.
 
