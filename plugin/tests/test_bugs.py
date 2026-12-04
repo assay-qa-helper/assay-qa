@@ -122,3 +122,41 @@ def test_import_keeps_bugs_filed_before_assay_kept_them(svc, acme, run_cli):
     assert (bug.status, bug.summary, bug.tracker_url, bug.run_ids, bug.test_keys) == (
         "filed", "Coupon gives no discount", "https://yt.example.test/issue/SHOP-7", [acme["run"]], [acme["test"]])
     assert run_cli("bug", "import")["bugs"] == []
+
+
+def test_a_partly_created_issue_is_kept_and_never_filed_twice(run_cli, svc, acme, monkeypatch):
+    """The tracker made the issue but an attachment or link failed: the bug is filed with that key, the failed steps
+    are reported (and kept in its note), and a second `bug create` is refused instead of making a duplicate."""
+    from assay.errors import PartiallyCreated
+
+    calls = []
+
+    class HalfTracker:
+        def create_issue(self, project, summary, description, fields=None, links=(), attachments=()):
+            calls.append(summary)
+            raise PartiallyCreated("SHOP-5", ["attaching shot.png failed (HTTP 500)"])
+
+    monkeypatch.setattr(connectors, "for_project", lambda project: HalfTracker())
+    run_cli("project", "use", "ACME")
+    svc.draft_bug("ACME", "Coupon gives no discount", "Steps…")
+    out = run_cli("bug", "create", "ACME-B1")
+    assert out["key"] == "SHOP-5" and out["incomplete"] == ["attaching shot.png failed (HTTP 500)"]
+    bug = svc.get_bug("ACME-B1")
+    assert (bug.status, bug.tracker_key) == ("filed", "SHOP-5") and "attaching shot.png failed" in bug.note
+    assert run_cli("bug", "create", "ACME-B1", ok=False)["error"]["code"] == "invalid"
+    assert calls == ["Coupon gives no discount"]  # the tracker was asked once
+
+
+def test_update_clears_what_the_file_empties_and_keeps_what_it_leaves_out(run_cli, svc, acme, tmp_path):
+    run_cli("project", "use", "ACME")
+    first = tmp_path / "d.json"
+    first.write_text(json.dumps({"summary": "S", "description": "D", "attachments": ["old.log"],
+                                 "links": [{"type": "relates to", "key": "ACME-1"}], "fields": {"Priority": "Major"},
+                                 "project": "SHOP"}))
+    run_cli("bug", "draft", "--file", str(first))
+    upd = tmp_path / "u.json"
+    upd.write_text(json.dumps({"attachments": [], "fields": {}, "project": None}))
+    fields = run_cli("bug", "update", "ACME-B1", "--file", str(upd))["bug"]["fields"]
+    assert fields == {"links": [{"type": "relates to", "key": "ACME-1"}]}  # cleared three, kept links
+    upd.write_text(json.dumps({"summary": "S2"}))
+    assert run_cli("bug", "update", "ACME-B1", "--file", str(upd))["bug"]["fields"] == fields

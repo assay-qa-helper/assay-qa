@@ -115,14 +115,18 @@ class BugsMixin(ServiceBase):
             return self._bug(conn, self._bug_row(conn, key))
 
     def record_filed_bug(self, project: str, tracker_key: str, summary: str, tracker_url: str | None = None,
-                         description: str = "", run_ids=(), test_keys=()) -> Bug:
+                         description: str = "", run_ids=(), test_keys=(), note: str | None = None) -> Bug:
         """A tracker issue filed outside a saved draft (by hand, or by `bug create --file`), kept with its runs and
         tests."""
         if not tracker_key or not tracker_key.strip():
             raise Invalid("the tracker key is needed")
         with self.db.connect() as conn:
-            return self._new_bug(conn, project, summary, description, None, run_ids, test_keys, status="filed",
-                                 tracker_key=tracker_key.strip(), tracker_url=tracker_url)
+            bug = self._new_bug(conn, project, summary, description, None, run_ids, test_keys, status="filed",
+                                tracker_key=tracker_key.strip(), tracker_url=tracker_url)
+            if note:
+                conn.execute("update bugs set note = %s where key = %s", (note, bug.key))
+                bug = self._bug(conn, self._bug_row(conn, bug.key))
+            return bug
 
     def dismiss_bug(self, key: str, note: str | None = None) -> Bug:
         with self.db.connect() as conn:

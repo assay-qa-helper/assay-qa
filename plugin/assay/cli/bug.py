@@ -3,7 +3,7 @@ import json
 from assay import connectors
 from assay.cli import arg, command
 from assay.cli._common import PROJECT_ARG, backend, project_key, read_text
-from assay.errors import Invalid
+from assay.errors import Invalid, PartiallyCreated
 
 
 def _bug_project(project) -> str:
@@ -25,26 +25,45 @@ def fields(args):
 TRACKER_KEYS = ("project", "fields", "links", "attachments")
 
 
-def _payload(draft: dict) -> dict:
-    """What a draft keeps for filing it later: the tracker project, fields, links and attachments."""
+def _check_draft(draft: dict) -> None:
     unknown = set(draft) - {"summary", "description", "runs", "tests", *TRACKER_KEYS}
     if unknown:
         raise Invalid(f"unknown bug draft field(s): {', '.join(sorted(unknown))}")
     for name in ("runs", "tests", "links", "attachments"):
         if draft.get(name) is not None and not isinstance(draft[name], list):
             raise Invalid(f"{name} must be a list")
-    return {k: draft[k] for k in TRACKER_KEYS if draft.get(k)}
+    if draft.get("fields") is not None and not isinstance(draft["fields"], dict):
+        raise Invalid("fields must be an object")
 
 
-def _file(svc, project, draft: dict) -> str:
+def _payload(draft: dict, current: dict | None = None) -> dict:
+    """What a draft keeps for filing it later: the tracker project, fields, links and attachments. For an update
+    (`current` given) every key the file names is applied — an empty list, object or null clears it — and only
+    keys it leaves out keep their value."""
+    _check_draft(draft)
+    merged = dict(current or {})
+    merged.update({k: draft[k] for k in TRACKER_KEYS if k in draft})
+    return {k: v for k, v in merged.items() if k in TRACKER_KEYS and v not in (None, "", [], {})}
+
+
+def _file(svc, project, draft: dict) -> tuple[str, list[str]]:
+    """File the draft; returns the tracker key and the steps that failed after the issue was created (the key
+    exists then: it is kept, and the issue is never created twice)."""
     for field in ("summary", "description"):
         if not str(draft.get(field) or "").strip():
             raise Invalid(f"the bug draft needs a {field}")
     conn = connectors.for_project(project)
     tracker_project = draft.get("project") or _bug_project(project)
     links = [(l["type"], l["key"]) for l in draft.get("links") or []]
-    return conn.create_issue(tracker_project, draft["summary"], draft["description"],
-                             fields=draft.get("fields") or {}, links=links, attachments=draft.get("attachments") or [])
+    try:
+        return conn.create_issue(tracker_project, draft["summary"], draft["description"], fields=draft.get("fields") or {},
+                                 links=links, attachments=draft.get("attachments") or []), []
+    except PartiallyCreated as exc:
+        return exc.key, exc.problems
+
+
+def _incomplete_note(problems: list[str]) -> str | None:
+    return ("created; still to do by hand in the tracker: " + "; ".join(problems)) if problems else None
 
 
 @command("bug", "draft", help="Save a bug draft (JSON: summary, description, runs, tests, and for filing: project, "
@@ -68,7 +87,7 @@ def update(args):
         raise Invalid("a bug draft is a JSON object")
     svc = backend()
     current = svc.get_bug(args.key)
-    payload = {**current.fields, **_payload(data)}
+    payload = _payload(data, current.fields)
     bug = svc.update_bug(args.key, data.get("summary"), data.get("description"), payload,
                          data.get("runs") or [], data.get("tests") or [])
     return {"bug": bug.to_dict()}
@@ -86,16 +105,19 @@ def create(args):
         if bug.status != "draft":
             raise Invalid(f"{bug.key} is {bug.status}; only a draft is filed")
         project = svc.get_project(bug.project_key)
-        tracker_key = _file(svc, project, {**bug.fields, "summary": bug.summary, "description": bug.description})
-        bug = svc.mark_bug_filed(bug.key, tracker_key, connectors.issue_url(project, tracker_key))
-        return {"key": tracker_key, "bug": bug.to_dict()}
+        tracker_key, problems = _file(svc, project, {**bug.fields, "summary": bug.summary,
+                                                    "description": bug.description})
+        bug = svc.mark_bug_filed(bug.key, tracker_key, connectors.issue_url(project, tracker_key),
+                                 note=_incomplete_note(problems))
+        return {"key": tracker_key, "bug": bug.to_dict(), "incomplete": problems}
     data = json.loads(read_text(args.file))
-    _payload(data)
+    _check_draft(data)
     project = svc.get_project(project_key(args))
-    tracker_key = _file(svc, project, data)
+    tracker_key, problems = _file(svc, project, data)
     bug = svc.record_filed_bug(project.key, tracker_key, data["summary"], connectors.issue_url(project, tracker_key),
-                               data.get("description") or "", data.get("runs") or [], data.get("tests") or [])
-    return {"key": tracker_key, "bug": bug.to_dict()}
+                               data.get("description") or "", data.get("runs") or [], data.get("tests") or [],
+                               note=_incomplete_note(problems))
+    return {"key": tracker_key, "bug": bug.to_dict(), "incomplete": problems}
 
 
 @command("bug", "link", help="Record a tracker issue filed another way (by hand, or through the tracker's MCP): for "

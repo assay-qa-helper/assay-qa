@@ -13,7 +13,7 @@ import httpx
 
 from assay.branches import changes_from_field
 from assay.connectors.base import Issue, IssueSummary
-from assay.errors import Invalid, NotFound, QAError, Unavailable
+from assay.errors import Invalid, NotFound, PartiallyCreated, QAError, Unavailable
 
 DEFAULT_FIELDS = {"sprint": "Sprint"}
 JQL_HINT = re.compile(r"[=~]|\border\s+by\b|\b(in|is)\s*\(|\bis\s+(not\s+)?empty\b", re.I)
@@ -385,8 +385,7 @@ class JiraConnector:
             except (QAError, OSError) as exc:
                 problems.append(f"attaching {path.name} failed ({getattr(exc, 'message', None) or exc})")
         if problems:
-            raise QAError(f"{key} was created, but " + "; ".join(problems) +
-                          ". Do only these by hand (or retry just them); everything else was done.", code="unavailable")
+            raise PartiallyCreated(key, problems)
         return key
 
     def _create_error(self, resp: httpx.Response, issue_type: str) -> str:

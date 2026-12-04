@@ -281,8 +281,10 @@ analysis, Assay question, proposed knowledge or test design comes out of this ch
      `unclear` criterion on changed behaviour.
 10. **Save and draft.** Save the full analysis: `assay source add --kind code --title "PR check
    <owner/name>#<n>" --origin pr-check:<owner/name>#<n> --content-file <file>`. Then write the
-   **comment draft** to `~/.assay/tmp/pr-check-<n>.md` and return it in full with its path. The main
-   session shows it and posts it only on the user's yes.
+   **comment draft** to a file of its own for this run — never reuse a name, so two checks (another repo's
+   PR with the same number, or a re-run) can never overwrite each other:
+   `F=$(mktemp ~/.assay/tmp/pr-check-<owner>-<name>-<n>-XXXXXX)` — and return its path, then its text in
+   full. The main session shows that file and posts that same file only on the user's yes.
 
 ```
 ## Assay PR check: {Ready — no QA needed | Ready with concerns | Needs QA or changes}

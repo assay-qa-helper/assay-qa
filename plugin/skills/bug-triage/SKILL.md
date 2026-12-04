@@ -135,7 +135,9 @@ criterion text instead.
   `assay bug link KEY --tracker-key <existing key>`.
 - **Y**, tracker access `api`: `assay bug create KEY`. It files the saved draft (fields, links and
   evidence attachments; evidence paths come from `assay run show`, each evidence item's `path`) and
-  keeps the tracker key and link with the bug.
+  keeps the tracker key and link with the bug. If its answer lists `incomplete` steps (the issue was
+  created, but a field, link or attachment failed), the bug is already filed with that key: tell the
+  user exactly which steps to finish by hand in the tracker, and **never run `bug create` for it again**.
 - **Y**, tracker access `mcp`: the tracker's MCP create tool (YouTrack `create_issue`, Jira
   `createJiraIssue`) with exactly the approved fields and text, then its link tool, then
   `assay bug link KEY --tracker-key <new key>` so Assay shows the issue next to its runs and tests.

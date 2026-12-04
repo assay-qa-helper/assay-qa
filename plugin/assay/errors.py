@@ -43,3 +43,17 @@ class NotApproved(QAError):
 
 class Unavailable(QAError):
     code = "unavailable"
+
+
+class PartiallyCreated(QAError):
+    """The tracker created the issue, but some later steps (fields, links, attachments) failed. The key exists:
+    never create the issue again; finish only `problems`."""
+    code = "partially_created"
+
+    def __init__(self, key: str, problems: list[str]):
+        super().__init__(f"{key} was created, but " + "; ".join(problems) +
+                         ". Do only these by hand (or retry just them); everything else was done.")
+        self.key, self.problems = key, list(problems)
+
+    def to_dict(self) -> dict:
+        return {**super().to_dict(), "key": self.key, "problems": self.problems}

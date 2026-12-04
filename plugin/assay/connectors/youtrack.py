@@ -8,7 +8,7 @@ import httpx
 
 from assay.branches import changes_from_field
 from assay.connectors.base import Issue, IssueSummary
-from assay.errors import Invalid, NotFound, QAError, Unavailable
+from assay.errors import Invalid, NotFound, PartiallyCreated, QAError, Unavailable
 
 ISSUE_FIELDS = ("idReadable,summary,description,customFields(name,value(name,text,presentation)),"
                 "comments(author(login),created,text),links(direction,linkType(name),issues(idReadable)),"
@@ -159,23 +159,23 @@ class YouTrackConnector:
         key = self._request("POST", "/api/issues", "new issue", params={"fields": "idReadable"},
                             json={"project": {"id": found[0]["id"]}, "summary": summary,
                                   "description": description})["idReadable"]
+        problems = []  # every later step is tried; what failed is reported together, with the key
         command = build_command(fields or {}, links)
         if command:
             try:
                 self._request("POST", "/api/commands", f"command on {key}",
                               json={"query": command, "issues": [{"idReadable": key}]})
             except QAError as exc:
-                raise QAError(f"{key} was created, but setting its fields failed ({exc.message}); "
-                              f"command was: {command}", code="unavailable") from exc
+                problems.append(f"setting its fields and links failed ({exc.message}; command was: {command})")
         for path in attachments:
             try:
                 with path.open("rb") as fh:
                     self._request("POST", f"/api/issues/{key}/attachments", f"attachment {path.name}",
                                   params={"fields": "id,name"}, files={"file": (path.name, fh)})
             except (QAError, OSError) as exc:
-                raise QAError(f"{key} was created, but attaching {path.name} failed "
-                              f"({getattr(exc, 'message', None) or exc}); attach it by hand or retry the upload only",
-                              code="unavailable") from exc
+                problems.append(f"attaching {path.name} failed ({getattr(exc, 'message', None) or exc})")
+        if problems:
+            raise PartiallyCreated(key, problems)
         return key
 
     def add_comment(self, key: str, text: str) -> str:
