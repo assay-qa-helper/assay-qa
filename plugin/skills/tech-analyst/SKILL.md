@@ -228,7 +228,10 @@ analysis, Assay question, proposed knowledge or test design comes out of this ch
 3. **Criteria.** One bullet = one criterion: from the **approved analysis** when there is one (its
    criteria, with resolved questions and confirmed knowledge folded in), else the item's acceptance
    criteria. Where they are missing or too thin to judge, derive **assumed criteria** from the description, the bug's expected
-   result and the pull request body, each labelled `assumed` with the sentence it comes from. A
+   result, the pull request body **and the feature's documentation and confirmed knowledge in Assay**
+   (`assay kb search "<feature words>"`, documents and help pages among the sources): what the docs
+   promise for this feature and the change leaves out is a gap to report (as an assumed criterion, not
+   an AC failure). Each labelled `assumed` with the sentence it comes from. A
    criterion that depends on an open question gets `unclear (open question: …)`, never your guess.
 4. **Criteria against the change** — the verdicts of impact step 4b (`implemented`, `partial`,
    `not found`, `differs`, `not code-visible`, `pre-existing`), each cited.
