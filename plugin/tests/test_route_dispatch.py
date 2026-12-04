@@ -213,3 +213,10 @@ def test_explorer_dispatch_accepts_goal(run_cli):
     out = run_cli("dispatch", "start", "explorer", "ACME-12", "--param", "goal=how sharing works for editors")
     assert "goal: how sharing works for editors" in out["prompt"]
     dispatch.clear_marker()
+
+
+def test_a_bug_draft_key_routes_to_triage():
+    from assay import route
+
+    assert route.route("file bug ACME-B3") == {"intent": "bug_triage", "mode": None, "key": "ACME-B3",
+                                               "keys": ["ACME-B3"]}

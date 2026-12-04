@@ -7,6 +7,7 @@ import {
   html, enc, when, plural, useFetch, useProject, useGuard, Loading, copyRunCommand, copyLine, countLine,
   verdictClass, openDialog, copyText,
 } from "./components.mjs";
+import { BugChips } from "./pages-bugs.mjs";
 
 const TEXT_LIMIT = 2 * 1024 * 1024; // larger text evidence downloads instead of showing inline
 
@@ -61,7 +62,8 @@ export function TrialRunList({ project, runs, showTest = true }) {
         ${showTest ? html`<td><a href=${`#/p/${enc(project)}/tests/${enc(r.test_key)}`}>${r.test_key}</a></td>
           <td>${r.title}</td>` : null}
         <td>v${r.test_version}</td><td><${VerdictText} verdict=${r.verdict || r.status} />${r.tries > 1
-          ? html` <span class="muted small">· tried ${r.tries}×</span>` : null}</td>
+          ? html` <span class="muted small">· tried ${r.tries}×</span>` : null}<${BugChips} project=${project}
+          bugs=${r.bugs} /></td>
         <td>${r.environment}</td><td>${r.evidence || "—"}</td><td class="muted">${when(r.finished_at || r.created_at)}</td>
         <td><button type="button" class="btn small" onClick=${() => setOpen(open === r.id ? null : r.id)}>
           ${open === r.id ? "Hide" : "Show"}</button></td>

@@ -167,7 +167,7 @@ def test_project_summary_and_approvals(svc, world):
     s = q.project_summary(svc, "ACME")
     # a draft test, a proposed knowledge item, an open question, and the two proposed areas
     assert s == {"tests": 5, "sets": 1, "plans": 1, "executions": 1, "open_executions": 1, "approvals": 5,
-                 "knowledge": 1, "trial_rounds": 0}
+                 "knowledge": 1, "trial_rounds": 0, "bugs": 0}
     a = q.approvals(svc, "ACME")
     assert [t["key"] for t in a["tests"]] == ["ACME-T5"] and a["tests"][0]["version"] == 1
     assert [k["title"] for k in a["knowledge"]] == ["Euros"] and a["knowledge"][0]["status"] == "proposed"

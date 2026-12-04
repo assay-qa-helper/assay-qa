@@ -10,7 +10,7 @@ import { observedSteps, listWords } from "./pages-tests.mjs";
 import { mergeArea } from "./pages-areas.mjs";
 
 const KINDS = [["all", "All"], ["tests", "Tests"], ["knowledge", "Knowledge"], ["questions", "Questions"],
-               ["areas", "Areas"]];
+               ["areas", "Areas"], ["bugs", "Bugs"]];
 
 export function ApprovalsPage({ project }) {
   const state = useFetch(`/api/p/${enc(project)}/approvals`);
@@ -20,9 +20,10 @@ export function ApprovalsPage({ project }) {
   if (!d) return html`<${Loading} state=${state} />`;
   const areas = d.areas || [];
   const suggestions = d.area_suggestions || [];
+  const bugs = d.bugs || [];
   const counts = { tests: d.tests.length, knowledge: d.knowledge.length, questions: d.questions.length,
-                   areas: areas.length + suggestions.length };
-  counts.all = counts.tests + counts.knowledge + counts.questions + counts.areas;
+                   areas: areas.length + suggestions.length, bugs: bugs.length };
+  counts.all = counts.tests + counts.knowledge + counts.questions + counts.areas + counts.bugs;
   const show = (k) => kind === "all" || kind === k;
 
   const approve = (t) => guard(async () => {
@@ -126,6 +127,12 @@ export function ApprovalsPage({ project }) {
         <td class="buttons">
           <button type="button" class="btn" disabled=${busy} onClick=${decide(s, "dismiss")}>Dismiss</button>
           <button type="button" class="btn primary" disabled=${busy} onClick=${decide(s, "accept")}>Accept</button></td>
+      </tr>`) : null}
+      ${show("bugs") ? bugs.map((b) => html`<tr key=${"b" + b.key}>
+        <td><span class="pill">bug draft</span></td>
+        <td><a href=${`#/p/${enc(project)}/bugs/${enc(b.key)}`}><b>${b.key}</b></a> ${b.summary}
+          <div class="muted small">by ${b.author} · ${when(b.created_at)}${b.runs ? ` · from ${b.runs} run${b.runs === 1 ? "" : "s"}` : ""}</div></td>
+        <td class="buttons"><a href=${`#/p/${enc(project)}/bugs/${enc(b.key)}`}>Review</a></td>
       </tr>`) : null}
     </tbody></table>
     ${!counts[kind] ? html`<p class="muted">Nothing waiting for you${kind === "all" ? "" : ` in ${kind}`}.</p>` : null}

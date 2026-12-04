@@ -315,8 +315,13 @@ _OPEN_SUGGESTIONS = """select count(*) as n from area_suggestions s join project
                        where p.key = %s and s.status = 'open'"""
 
 
+_BUG_DRAFTS = """select count(*) as n from bugs b join projects p on p.id = b.project_id
+                 where p.key = %s and b.status = 'draft'"""
+
+
 def _approvals_count(conn, project: str) -> int:
-    return sum(_count(conn, sql, project) for sql in (_DRAFTS, _PROPOSED, _OPEN_Q, _PROPOSED_AREAS, _OPEN_SUGGESTIONS))
+    return sum(_count(conn, sql, project) for sql in (_DRAFTS, _PROPOSED, _OPEN_Q, _PROPOSED_AREAS, _OPEN_SUGGESTIONS,
+                                                       _BUG_DRAFTS))
 
 
 def project_summary(svc, project: str) -> dict:
@@ -336,6 +341,8 @@ def project_summary(svc, project: str) -> dict:
             "knowledge": c("""select count(*) as n from knowledge_items i join projects p on p.id = i.project_id
                               where p.key = %s"""),
             "trial_rounds": len(_rounds(_trial_rows(conn, project))),
+            "bugs": c("""select count(*) as n from bugs b join projects p on p.id = b.project_id
+                         where p.key = %s and b.status <> 'dismissed'"""),
         }
 
 
@@ -370,10 +377,15 @@ def approvals(svc, project: str) -> dict:
               where p.key = %s order by r.area_id, r.version desc) x
             where status = 'proposed' order by seq""", (project,)).fetchall()
         suggestions = _suggestions(conn, project, "open")
+        bugs = conn.execute("""
+            select b.key, b.summary, b.created_at, u.name as author,
+                   (select count(*) from bug_runs br where br.bug_id = b.id) as runs
+            from bugs b join projects p on p.id = b.project_id join users u on u.id = b.created_by
+            where p.key = %s and b.status = 'draft' order by b.seq""", (project,)).fetchall()
     def clean(rows, drop=()):
         return [_plain({k: v for k, v in r.items() if k not in drop}) for r in rows]
     return {"tests": clean(tests, ("seq", "status")), "knowledge": clean(knowledge), "questions": clean(questions),
-            "areas": clean(areas, ("seq", "status")), "area_suggestions": suggestions}
+            "areas": clean(areas, ("seq", "status")), "area_suggestions": suggestions, "bugs": clean(bugs)}
 
 
 # ---- areas ----
@@ -647,7 +659,8 @@ def trial_runs(svc, project: str, test_key: str | None = None, limit: int = 200)
             join tests t on t.id = v.test_id join projects p on p.id = t.project_id
             where p.key = %s and r.kind = 'trial' and (%s::text is null or t.key = %s)""",
             (project, test_key, test_key)).fetchone()["n"]
-    return {"runs": [_plain(dict(r)) for r in rows], "total": total}
+        bugs = _bugs_by_run(conn, [r["id"] for r in rows])
+    return {"runs": [_plain({**dict(r), "bugs": bugs.get(str(r["id"]), [])}) for r in rows], "total": total}
 
 
 # Trial runs carry no round of their own: a round is the project's trial runs on one environment with no gap above
@@ -723,7 +736,8 @@ def trial_round(svc, project: str, round_id: str) -> dict:
         _project(conn, project)
         rounds = _rounds(_trial_rows(conn, project))
         goals = _round_goals(conn, project, rounds)
-    runs = next((r for r in rounds if str(r[0]["id"]) == round_id), None)
+        runs = next((r for r in rounds if str(r[0]["id"]) == round_id), None)
+        bugs = _bugs_by_run(conn, [r["id"] for r in runs]) if runs else {}
     if runs is None:
         raise NotFound(f"no trial round {round_id} in {project}")
     tries: dict[str, int] = {}
@@ -735,4 +749,31 @@ def trial_round(svc, project: str, round_id: str) -> dict:
     return {"round": {**_round_summary(runs), "goal": goals.get(round_id)},
             "runs": [_plain({**{k: r[k] for k in ("id", "test_key", "test_version", "title", "environment", "status",
                                                   "verdict", "created_at", "finished_at", "author", "evidence")},
-                             "tries": tries[r["test_key"]]}) for r in items]}
+                             "tries": tries[r["test_key"]], "bugs": bugs.get(str(r["id"]), [])}) for r in items]}
+
+
+
+# ---- bugs ----
+
+def _bugs_by_run(conn, run_ids) -> dict[str, list[dict]]:
+    """The bugs (not dismissed) found by each run: key, status and the tracker issue."""
+    out: dict[str, list[dict]] = {}
+    for r in conn.execute("""select br.run_id, b.key, b.status, b.tracker_key, b.tracker_url from bug_runs br
+                             join bugs b on b.id = br.bug_id where br.run_id = any(%s::uuid[]) and b.status <> 'dismissed'
+                             order by b.seq""", ([str(x) for x in run_ids],)):
+        out.setdefault(str(r["run_id"]), []).append({k: r[k] for k in ("key", "status", "tracker_key", "tracker_url")})
+    return out
+
+
+def bug_detail(svc, key: str) -> dict:
+    """A bug with its tests (key, latest title) and runs (test, version, kind, verdict, when)."""
+    bug = svc.get_bug(key)
+    with svc.db.connect() as conn:
+        tests = conn.execute("""
+            select distinct on (t.seq) t.key, v.title from tests t join test_versions v on v.test_id = t.id
+            where t.key = any(%s) order by t.seq, v.version desc""", (bug.test_keys,)).fetchall()
+        runs = conn.execute("""
+            select r.id, t.key as test_key, v.version as test_version, r.kind, r.verdict, r.environment, r.created_at
+            from runs r join test_versions v on v.id = r.test_version_id join tests t on t.id = v.test_id
+            where r.id = any(%s::uuid[]) order by r.created_at""", (bug.run_ids,)).fetchall()
+    return {"bug": bug.to_dict(), "tests": [_plain(dict(t)) for t in tests], "runs": [_plain(dict(r)) for r in runs]}

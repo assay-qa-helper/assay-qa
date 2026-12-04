@@ -204,6 +204,9 @@ GET_ROUTES: list[tuple[str, Callable[..., Any]]] = [
         svc, p, q=_one(q, "q") or "", type=_one(q, "type") or None, status=_one(q, "status") or None,
         area=_one(q, "area") or None, include_sub_areas=_flag(q, "include_sub_areas"))),
     (rf"/api/knowledge/{ID}", lambda svc, q, i: queries.knowledge_detail(svc, i)),
+    (rf"/api/p/{KEY}/bugs", lambda svc, q, p: {"bugs": [b.to_dict() for b in svc.list_bugs(
+        p, _one(q, "status") or None, _one(q, "test") or None, _one(q, "run") or None)]}),
+    (rf"/api/bugs/{KEY}", lambda svc, q, b: queries.bug_detail(svc, b)),
 ]
 
 
@@ -309,6 +312,15 @@ def _edit_test(svc, b, t):
     return {"test": tv.to_dict()}
 
 
+def _link_bug(svc, b, k):
+    from assay import connectors
+
+    bug = svc.get_bug(k)
+    tracker_key = _text(b, "tracker_key").strip()
+    url = connectors.issue_url(svc.get_project(bug.project_key), tracker_key)
+    return {"bug": svc.mark_bug_filed(k, tracker_key, url, note=UI_APPROVAL_NOTE).to_dict()}
+
+
 def _knowledge_area(svc, b, i):
     """Put a knowledge item in an area (an area key) or in none (null or ""). A new revision records the change; what
     the item says is unchanged, so it keeps its status."""
@@ -387,6 +399,13 @@ POST_ROUTES: list[tuple[str, Callable[..., Any]]] = [
     (rf"/api/knowledge/{ID}/area", _knowledge_area),
     (rf"/api/knowledge/{ID}/edit", _edit_knowledge),
     (rf"/api/tests/{KEY}/edit", _edit_test),
+    # A bug draft: the user words it, dismisses it, or links the tracker issue it became. Filing it in the tracker
+    # stays in Claude Code ("file bug ACME-B3"), where the tracker write is approved.
+    (rf"/api/bugs/{KEY}/edit", lambda svc, b, k: {"bug": svc.update_bug(
+        k, summary=_text(b, "summary"), description=_text(b, "description", required=False)).to_dict()}),
+    (rf"/api/bugs/{KEY}/dismiss", lambda svc, b, k: {"bug": svc.dismiss_bug(
+        k, _text(b, "note", required=False) or UI_APPROVAL_NOTE).to_dict()}),
+    (rf"/api/bugs/{KEY}/link", _link_bug),
     (rf"/api/questions/{ID}/answer", lambda svc, b, i: {"question": svc.resolve_question(
         i, _text(b, "resolution"), note=UI_APPROVAL_NOTE).to_dict()}),
     *AREA_POSTS,

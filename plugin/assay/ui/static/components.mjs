@@ -191,7 +191,8 @@ function TextBody({ title, label, okLabel, placeholder, multiline, close }) {
       ${multiline
         ? html`<textarea rows="3" aria-label=${title} value=${text} placeholder=${placeholder || ""}
                          onInput=${(e) => setText(e.target.value)}></textarea>`
-        : html`<input value=${text} placeholder=${placeholder || ""} onInput=${(e) => setText(e.target.value)} />`}
+        : html`<input aria-label=${title} value=${text} placeholder=${placeholder || ""}
+                      onInput=${(e) => setText(e.target.value)} />`}
     </label>
     <div class="dialog-buttons">
       <button type="button" class="btn" onClick=${() => close(null)}>Cancel</button>
@@ -344,7 +345,7 @@ function StoppedBanner() {
 
 const TABS = [
   ["tests", "Tests"], ["areas", "Areas"], ["knowledge", "Knowledge"], ["sets", "Sets"], ["plans", "Plans"], ["executions", "Executions"],
-  ["approvals", "Approvals"],
+  ["bugs", "Bugs"], ["approvals", "Approvals"],
 ];
 
 function TabCount({ id, summary }) {

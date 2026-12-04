@@ -309,3 +309,22 @@ class Execution(Record):
     created_at: datetime
     finished_at: datetime | None
     standalone: bool = False  # the one-item execution of a plain official run
+
+
+@dataclass(frozen=True)
+class Bug(Record):
+    key: str
+    project_key: str
+    summary: str
+    description: str
+    fields: dict
+    status: str                 # draft (waits for the user), filed (in the tracker), dismissed
+    tracker_key: str | None
+    tracker_url: str | None
+    note: str | None
+    run_ids: list[str]
+    test_keys: list[str]
+    created_by: str
+    created_at: datetime
+    decided_by: str | None
+    decided_at: datetime | None

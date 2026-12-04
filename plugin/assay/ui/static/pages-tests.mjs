@@ -6,6 +6,7 @@ import {
 } from "./components.mjs";
 import { TestList, EMPTY_FILTER, bulk, pickCollection, pickArea, needsChangeNote } from "./testlist.mjs";
 import { TrialRunList } from "./pages-executions.mjs";
+import { BugTable } from "./pages-bugs.mjs";
 
 // ---- #/ home ----
 
@@ -261,6 +262,7 @@ export function TestDetailPage({ project, testKey }) {
   const state = useFetch(`/api/tests/${enc(testKey)}`);
   const execs = useFetch(`/api/tests/${enc(testKey)}/executions`);
   const trials = useFetch(`/api/tests/${enc(testKey)}/trial-runs`);
+  const bugsOf = useFetch(`/api/p/${enc(project)}/bugs?test=${enc(testKey)}`);
   const sets = useFetch(`/api/p/${enc(project)}/sets`);
   const plans = useFetch(`/api/p/${enc(project)}/plans`);
   const [tab, setTab] = useState("steps");
@@ -271,6 +273,7 @@ export function TestDetailPage({ project, testKey }) {
   const marks = d.marks || {};
   const executions = execs.data ? execs.data.executions : [];
   const trialRuns = trials.data ? trials.data.runs : [];
+  const bugs = bugsOf.data ? bugsOf.data.bugs.filter((b) => b.status !== "dismissed") : [];
   const latest = d.versions.length ? d.versions[d.versions.length - 1].version : t.version;
   // One action at a time: the buttons stay disabled until the dialog closes and the request answers.
   const guard = (fn) => async () => {
@@ -352,6 +355,7 @@ export function TestDetailPage({ project, testKey }) {
     ["changes", d.versions.length > 1 ? `Changes v${latest - 1} → v${latest}` : "Changes"],
     ["executions", `Executions ${executions.length}`],
     ["trials", `Trial runs ${trialRuns.length}`],
+    ["bugs", `Bugs ${bugs.length}`],
     ["knowledge", `Knowledge ${d.knowledge.length}`],
   ];
   return html`<div class=${marks.obsolete ? "detail obsolete" : "detail"}>
@@ -408,6 +412,8 @@ export function TestDetailPage({ project, testKey }) {
     ${tab === "trials" ? (trialRuns.length
       ? html`<${TrialRunList} project=${project} runs=${trialRuns} showTest=${false} />`
       : html`<p class="muted">No trial runs of this test.</p>`) : null}
+    ${tab === "bugs" ? (bugs.length ? html`<${BugTable} project=${project} bugs=${bugs} />`
+      : html`<p class="muted">No bugs found by this test.</p>`) : null}
     ${tab === "knowledge" ? html`<${KnowledgeTab} knowledge=${d.knowledge} />` : null}
   </div>`;
 }

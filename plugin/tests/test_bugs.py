@@ -1,0 +1,103 @@
+"""Bugs: drafts wait for the user; filing, linking and dismissing are their decisions; each bug names its runs and
+tests."""
+import json
+
+import pytest
+
+from assay import connectors, hooks
+from assay.errors import Conflict, Invalid, NotFound
+from assay.models import Step
+
+
+@pytest.fixture
+def acme(svc):
+    svc.create_project("ACME", "Acme Notes", {"tracker": {"type": "youtrack", "base_url": "https://yt.example.test",
+                                                           "token_alias": "youtrack"},
+                                              "environments": {"staging": "https://staging.example.test"}})
+    draft = svc.draft_test("ACME", "Coupon applies", "", [Step("Apply SAVE10", "10% off")])
+    run = svc.start_run(draft.key, 1, "staging", kind="trial")
+    svc.finish_run(run.id, "No discount", "mismatch")
+    other = svc.draft_test("ACME", "Login", "", [Step("Log in", "Home")])
+    return {"test": draft.key, "run": str(run.id), "other": other.key}
+
+
+def test_a_draft_names_its_runs_and_tests(svc, acme):
+    bug = svc.draft_bug("ACME", "Coupon gives no discount", "Steps…", {"fields": {"Priority": "Major"}},
+                        run_ids=[acme["run"]], test_keys=[acme["other"]])
+    assert (bug.key, bug.status, bug.tracker_key) == ("ACME-B1", "draft", None)
+    assert bug.run_ids == [acme["run"]] and bug.test_keys == [acme["test"], acme["other"]]  # the run's test joins
+    assert svc.draft_bug("ACME", "Second").key == "ACME-B2"
+    assert [b.key for b in svc.list_bugs("ACME")] == ["ACME-B2", "ACME-B1"]
+    assert [b.key for b in svc.list_bugs("ACME", test_key=acme["test"])] == ["ACME-B1"]
+    assert [b.key for b in svc.list_bugs("ACME", run_id=acme["run"])] == ["ACME-B1"]
+    assert [b.key for b in svc.list_bugs("ACME", status="filed")] == []
+    with pytest.raises(Invalid):
+        svc.draft_bug("ACME", "  ")
+    with pytest.raises(NotFound):
+        svc.draft_bug("ACME", "x", test_keys=["ACME-T99"])
+
+
+def test_filing_dismissing_and_settled_bugs(svc, acme):
+    b1 = svc.draft_bug("ACME", "One")
+    updated = svc.update_bug(b1.key, summary="One, clearer", run_ids=[acme["run"]])
+    assert updated.summary == "One, clearer" and updated.run_ids == [acme["run"]]
+    filed = svc.mark_bug_filed(b1.key, "SHOP-7", "https://yt.example.test/issue/SHOP-7")
+    assert (filed.status, filed.tracker_key, filed.decided_by) == ("filed", "SHOP-7", "tester")
+    with pytest.raises(Conflict):
+        svc.update_bug(b1.key, summary="late")
+    with pytest.raises(Conflict):
+        svc.mark_bug_filed(b1.key, "SHOP-8")
+    b2 = svc.draft_bug("ACME", "Not a bug")
+    assert svc.dismiss_bug(b2.key, "works as designed").status == "dismissed"
+    with pytest.raises(Conflict):
+        svc.dismiss_bug(b2.key)
+    by_hand = svc.record_filed_bug("ACME", "SHOP-9", "Filed by hand", run_ids=[acme["run"]])
+    assert (by_hand.status, by_hand.tracker_key, by_hand.test_keys) == ("filed", "SHOP-9", [acme["test"]])
+
+
+def test_cli_draft_create_link_and_list(run_cli, svc, acme, tmp_path, monkeypatch):
+    created = []
+
+    class FakeTracker:
+        def create_issue(self, project, summary, description, fields=None, links=(), attachments=()):
+            created.append((project, summary, fields, list(links)))
+            return f"SHOP-{len(created)}"
+
+    monkeypatch.setattr(connectors, "for_project", lambda project: FakeTracker())
+    run_cli("project", "use", "ACME")
+    f = tmp_path / "bug.json"
+    f.write_text(json.dumps({"summary": "Coupon gives no discount", "description": "Steps…",
+                             "fields": {"Priority": "Major"}, "links": [{"type": "relates to", "key": "ACME-12"}],
+                             "runs": [acme["run"]]}))
+    bug = run_cli("bug", "draft", "--file", str(f))["bug"]
+    assert (bug["key"], bug["status"], bug["run_ids"], bug["test_keys"]) == ("ACME-B1", "draft", [acme["run"]],
+                                                                             [acme["test"]])
+    out = run_cli("bug", "create", "ACME-B1")
+    assert out["key"] == "SHOP-1" and out["bug"]["status"] == "filed"
+    assert out["bug"]["tracker_url"] == "https://yt.example.test/issue/SHOP-1"
+    assert created == [("ACME", "Coupon gives no discount", {"Priority": "Major"}, [("relates to", "ACME-12")])]
+    out = run_cli("bug", "create", "--file", str(f))  # a file, as before: filed and kept too
+    assert out["key"] == "SHOP-2" and out["bug"]["key"] == "ACME-B2" and out["bug"]["run_ids"] == [acme["run"]]
+    linked = run_cli("bug", "link", "--tracker-key", "SHOP-77", "--summary", "Seen by hand", "--test", acme["other"])
+    assert linked["bug"]["tracker_key"] == "SHOP-77" and linked["bug"]["test_keys"] == [acme["other"]]
+    draft2 = run_cli("bug", "draft", "--file", str(f))["bug"]["key"]
+    assert run_cli("bug", "link", draft2, "--tracker-key", "SHOP-80")["bug"]["status"] == "filed"
+    assert [b["key"] for b in run_cli("bug", "list", "--status", "filed")["bugs"]] == [
+        "ACME-B4", "ACME-B3", "ACME-B2", "ACME-B1"]
+    bad = tmp_path / "bad.json"
+    bad.write_text(json.dumps({"summary": "x", "colour": "red"}))
+    assert run_cli("bug", "draft", "--file", str(bad), ok=False)["error"]["code"] == "invalid"
+    assert run_cli("bug", "create", "ACME-B1", ok=False)["error"]["code"] == "invalid"  # already filed
+
+
+def test_only_the_main_session_files_links_or_dismisses(svc):
+    policy = hooks.load_policy()
+    rules = hooks.effective_rules(policy, "explorer")
+    import re
+
+    def denied(cmd):
+        return any(re.search(p, cmd) for p in rules["deny_bash"])
+
+    for cmd in ("assay bug create ACME-B1", "assay bug link ACME-B1 --tracker-key X", "assay bug dismiss ACME-B1"):
+        assert denied(cmd), cmd
+    assert not denied("assay bug draft --file b.json") and not denied("assay bug list")

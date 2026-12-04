@@ -48,6 +48,9 @@ class ResetMixin(ServiceBase):
                                   and coalesce(l.source_id not in (select id from r_sources), true)
                                   and not (l.source_id is null and l.knowledge_item_id is null))""", p)
 
+            # Bugs are findings (often already in the tracker): they stay, without the runs and tests that go.
+            conn.execute("delete from bug_runs where run_id in (select id from r_runs)")
+            conn.execute("delete from bug_tests where test_id in (select id from r_tests)")
             run("evidence", "delete from evidence where run_id in (select id from r_runs)")
             run("runs", "delete from runs where id in (select id from r_runs)")
             run("approvals", """delete from approvals where subject_id in (select id from r_versions)
@@ -100,4 +103,4 @@ class ResetMixin(ServiceBase):
                 conn.rollback()
         return {"project": project, "deleted": confirm, "counts": counts,
                 "kept": "project settings, roles and environments, story snapshots and analyses, story tests and their "
-                        "runs, knowledge outside areas, saved browser sessions"}
+                        "runs, knowledge outside areas, bugs, saved browser sessions"}

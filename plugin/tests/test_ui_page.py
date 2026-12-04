@@ -1044,3 +1044,67 @@ def test_edits_through_the_api_are_the_users_decision(seeded, svc):
                 {"steps": [{"action": "a", "expected": "b", "basis": "guess"}]}):
         assert post(f"/api/tests/{t2}/edit", {"base_version": 3, "title": "T", **bad})[0] == 400, bad
     assert post(f"/api/tests/{t2}/edit", {"base_version": 1, "title": "T", "steps": steps})[0] == 409
+
+
+
+def test_bugs_in_the_page_and_its_decisions(seeded, svc):
+    """A bug draft from a trial run shows on the Bugs tab, in Approvals, next to its run in the trial round and on its
+    test; its page edits, links and dismisses it, and copies "file bug KEY" for Claude Code. A filed bug links to the
+    tracker issue."""
+    t2 = seeded["t2"]
+    run = svc.start_run(t2, 1, "staging", kind="trial")
+    svc.finish_run(run.id, "The total ignores the coupon", "mismatch")
+    draft = svc.draft_bug("ACME", "Total ignores the coupon", "Steps: apply SAVE10", run_ids=[str(run.id)])
+    filed = svc.record_filed_bug("ACME", "SHOP-7", "Old bug", "https://yt.example.test/issue/SHOP-7",
+                                 test_keys=[seeded["t1"]])
+    result = _render(seeded, [
+        {"hash": "#/p/ACME/bugs"},
+        {"hash": f"#/p/ACME/bugs/{draft.key}", "click": ["File in tracker…"]},
+        {"click": ["Edit…"]},
+        {"actions": [{"type": ["Summary", "Coupon is ignored in the total"]}, {"wait": 50}]},
+        {"click": ["Save"]},
+        {"click": ["Link to issue…"]},
+        {"actions": [{"type": ["Link ACME-B1 to a tracker issue", "SHOP-9"]}, {"wait": 50}]},
+        {"click": ["Link"]},
+        {"hash": "#/p/ACME/approvals", "click": ["Bugs 1"]},
+        {"hash": f"#/p/ACME/executions/trial/{run.id}"},
+        {"hash": f"#/p/ACME/tests/{seeded['t1']}", "click": ["Bugs 1"]},
+    ], canned={f"POST /api/bugs/{draft.key}/edit": {"ok": True, "bug": {}},
+               f"POST /api/bugs/{draft.key}/link": {"ok": True, "bug": {}}})
+    listing, detail, _, _, saved, _, _, linked, approvals, round_, test = result["steps"]
+    for want in ("Bugs 2", draft.key, "Total ignores the coupon", "draft", filed.key, "SHOP-7 ↗", t2):
+        assert want in listing["text"], want
+    for want in ("Steps: apply SAVE10", "Found by", t2, "trial", "mismatch", "Dismiss"):
+        assert want in detail["text"], want
+    assert "file bug ACME-B1" not in detail["text"]  # the chat line shows in the copy dialog
+    assert "Paste it into Claude Code" in detail["clicked"][0]
+    assert f"{draft.key} saved" in saved["clicked"][0]
+    assert f"{draft.key} linked to SHOP-9" in linked["clicked"][0]
+    assert "bug draft" in approvals["clicked"][0] and draft.key in approvals["clicked"][0]
+    assert f"{draft.key} · draft" in round_["text"]
+    assert "SHOP-7 ↗" in test["clicked"][0]
+    assert [p["path"] for p in result["posts"]] == [f"/api/bugs/{draft.key}/edit", f"/api/bugs/{draft.key}/link"]
+    assert result["posts"][0]["body"] == {"summary": "Coupon is ignored in the total",
+                                          "description": "Steps: apply SAVE10"}
+    assert result["posts"][1]["body"] == {"tracker_key": "SHOP-9"}
+
+
+def test_bug_writes_through_the_api(seeded, svc):
+    port, cookie = seeded["port"], seeded["cookie"]
+    svc.update_project_settings("ACME", svc.get_project("ACME").settings_version, {
+        **svc.get_project("ACME").settings, "tracker": {"type": "jira", "base_url": "https://acme.atlassian.net"}})
+    a = svc.draft_bug("ACME", "One")
+    b = svc.draft_bug("ACME", "Two")
+
+    def post(path, body):
+        resp, payload = _call(port, "POST", path, body, cookie)
+        return resp.status, json.loads(payload)
+
+    status, body = post(f"/api/bugs/{a.key}/link", {"tracker_key": " ACME-501 "})
+    assert status == 200 and (body["bug"]["status"], body["bug"]["tracker_key"], body["bug"]["tracker_url"],
+                              body["bug"]["note"]) == ("filed", "ACME-501", "https://acme.atlassian.net/browse/ACME-501",
+                                                       "via: ui")
+    assert post(f"/api/bugs/{a.key}/edit", {"summary": "late"})[0] == 409  # filed: its text lives in the tracker
+    status, body = post(f"/api/bugs/{b.key}/dismiss", {})
+    assert status == 200 and (body["bug"]["status"], body["bug"]["note"]) == ("dismissed", "via: ui")
+    assert post(f"/api/bugs/{b.key}/link", {"tracker_key": ""})[0] == 400

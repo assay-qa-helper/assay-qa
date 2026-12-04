@@ -94,3 +94,13 @@ def post_comment(svc, key: str, text: str, connector: TrackerConnector) -> str:
 def add_tag(svc, key: str, tag: str, connector: TrackerConnector) -> None:
     _require_gate(svc, key)
     connector.add_tag(key, tag)
+
+
+def issue_url(project: Project, key: str) -> str | None:
+    """The web address of a tracker issue (no network): YouTrack /issue/KEY, Jira /browse/KEY. None without a
+    tracker URL."""
+    tracker = (project.settings or {}).get("tracker") or {}
+    base = str(tracker.get("base_url") or "").rstrip("/")
+    if not base or not key:
+        return None
+    return f"{base}/browse/{key}" if tracker.get("type") == "jira" else f"{base}/issue/{key}"
