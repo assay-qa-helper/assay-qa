@@ -199,8 +199,9 @@ Fill **Searched** for every question that involved a search, even one with no hi
 **Dispatched** with `--param change=<pull request URL, number or branch>` and, when one is known, the
 linked item's key. **This check is only about the pull request**: is it safe to merge without manual QA?
 It runs autonomously — the user reads the result, nobody answers questions on the way — so every gap
-you cannot settle becomes a labelled assumption or a question **in the comment**, never a stop. You do
-not open Assay questions, propose knowledge, design tests or start a story analysis.
+you cannot settle becomes a labelled assumption or a question **in the comment**, never a stop.
+**Use everything Assay already has about the item; create nothing that is missing**: no story session,
+analysis, Assay question, proposed knowledge or test design comes out of this check.
 
 1. **The pull request.** Find its repo (`settings.code.repos`, by `remote`; the URL names it).
    `gh pr view <n> --repo <owner/name> --json number,title,body,url,headRefName,baseRefName,files,commits,isDraft,state`
@@ -210,10 +211,23 @@ not open Assay questions, propose knowledge, design tests or start a story analy
    the diff: say so in the comment and lower your confidence.
 2. **The item.** Tracker keys in the title, branch name and body, or the key you were given. For each:
    `assay story fetch KEY` (access `mcp`: the newest snapshot via `assay kb search "KEY"`). Decide
-   whether it is a **bug** or a **feature/change**. Read its open questions: `assay question list`
-   (those citing its snapshot). No item at all: the pull request's own description is the only spec.
-3. **Criteria.** One bullet = one criterion, from the item's acceptance criteria. Where they are
-   missing or too thin to judge, derive **assumed criteria** from the description, the bug's expected
+   whether it is a **bug** or a **feature/change**. Then gather what Assay already knows, each only if
+   it exists:
+   - the story's session and **approved analysis** (`assay session show KEY` → `artifacts.analysis`,
+     `assay source show <id>`; `assay gate status KEY` says whether the analysis was approved);
+   - **questions** about it (`assay question list --all`, those citing its snapshot or
+     analysis): resolved ones are answers, open ones stay open;
+   - an earlier **code analysis** (`assay source find --origin code-analysis:KEY`) — carry its findings
+     forward, re-checked against the head;
+   - **confirmed knowledge** for the feature (`assay kb search "<feature words>"`, confirmed items;
+     interview answers count);
+   - Assay **tests** of the item (`assay test list`, those whose story is KEY, and their areas'),
+     with their latest results (`assay test executions TEST`, `assay run list --test TEST --kind all`);
+   - **bugs** already recorded for it (`assay bug list --test TEST` for those tests).
+   No item at all: the pull request's own description is the only spec.
+3. **Criteria.** One bullet = one criterion: from the **approved analysis** when there is one (its
+   criteria, with resolved questions and confirmed knowledge folded in), else the item's acceptance
+   criteria. Where they are missing or too thin to judge, derive **assumed criteria** from the description, the bug's expected
    result and the pull request body, each labelled `assumed` with the sentence it comes from. A
    criterion that depends on an open question gets `unclear (open question: …)`, never your guess.
 4. **Criteria against the change** — the verdicts of impact step 4b (`implemented`, `partial`,
@@ -235,8 +249,11 @@ not open Assay questions, propose knowledge, design tests or start a story analy
 7. **Coverage — the pull request's own automated tests.** For every criterion and every changed
    behaviour: the test in the diff (or an existing one the diff changes or that already exercises the
    changed code) that would fail if it broke — cite file and test name — or `no test`. Read whether a
-   test actually asserts the behaviour, not just that it runs the code. Assay test cases for the item
-   (in `assay test list`, those whose story is KEY) are a plus, never a requirement.
+   test actually asserts the behaviour, not just that it runs the code. Assay's own test cases for the
+   item (step 2) count too: name each that covers a criterion, with its latest result and whether it
+   ran against a version that already contains this change. They are a plus, never a requirement:
+   without them the PR's tests decide. A recorded bug for the item that this PR claims to fix must be
+   matched by a criterion or the root-cause step.
 8. **Regression risk and side effects.** Callers of changed functions, shared components, data and
    schema changes, API and event contracts, configuration and defaults, permissions, performance on
    hot paths. Each finding cited, with who would notice and how.
