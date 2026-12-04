@@ -342,6 +342,8 @@ export function ExecutionDetailPage({ project, execKey }) {
   const top = !e.parent_key;
   const reruns = d.reruns || [];
   const evidenceOf = (ids) => ids.flatMap((id) => d.evidence[id] || []);
+  // Each bug once, from any of the test's runs here: the tracker issue when filed, else the draft.
+  const bugsOf = (ids) => [...new Map(ids.flatMap((id) => (d.bugs || {})[id] || []).map((b) => [b.key, b])).values()];
 
   const rows = e.items.map((item) => {
     const runs = item.run_ids.map((id, i) => ({ id, label: `${e.key} · run ${i + 1}` }));
@@ -365,7 +367,7 @@ export function ExecutionDetailPage({ project, execKey }) {
   const envs = [e.environment, ...(environments || []).filter((x) => x !== e.environment)];
   const rerunOf = e.parent_key || e.key;
   const toggle = (key) => setOpen(open === key ? null : key);
-  const cols = top ? 6 : 5;
+  const cols = top ? 7 : 6;
 
   return html`<div class="detail">
     <div class="muted crumbs"><a href=${`#/p/${enc(project)}/executions`}>Executions</a> ›
@@ -403,7 +405,7 @@ export function ExecutionDetailPage({ project, execKey }) {
     <table class="tbl exec">
       <thead><tr><th>Test</th><th>Version</th>
         ${top ? html`<th>First (${e.key})</th><th>Final</th>` : html`<th>Result</th>`}
-        <th>Evidence</th><th></th></tr></thead>
+        <th>Evidence</th><th>Bugs</th><th></th></tr></thead>
       <tbody>${rows.map(({ item, runs, change, from }) => html`
         <tr key=${item.test_key} class=${"clickable" + (open === item.test_key ? " open" : "")}
             onClick=${(ev) => { if (!ev.target.closest || !ev.target.closest("a,button")) toggle(item.test_key); }}>
@@ -416,6 +418,7 @@ export function ExecutionDetailPage({ project, execKey }) {
             <td><${VerdictText} verdict=${item.final_verdict} from=${from} /></td>`
             : html`<td><${VerdictText} verdict=${item.verdict} /></td>`}
           <td><${EvidenceCounts} evidence=${evidenceOf(runs.map((r) => r.id))} /></td>
+          <td><${BugChips} project=${project} bugs=${bugsOf(runs.map((r) => r.id))} /></td>
           <td><button type="button" class="btn small" aria-expanded=${open === item.test_key}
               onClick=${() => toggle(item.test_key)}>${open === item.test_key ? "Hide run" : "Open run"}</button></td>
         </tr>

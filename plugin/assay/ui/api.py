@@ -159,12 +159,13 @@ def _execution(svc, key: str) -> dict:
             """select distinct on (v.test_id) t.key, v.title from test_versions v join tests t on t.id = v.test_id
                where t.key = any(%s) order by v.test_id, v.version desc""",
             (list({i.test_key for i in execution.items}),))}
+        bugs = queries._bugs_by_run(conn, run_ids)
     evidence: dict[str, list[dict]] = {}
     for r in rows:
         evidence.setdefault(str(r["run_id"]), []).append(_plain({k: r[k] for k in ("id", "label", "media_type",
                                                                                    "size_bytes")}))
     return {"execution": execution.to_dict(), "reruns": [e.to_dict() for e in reruns], "titles": titles,
-            "evidence": evidence}
+            "evidence": evidence, "bugs": bugs}
 
 
 def _search(svc, project, q):

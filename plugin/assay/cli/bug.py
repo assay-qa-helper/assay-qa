@@ -131,3 +131,11 @@ def show(args):
          args=[arg("--status"), arg("--test"), arg("--run"), PROJECT_ARG])
 def list_(args):
     return {"bugs": [b.to_dict() for b in backend().list_bugs(project_key(args), args.status, args.test, args.run)]}
+
+
+@command("bug", "import", help="Keep bugs filed before Assay kept them: fetched tracker issues that name the tests that "
+                               "found them ('Found by ACME-T5'); --dry-run lists them without saving",
+         args=[arg("--dry-run", action="store_true"), PROJECT_ARG])
+def import_(args):
+    found = backend().import_filed_bugs(project_key(args), dry_run=args.dry_run)
+    return {"dry_run": args.dry_run, "bugs": found}

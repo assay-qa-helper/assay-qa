@@ -152,3 +152,48 @@ class BugsMixin(ServiceBase):
                                          self._uuid(run_id, "run id") if run_id else None,
                                          self._uuid(run_id, "run id") if run_id else None)).fetchall()
             return [self._bug(conn, r) for r in rows]
+
+    def import_filed_bugs(self, project: str, dry_run: bool = False) -> list[dict]:
+        """Bugs filed before Assay kept them: tracker issues fetched as sources whose text says which tests found them
+        ("Found by ACME-T5"). Each becomes a filed bug with those tests and each test's last failed or mismatched run
+        before the issue was fetched. Issues already kept are skipped, so it is safe to run again."""
+        import re
+
+        found: list[dict] = []
+        with self.db.connect() as conn:
+            p = self._project_row(conn, project)
+            known = {r["tracker_key"] for r in conn.execute(
+                "select tracker_key from bugs where project_id = %s and tracker_key is not null", (p["id"],))}
+            rows = conn.execute("""select title, origin, content, created_at from sources
+                                   where project_id = %s and kind = 'issue_snapshot' order by created_at""",
+                                (p["id"],)).fetchall()
+            test_key = re.compile(rf"\b{re.escape(project)}-T\d+\b")
+            for s in rows:
+                m = re.match(r"^\s*([A-Z][A-Z0-9_]*-\d+)\s*:\s*(.+)$", s["title"] or "")
+                if not m or m.group(1) in known or not re.search(r"(?i)\bfound by\b", s["content"] or ""):
+                    continue
+                keys = [k for k in dict.fromkeys(test_key.findall(s["content"]))
+                        if conn.execute("select 1 from tests where key = %s and project_id = %s",
+                                        (k, p["id"])).fetchone()]
+                if not keys:
+                    continue
+                runs = []
+                for k in keys:
+                    r = conn.execute("""select r.id from runs r join test_versions v on v.id = r.test_version_id
+                                        join tests t on t.id = v.test_id
+                                        where t.key = %s and r.verdict in ('fail', 'blocked', 'mismatch', 'not_runnable')
+                                          and r.created_at <= %s order by r.created_at desc limit 1""",
+                                     (k, s["created_at"])).fetchone()
+                    if r:
+                        runs.append(str(r["id"]))
+                found.append({"tracker_key": m.group(1), "summary": m.group(2).strip(), "tracker_url": s["origin"],
+                              "tests": keys, "runs": runs})
+                known.add(m.group(1))
+        if dry_run:
+            return found
+        out = []
+        for f in found:
+            bug = self.record_filed_bug(project, f["tracker_key"], f["summary"], f["tracker_url"] or None, "",
+                                        f["runs"], f["tests"])
+            out.append({**f, "key": bug.key})
+        return out

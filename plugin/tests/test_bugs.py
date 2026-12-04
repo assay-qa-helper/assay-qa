@@ -101,3 +101,24 @@ def test_only_the_main_session_files_links_or_dismisses(svc):
     for cmd in ("assay bug create ACME-B1", "assay bug link ACME-B1 --tracker-key X", "assay bug dismiss ACME-B1"):
         assert denied(cmd), cmd
     assert not denied("assay bug draft --file b.json") and not denied("assay bug list")
+
+
+def test_import_keeps_bugs_filed_before_assay_kept_them(svc, acme, run_cli):
+    """Bug triage fetched each new issue as a source; one that says "Found by <test>" becomes a filed bug with that
+    test and its last mismatched or failed run. Running it again adds nothing."""
+    content = ("# SHOP-7: Coupon gives no discount\n\nStatus: To Do\nURL: https://yt.example.test/issue/SHOP-7\n\n"
+               f"## Description\n\nSteps…\n\nFound by {acme['test']} (trial).")
+    svc.add_source("ACME", "issue_snapshot", "SHOP-7: Coupon gives no discount", content,
+                   "https://yt.example.test/issue/SHOP-7")
+    svc.add_source("ACME", "issue_snapshot", "ACME-12: Share a notebook", "# ACME-12\n\nA story.", "https://x/ACME-12")
+    run_cli("project", "use", "ACME")
+    dry = run_cli("bug", "import", "--dry-run")
+    assert dry["dry_run"] and [(b["tracker_key"], b["tests"], b["runs"]) for b in dry["bugs"]] == [
+        ("SHOP-7", [acme["test"]], [acme["run"]])]
+    assert svc.list_bugs("ACME") == []
+    out = run_cli("bug", "import")["bugs"]
+    assert [(b["key"], b["tracker_key"]) for b in out] == [("ACME-B1", "SHOP-7")]
+    bug = svc.get_bug("ACME-B1")
+    assert (bug.status, bug.summary, bug.tracker_url, bug.run_ids, bug.test_keys) == (
+        "filed", "Coupon gives no discount", "https://yt.example.test/issue/SHOP-7", [acme["run"]], [acme["test"]])
+    assert run_cli("bug", "import")["bugs"] == []

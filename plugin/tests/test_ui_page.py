@@ -1108,3 +1108,15 @@ def test_bug_writes_through_the_api(seeded, svc):
     status, body = post(f"/api/bugs/{b.key}/dismiss", {})
     assert status == 200 and (body["bug"]["status"], body["bug"]["note"]) == ("dismissed", "via: ui")
     assert post(f"/api/bugs/{b.key}/link", {"tracker_key": ""})[0] == 400
+
+
+def test_execution_rows_link_their_bugs(full, svc):
+    """An execution names the bugs its runs found: the tracker issue once filed, the draft until then."""
+    filed = svc.record_filed_bug("ACME", "SHOP-7", "Price check refuses 0", "https://yt.example.test/issue/SHOP-7",
+                                 run_ids=[full["run"]])
+    result = _render(full, [{"hash": f"#/p/ACME/executions/{full['e1']}"}])
+    text = result["steps"][0]["text"]
+    assert "Bugs" in text and "SHOP-7 ↗" in text and filed.key not in text  # either the link or the draft, not both
+    draft = svc.draft_bug("ACME", "Another", run_ids=[full["run"]])
+    text = _render(full, [{"hash": f"#/p/ACME/executions/{full['e1']}"}])["steps"][0]["text"]
+    assert "SHOP-7 ↗" in text and f"{draft.key} · draft" in text
