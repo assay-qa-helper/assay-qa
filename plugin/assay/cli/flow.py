@@ -86,7 +86,7 @@ def finish(args):
 
     plugin_config.write_stamp()
     plugin_config.clear_failure()
-    opts = plugin_config.read_options(os.environ)
+    opts = plugin_config.current_options(os.environ)
     result = None
     if opts:
         result = plugin_config.apply(opts, backend)
@@ -119,7 +119,13 @@ def check(args):
         elif tracker.get("type"):
             alias = tracker.get("token_alias") or "youtrack"
             out["tracker"] = "ok" if config.secret(alias) else "missing_token"
-            if out["tracker"] == "missing_token":
+            from assay import plugin_config
+
+            if out["tracker"] == "missing_token" and plugin_config.tracker_mcp_available(tracker["type"]):
+                out["tracker"] = "mcp_available"  # Claude Code already reaches the tracker: no token needed
+                hints.append(f"tracker: Claude Code has the {tracker['type']} MCP server; use it instead of a token: "
+                             f"assay project set {out['project']} tracker.access mcp --base-version N")
+            elif out["tracker"] == "missing_token":
                 hints.append(f"tracker token: assay secret set {alias} (paste the token on stdin)")
         else:
             hints.append("tracker: assay project set KEY tracker.type youtrack, tracker.base_url, tracker.token_alias")

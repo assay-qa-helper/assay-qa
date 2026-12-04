@@ -35,6 +35,85 @@ def read_options(env) -> dict:
     return out
 
 
+# --- install answers outside hooks ------------------------------------------------------------
+# Claude Code hands the install answers only to hook processes. When the first install fails and is finished later
+# (by /assay:setup through Bash), they would be gone, and setup would ask for everything again. So the session-start
+# hook keeps them: the token goes to Assay's secrets store at once, everything else to a file only the user can read.
+SECRET_OPTIONS = ("tracker_token",)
+
+
+def _saved_file() -> Path:
+    return paths.home() / "state" / "install-options.json"
+
+
+def save_options(opts: dict) -> None:
+    from assay import config
+
+    tracker = (opts.get("tracker") or "youtrack").lower()
+    if opts.get("tracker_token") and tracker in SUPPORTED_TRACKERS:
+        config.set_secret(tracker, opts["tracker_token"])
+    keep = {k: v for k, v in opts.items() if k not in SECRET_OPTIONS}
+    f = _saved_file()
+    f.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(f, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        json.dump(keep, fh, indent=2, sort_keys=True)
+    os.chmod(f, 0o600)
+
+
+def saved_options() -> dict:
+    f = _saved_file()
+    try:
+        data = json.loads(f.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return {k: str(v) for k, v in data.items() if isinstance(k, str) and v is not None and str(v).strip()}
+
+
+def current_options(env) -> dict:
+    """The install answers: from the hook's environment when there, else the ones the session-start hook kept."""
+    return read_options(env) or saved_options()
+
+
+# --- the tracker's MCP server ------------------------------------------------------------------
+
+def _mcp_servers() -> list[tuple[str, str]]:
+    """(name, url or command) of every MCP server Claude Code knows: user and project scope in ~/.claude.json, the
+    current folder's .mcp.json, and installed plugins (by name)."""
+    out = []
+
+    def collect(servers):
+        if isinstance(servers, dict):
+            for name, spec in servers.items():
+                spec = spec if isinstance(spec, dict) else {}
+                out.append((str(name), str(spec.get("url") or spec.get("command") or "")))
+
+    for f in (Path.home() / ".claude.json", Path.cwd() / ".mcp.json"):
+        try:
+            data = json.loads(f.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        collect(data.get("mcpServers"))
+        for proj in (data.get("projects") or {}).values() if isinstance(data.get("projects"), dict) else []:
+            if isinstance(proj, dict):
+                collect(proj.get("mcpServers"))
+    try:
+        installed = json.loads((Path.home() / ".claude" / "plugins" / "installed_plugins.json").read_text())
+        plugins = installed.get("plugins", installed) if isinstance(installed, dict) else {}
+        out.extend((str(name), "plugin") for name in plugins)
+    except (OSError, ValueError, AttributeError):
+        pass
+    return out
+
+
+TRACKER_MCP_HINTS = {"youtrack": ("youtrack",), "jira": ("atlassian", "jira")}
+
+
+def tracker_mcp_available(tracker: str) -> bool:
+    hints = TRACKER_MCP_HINTS.get(tracker, ())
+    return any(h in name.lower() or h in where.lower() for name, where in _mcp_servers() for h in hints)
+
+
 def parse_environments(text: str) -> dict:
     envs = {}
     for part in (p.strip() for p in text.split(",")):
@@ -81,6 +160,11 @@ def apply(opts: dict, backend_factory) -> dict:
         config.set_value("browser_driver", opts["browser_driver"].lower())
         applied.append("browser_driver")
     alias = tracker
+    if access == "api" and not opts.get("tracker_token") and not config.secret(alias) \
+            and tracker_mcp_available(tracker):
+        # No token, but Claude Code already reaches the tracker through its MCP server: use that, ask for nothing.
+        access = "mcp"
+        applied.append("tracker_access=mcp")
     if opts.get("tracker_token"):
         config.set_secret(alias, opts["tracker_token"])
         applied.append("tracker_token")

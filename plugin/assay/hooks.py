@@ -337,6 +337,12 @@ def session_start(env=None) -> str:
     from assay import plugin_config
 
     env = os.environ if env is None else env
+    opts = plugin_config.read_options(env)
+    if opts:  # kept for a later `assay setup finish` outside hooks, where Claude Code does not pass them
+        try:
+            plugin_config.save_options(opts)
+        except Exception:  # never block the session over it
+            pass
     if plugin_config.bootstrap_needed():
         failure = plugin_config.last_failure()
         if failure and not plugin_config.setup_running():
@@ -344,7 +350,6 @@ def session_start(env=None) -> str:
                     f"/assay:setup. Log: {plugin_config.setup_log()}")
         return "Assay: " + plugin_config.start_bootstrap()
     notes = []
-    opts = plugin_config.read_options(env)
     if opts and plugin_config.options_changed(opts):
         try:
             out = plugin_config.apply(opts, _default_backend)

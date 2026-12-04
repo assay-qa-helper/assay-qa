@@ -23,17 +23,37 @@ step "finding Python 3.11 or 3.12"
 PY=""
 # Search from / without VIRTUAL_ENV so a virtualenv of whatever project Claude Code was started in
 # is never picked up; Assay's venv must not depend on another project's environment.
-uvfind() { (cd / && env -u VIRTUAL_ENV uv python find --no-project '>=3.11,<3.13' 2>/dev/null) || true; }
-if command -v uv >/dev/null 2>&1; then
+UV="$(command -v uv 2>/dev/null || true)"
+if [ -z "$UV" ] && [ -x "$QA_HOME/tools/bin/uv" ]; then  # the uv Assay installed for itself earlier
+  UV="$QA_HOME/tools/bin/uv"; UV_PYTHON_INSTALL_DIR="$QA_HOME/python"; export UV_PYTHON_INSTALL_DIR
+fi
+uvfind() { (cd / && env -u VIRTUAL_ENV "$UV" python find --no-project '>=3.11,<3.13' 2>/dev/null) || true; }
+uvget() { "$UV" python install 3.12 >/dev/null 2>&1 && PY="$(uvfind)"; }
+if [ -n "$UV" ]; then
   PY="$(uvfind)"
-  if [ -z "$PY" ]; then uv python install 3.12 >/dev/null 2>&1 && PY="$(uvfind)"; fi
+  [ -n "$PY" ] || uvget
 fi
 if [ -z "$PY" ]; then
   for c in python3.12 python3.11 python3; do
     if command -v "$c" >/dev/null 2>&1 && ok "$(command -v "$c")"; then PY="$(command -v "$c")"; break; fi
   done
 fi
-[ -n "$PY" ] || fail "Assay needs Python 3.11 or 3.12. Install uv (brew install uv) and run setup again."
+# Only a newer (or older) Python and no uv: install uv into Assay's own folder with that Python's pip (no Homebrew,
+# nothing on PATH, nothing else on the machine changes), then let it fetch a Python 3.12 just for Assay.
+if [ -z "$PY" ]; then
+  ANY="$(command -v python3 2>/dev/null || true)"
+  if [ -n "$ANY" ]; then
+    step "no Python 3.11 or 3.12 here: installing uv for Assay only, then Python 3.12"
+    rm -rf "$QA_HOME/tools"
+    if "$ANY" -m venv "$QA_HOME/tools" >/dev/null 2>&1 \
+       && "$QA_HOME/tools/bin/python" -m pip install -q uv >/dev/null 2>&1; then
+      UV="$QA_HOME/tools/bin/uv"
+      UV_PYTHON_INSTALL_DIR="$QA_HOME/python"; export UV_PYTHON_INSTALL_DIR
+      uvget
+    fi
+  fi
+fi
+[ -n "$PY" ] || fail "Assay needs Python 3.11 or 3.12 and could not install one by itself (no network to PyPI or the Python downloads?). Install Python 3.12, or uv, and run setup again."
 # If what we found is itself inside a virtualenv, use the interpreter that virtualenv was made from.
 PY="$("$PY" -c 'import sys; print(getattr(sys, "_base_executable", None) or sys.executable)')"
 

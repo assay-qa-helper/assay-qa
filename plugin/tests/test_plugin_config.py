@@ -7,6 +7,8 @@ import pytest
 from assay import config, hooks, plugin_config
 from assay.errors import Invalid
 
+REAL_MCP_SERVERS = plugin_config._mcp_servers  # conftest hides this machine's servers from every test
+
 PLUGIN = Path(__file__).resolve().parents[1]
 
 
@@ -151,10 +153,10 @@ def test_failed_install_is_reported_not_retried(qa_home, monkeypatch):
     monkeypatch.setattr(plugin_config, "_spawn_setup", lambda log: started.append(log))
     failed = qa_home / "state" / "setup.failed"
     failed.parent.mkdir(parents=True)
-    failed.write_text("Assay needs Python 3.11 or 3.12. Install uv (brew install uv) and run setup again.")
+    failed.write_text("Assay needs Python 3.11 or 3.12 and could not install one by itself.")
     msg = hooks.session_start(env={})
     assert not started
-    assert "brew install uv" in msg and "/assay:setup" in msg
+    assert "could not install one by itself" in msg and "/assay:setup" in msg
 
 
 def test_setup_finish_writes_stamp_and_applies_options(qa_home, run_cli, monkeypatch):
@@ -187,3 +189,71 @@ def test_story_snapshot_stores_issue_source(run_cli, tmp_path):
     src = run_cli("source", "show", out["source_id"])["source"]
     assert src["kind"] == "issue_snapshot" and "Only the owner can share." in src["content"]
     assert src["metadata"] == {"key": "ACME-12", "via": "mcp"}
+
+
+def test_install_answers_survive_a_failed_first_install(qa_home, run_cli, monkeypatch):
+    """The hook keeps the answers (token in the secrets store, the rest in a file only the user can read), so a later
+    `setup finish` outside hooks (no CLAUDE_PLUGIN_OPTION_* there) still applies them and setup asks nothing again."""
+    monkeypatch.setattr(plugin_config, "_spawn_setup", lambda log: None)
+    env = opts_env(project_key="acme", project_name="Acme Notes", tracker_url="https://yt.example.test",
+                   tracker_token="secret-token", environments="staging=https://staging.example.test")
+    hooks.session_start(env=env)  # the venv is missing: the install starts in the background
+    saved = qa_home / "state" / "install-options.json"
+    assert saved.stat().st_mode & 0o777 == 0o600
+    assert "secret-token" not in saved.read_text() and config.secret("youtrack") == "secret-token"
+    venv_py = config.paths.venv_dir() / "bin" / "python"
+    venv_py.parent.mkdir(parents=True)
+    venv_py.write_text("")
+    for k in list(__import__("os").environ):
+        if k.startswith(plugin_config.PREFIX):
+            monkeypatch.delenv(k)
+    out = run_cli("setup", "finish")
+    assert out["plugin_config"]["missing"] == []
+    project = run_cli("project", "show", "ACME")["project"]
+    assert project["name"] == "Acme Notes" and project["settings"]["environments"] == {
+        "staging": "https://staging.example.test"}
+
+
+def test_a_connected_tracker_mcp_replaces_the_missing_token(qa_home, svc, monkeypatch):
+    monkeypatch.setattr(plugin_config, "_mcp_servers", lambda: [("youtrack", "https://acme.youtrack.cloud/mcp")])
+    out = plugin_config.apply({"project_key": "ACME", "tracker": "youtrack", "tracker_access": "api",
+                               "tracker_url": "https://acme.youtrack.cloud"}, lambda: svc)
+    assert "tracker_access=mcp" in out["applied"] and "tracker_token" not in out["missing"]
+    assert svc.get_project("ACME").settings["tracker"]["access"] == "mcp"
+    config.set_secret("youtrack", "t")  # with a token, api stays api
+    out = plugin_config.apply({"project_key": "ACME", "tracker": "youtrack", "tracker_access": "api",
+                               "tracker_url": "https://acme.youtrack.cloud"}, lambda: svc)
+    assert "tracker_access=mcp" not in out["applied"]
+    assert svc.get_project("ACME").settings["tracker"]["access"] == "api"
+
+
+def test_mcp_servers_are_found_in_claude_json_mcp_json_and_plugins(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    (home / ".claude" / "plugins").mkdir(parents=True)
+    (home / ".claude.json").write_text(json.dumps({
+        "mcpServers": {"tracker": {"type": "http", "url": "https://acme.youtrack.cloud/mcp"}},
+        "projects": {"/x": {"mcpServers": {"pw": {"command": "npx @playwright/mcp"}}}}}))
+    (home / ".claude" / "plugins" / "installed_plugins.json").write_text(json.dumps(
+        {"plugins": {"atlassian@claude-plugins": [{}]}}))
+    work = tmp_path / "work"
+    work.mkdir()
+    (work / ".mcp.json").write_text(json.dumps({"mcpServers": {"other": {"url": "https://x.test"}}}))
+    monkeypatch.setattr(Path, "home", lambda: home)
+    monkeypatch.setattr(plugin_config, "_mcp_servers", REAL_MCP_SERVERS)
+    monkeypatch.chdir(work)
+    names = {n for n, _ in plugin_config._mcp_servers()}
+    assert names == {"tracker", "pw", "other", "atlassian@claude-plugins"}
+    assert plugin_config.tracker_mcp_available("youtrack") and plugin_config.tracker_mcp_available("jira")
+    (home / ".claude.json").write_text("{}")
+    assert not plugin_config.tracker_mcp_available("youtrack")
+
+
+def test_setup_check_offers_the_tracker_mcp_instead_of_a_token(run_cli, monkeypatch):
+    run_cli("project", "create", "ACME", "--name", "Acme")
+    run_cli("project", "use", "ACME")
+    run_cli("project", "set", "ACME", "tracker.type", "youtrack", "--base-version", 1)
+    assert run_cli("setup", "check")["tracker"] == "missing_token"
+    monkeypatch.setattr(plugin_config, "_mcp_servers", lambda: [("youtrack", "https://acme.youtrack.cloud/mcp")])
+    out = run_cli("setup", "check")
+    assert out["tracker"] == "mcp_available"
+    assert any("tracker.access mcp" in h for h in out["hints"]) and not any("secret set" in h for h in out["hints"])

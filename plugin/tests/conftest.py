@@ -2,6 +2,14 @@ import pytest
 
 
 @pytest.fixture(autouse=True)
+def no_tracker_mcp(monkeypatch):
+    """Tests never see this machine's Claude Code configuration (its MCP servers and plugins)."""
+    from assay import plugin_config
+
+    monkeypatch.setattr(plugin_config, "_mcp_servers", lambda: [])
+
+
+@pytest.fixture(autouse=True)
 def qa_home(tmp_path, monkeypatch):
     """Every test runs against its own ASSAY_HOME."""
     home = tmp_path / "qa-home"

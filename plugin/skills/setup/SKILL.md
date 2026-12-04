@@ -10,20 +10,28 @@ and act on `hints`.
 
 Most of setup happens without this skill: when the plugin is installed, Claude Code asks for the
 tracker, its URL and token, the project, the browser driver and the environments, and on the next
-start Assay installs itself in the background and applies those answers. This skill finishes what
-is left. Start with `assay setup check` and skip every step it already shows as done. Install answers
-can be changed with `/plugin configure assay@assay`; Assay applies them on the next start.
+start Assay installs itself in the background and applies those answers. Assay keeps the answers, so
+they still apply when the first install failed and is finished later. This skill finishes what is
+left: start with `assay setup check` and skip every step it already shows as done; never ask again for
+something the install form covered. Install answers can be changed with
+`/plugin configure assay@assay`; Assay applies them on the next start.
 
-1. **Install.** If `assay setup check` fails or reports no venv, look at `~/.assay/state/setup.failed`
-   and `~/.assay/logs/setup.log`, fix the cause with the user (usually: `brew install uv` on macOS, or
-   install Python 3.12), then run `"${CLAUDE_PLUGIN_ROOT}/bin/assay-setup"`. It creates
-   `~/.assay/venv` with Python 3.11 or 3.12, starts the local database and applies the install answers.
-2. **Who is testing.** Ask for the tester's name and email, then
-   `assay config set user.name "<name>"` and `assay config set user.email "<email>"`. Every record they
-   create carries this name.
-3. **Project.** Ask for a short project key (2–16 upper-case letters or digits) and a name.
+1. **Install.** If `assay setup check` fails or reports no venv, run `"${CLAUDE_PLUGIN_ROOT}/bin/assay-setup"`.
+   It finds Python 3.11 or 3.12; if the machine only has another version, it installs uv and a Python
+   3.12 inside `~/.assay` by itself (nothing else on the machine changes). It then creates
+   `~/.assay/venv`, starts the local database and applies the saved install answers. Only if it still
+   fails, read `~/.assay/state/setup.failed` and `~/.assay/logs/setup.log` and fix the cause with the
+   user (usually no network to PyPI or to the Python downloads).
+2. **Who is testing.** If `assay config show` has no `user.name`, take the name and email from
+   `git config user.name` and `git config user.email` and ask the user only to confirm them (ask for
+   them only when git has none), then `assay config set user.name "<name>"` and
+   `assay config set user.email "<email>"`. Every record they create carries this name.
+3. **Project.** Skip this when `assay setup check` shows a project. Otherwise ask for a short project key (2–16 upper-case letters or digits) and a name.
    `assay project create KEY --name "<name>"`, then `assay project use KEY`.
-4. **Tracker.** If the install answers chose tracker access `mcp`, there is no token to store: check
+4. **Tracker.** When no token was given and Claude Code already has the tracker's MCP server (YouTrack's,
+   or the Atlassian plugin for Jira), Assay uses it and `assay setup check` shows `tracker: mcp`, or
+   `tracker: mcp_available` with the one command that switches to it: run that, and never ask for a
+   token then. If the install answers chose tracker access `mcp`, there is no token to store: check
    that `/mcp` lists the tracker's MCP server as connected. If it is missing, show the user how to add
    it and let them run it themselves (YouTrack:
    `claude mcp add --transport http youtrack https://<instance>/mcp --header "Authorization: Bearer <token>"`
