@@ -30,6 +30,7 @@ ALLOWED: dict[str, tuple | None] = {
 for _agent in ("tech-analyst", "explorer", "test-reviewer", "test-executor"):
     ALLOWED[f"agents.{_agent}.model"] = ("sonnet", "opus", "haiku", "fable", None)
     ALLOWED[f"agents.{_agent}.effort"] = ("low", "medium", "high", "xhigh", "max", None)
+ALLOWED["agents.stale_hours"] = None  # a positive number of hours (checked in set_value)
 
 
 DB_PASSWORD_ALIAS = "database-password"
@@ -104,6 +105,18 @@ def _coerce(value: str | None):
     return value
 
 
+def _positive_hours(dotted: str, value: str) -> float:
+    import math
+
+    try:
+        hours = float(value)
+    except (TypeError, ValueError):
+        raise Invalid(f"{dotted} must be a positive number of hours, not '{value}'") from None
+    if not math.isfinite(hours) or hours <= 0:
+        raise Invalid(f"{dotted} must be a positive number of hours, not '{value}'")
+    return hours
+
+
 def set_value(dotted: str, value: str | None) -> dict:
     if dotted not in ALLOWED:
         raise Invalid(f"unknown setting '{dotted}'; allowed: {', '.join(ALLOWED)}")
@@ -111,6 +124,8 @@ def set_value(dotted: str, value: str | None) -> dict:
     choices = ALLOWED[dotted]
     if choices is not None and v not in choices:
         raise Invalid(f"{dotted} must be one of {[c for c in choices if c is not None]}")
+    if dotted == "agents.stale_hours" and v is not None:
+        v = _positive_hours(dotted, v)
     cfg = load()
     parts = dotted.split(".")
     node = cfg

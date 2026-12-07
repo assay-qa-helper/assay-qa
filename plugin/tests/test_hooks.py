@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from assay import dispatch, hooks
+from assay import agent_bindings, dispatch, hooks
 from assay.errors import Unavailable
 
 POLICY = hooks.load_policy()
@@ -45,17 +45,24 @@ def test_tracker_write_needs_gate(svc, project):
     assert not decide(bash("assay story comment ACME-12 --body-file q.md", **SUB), svc).allow
 
 
-def test_browser_allowed_for_runner_marker_only(svc):
+def _bound(agent_id, agent, item="ACME-12", run_id="r-" + "0" * 34):
+    """A binding file, as the hook writes it after `assay dispatch bind` (no database needed)."""
+    agent_bindings.write(agent_id, {"agent_run_id": run_id, "agent": agent, "item": item, "mode": None,
+                                    "project": "ACME"})
+
+
+def test_browser_allowed_for_bound_runner_only():
     click = {"tool_name": "mcp__plugin_playwright_playwright__browser_click", "tool_input": {}}
     assert not decide({**click, **SUB}).allow
     assert not decide(bash("playwright-cli click e12", **SUB)).allow
-    dispatch.write_marker("test-executor", "ACME-12", None)
+    _bound("a1", "test-executor")
     assert decide({**click, **SUB}).allow
     assert decide(bash("playwright-cli click e12", **SUB)).allow
-    dispatch.clear_marker()
-    reviewer = {"agent_id": "a2", "agent_type": "assay:test-reviewer"}
-    assert not decide({**click, **reviewer}).allow
+    _bound("a2", "test-reviewer")
+    assert not decide({**click, "agent_id": "a2", "agent_type": "assay:test-reviewer"}).allow
+    _bound("a3", "explorer")
     assert decide({**click, "agent_id": "a3", "agent_type": "assay:explorer"}).allow
+    assert not decide({**click, "agent_id": "a9", "agent_type": "assay:explorer"}).allow  # not bound
 
 
 def test_main_browser_is_unrestricted():
@@ -161,25 +168,26 @@ CLICK = {"tool_name": "mcp__plugin_playwright_playwright__browser_click", "tool_
 EXECUTOR = {"agent_id": "a4", "agent_type": "assay:test-executor"}
 
 
-def test_registered_executor_with_marker_may_use_browser():
-    dispatch.write_marker("test-executor", "ACME-12", None)
+def test_bound_executor_may_use_browser():
+    _bound("a4", "test-executor")
+    assert decide({**CLICK, **EXECUTOR}).allow
+
+
+def test_registered_executor_without_binding_is_unbound():
+    assert not decide({**CLICK, **EXECUTOR}).allow
+    assert hooks.resolve_profile(EXECUTOR) == "unbound"
+    dispatch.write_marker("test-executor", "ACME-12", None)  # an old marker never grants an assay:* agent
     try:
-        assert decide({**CLICK, **EXECUTOR}).allow
+        assert hooks.resolve_profile(EXECUTOR) == "unbound"
     finally:
         dispatch.clear_marker()
-
-
-def test_registered_executor_without_marker_gets_no_browser():
-    assert not decide({**CLICK, **EXECUTOR}).allow
-    assert hooks.resolve_profile(EXECUTOR) == "subagent-unknown"
 
 
 def test_registered_executor_cannot_spawn_agents():
-    dispatch.write_marker("test-executor", "ACME-12", None)
-    try:
-        assert not decide({**EXECUTOR, "tool_name": "Agent", "tool_input": {}}).allow
-    finally:
-        dispatch.clear_marker()
+    _bound("a4", "test-executor")
+    assert hooks.resolve_profile(EXECUTOR) == "test-executor"
+    d = decide({**EXECUTOR, "tool_name": "Agent", "tool_input": {}})
+    assert not d.allow and "not available to the test-executor agent" in d.message
 
 
 def test_fallback_general_purpose_keeps_marker_profile():
@@ -215,7 +223,8 @@ def test_browser_navigation_to_ui_denied_for_all():
     f.parent.mkdir(parents=True, exist_ok=True)
     f.write_text(json.dumps({"port": 51234, "pid": 1, "control": "x"}))
     nav = "mcp__plugin_playwright_playwright__browser_navigate"
-    dispatch.write_marker("test-executor", "ACME-12", None)  # even the one agent allowed a browser
+    _bound("a1", "test-executor")  # even the agents allowed a browser
+    _bound("a3", "explorer")
     try:
         for who in ({}, SUB, {"agent_id": "a3", "agent_type": "assay:explorer"}):
             for url in ("http://127.0.0.1:51234/", "http://localhost:51234/login#k", "localhost:51234",
@@ -230,7 +239,7 @@ def test_browser_navigation_to_ui_denied_for_all():
             assert decide({"tool_name": nav, "tool_input": {"url": "https://staging.app.local:51234/"}, **who}).allow
         assert decide(bash("playwright-cli open http://127.0.0.1:3000/")).allow
     finally:
-        dispatch.clear_marker()
+        agent_bindings.remove_for_run("r-" + "0" * 34)
     f.unlink()
     assert decide({"tool_name": nav, "tool_input": {"url": "http://127.0.0.1:51234/"}}).allow  # no UI running
 
@@ -377,3 +386,229 @@ def test_subagent_denied_test_area_writes():
         assert not decide(bash(cmd, **SUB)).allow, cmd
         assert decide(bash(cmd)).allow, cmd
     assert decide(bash("assay test areas ACME-T1", **SUB)).allow
+
+
+# ---------------------------------------------------------------- agent runs: bind, then rules and item come from it
+
+BIND_MSG = "assay dispatch bind <agent run id>"
+
+
+def _run(svc, agent="test-executor", item="ACME-12", browser=None):
+    return svc.start_agent_run("ACME", agent, item, None, None, browser)
+
+
+def _bind_cmd(run_id, who):
+    return bash(f'"${{CLAUDE_PLUGIN_ROOT}}/bin/assay" dispatch bind {run_id}', **who)
+
+
+def test_unbound_assay_agent_blocked_until_bind():
+    who = {"agent_id": "a1", "agent_type": "assay:explorer"}
+    assert hooks.resolve_profile(who) == "unbound"
+    d = decide({**CLICK, **who})
+    assert not d.allow and BIND_MSG in d.message
+    for tool, ti in (("Read", {"file_path": "/etc/hosts"}), ("Bash", {"command": "ls"})):
+        d = decide({"tool_name": tool, "tool_input": ti, **who})
+        assert not d.allow and BIND_MSG in d.message, tool
+
+
+def test_bind_command_binds_and_allows(svc, project):
+    run = _run(svc)
+    who = {"agent_id": "a1", "agent_type": "assay:test-executor", "session_id": "claude-s1"}
+    d = decide(_bind_cmd(run.id, who), svc)
+    assert d.allow, d.message
+    row = svc.get_agent_run(run.id)
+    assert row.claude_agent_id == "a1" and row.claude_session_id == "claude-s1"
+    assert agent_bindings.read("a1")["agent_run_id"] == str(run.id)
+    assert hooks.resolve_profile(who) == "test-executor"
+    assert decide({**CLICK, **who}, svc).allow
+    assert decide(_bind_cmd(run.id, who), svc).allow  # binding again is harmless
+
+
+def test_two_executors_use_own_items(svc, project):
+    import copy
+
+    policy = copy.deepcopy(POLICY)
+    policy["profiles"]["test-executor"]["require"] = [
+        {"tools": ["mcp__*__gated_write"], "predicate": "gate_present", "gate": "tracker_write",
+         "message": "{key} needs tracker_write"}]
+    for key in ("ACME-12", "ACME-13"):
+        svc.open_session("ACME", key, "A", "analysis")
+    r12, r13 = _run(svc, item="ACME-12"), _run(svc, item="ACME-13")
+    a1 = {"agent_id": "a1", "agent_type": "assay:test-executor", "session_id": "s"}
+    a2 = {"agent_id": "a2", "agent_type": "assay:test-executor", "session_id": "s"}
+    assert decide(_bind_cmd(r12.id, a1), svc).allow
+    assert decide(_bind_cmd(r13.id, a2), svc).allow
+    call = {"tool_name": "mcp__x__gated_write", "tool_input": {"text": "no key in here"}}
+
+    def check(who):
+        return hooks.pre_tool_use({**call, **who}, policy, lambda: svc)
+
+    d1, d2 = check(a1), check(a2)
+    assert not d1.allow and "ACME-12 needs tracker_write" in d1.message
+    assert not d2.allow and "ACME-13 needs tracker_write" in d2.message
+    svc.approve_gate("ACME-13", "tracker_write")
+    assert not check(a1).allow
+    assert check(a2).allow
+
+
+def test_general_purpose_fallback_binds(svc, project):
+    run = _run(svc, agent="explorer")
+    who = {"agent_id": "g1", "agent_type": "general-purpose", "session_id": "s"}
+    assert hooks.resolve_profile(who) == "subagent-unknown"
+    assert not decide({**CLICK, **who}, svc).allow
+    assert decide(_bind_cmd(run.id, who), svc).allow
+    assert hooks.resolve_profile(who) == "explorer"
+    assert decide({**CLICK, **who}, svc).allow
+
+
+def test_bind_wrong_agent_type_denied(svc, project):
+    run = _run(svc, agent="tech-analyst")
+    for i, agent_type in enumerate(("assay:explorer", "explorer", "assay:test-executor", "Explore")):
+        who = {"agent_id": f"x{i}", "agent_type": agent_type, "session_id": "s"}
+        d = decide(_bind_cmd(run.id, who), svc)
+        assert not d.allow, agent_type
+        assert agent_bindings.read(f"x{i}") is None
+    assert "this agent run belongs to tech-analyst" in decide(
+        _bind_cmd(run.id, {"agent_id": "x0", "agent_type": "assay:explorer"}), svc).message
+    assert svc.get_agent_run(run.id).claude_agent_id is None
+    assert decide(_bind_cmd(run.id, {"agent_id": "t1", "agent_type": "assay:tech-analyst"}), svc).allow
+
+
+def test_bind_conflicts_and_finished_runs_denied(svc, project):
+    run = _run(svc)
+    assert decide(_bind_cmd(run.id, {"agent_id": "a1", "agent_type": "assay:test-executor"}), svc).allow
+    d = decide(_bind_cmd(run.id, {"agent_id": "a2", "agent_type": "assay:test-executor"}), svc)
+    assert not d.allow and "already bound" in d.message
+    assert agent_bindings.read("a2") is None
+    done = _run(svc)
+    svc.finish_agent_run(done.id, "done")
+    d = decide(_bind_cmd(done.id, {"agent_id": "a3", "agent_type": "assay:test-executor"}), svc)
+    assert not d.allow and "not running" in d.message
+    d = decide(_bind_cmd("0" * 8 + "-0000-0000-0000-" + "0" * 12, {"agent_id": "a4", "agent_type": "assay:explorer"}),
+               svc)
+    assert not d.allow
+
+
+def test_bind_then_rest_of_command_still_checked(svc, project):
+    run = _run(svc, agent="test-reviewer")
+    who = {"agent_id": "r1", "agent_type": "assay:test-reviewer"}
+    d = decide(bash(f"assay dispatch bind {run.id} && playwright-cli open https://x.test/", **who), svc)
+    assert not d.allow and "profile=test-reviewer" in d.message
+
+
+def test_unrelated_subagent_not_blocked():
+    who = {"agent_id": "e1", "agent_type": "Explore"}
+    assert hooks.resolve_profile(who) == "subagent-unknown"
+    assert decide({"tool_name": "Read", "tool_input": {"file_path": "/etc/hosts"}, **who}).allow
+    assert decide(bash("ls -la", **who)).allow
+    d = decide({**CLICK, **who})
+    assert not d.allow and "subagent-unknown" in d.message and BIND_MSG not in d.message
+
+
+def test_legacy_marker_still_honoured_once():
+    who = {"agent_id": "g1", "agent_type": "general-purpose"}
+    dispatch.write_marker("test-executor", "ACME-12", None)
+    try:
+        assert hooks.resolve_profile(who) == "test-executor"
+        assert decide({**CLICK, **who}).allow
+        _bound("g1", "explorer")  # a binding wins over the marker
+        assert hooks.resolve_profile(who) == "explorer"
+    finally:
+        dispatch.clear_marker()
+
+
+def test_bind_db_down_fails_closed():
+    who = {"agent_id": "a1", "agent_type": "assay:test-executor"}
+    d = decide(_bind_cmd("12345678-1234-1234-1234-123456789abc", who), unavailable=True)
+    assert not d.allow and "Assay's database is unavailable" in d.message
+    assert agent_bindings.read("a1") is None
+    d = decide({**CLICK, **who}, unavailable=True)
+    assert not d.allow and BIND_MSG in d.message
+    assert hooks.resolve_profile(who) == "unbound"
+
+
+def test_subagent_still_cannot_dispatch_start():
+    for who in (SUB, {"agent_id": "a1", "agent_type": "Explore"}):
+        for cmd in ("assay dispatch start test-executor ACME-12", '"${CLAUDE_PLUGIN_ROOT}/bin/assay" dispatch done x',
+                    "assay dispatch abort 1234", "assay session init ACME-12", "assay session close ACME-W1"):
+            d = decide(bash(cmd, **who))
+            assert not d.allow and "reserved for the main session" in d.message, (who, cmd)
+    _bound("a5", "test-executor")
+    d = decide(bash("assay dispatch start explorer ACME-12", agent_id="a5", agent_type="assay:test-executor"))
+    assert not d.allow and "reserved for the main session" in d.message
+
+
+def test_subagents_cannot_touch_binding_files():
+    from assay import paths
+
+    _bound("a1", "test-executor")
+    f = next(paths.agent_bindings_dir().glob("*.json"))
+    who = {"agent_id": "a1", "agent_type": "assay:test-executor"}
+    for tool, ti in (("Read", {"file_path": str(f)}), ("Write", {"file_path": str(f), "content": "{}"}),
+                     ("Grep", {"path": str(paths.agent_bindings_dir())})):
+        assert not decide({"tool_name": tool, "tool_input": ti, **who}).allow, tool
+    for cmd in (f"echo '{{}}' > {f}", "cat ~/.assay/state/agents/x.json", "ls $ASSAY_HOME/state/agents"):
+        assert not decide(bash(cmd, **who)).allow, cmd
+
+
+def test_session_start_imports_legacy_marker(svc, project, monkeypatch):
+    import os
+    import time
+
+    from assay import config, paths
+
+    config.set_value("active_project", "ACME")
+    dispatch.write_marker("test-executor", "ACME-12", "regression")
+    hooks.import_legacy_marker(lambda: svc)
+    runs = svc.list_agent_runs("ACME")
+    assert len(runs) == 1 and runs[0].agent == "test-executor" and runs[0].item == "ACME-12"
+    assert runs[0].session_key is None and runs[0].status == "running"
+    assert paths.marker_file().is_file()
+    hooks.import_legacy_marker(lambda: svc)  # once only
+    assert len(svc.list_agent_runs("ACME")) == 1
+    svc.finish_agent_run(runs[0].id, "done")
+    hooks.import_legacy_marker(lambda: svc)  # its run is done: the marker goes
+    assert not paths.marker_file().exists()
+
+    dispatch.write_marker("explorer", "ACME-13", None)
+    old = time.time() - (dispatch.MAX_AGE_HOURS + 1) * 3600
+    os.utime(paths.marker_file(), (old, old))
+    hooks.import_legacy_marker(lambda: svc)
+    assert not paths.marker_file().exists()
+    assert len(svc.list_agent_runs("ACME", None)) == 1
+
+
+def test_legacy_marker_import_never_raises():
+    from assay import config, paths
+
+    config.set_value("active_project", "ACME")
+    dispatch.write_marker("test-executor", "ACME-12", None)
+
+    def down():
+        raise Unavailable("local database could not start")
+
+    hooks.import_legacy_marker(down)
+    assert paths.marker_file().is_file()  # kept: it still serves the running agent
+    paths.marker_file().write_text("{not json")
+    hooks.import_legacy_marker(down)
+
+
+def test_finishing_the_imported_run_clears_the_marker():
+    dispatch.write_marker("test-executor", "ACME-12", None)
+    from assay import paths
+
+    data = json.loads(paths.marker_file().read_text())
+    paths.marker_file().write_text(json.dumps({**data, "agent_run_id": "run-1"}))
+    assert dispatch.clear_marker_for_run("run-2") is False and paths.marker_file().is_file()
+    assert dispatch.clear_marker_for_run("run-1") is True and not paths.marker_file().exists()
+
+
+def test_dispatch_done_on_imported_run_clears_the_marker(svc, project, run_cli):
+    from assay import config, paths
+
+    config.set_value("active_project", "ACME")
+    dispatch.write_marker("test-executor", "ACME-12", None)
+    hooks.import_legacy_marker(lambda: svc)
+    assert paths.marker_file().is_file()
+    assert run_cli("dispatch", "done", "test-executor", "ACME-12")["agent_run"]["status"] == "done"
+    assert not paths.marker_file().exists()

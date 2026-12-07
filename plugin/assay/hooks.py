@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
-from assay import dispatch
+from assay import agent_bindings, dispatch
 from assay._yaml import yaml
 
 REGISTERED_AGENTS = {"test-reviewer": "test-reviewer", "explorer": "explorer", "tech-analyst": "tech-analyst"}
@@ -24,6 +24,10 @@ FILE_WRITE_TOOLS = {"Write", "Edit", "NotebookEdit", "MultiEdit"}
 ISSUE_KEY = re.compile(r"\b[A-Z][A-Z0-9]{1,15}-\d+\b")
 POLICY_FILE = Path(__file__).resolve().parent / "policy" / "gates.yml"
 SETUP_MSG = "Assay's database is unavailable ({reason}). Run /assay:setup, then retry."
+# A subagent's first command binds it to its own agent run; the hook does the binding before the command runs.
+BIND_RE = re.compile(r'\bassay["\']?\s+dispatch\s+bind\s+([0-9a-f-]{36})\b')
+BINDABLE = set(REGISTERED_AGENTS) | {"test-executor"}  # registered agent types: each binds only its own agent's runs
+UNBOUND_MSG = "run `assay dispatch bind <agent run id>` from your prompt first; every other tool is held until then."
 
 
 @dataclass
@@ -66,16 +70,58 @@ def effective_rules(policy: dict, profile: str) -> dict:
     return {k: [*common.get(k, []), *base.get(k, [])] for k in empty}
 
 
-def resolve_profile(payload: dict) -> str:
-    if not payload.get("agent_id"):
-        return "main"
-    agent_type = str(payload.get("agent_type") or "").rsplit(":", 1)[-1]
-    if agent_type in REGISTERED_AGENTS:
-        return REGISTERED_AGENTS[agent_type]
+def _subagent(payload: dict) -> tuple[str, dict | None]:
+    """The profile of whoever makes the call, and the context that granted it: the agent run binding (its item and
+    project), a legacy marker, or None."""
+    agent_id = payload.get("agent_id")
+    if not agent_id:
+        return "main", None
+    binding = agent_bindings.read(str(agent_id))
+    if binding is not None:
+        agent = binding.get("agent")
+        return (str(agent) if agent in MARKER_AGENTS else "subagent-unknown"), binding
+    if str(payload.get("agent_type") or "").startswith("assay:"):
+        return "unbound", None  # Assay's own agents are held until they bind to their agent run
+    # Legacy single active-agent marker, kept so an upgrade in the middle of a run keeps working (remove later).
     marker = dispatch.read_marker()
     if marker and marker.get("agent") in MARKER_AGENTS:
-        return str(marker["agent"])
-    return "subagent-unknown"
+        return str(marker["agent"]), {"item": marker.get("key")}
+    return "subagent-unknown", None
+
+
+def resolve_profile(payload: dict) -> str:
+    return _subagent(payload)[0]
+
+
+def _bind(payload: dict, run_id: str, backend_factory: Callable[[], Any]) -> str | None:
+    """Bind the calling subagent to agent run `run_id` (database row, then the local binding file).
+    Returns why it was refused, or None once bound. Any doubt refuses: the agent stays held."""
+    try:
+        svc = backend_factory()
+    except Exception as exc:
+        return SETUP_MSG.format(reason=getattr(exc, "message", None) or str(exc) or type(exc).__name__)
+    raw_type = str(payload.get("agent_type") or "")
+    agent_type = raw_type[len("assay:"):] if raw_type.startswith("assay:") else raw_type
+    try:
+        run = svc.get_agent_run(run_id)
+        if agent_type in BINDABLE:
+            if run.agent != agent_type:
+                return f"this agent run belongs to {run.agent}; a {agent_type} agent cannot bind it."
+        elif raw_type != "general-purpose":  # the fallback attempt of every dispatch; nothing else binds a run
+            return (f"this agent run belongs to {run.agent}; only that agent (or its general-purpose fallback) "
+                    "may bind it.")
+        run = svc.bind_agent_run(run_id, str(payload["agent_id"]), payload.get("session_id") or None)
+    except Exception as exc:
+        if getattr(exc, "code", None) in ("conflict", "invalid", "not_found"):
+            return getattr(exc, "message", None) or str(exc)
+        return SETUP_MSG.format(reason=getattr(exc, "message", None) or str(exc) or type(exc).__name__)
+    try:
+        agent_bindings.write(str(payload["agent_id"]), {"agent_run_id": str(run.id), "agent": run.agent,
+                                                        "item": run.item, "mode": run.mode,
+                                                        "project": run.project_key})
+    except OSError as exc:
+        return f"could not record the binding ({exc}); run `assay dispatch bind {run_id}` again."
+    return None
 
 
 def _tool_input(payload: dict) -> dict:
@@ -141,7 +187,8 @@ STATE_LOAD = re.compile(
 
 
 def _protected(paths_mod) -> list[Path]:
-    return [paths_mod.secrets_file().expanduser().resolve(), paths_mod.browser_state_dir().expanduser().resolve()]
+    return [paths_mod.secrets_file().expanduser().resolve(), paths_mod.browser_state_dir().expanduser().resolve(),
+            paths_mod.agent_bindings_dir().expanduser().resolve()]
 
 
 def _touches_protected(target: Path, home: Path, protected: list[Path]) -> bool:
@@ -272,13 +319,22 @@ def _names_ui(ti: Any) -> bool:
 
 def pre_tool_use(payload: dict, policy: dict, backend_factory: Callable[[], Any]) -> Decision:
     tool = str(payload.get("tool_name") or "")
-    profile = resolve_profile(payload)
+    profile, context = _subagent(payload)
+    if profile != "main" and tool == "Bash":
+        bind = BIND_RE.search(str(_tool_input(payload).get("command") or ""))
+        if bind:
+            refused = _bind(payload, bind.group(1), backend_factory)
+            if refused:
+                return Decision(False, f"[assay gate] profile={profile} tool={tool}: {refused}")
+            profile, context = _subagent(payload)  # the rest of the command is checked as the bound agent
     rules = effective_rules(policy, profile)
     names = tool_names(payload)
 
     def deny(why: str) -> Decision:
         return Decision(False, f"[assay gate] profile={profile} tool={tool}: {why}")
 
+    if profile == "unbound":
+        return deny(UNBOUND_MSG)
     if _names_ui(payload.get("tool_input")):  # any tool, every profile, the main session included
         return deny(UI_MSG)
     if profile != "main":
@@ -302,8 +358,10 @@ def pre_tool_use(payload: dict, policy: dict, backend_factory: Callable[[], Any]
         reason = getattr(exc, "message", None) or str(exc) or type(exc).__name__
         return deny(SETUP_MSG.format(reason=reason))
     key = issue_key(payload)
-    if profile != "main":
-        key = key or (dispatch.read_marker() or {}).get("key")
+    project = None
+    if profile != "main":  # a subagent's own item and project, from its agent run binding
+        key = key or (context or {}).get("item")
+        project = (context or {}).get("project")
     for rule in applicable:
         if rule.get("predicate") != "gate_present":
             return deny(f"policy names unknown predicate '{rule.get('predicate')}'")
@@ -314,7 +372,7 @@ def pre_tool_use(payload: dict, policy: dict, backend_factory: Callable[[], Any]
         if not key:
             return deny(message + " (no story key found in the tool input)")
         try:
-            gates = svc.gate_status(key)
+            gates = svc.gate_status(key, project)
         except Exception as exc:
             if getattr(exc, "code", None) == "not_found":
                 if profile == "main":
@@ -333,6 +391,61 @@ def _default_backend():
     return get_backend(config.load())
 
 
+def import_legacy_marker(backend_factory: Callable[[], Any]) -> None:
+    """Upgrade path for the old single active-agent marker (remove in a later release). A marker younger than
+    dispatch.MAX_AGE_HOURS becomes a `running` agent run with no session, once; the file stays (it still gives the
+    running agent its profile) until that run is finished. Older or unreadable markers are deleted. Never raises,
+    never blocks: with the database down it does nothing and tries again next session."""
+    import tempfile
+    import time
+
+    from assay import config, paths
+
+    try:
+        path = paths.marker_file()
+        if not path.is_file():
+            return
+        st = path.stat()
+        try:
+            data = json.loads(path.read_text())
+        except ValueError:
+            data = None
+        if time.time() - st.st_mtime > dispatch.MAX_AGE_HOURS * 3600 or not isinstance(data, dict) \
+                or data.get("agent") not in MARKER_AGENTS or not data.get("key"):
+            path.unlink()
+            return
+        svc = backend_factory()
+        if data.get("agent_run_id"):
+            try:
+                done = svc.get_agent_run(data["agent_run_id"]).status != "running"
+            except Exception as exc:
+                if getattr(exc, "code", None) not in ("not_found", "invalid"):
+                    raise
+                done = True
+            if done:
+                dispatch.clear_marker_for_run(str(data["agent_run_id"]))
+            return
+        project = config.load().get("active_project")
+        if not project:
+            return
+        run = svc.start_agent_run(project, str(data["agent"]), str(data["key"]), data.get("mode"), None, None)
+        data["agent_run_id"] = str(run.id)
+        fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".marker-", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w") as fh:
+                fh.write(json.dumps(data, indent=2))
+            os.utime(tmp, (st.st_atime, st.st_mtime))  # keep its age: the marker still expires on time
+            os.replace(tmp, path)
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
+    except Exception:  # never block the session over the upgrade
+        return
+
+
 def session_start(env=None) -> str:
     from assay import plugin_config
 
@@ -349,6 +462,7 @@ def session_start(env=None) -> str:
             return (f"Assay: the automatic install failed: {failure} Tell the user what to fix, then run "
                     f"/assay:setup. Log: {plugin_config.setup_log()}")
         return "Assay: " + plugin_config.start_bootstrap()
+    import_legacy_marker(_default_backend)
     notes = []
     if opts and plugin_config.options_changed(opts):
         try:

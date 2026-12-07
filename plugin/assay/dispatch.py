@@ -40,6 +40,18 @@ def clear_marker() -> bool:
     return False
 
 
+def clear_marker_for_run(agent_run_id: str) -> bool:
+    """Delete the legacy marker once the agent run it was imported as is finished."""
+    path = paths.marker_file()
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return False
+    if isinstance(data, dict) and data.get("agent_run_id") == agent_run_id:
+        return clear_marker()
+    return False
+
+
 # ---------------------------------------------------------------- prompts
 
 TEMPLATES = Path(__file__).resolve().parent / "templates" / "dispatch"

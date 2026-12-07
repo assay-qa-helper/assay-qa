@@ -62,7 +62,9 @@ def test_run_network_cli_attaches_and_deletes_raw(svc, run_cli, raw):
 
 
 def test_subagents_cannot_read_raw_network_files(qa_home):
-    from assay import hooks
+    from assay import agent_bindings, hooks
+    agent_bindings.write("x1", {"agent_run_id": "r-x1", "agent": "explorer", "item": "ACME-12", "mode": None,
+                               "project": "ACME"})  # bound, as after `assay dispatch bind`
     policy = hooks.load_policy()
     who = {"agent_id": "x1", "agent_type": "assay:explorer"}
     raw = qa_home / "tmp" / "run-1" / "net" / "2.txt"

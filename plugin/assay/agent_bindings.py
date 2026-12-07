@@ -13,12 +13,26 @@ def _file(claude_agent_id: str):
 
 
 def write(claude_agent_id: str, data: dict) -> None:
+    """Atomic: a temp file (0600) in the same folder, then os.replace. The hook reads these files on every tool
+    call, so a reader sees the old binding or the new one, never a partial file that would look unbound."""
+    import tempfile
+
     path = _file(claude_agent_id)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w") as fh:
-        fh.write(json.dumps(data, indent=2))
-    os.chmod(path, 0o600)
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    os.chmod(path.parent, 0o700)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".binding-", suffix=".tmp")  # mkstemp creates it 0600
+    try:
+        with os.fdopen(fd, "w") as fh:
+            fh.write(json.dumps(data, indent=2))
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
 
 
 def read(claude_agent_id: str) -> dict | None:

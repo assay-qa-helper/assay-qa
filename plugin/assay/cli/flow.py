@@ -93,6 +93,7 @@ def done(args):
         run_id = matches[0].id
     run = svc.finish_agent_run(run_id, "done")
     agent_bindings.remove_for_run(str(run.id))
+    dispatch.clear_marker_for_run(str(run.id))
     return {"agent_run": run.to_dict()}
 
 
@@ -117,6 +118,7 @@ def abort(args):
         return {"aborted": [], "stale": stale, "hint": "abort one with: assay dispatch abort <agent_run_id>"}
     run = svc.finish_agent_run(args.agent_run_id, "aborted")
     agent_bindings.remove_for_run(str(run.id))
+    dispatch.clear_marker_for_run(str(run.id))
     return {"agent_run": run.to_dict()}
 
 

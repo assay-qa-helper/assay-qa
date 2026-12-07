@@ -73,3 +73,22 @@ def test_bindings_file_roundtrip_and_perms():
     assert agent_bindings.read("other") is None
     assert agent_bindings.remove_for_run("r1") == 1
     assert agent_bindings.read("claude-xyz") is None
+
+
+def test_bindings_write_is_atomic(monkeypatch):
+    import os
+
+    data = {"agent_run_id": "r1", "agent": "explorer", "item": "ACME-12", "mode": None, "project": "ACME"}
+    agent_bindings.write("claude-xyz", data)
+    d = paths.agent_bindings_dir()
+    assert stat.S_IMODE(d.stat().st_mode) == 0o700
+
+    def broken(src, dst):
+        raise OSError("disk full")
+
+    with monkeypatch.context() as m:
+        m.setattr(os, "replace", broken)
+        with pytest.raises(OSError):
+            agent_bindings.write("claude-xyz", {**data, "agent": "test-executor"})
+    assert agent_bindings.read("claude-xyz") == data  # never half-written, never lost
+    assert [f.name for f in d.iterdir()] == [next(d.glob("*.json")).name]  # no temp file left behind

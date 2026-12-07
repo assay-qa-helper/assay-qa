@@ -119,3 +119,14 @@ def test_agent_model_settings():
     config.set_value("agents.explorer.effort", "low")
     config.set_value("agents.explorer.effort", None)
     assert config.load()["agents"]["explorer"]["effort"] is None
+
+
+def test_agents_stale_hours_positive_number():
+    assert config.set_value("agents.stale_hours", "2.5")["agents"]["stale_hours"] == 2.5
+    from assay.service.agent_runs import stale_hours
+
+    assert stale_hours() == 2.5
+    for bad in ("0", "-1", "abc", "nan", "inf"):
+        with pytest.raises(Invalid):
+            config.set_value("agents.stale_hours", bad)
+    assert config.load()["agents"]["stale_hours"] == 2.5
