@@ -1,4 +1,5 @@
-"""Active-agent marker: which QA subagent is running, for which story (read by hooks)."""
+"""Dispatch prompts for the QA subagents. The marker functions are the legacy single active-agent marker:
+only the one-time import of an old marker file still uses them (agent runs are database records now)."""
 from __future__ import annotations
 
 import json
@@ -58,9 +59,10 @@ def _template(agent: str) -> tuple[dict, str]:
 
 
 def build(agent: str, key: str, project: str, mode: str | None, params: dict,
-          project_agents: dict | None = None, personal_agents: dict | None = None) -> dict:
+          project_agents: dict | None = None, personal_agents: dict | None = None, *,
+          agent_run_id: str, browser_session: str | None = None) -> dict:
     from assay import agent_models
-    from assay.errors import Conflict, Invalid
+    from assay.errors import Invalid
 
     meta, body = _template(agent)
     missing = [p for p in meta.get("required_params") or [] if not params.get(p)]
@@ -68,14 +70,12 @@ def build(agent: str, key: str, project: str, mode: str | None, params: dict,
         raise Invalid(f"{agent} needs --param for: {', '.join(missing)}")
     chosen = agent_models.resolve(agent, project_agents, personal_agents)
     attempts = agent_models.attempts(agent, chosen["model"], chosen["effort"])
-    active = read_marker()
-    if active:
-        raise Conflict(f"{active['agent']} is still running for {active['key']}; finish it with "
-                       f"assay dispatch done {active['agent']} {active['key']} or assay dispatch abort")
-    lines = [f"- project: {project}", f"- story: {key}"] + ([f"- mode: {mode}"] if mode else [])
+    lines = [f"- project: {project}", f"- story: {key}", f"- agent run: {agent_run_id}"]
+    lines += [f"- mode: {mode}"] if mode else []
+    lines += [f"- browser session: {browser_session}"] if browser_session else []
     lines += [f"- {k}: {v}" for k, v in sorted(params.items())]
-    prompt = body.replace("{key}", key).replace("{project}", project).replace("{params_block}", "\n".join(lines))
-    write_marker(agent, key, mode)
-    return {"subagent_type": attempts[0]["subagent_type"], "attempts": attempts,
+    prompt = (body.replace("{agent_run_id}", agent_run_id).replace("{key}", key).replace("{project}", project)
+              .replace("{params_block}", "\n".join(lines)))
+    return {"agent_run_id": agent_run_id, "subagent_type": attempts[0]["subagent_type"], "attempts": attempts,
             "description": str(meta.get("description", agent)).replace("{key}", key),
             "prompt": prompt, "next_line": str(meta.get("next_line", "")).replace("{key}", key)}

@@ -6,6 +6,8 @@ description: "Explore the app for {key}"
 required_params: []
 next_line: "Show the explorer's observations and new questions to the user verbatim."
 ---
+Your first action, before anything else: run `assay dispatch bind {agent_run_id}` (Bash). Other tools are blocked until you do.
+
 Invoke the assay:explorer skill with the Skill tool first, then follow it exactly.
 
 Explore the application for {key} (story mode takes `goal`, or `focus` in older prompts) and record what you observe.
@@ -15,4 +17,4 @@ Context:
 
 Follow the assay:explorer skill — story mode, or survey mode when `mode: survey` and an `exploration_id`
 are given (then `{key}` is the project being surveyed, `goal`, when given, is what the user wants learned, and
-`areas`, when given, are the known areas that match it, to claim first; an older prompt may give `focus` instead). Only one browser agent runs at a time.
+`areas`, when given, are the known areas that match it, to claim first; an older prompt may give `focus` instead).

@@ -53,10 +53,11 @@ def test_dispatch_writes_marker_and_prompt(run_cli):
     assert out["subagent_type"] == "assay:test-executor"
     assert out["attempts"][0] == {"subagent_type": "assay:test-executor", "model": "sonnet", "effort": "medium"}
     assert "assay:test-executor" in out["prompt"] and "ACME-T1" in out["prompt"]
-    assert dispatch.read_marker()["agent"] == "test-executor"
-    assert run_cli("dispatch", "status")["active"]["key"] == "ACME-12"
-    run_cli("dispatch", "done", "test-executor", "ACME-12")
-    assert dispatch.read_marker() is None
+    assert dispatch.read_marker() is None  # no marker file any more: the run is a database record
+    runs = run_cli("dispatch", "status")["agent_runs"]
+    assert [(r["agent"], r["item"]) for r in runs] == [("test-executor", "ACME-12")]
+    assert run_cli("dispatch", "done", "test-executor", "ACME-12")["agent_run"]["status"] == "done"
+    assert run_cli("dispatch", "status")["agent_runs"] == []
 
 
 def test_dispatch_missing_param(run_cli):
@@ -65,18 +66,65 @@ def test_dispatch_missing_param(run_cli):
     run_cli("session", "init", "ACME-12", "--flow", "A", "--mode", "analysis")
     err = run_cli("dispatch", "start", "test-executor", "ACME-12", ok=False)
     assert err["error"]["code"] == "invalid" and "environment" in err["error"]["message"]
-    assert dispatch.read_marker() is None
+    assert run_cli("dispatch", "status")["agent_runs"] == []
 
 
-def test_dispatch_refuses_second_agent(run_cli):
+def test_dispatch_start_twice_returns_two_runs(run_cli):
     run_cli("project", "create", "ACME", "--name", "Acme")
     run_cli("project", "use", "ACME")
     run_cli("session", "init", "ACME-12", "--flow", "A", "--mode", "analysis")
-    run_cli("dispatch", "start", "test-reviewer", "ACME-12")
-    err = run_cli("dispatch", "start", "explorer", "ACME-12", "--param", "focus=sharing", ok=False)
-    assert err["error"]["code"] == "conflict"
-    run_cli("dispatch", "abort")
-    assert dispatch.read_marker() is None
+    one = run_cli("dispatch", "start", "test-reviewer", "ACME-12")
+    two = run_cli("dispatch", "start", "explorer", "ACME-12", "--param", "focus=sharing")
+    assert one["agent_run_id"] != two["agent_run_id"]
+    for out in (one, two):
+        rid = out["agent_run_id"]
+        assert f"- agent run: {rid}" in out["prompt"] and f"assay dispatch bind {rid}" in out["prompt"]
+    assert len(run_cli("dispatch", "status")["agent_runs"]) == 2
+    run_cli("dispatch", "abort", one["agent_run_id"])
+    assert len(run_cli("dispatch", "list")["agent_runs"]) == 1
+    assert len(run_cli("dispatch", "list", "--status", "aborted")["agent_runs"]) == 1
+
+
+def test_done_legacy_form_ambiguous_lists_ids(run_cli):
+    run_cli("project", "create", "ACME", "--name", "Acme")
+    run_cli("project", "use", "ACME")
+    run_cli("session", "init", "ACME-12", "--flow", "A", "--mode", "analysis")
+    ids = [run_cli("dispatch", "start", "test-reviewer", "ACME-12")["agent_run_id"] for _ in range(2)]
+    err = run_cli("dispatch", "done", "test-reviewer", "ACME-12", ok=False)
+    assert err["error"]["code"] == "invalid" and all(i in err["error"]["message"] for i in ids)
+    assert run_cli("dispatch", "done", ids[0])["agent_run"]["status"] == "done"
+    assert run_cli("dispatch", "done", "test-reviewer", "ACME-12")["agent_run"]["id"] == ids[1]
+
+
+def test_dispatch_bind_needs_the_hook_first(run_cli):
+    run_cli("project", "create", "ACME", "--name", "Acme")
+    run_cli("project", "use", "ACME")
+    run_cli("session", "init", "ACME-12", "--flow", "A", "--mode", "analysis")
+    rid = run_cli("dispatch", "start", "test-reviewer", "ACME-12")["agent_run_id"]
+    err = run_cli("dispatch", "bind", rid, ok=False)
+    assert "first command" in err["error"]["message"]
+
+
+def test_dispatch_browser_session_and_stale_abort(run_cli):
+    run_cli("project", "create", "ACME", "--name", "Acme")
+    run_cli("project", "use", "ACME")
+    run_cli("config", "set", "browser_driver", "cli")
+    run_cli("session", "init", "ACME-12", "--flow", "A", "--mode", "analysis")
+    out = run_cli("dispatch", "start", "explorer", "ACME-12", "--param", "goal=x")
+    rid = out["agent_run_id"]
+    assert f"- browser session: assay-{rid[:8]}" in out["prompt"]
+    assert "Only one browser agent" not in out["prompt"]
+    assert run_cli("dispatch", "abort")["aborted"] == []  # no id: aborts nothing
+    assert run_cli("dispatch", "abort", rid)["agent_run"]["status"] == "aborted"
+
+
+def test_dispatch_pr_mode_opens_a_pr_session(run_cli):
+    run_cli("project", "create", "ACME", "--name", "Acme")
+    run_cli("project", "use", "ACME")
+    out = run_cli("dispatch", "start", "tech-analyst", "PR-45", "--mode", "pr",
+                  "--param", "change=https://github.com/acme/shop/pull/45")
+    run = run_cli("dispatch", "status")["agent_runs"][0]
+    assert run["id"] == out["agent_run_id"] and run["session_key"].startswith("ACME-W")
 
 
 def test_route_cli_single_level(run_cli):
@@ -126,9 +174,8 @@ def test_route_exploration_flows(msg, intent):
 
 def test_explorer_template_has_mode():
     out = dispatch.build("explorer", "ACME-A1", "ACME", "survey",
-                         {"exploration_id": "e1", "focus": "Sharing", "environment": "staging"})
-    assert "survey" in out["prompt"] and "e1" in out["prompt"]
-    dispatch.clear_marker()
+                         {"exploration_id": "e1", "focus": "Sharing", "environment": "staging"}, agent_run_id="r1")
+    assert "survey" in out["prompt"] and "e1" in out["prompt"] and out["agent_run_id"] == "r1"
 
 
 @pytest.mark.parametrize("msg,intent", [
@@ -179,11 +226,11 @@ def test_dispatch_uses_project_then_personal_model(run_cli):
     out = run_cli("dispatch", "start", "test-reviewer", "ACME-12")
     assert [a["model"] for a in out["attempts"]] == ["opus", "sonnet", None]
     assert out["subagent_type"] == out["attempts"][0]["subagent_type"] == "assay:test-reviewer"
-    run_cli("dispatch", "abort")
+    run_cli("dispatch", "abort", out["agent_run_id"])
     run_cli("config", "set", "agents.test-reviewer.model", "sonnet")
     out = run_cli("dispatch", "start", "test-reviewer", "ACME-12")
     assert out["attempts"][0]["model"] == "sonnet"
-    run_cli("dispatch", "abort")
+    run_cli("dispatch", "abort", out["agent_run_id"])
 
 
 def test_dispatch_invalid_override_leaves_no_marker(run_cli):
@@ -195,7 +242,7 @@ def test_dispatch_invalid_override_leaves_no_marker(run_cli):
     config.save(cfg)
     err = run_cli("dispatch", "start", "explorer", "ACME-12", "--param", "focus=sharing", ok=False)
     assert "xhigh" in str(err)
-    assert dispatch.read_marker() is None
+    assert run_cli("dispatch", "status")["agent_runs"] == []
 
 
 def test_project_set_rejects_bad_agent_model(run_cli):
@@ -212,7 +259,6 @@ def test_explorer_dispatch_accepts_goal(run_cli):
     run_cli("session", "init", "ACME-12", "--flow", "A", "--mode", "analysis")
     out = run_cli("dispatch", "start", "explorer", "ACME-12", "--param", "goal=how sharing works for editors")
     assert "goal: how sharing works for editors" in out["prompt"]
-    dispatch.clear_marker()
 
 
 def test_a_bug_draft_key_routes_to_triage():
@@ -240,5 +286,5 @@ def test_pr_check_dispatch_needs_no_session_but_a_pull_request(run_cli, project)
                   "--param", "change=https://github.com/acme/shop/pull/45")
     assert "mode `pr`" in out["prompt"] and "change: https://github.com/acme/shop/pull/45" in out["prompt"]
     assert "- mode: pr" in out["prompt"]
-    run_cli("dispatch", "done", "tech-analyst", "PR-45")
+    run_cli("dispatch", "done", out["agent_run_id"])
     assert run_cli("dispatch", "start", "tech-analyst", "ACME-99", ok=False)["error"]["code"] == "not_found"

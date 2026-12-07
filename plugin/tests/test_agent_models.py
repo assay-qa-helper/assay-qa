@@ -71,7 +71,9 @@ def test_every_dispatch_prompt_names_its_skill_first(agent):
     from assay import dispatch
 
     _, body = dispatch._template(agent)
-    assert body.startswith(f"Invoke the assay:{agent} skill with the Skill tool first")
+    first, second = body.split("\n\n", 1)[0], body.split("\n\n", 2)[1]
+    assert first.startswith("Your first action, before anything else: run `assay dispatch bind {agent_run_id}`")
+    assert second.startswith(f"Invoke the assay:{agent} skill with the Skill tool first")
 
 
 def test_defaults_do_not_need_the_plugin_folder(monkeypatch):

@@ -338,3 +338,22 @@ class Bug(Record):
     created_at: datetime
     decided_by: str | None
     decided_at: datetime | None
+
+
+@dataclass(frozen=True)
+class AgentRun(Record):
+    id: UUID
+    project_key: str
+    session_key: str | None
+    agent: str
+    mode: str | None
+    item: str
+    status: str
+    browser: str | None
+    claude_agent_id: str | None
+    host: str
+    started_by: str
+    started_at: datetime
+    finished_at: datetime | None
+    stale: bool
+    claude_session_id: str | None = None

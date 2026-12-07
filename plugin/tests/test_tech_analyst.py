@@ -21,9 +21,8 @@ def test_code_source_kind(svc, project):
 
 
 def test_dispatch_tech_analyst():
-    out = dispatch.build("tech-analyst", "ACME-12", "ACME", "impact", {})
+    out = dispatch.build("tech-analyst", "ACME-12", "ACME", "impact", {}, agent_run_id="r1")
     assert "assay:tech-analyst" in out["prompt"] or out.get("subagent_type") == "assay:tech-analyst"
-    dispatch.clear_marker()
 
 
 def test_tech_analyst_reads_but_never_changes_repositories():
