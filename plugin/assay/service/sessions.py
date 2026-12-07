@@ -44,8 +44,20 @@ class SessionsMixin(ServiceBase):
         state = {"flow": flow, "mode": mode, "status": "active", "agents": {}, "artifacts": {}}
         with self.db.connect() as conn:
             pid = self._project_row(conn, project)["id"]
-            conn.execute("""insert into sessions (project_id, story_key, state, updated_by) values (%s,%s,%s,%s)
-                            on conflict (story_key) do nothing""", (pid, story_key, Jsonb(state), self.actor.id))
+            if not conn.execute("select 1 from sessions where project_id = %s and story_key = %s",
+                                (pid, story_key)).fetchone():
+                # Interim keying until the sessions service owns this (migration 0015 made key/seq required).
+                conn.execute("select pg_advisory_xact_lock(hashtext(%s))", (str(pid),))
+                kind = "execution" if conn.execute("select 1 from executions where key = %s",
+                                                   (story_key,)).fetchone() else "story"
+                conn.execute("""insert into sessions (project_id, story_key, state, updated_by, created_by, seq, key,
+                                                      subject_kind, subject_ref)
+                                select %s, %s, %s, %s, %s, n.seq, p.key || '-W' || n.seq, %s, %s
+                                from projects p,
+                                     (select coalesce(max(seq), 0) + 1 as seq from sessions where project_id = %s) n
+                                where p.id = %s
+                                on conflict do nothing""",
+                             (pid, story_key, Jsonb(state), self.actor.id, self.actor.id, kind, story_key, pid, pid))
             return _session(self._session_row(conn, story_key))
 
     def update_session(self, story_key: str, base_version: int, changes: dict) -> Session:

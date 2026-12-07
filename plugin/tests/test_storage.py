@@ -125,3 +125,66 @@ def test_migration_0004_wraps_existing_official_runs(svc, project):
         ("ACME-E1", "Run of ACME-T1 (before executions)", "finished"),
         ("ACME-E2", "Run of ACME-T2 (before executions)", "finished")]
     assert rows[0]["finished_at"] == rows[0]["run_fin"] and rows[1]["finished_at"] is not None
+
+
+def _fresh_schema(db, upto):
+    with db.connect() as conn:
+        conn.execute("drop schema public cascade")
+        conn.execute("create schema public")
+    migrate.apply(db, upto=upto)
+
+
+def _seed_pre_0015(db):
+    with db.connect() as conn:
+        uid = conn.execute("insert into users (name, is_local) values ('u', true) returning id").fetchone()["id"]
+        pids = {}
+        for key in ("ACME", "BETA"):
+            pids[key] = conn.execute("insert into projects (key, name) values (%s, %s) returning id",
+                                     (key, key)).fetchone()["id"]
+        return uid, pids
+
+
+def test_0015_backfills_sessions(db):
+    _fresh_schema(db, 14)
+    uid, pids = _seed_pre_0015(db)
+    with db.connect() as conn:
+        conn.execute("insert into executions (project_id, key, seq, title, environment, created_by) "
+                     "values (%s, 'ACME-E1', 1, 't', 'qa', %s)", (pids["ACME"], uid))
+        conn.execute("insert into sessions (project_id, story_key, state, updated_by, created_at) values "
+                     "(%s, 'ACME-12', '{\"status\": \"intake\"}', %s, now() - interval '2 hours')", (pids["ACME"], uid))
+        conn.execute("insert into sessions (project_id, story_key, state, updated_by) values "
+                     "(%s, 'ACME-E1', '{\"status\": \"done\"}', %s)", (pids["ACME"], uid))
+    migrate.apply(db)
+    with db.connect() as conn:
+        rows = {r["subject_ref"]: r for r in conn.execute("select * from sessions")}
+        assert rows["ACME-12"]["key"] == "ACME-W1"
+        assert rows["ACME-12"]["seq"] == 1
+        assert rows["ACME-12"]["subject_kind"] == "story"
+        assert rows["ACME-12"]["lifecycle"] == "open"
+        assert rows["ACME-12"]["created_by"] == uid
+        assert rows["ACME-E1"]["key"] == "ACME-W2"
+        assert rows["ACME-E1"]["subject_kind"] == "execution"
+        assert rows["ACME-E1"]["lifecycle"] == "closed"
+        assert conn.execute("select uid from projects").fetchone()["uid"] is not None
+
+
+def test_0015_allows_same_story_in_two_projects(db):
+    _fresh_schema(db, 14)
+    uid, pids = _seed_pre_0015(db)
+    migrate.apply(db)
+    with db.connect() as conn:
+        for key in ("ACME", "BETA"):
+            conn.execute("insert into sessions (project_id, story_key, key, seq, subject_kind, subject_ref, "
+                         "state, updated_by, created_by) values (%s, 'X-1', %s, 1, 'story', 'X-1', '{}', %s, %s)",
+                         (pids[key], key + "-W1", uid, uid))
+
+
+def test_0015_refs_rel_checked(db):
+    import psycopg
+    _fresh_schema(db, 14)
+    uid, pids = _seed_pre_0015(db)
+    migrate.apply(db)
+    with db.connect() as conn, pytest.raises(psycopg.errors.CheckViolation):
+        conn.execute("insert into refs (project_id, from_kind, from_id, rel, to_kind, to_id, created_by) "
+                     "values (%s, 'session', gen_random_uuid(), 'likes', 'bug', gen_random_uuid(), %s)",
+                     (pids["ACME"], uid))
