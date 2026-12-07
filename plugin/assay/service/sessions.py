@@ -44,10 +44,11 @@ class SessionsMixin(ServiceBase):
         state = {"flow": flow, "mode": mode, "status": "active", "agents": {}, "artifacts": {}}
         with self.db.connect() as conn:
             pid = self._project_row(conn, project)["id"]
+            # Interim keying until the sessions service owns this (migration 0015 made key/seq required).
+            # Lock first, then check, then insert, so concurrent inits for one story make one session.
+            conn.execute("select pg_advisory_xact_lock(hashtext(%s))", (str(pid),))
             if not conn.execute("select 1 from sessions where project_id = %s and story_key = %s",
                                 (pid, story_key)).fetchone():
-                # Interim keying until the sessions service owns this (migration 0015 made key/seq required).
-                conn.execute("select pg_advisory_xact_lock(hashtext(%s))", (str(pid),))
                 kind = "execution" if conn.execute("select 1 from executions where key = %s",
                                                    (story_key,)).fetchone() else "story"
                 conn.execute("""insert into sessions (project_id, story_key, state, updated_by, created_by, seq, key,

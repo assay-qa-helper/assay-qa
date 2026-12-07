@@ -35,6 +35,7 @@ ALTER TABLE sessions
   ALTER COLUMN subject_ref SET NOT NULL,
   ALTER COLUMN subject_kind DROP DEFAULT;
 ALTER TABLE sessions ADD CONSTRAINT sessions_project_key_key UNIQUE (project_id, key);
+ALTER TABLE sessions ADD CONSTRAINT sessions_project_seq_key UNIQUE (project_id, seq);
 CREATE INDEX sessions_subject ON sessions (project_id, subject_kind, subject_ref);
 
 CREATE TABLE agent_runs (

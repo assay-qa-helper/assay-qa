@@ -166,6 +166,8 @@ def test_0015_backfills_sessions(db):
         assert rows["ACME-E1"]["subject_kind"] == "execution"
         assert rows["ACME-E1"]["lifecycle"] == "closed"
         assert conn.execute("select uid from projects").fetchone()["uid"] is not None
+        assert conn.execute("select 1 from pg_constraint where conname = 'sessions_project_seq_key' "
+                            "and contype = 'u'").fetchone()
 
 
 def test_0015_allows_same_story_in_two_projects(db):

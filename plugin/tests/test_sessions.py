@@ -65,3 +65,16 @@ def test_cli_session_and_gate(run_cli):
     run_cli("gate", "approve", "ACME-12", "analysis")
     assert "analysis" in run_cli("gate", "status", "ACME-12")["gates"]
     assert run_cli("session", "show", "ACME-12")["session"]["version"] == 2
+
+
+def test_concurrent_init_makes_one_session(svc, project, db):
+    from concurrent.futures import ThreadPoolExecutor
+    from assay.service import Service
+
+    def init(_):
+        return Service.for_local_user(db, "tester").open_session("ACME", "ACME-12", "A", "analysis")
+
+    with ThreadPoolExecutor(8) as pool:
+        list(pool.map(init, range(8)))
+    with db.connect() as conn:
+        assert conn.execute("select count(*) as n from sessions where story_key = 'ACME-12'").fetchone()["n"] == 1
