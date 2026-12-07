@@ -78,3 +78,103 @@ def test_concurrent_init_makes_one_session(svc, project, db):
         list(pool.map(init, range(8)))
     with db.connect() as conn:
         assert conn.execute("select count(*) as n from sessions where story_key = 'ACME-12'").fetchone()["n"] == 1
+
+
+def test_init_reuses_newest_open(svc, project):
+    s1 = svc.open_session("ACME", "ACME-12", "A", "analysis")
+    assert svc.open_session("ACME", "ACME-12", "A", "analysis").id == s1.id
+    s2 = svc.open_session("ACME", "ACME-12", "A", "analysis", new=True, title="second")
+    assert s2.id != s1.id and (s1.key, s2.key) == ("ACME-W1", "ACME-W2")
+    assert s2.title == "second" and s2.story_key == "ACME-12" == s2.subject_ref
+    assert svc.open_session("ACME", "ACME-12", "A", "analysis").id == s2.id
+
+
+def test_init_after_close_creates_new(svc, project):
+    s1 = svc.open_session("ACME", "ACME-12", "A", "analysis")
+    closed = svc.close_session("ACME-12")
+    assert (closed.id, closed.lifecycle) == (s1.id, "closed")
+    s2 = svc.open_session("ACME", "ACME-12", "A", "analysis")
+    assert s2.id != s1.id and s2.key == "ACME-W2"
+
+
+def test_session_by_key_or_subject(svc, project):
+    svc.open_session("ACME", "ACME-12", "A", "analysis")
+    assert svc.get_session("ACME-W1").id == svc.get_session("ACME-12").id
+
+
+def test_ambiguous_subject_across_projects(svc, project):
+    svc.create_project("BETA", "Beta", {})
+    a = svc.open_session("ACME", "ACME-12", "A", "analysis")
+    b = svc.open_session("BETA", "ACME-12", "A", "analysis")
+    with pytest.raises(Invalid) as exc:
+        svc.get_session("ACME-12")
+    assert "ACME" in str(exc.value) and "BETA" in str(exc.value) and "--project" in str(exc.value)
+    assert svc.get_session("ACME-12", project="BETA").id == b.id
+    assert svc.get_session("ACME-12", project="ACME").id == a.id
+    svc.close_session("ACME-12", project="BETA")
+    assert svc.get_session("ACME-12").id == a.id  # only one project has an open session
+
+
+def test_gates_are_per_session(svc, project):
+    svc.open_session("ACME", "ACME-12", "A", "analysis")
+    svc.approve_gate("ACME-W1", "analysis")
+    assert "analysis" in svc.gate_status("ACME-12")
+    svc.open_session("ACME", "ACME-12", "A", "analysis", new=True)
+    assert svc.gate_status("ACME-12") == {}
+    assert "analysis" in svc.gate_status("ACME-W1")
+
+
+def test_display_status(svc, project, db):
+    s = svc.open_session("ACME", "ACME-12", "A", "analysis")
+    assert svc.get_session("ACME-12").display_status == "Ongoing"
+    with db.connect() as conn:
+        pid = conn.execute("select id from projects where key='ACME'").fetchone()["id"]
+        uid = conn.execute("select id from users limit 1").fetchone()["id"]
+        conn.execute("""insert into agent_runs (project_id, session_id, agent, item, host, started_by)
+                        values (%s,%s,'analyst','ACME-12','h',%s)""", (pid, s.id, uid))
+    got = svc.get_session("ACME-12")
+    assert got.display_status == "Running" and got.running_agents[0]["agent"] == "analyst"
+    with db.connect() as conn:
+        conn.execute("update agent_runs set status='done' where session_id=%s", (s.id,))
+    assert svc.get_session("ACME-12").display_status == "Ongoing"
+    svc.close_session("ACME-12")
+    assert svc.get_session("ACME-W1").display_status == "Done"
+    s2 = svc.open_session("ACME", "ACME-12", "A", "analysis")
+    svc.close_session("ACME-12", cancel=True)
+    assert svc.get_session(s2.key).display_status == "Cancelled"
+    assert [x.key for x in svc.list_sessions("ACME", status="Cancelled")] == [s2.key]
+    assert [x.key for x in svc.list_sessions("ACME", status="Done")] == [s.key]
+    assert svc.list_sessions("ACME", subject_kind="pr") == []
+
+
+def test_display_status_waiting(svc, project, db):
+    s = svc.open_session("ACME", "ACME-12", "A", "analysis")
+    q = svc.open_question("ACME", "Is it ok?")
+    with db.connect() as conn:
+        conn.execute("update questions set session_id = %s where id = %s", (s.id, q.id))
+    got = svc.get_session("ACME-12")
+    assert got.display_status == "Waiting" and got.waiting["open_questions"] == 1
+
+
+def test_cancel_aborts_running_agents(svc, project, db):
+    s = svc.open_session("ACME", "ACME-12", "A", "analysis")
+    with db.connect() as conn:
+        pid = conn.execute("select id from projects where key='ACME'").fetchone()["id"]
+        uid = conn.execute("select id from users limit 1").fetchone()["id"]
+        conn.execute("""insert into agent_runs (project_id, session_id, agent, item, host, started_by)
+                        values (%s,%s,'analyst','ACME-12','h',%s)""", (pid, s.id, uid))
+    svc.close_session("ACME-W1", cancel=True)
+    with db.connect() as conn:
+        r = conn.execute("select status, finished_at from agent_runs where session_id=%s", (s.id,)).fetchone()
+    assert r["status"] == "aborted" and r["finished_at"] is not None
+
+
+def test_cli_session_new_close_cancel(run_cli):
+    run_cli("project", "create", "ACME", "--name", "Acme")
+    run_cli("project", "use", "ACME")
+    run_cli("session", "init", "ACME-12", "--flow", "A", "--mode", "analysis")
+    w2 = run_cli("session", "init", "ACME-12", "--flow", "A", "--mode", "analysis", "--new", "--title", "again")["session"]
+    assert w2["key"] == "ACME-W2" and w2["display_status"] == "Ongoing"
+    assert run_cli("session", "close", "ACME-W1")["session"]["display_status"] == "Done"
+    assert run_cli("session", "cancel", "ACME-12", "--project", "ACME")["session"]["display_status"] == "Cancelled"
+    assert [s["key"] for s in run_cli("session", "list", "--status", "Done")["sessions"]] == ["ACME-W1"]

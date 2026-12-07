@@ -214,7 +214,7 @@ class ExecutionsMixin(ServiceBase):
                                                              from_plan_id, needs_change) values (%s,%s,%s,%s,%s,%s)""",
                              (eid, t["test_id"], v["id"], pos, plan_id, Jsonb(v["needs_change"]) if v["needs_change"] else None))
         # The execution key gets its own session, so the `execution` gate and the executor's dispatch key on it.
-        self.open_session(project, key, flow="execution", mode="execution")
+        self.open_session(project, key, flow="execution", mode="execution", subject_kind="execution")
         return {"execution": self.get_execution(key), "skipped": skipped}
 
     def finish_execution(self, key: str) -> Execution:
@@ -273,5 +273,6 @@ class ExecutionsMixin(ServiceBase):
                              (eid, r["test_id"], v["id"], pos, r["from_plan_id"],
                               Jsonb(v["needs_change"]) if v["needs_change"] else None))
         # Like start_execution: its own session, so it needs its own `execution` gate approval.
-        self.open_session(parent["project_key"], sub_key, flow="execution", mode="execution")
+        self.open_session(parent["project_key"], sub_key, flow="execution", mode="execution",
+                          subject_kind="execution")
         return {"execution": self.get_execution(sub_key), "skipped": skipped}

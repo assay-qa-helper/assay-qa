@@ -170,6 +170,16 @@ class Session(Record):
     state: dict
     updated_by: str
     updated_at: datetime
+    key: str
+    subject_kind: str
+    subject_ref: str
+    title: str | None
+    lifecycle: str
+    created_by: str
+    created_at: datetime
+    display_status: str
+    waiting: dict
+    running_agents: list
 
 
 @dataclass(frozen=True)
