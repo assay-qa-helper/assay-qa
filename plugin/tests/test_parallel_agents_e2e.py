@@ -38,18 +38,25 @@ def test_pr_check_and_exploration_concurrently(run_cli, svc):
     a1 = _bind(svc, "a1", "assay:tech-analyst", pr["agent_run_id"])
     a2 = _bind(svc, "a2", "assay:explorer", ex["agent_run_id"])
 
-    assert not _decide({**CLICK, **a1}, svc).allow
+    assert hooks.resolve_profile(a1) == "tech-analyst"
+    assert hooks.resolve_profile(a2) == "explorer"
+    denied = _decide({**CLICK, **a1}, svc)
+    assert not denied.allow and "profile=tech-analyst" in denied.message, denied.message
     assert _decide({**CLICK, **a2}, svc).allow
 
     st = _statuses(run_cli)
     assert st[("pr", "7")] == "Running" and st[("story", "ACME-12")] == "Running", st
+    keys = {(s["subject_kind"], s["subject_ref"]): s["key"] for s in run_cli("session", "list")["sessions"]}
+    assert keys[("story", "ACME-12")] == "ACME-W1" and keys[("pr", "7")] == "ACME-W2", keys
     pr_sessions = run_cli("session", "list", "--kind", "pr")["sessions"]
-    assert [(s["project_key"], s["subject_ref"]) for s in pr_sessions] == [("ACME", "7")]
+    assert [(s["key"], s["project_key"], s["subject_ref"]) for s in pr_sessions] == [("ACME-W2", "ACME", "7")]
 
     run_cli("dispatch", "done", pr["agent_run_id"])
     run_cli("dispatch", "done", ex["agent_run_id"])
     st = _statuses(run_cli)
     assert st[("pr", "7")] == "Ongoing" and st[("story", "ACME-12")] == "Ongoing", st
+    after = {s["key"]: s["display_status"] for s in run_cli("session", "list")["sessions"]}
+    assert after == {"ACME-W1": "Ongoing", "ACME-W2": "Ongoing"}, after
 
 
 def test_two_explorers_same_item(run_cli, svc):
@@ -61,6 +68,7 @@ def test_two_explorers_same_item(run_cli, svc):
     assert names[0] != names[1]
     for i, r in enumerate(runs):
         who = _bind(svc, f"x{i}", "assay:explorer", r["agent_run_id"])
+        assert hooks.resolve_profile(who) == "explorer"
         assert _decide({**CLICK, **who}, svc).allow
 
 
@@ -68,9 +76,12 @@ def test_same_story_key_two_projects(run_cli):
     _setup(run_cli, "ACME", "BETA")
     for p in ("ACME", "BETA"):
         run_cli("session", "init", "X-1", "--project", p, "--flow", "A", "--mode", "analysis")
+    ids = []
     for p in ("ACME", "BETA"):
         listed = [s for s in run_cli("session", "list", "--project", p)["sessions"] if s["subject_ref"] == "X-1"]
         assert [s["project_key"] for s in listed] == [p]
+        ids.append((listed[0]["id"], listed[0]["key"]))
+    assert ids[0][0] != ids[1][0] and ids[0][1] != ids[1][1], ids
     for p in ("ACME", "BETA"):
         assert run_cli("session", "show", "X-1", "--project", p)["session"]["project_key"] == p
     err = run_cli("session", "show", "X-1", ok=False)["error"]["message"]
@@ -81,6 +92,6 @@ def test_existing_cli_contract_unchanged(run_cli):
     _setup(run_cli, "ACME")
     run_cli("session", "init", "ACME-12", "--flow", "A", "--mode", "analysis")
     s = run_cli("session", "set", "ACME-12", "--base-version", "1", "agents.analyst=done")["session"]
-    assert s["version"] == 2
+    assert s["version"] == 2 and s["state"]["agents"]["analyst"] == "done", s
     run_cli("gate", "approve", "ACME-12", "analysis")
     assert "analysis" in run_cli("gate", "status", "ACME-12")["gates"]
