@@ -768,3 +768,26 @@ def test_run_page_void_banner(svc, project):
         sums = q.run_summaries(svc, conn, [first.id, second.id])
     assert (sums[str(first.id)]["voided"], sums[str(first.id)]["void_reason"]) == (True, "wrong account")
     assert sums[str(second.id)]["voided"] is False
+
+
+def test_search_full_key(svc, project):
+    for n in range(1, 4):
+        mk(svc, title=f"Case {n}")
+    assert keys(q.search_tests(svc, "ACME", q="ACME-T2")) == ["ACME-T2"]
+    assert keys(q.search_tests(svc, "ACME", q="acme-t3")) == ["ACME-T3"]
+
+
+def test_search_short_key(svc, project):
+    for n in range(1, 4):
+        mk(svc, title=f"Case {n}")
+    assert keys(q.search_tests(svc, "ACME", q="T2")) == ["ACME-T2"]
+    assert keys(q.search_tests(svc, "ACME", q=" t3 ")) == ["ACME-T3"]
+
+
+def test_search_number_exact_first(svc, project):
+    for n in range(1, 13):
+        mk(svc, title="Share after 2 days" if n == 3 else f"Case {n}")
+    # "2": the test numbered 2 comes first, then the other matches (T3's title, T12's key) in test order
+    assert keys(q.search_tests(svc, "ACME", q="2")) == ["ACME-T2", "ACME-T3", "ACME-T12"]
+    assert keys(q.search_tests(svc, "ACME", q="T12"))[0] == "ACME-T12"
+    assert keys(q.search_tests(svc, "ACME", q="OTHER-T2")) == []  # another project's key names no test here

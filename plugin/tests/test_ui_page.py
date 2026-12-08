@@ -526,7 +526,7 @@ def test_task6_pages_render_in_node(full):
                  "○ not run", e1, "Remove from plan"):
         assert want in p, want
     rounds = plan_page["clicked"][0]
-    assert "First pass" in rounds and "1 runnable · 1 mismatch" in rounds and e2 in rounds
+    assert "First pass" in rounds and "1 pass · 1 fail" in rounds and e2 in rounds
 
     x = execs["text"]
     assert e1 in x and e2 in x and f"rerun of {e1}" in x and "staging" in x and "finished" in x
@@ -1566,3 +1566,22 @@ def test_test_page_shows_origin(explored_world):
     assert f"From {w['session']} (recorded)" in recorded
     assert f"probably from {w['session']} (by time)" in inferred and "From " not in inferred
     assert "origin not recorded" in unknown and "From " not in unknown and "probably" not in unknown
+
+
+def test_area_knowledge_type_filter(mapped, svc):
+    """The area page's Knowledge tab filters by type (every type offered, None shown for a type without items)."""
+    m = mapped
+    svc.propose_knowledge("ACME", "domain_rule", "Coupon limit", "One coupon per order", [], area=m["checkout"])
+    svc.propose_knowledge("ACME", "flow", "Pay by card", "Card, then confirm", [], area=m["checkout"])
+    result = _render(m, [
+        {"hash": f"#/p/ACME/areas/{m['checkout']}", "click": ["Knowledge 2"]},
+        {"actions": [{"choose": ["Type", "flow"]}, {"wait": 100}]},
+        {"actions": [{"choose": ["Type", "role"]}, {"wait": 100}]},
+        {"actions": [{"choose": ["Type", ""]}, {"wait": 100}]},
+    ])
+    first, flow, role, everything = result["steps"]
+    opened = first["clicked"][0]
+    assert "Coupon limit" in opened and "Pay by card" in opened and "Type" in opened
+    assert "Pay by card" in flow["after"] and "Coupon limit" not in flow["after"]
+    assert "No knowledge of this type here." in role["after"] and "Pay by card" not in role["after"]
+    assert "Coupon limit" in everything["after"] and "Pay by card" in everything["after"]

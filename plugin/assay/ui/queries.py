@@ -6,6 +6,7 @@ Sets show no results anywhere, so group counts carry no verdicts.
 from __future__ import annotations
 
 import json
+import re
 
 from assay.errors import Invalid, NotFound
 from assay.models import REF_KINDS, _plain
@@ -36,7 +37,7 @@ with cur as (
   order by v.test_id, r.finished_at desc, r.created_at desc
 ), f as (
   select cur.*, l.verdict, l.execution,
-         (%(like)s::text is null or cur.title ilike %(like)s
+         (%(like)s::text is null or cur.title ilike %(like)s or cur.key ilike %(like)s
           or exists (select 1 from jsonb_array_elements(cur.steps) s
                      where s->>'action' ilike %(like)s or s->>'expected' ilike %(like)s)) as match
   from cur left join lastrun l on l.test_id = cur.test_id
@@ -66,7 +67,16 @@ def _params(project, q, status, marks, last):
     _check(status, STATUSES, "status")
     _check(marks, MARKS, "marks")
     _check(last, LASTS, "last")
-    return {"project": project, "like": _like(q), "status": status, "marks": marks, "last": last}
+    return {"project": project, "like": _like(q), "status": status, "marks": marks, "last": last,
+            "qseq": _key_number(project, q)}
+
+
+def _key_number(project: str, text: str) -> int | None:
+    """The test number a search text names as a key (`ACME-T94`, `T94` or `94`), else None."""
+    m = re.fullmatch(r"(?:(.+)-)?[Tt]?(\d+)", (text or "").strip())
+    if not m or (m.group(1) is not None and m.group(1).lower() != project.lower()):
+        return None
+    return int(m.group(2))
 
 
 def _project(conn, key):
@@ -126,9 +136,9 @@ def search_tests(svc, project: str, *, q: str = "", group: str = "area", group_k
     params = _params(project, q, status, marks, last)
     gfilter = _group_filter(group, group_key, params, include_sub_areas)
     params.update(limit=size, offset=(page - 1) * size)
-    order = "f.seq"
+    order = "(f.seq is distinct from %(qseq)s::int), f.seq"  # an exact key match first
     if group == "plan" and group_key is not None:  # a plan lists its tests in plan order
-        order = ("(select m.position from test_plan_entries m join test_plans s on s.id = m.plan_id "
+        order = ("(f.seq is distinct from %(qseq)s::int), (select m.position from test_plan_entries m join test_plans s on s.id = m.plan_id "
                  "where m.ref_id = f.test_id and s.key = %(gkey)s), f.seq")
     with svc.db.connect() as conn:
         _project(conn, project)
