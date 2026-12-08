@@ -94,14 +94,22 @@ def update(args):
     return {"bug": bug.to_dict()}
 
 
+def _no_agent_run_with_key(args) -> None:
+    if args.agent_run:
+        raise Invalid("--agent-run applies only when this command creates the bug; the draft already records its "
+                      "agent run")
+
+
 @command("bug", "create", help="File an approved bug in the tracker (main session only): a saved draft by its key, "
                                "or a JSON draft file; Assay keeps it with the tracker key",
-         args=[arg("key", nargs="?", help="a saved draft, e.g. ACME-B3"), arg("--file"), PROJECT_ARG, arg("--agent-run", help="the agent run this record comes from (subagents only)")])
+         args=[arg("key", nargs="?", help="a saved draft, e.g. ACME-B3"), arg("--file"), PROJECT_ARG,
+               arg("--agent-run", help="the agent run this record comes from (subagents only)")])
 def create(args):
     svc = backend()
     if bool(args.key) == bool(args.file):
         raise Invalid("name a saved draft (assay bug create ACME-B3) or give --file, not both")
     if args.key:
+        _no_agent_run_with_key(args)
         bug = svc.get_bug(args.key)
         if bug.status != "draft":
             raise Invalid(f"{bug.key} is {bug.status}; only a draft is filed")
@@ -124,10 +132,12 @@ def create(args):
 @command("bug", "link", help="Record a tracker issue filed another way (by hand, or through the tracker's MCP): for "
                              "a saved draft, or as a new bug with --summary and the runs and tests it came from",
          args=[arg("key", nargs="?"), arg("--tracker-key", required=True), arg("--summary"),
-               arg("--run", action="append", default=[]), arg("--test", action="append", default=[]), PROJECT_ARG, arg("--agent-run", help="the agent run this record comes from (subagents only)")])
+               arg("--run", action="append", default=[]), arg("--test", action="append", default=[]), PROJECT_ARG,
+               arg("--agent-run", help="the agent run this record comes from (subagents only)")])
 def link(args):
     svc = backend()
     if args.key:
+        _no_agent_run_with_key(args)
         bug = svc.get_bug(args.key)
         project = svc.get_project(bug.project_key)
         bug = svc.mark_bug_filed(bug.key, args.tracker_key, connectors.issue_url(project, args.tracker_key))

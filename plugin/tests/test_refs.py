@@ -198,3 +198,13 @@ def test_ref_add_rejects_rel_on_from(run_cli, svc, project, world):
     out = run_cli("ref", "add", f"question:{world['question'].id}:contradicts", "about",
                   f"test:{world['test'].key}", "--project", "ACME", ok=False)
     assert out["error"]["code"] == "invalid" and "REL, not on FROM" in out["error"]["message"]
+
+
+def test_bug_create_key_rejects_agent_run(run_cli, svc, project):
+    s = svc.open_session("ACME", "ACME-12", "A", "analysis")
+    run = _agent_run(svc, s.key)
+    bug = svc.draft_bug("ACME", "Broken", "Steps")
+    out = run_cli("bug", "create", bug.key, "--agent-run", run.id, ok=False)
+    assert out["error"]["code"] == "invalid" and "already records its agent run" in out["error"]["message"]
+    out = run_cli("bug", "link", bug.key, "--tracker-key", "X-1", "--agent-run", run.id, ok=False)
+    assert out["error"]["code"] == "invalid"
