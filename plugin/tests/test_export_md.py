@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from assay import config, export_md
-from assay.models import Step
+from assay.models import RefTarget, Step
 
 from test_ui_server import PNG, call, get, login  # noqa: F401  (server helpers)
 from test_ui_server import ui  # noqa: F401  (fixture)
@@ -203,3 +203,41 @@ def test_ui_export_download_headers(ui, svc, world):
     assert resp.status == 400
     resp, _ = get(port, f"/api/export/artifact/{world['art']}", None)
     assert resp.status == 401
+
+
+def test_secret_with_pipe_or_split_by_the_excerpt_cut_is_masked(svc, world, monkeypatch):
+    """The excerpt is cut at 200 characters and its pipes escaped: the value is masked before either happens."""
+    pipe, split = "pa|ss  w0rd", "S3cr3t-Value-ABCDEF"
+    monkeypatch.setenv("ASSAY_SECRET_A_PASSWORD", pipe)
+    monkeypatch.setenv("ASSAY_SECRET_B_PASSWORD", split)
+    with svc.db.connect() as conn:
+        conn.execute("update run_steps set actual = %s where run_id = %s and step = 2",
+                     (f"{pipe} " + "x" * 158 + split + " tail", world["run"]))
+    res = export_md.export(svc, "artifact", world["art"])
+    text = res.path.read_text()
+    for leaked in ("pa|ss", "pa\\|ss", "w0rd", "S3cr3t", "Value-ABC", "ABCDEF"):
+        assert leaked not in text, leaked
+    assert text.count("[redacted secret]") == 2
+    assert res.masked == ["ACME-D1-v1.md: secret value"] * 2
+
+
+def test_prose_basic_setup_is_not_a_token(svc, world):
+    with svc.db.connect() as conn:
+        conn.execute("update artifact_versions set body_md = body_md || %s",
+                     ("\n\nBasic setup and Basic authentication are described. Bearer tokens are used.",))
+    res = export_md.export(svc, "artifact", world["art"])
+    assert "Basic setup and Basic authentication are described. Bearer tokens are used." in res.path.read_text()
+    assert res.masked == []
+
+
+def test_every_document_has_references_from_refs_all(svc, world):
+    """Run, execution and session documents list what their own record refers to."""
+    s = svc.get_session(world["session"])
+    with svc.db.connect() as conn:
+        pid = conn.execute("select id from projects where key = 'ACME'").fetchone()["id"]
+        for kind, rid in (("run", world["run"]), ("session", s.id)):
+            svc._insert_ref(conn, pid, RefTarget(kind, rid), "about", svc.parse_ref("ACME", "test:" + world["test"])[0])
+    run_text = export_md.render(svc, "run", world["run"], now=NOW)[f"run-{world['run'][:8]}.md"]
+    index = export_md.render(svc, "session", world["session"], now=NOW)[f"{world['session']}/index.md"]
+    assert "| execution |" in run_text.split("## References")[1]
+    assert f"| test | {world['test']} |" in index.split("## References")[1]

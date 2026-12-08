@@ -208,7 +208,7 @@ def _export(svc, kind: str, ref: str, version: int | None) -> File:
     return File(None, "application/zip", body=buf.getvalue(), filename=f"{ref}.zip")
 
 
-DEFAULT_SESSION_STATUSES ="Ongoing,Waiting,Running"
+DEFAULT_SESSION_STATUSES = "Ongoing,Waiting,Running"
 
 
 def _sessions(svc, project: str, q: dict) -> dict:

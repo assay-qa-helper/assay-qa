@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import re
 import shutil
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -50,8 +51,23 @@ def _is_uuid(text) -> bool:
         return False
 
 
+_VALUES: ContextVar[list[str]] = ContextVar("export_secret_values", default=[])
+_EARLY, _KEEP = "", ""  # a hit masked before the text was clipped or escaped; an existing marker
+
+
+def _early(text) -> str:
+    """Mask known secrets in a text before it is clipped, escaped or collapsed (which would hide the value from the
+    final pass). Each hit becomes a private marker, so the final pass still counts it in `masked`."""
+    text = "" if text is None else str(text)
+    values = _VALUES.get()
+    if not values:
+        return text
+    text = secrets.scrub(text.replace(secrets.REDACTED, _KEEP), values)
+    return text.replace(secrets.REDACTED, _EARLY).replace(_KEEP, secrets.REDACTED)
+
+
 def _cell(text) -> str:
-    return re.sub(r"\s+", " ", str(text if text is not None else "")).strip().replace("|", "\\|")
+    return re.sub(r"\s+", " ", _early(text)).strip().replace("|", "\\|")
 
 
 def _clip(text: str | None, size: int = EXCERPT_MAX) -> str:
@@ -64,7 +80,7 @@ def _yaml(value) -> str:
         return "null"
     if isinstance(value, int) and not isinstance(value, bool):
         return str(value)
-    return json.dumps(str(value), ensure_ascii=False)
+    return json.dumps(_early(value), ensure_ascii=False)
 
 
 def _front(project, key, version, session, author, now: datetime) -> str:
@@ -103,6 +119,14 @@ class _Refs:
         url = ref_href(self.project, kind, key if kind in _KEYED else ident, step) if self.base else None
         return f"[{text[1:-1]}]({self.base}/{url})" if url else text
 
+    def from_object(self, kind, ident, version=None) -> None:
+        """Add the refs the object itself makes (refs_all, outgoing; for a versioned object, those of that version)."""
+        rid = self._uuid(kind, str(ident))
+        for row in queries.refs_of(self.svc, kind, rid)["from"]:
+            if version is None or row["from_version"] in (None, version):
+                o = _other_end(row, kind, rid)
+                self.ref(o["kind"], o["id"], key=o["key"], version=o["version"], step=o["step"], title=o["title"])
+
     def _uuid(self, kind, ident):
         if _is_uuid(ident):
             return ident
@@ -140,7 +164,7 @@ class _Refs:
             if row["step"]:
                 title = f"{title} (step {row['step']})"
             out.append(f"| {row['kind']} | {_cell(row['label'])} | {row['version'] or ''} | {_cell(title)} | "
-                       f"{_cell(_clip(excerpt))} |")
+                       f"{_cell(_clip(_early(excerpt)))} |")  # masked before the cut: a split secret would survive it
         return "\n".join(out) + "\n"
 
 
@@ -184,11 +208,7 @@ def _artifact_doc(svc, key, version, now) -> tuple[str, str]:
             line = f"{i}. **{ident}**" + (f" {_text_of(head)}" if head else "")
             out.append(line + (f" ({'; '.join(rest)})" if rest else "") + (f" See {', '.join(links)}." if links else ""))
         out.append("")
-    related = queries.refs_of(svc, "artifact", art.id)
-    for row in related["from"]:
-        if row["from_version"] in (None, v.version):
-            o = _other_end(row, "artifact", art.id)
-            refs.ref(o["kind"], o["id"], key=o["key"], version=o["version"], step=o["step"], title=o["title"])
+    refs.from_object("artifact", art.id, v.version)
     out.append(refs.table())
     return f"{art.key}-v{v.version}.md", "\n".join(out)
 
@@ -249,6 +269,7 @@ def _run_doc(svc, run_id, now, assets: dict | None) -> tuple[str, str]:
                        + (f" ({b['tracker_key']})" if b.get("tracker_key") else "")
                        + f", {b['status']}" + (f", step {b['step']}" if b.get("step") else ""))
         out.append("")
+    refs.from_object("run", run["id"])
     out.append(refs.table())
     return f"run-{run['id'][:8]}.md", "\n".join(out)
 
@@ -276,6 +297,7 @@ def _execution_doc(svc, key, now) -> tuple[str, str]:
         runs = ", ".join(refs.ref("run", r) for r in i.run_ids) or "none"
         out.append(f"| {refs.ref('test', i.test_key, key=i.test_key, version=i.version)} | {i.verdict} | "
                    f"{i.first_verdict or ''} | {i.final_verdict or ''} | {runs} |")
+    refs.from_object("execution", e.key)
     out += ["", refs.table()]
     return f"{e.key}.md", "\n".join(out)
 
@@ -336,6 +358,7 @@ def _session_docs(svc, key, now) -> dict[str, str]:
         out += ["## Proposed knowledge", ""]
         out += [f"- {refs.ref('knowledge', p['item_id'], version=p['version'], title=p['title'])}"
                 for p in page["proposals"]] + [""]
+    refs.from_object("session", s["id"])
     out.append(refs.table())
     files[f"{s['key']}/index.md"] = "\n".join(out)
     return files
@@ -346,7 +369,8 @@ def _session_docs(svc, key, now) -> dict[str, str]:
 def _mask(name: str, text: str, values: list[str]) -> tuple[str, list[str]]:
     before = text.count(secrets.REDACTED)
     text = secrets.scrub(text, values)
-    hits = [f"{name}: secret value"] * (text.count(secrets.REDACTED) - before)
+    hits = [f"{name}: secret value"] * (text.count(secrets.REDACTED) - before + text.count(_EARLY))
+    text = text.replace(_EARLY, secrets.REDACTED)
     text, tokens = network.redact_text_counted(text)
     return text, hits + [f"{name}: token pattern"] * tokens
 
@@ -371,8 +395,12 @@ def _build(svc, kind, ref, version, now, assets=None) -> dict[str, str]:
 
 
 def render_masked(svc, kind, ref, version=None, *, now=None, assets=None) -> tuple[dict[str, str], list[str]]:
-    files = _build(svc, kind, ref, version, now, assets)
     values, masked, out = secrets.known_values(), [], {}
+    token = _VALUES.set(values)
+    try:
+        files = _build(svc, kind, ref, version, now, assets)
+    finally:
+        _VALUES.reset(token)
     for name, text in files.items():
         out[name], hits = _mask(name, text, values)
         masked += hits

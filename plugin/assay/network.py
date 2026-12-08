@@ -23,7 +23,10 @@ SECRET_FIELD = re.compile(r"^(password|passwd|pwd|pass|secret|client_secret|toke
 SECRET_PARAM = re.compile(r"^(token|access_token|refresh_token|id_token|api[-_]?key|apikey|key|secret|password|sig|"
                           r"signature|session|sid|auth)$", re.I)
 JWT = re.compile(r"eyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]+")
-BEARER = re.compile(r"(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+", re.I)
+# The value must look like a token (a digit, `+`, `/`, `=` or an inner `.` in it, or 24+ characters), so prose such as
+# "Basic setup" is left alone.
+BEARER = re.compile(r"(Bearer|Basic)\s+(?=[A-Za-z0-9._~+/=-]*(?:[0-9+/=]|\.[A-Za-z0-9])|[A-Za-z0-9._~+/=-]{24})[A-Za-z0-9._~+/=-]+",
+                    re.I)
 
 
 def _mask(value) -> str:
