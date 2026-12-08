@@ -605,6 +605,20 @@ suite uses a real `pgserver` today, and stays that way.
   - refs validation and `refs_all` view
   - CSP headers on page-HTML view
 
+- Manual bug links on runs (user request, 2026-12-08): any run, whatever its verdict, can be linked to
+  a list of bugs by hand, by giving a tracker link or key per bug. Typical case: a passed run that
+  found a smaller, non-blocking issue.
+  - The verdict does not change: a `pass` stays `pass`. The link is a note, not a failure.
+  - Each link resolves to an existing Assay bug (same tracker key) or creates a filed-bug record from
+    the link (summary optional, fetched from the tracker when reachable). It goes into `bug_runs`,
+    optionally with the run step (`#step`).
+  - CLI: `assay run bugs <run> add <link-or-key>... [--step n] [--note …]`, `… remove <key>`, and
+    `… list`. UI: on the run page, a "Linked bugs" list with add (paste one or several links) and
+    remove; the main session or the UI user only, never a subagent.
+  - The run page and the execution view show the linked bugs, and so do the bug's runs.
+  - Test: link two bugs to a passed run, check the verdict is unchanged and both bugs list the run;
+    adding the same link again is a no-op; a malformed link is refused.
+
 - PR comment drafts left in `~/.assay/tmp/pr-check-<owner>-<name>-<n>-*` become `pr_check` artifacts
   of their backfilled PR session, marked "draft (posting not recorded)"; files whose names don't
   identify the pull request are listed for the user to assign or skip.
