@@ -59,3 +59,11 @@ def test_redact_more_url_attributes():
     for leaked in ("AAA", "BBB", "CCC", "DDD", "EEE"):
         assert leaked not in out
     assert "1x" in out and "2x" in out and "/b.png" in out
+
+
+def test_srcset_url_with_commas_is_one_candidate():
+    out = redact_html('<img srcset="/a.png?ids=1,2&token=SECRETTOKEN 1x, /b.png 2x">')
+    assert "SECRETTOKEN" not in out
+    assert "/a.png?ids=1%2C2&amp;token=%5Bredacted%5D 1x, /b.png 2x" in out or (
+        "ids=1" in out and "1x" in out and "/b.png 2x" in out)
+    assert out.count(", ") == 1

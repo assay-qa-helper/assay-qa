@@ -32,6 +32,42 @@ def _clean_url(value: str) -> str:
         return "#"
 
 
+def _clean_srcset(value: str) -> str:
+    """Parse srcset as the HTML spec does: a URL (any non-space run, so it may hold commas), then an
+    optional descriptor up to the next comma outside parentheses."""
+    out: list[str] = []
+    i, n = 0, len(value)
+    while i < n:
+        while i < n and (value[i].isspace() or value[i] == ","):
+            i += 1
+        if i >= n:
+            break
+        j = i
+        while j < n and not value[j].isspace():
+            j += 1
+        url = value[i:j]
+        i = j
+        descriptor = ""
+        if url.endswith(","):
+            url = url.rstrip(",")
+        else:
+            depth, k = 0, i
+            while k < n:
+                ch = value[k]
+                if ch == "(":
+                    depth += 1
+                elif ch == ")":
+                    depth = max(0, depth - 1)
+                elif ch == "," and depth == 0:
+                    break
+                k += 1
+            descriptor = " ".join(value[i:k].split())
+            i = k
+        if url:
+            out.append(" ".join(p for p in (_clean_url(url), descriptor) if p))
+    return ", ".join(out)
+
+
 class _Redactor(HTMLParser):
     def __init__(self):
         super().__init__(convert_charrefs=False)
@@ -59,7 +95,7 @@ class _Redactor(HTMLParser):
             elif k == "ping":
                 v = " ".join(_clean_url(u) for u in v.split())
             elif k == "srcset":
-                v = ", ".join(" ".join([_clean_url(c.split()[0]), *c.split()[1:]]) for c in v.split(",") if c.split())
+                v = _clean_srcset(v)
             elif tag == "meta" and k == "content" and (names.get("http-equiv") or "").strip().lower() == "refresh":
                 v = _clean_refresh(v)
             elif meta_secret and k == "content":
