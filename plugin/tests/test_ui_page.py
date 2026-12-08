@@ -1214,6 +1214,51 @@ def test_run_page_renders_failures_first(failed_run):
     assert page_html[0]["href"].endswith("/view") and page_html[0]["href"].startswith("/api/evidence/")
 
 
+@pytest.fixture
+def shot_run(seeded, svc, tmp_path):
+    """A 3-step run with one screenshot per step (1 passed, 2 failed, 3 blocked) and one loose screenshot."""
+    t = svc.draft_test("ACME", "Shots", "", [Step("Open", "E-one"), Step("Pay", "Total shown"), Step("Confirm", "E-three")])
+    svc.approve_test(t.key, 1)
+    run = svc.start_run(t.key, 1, "staging")
+    svc.record_step(run.id, 1, "passed", "fine")
+    svc.record_step(run.id, 2, "assertion_failed", "Total was 0", reason="coupon ignored")
+    svc.record_step(run.id, 3, "blocked", "stuck", reason="stuck on login")
+    png = b"\x89PNG\r\n\x1a\n" + b"0" * 20
+    for label, step in (("loose-shot", None), ("shot-3", 3), ("shot-1", 1), ("shot-2", 2)):
+        (tmp_path / f"{label}.png").write_bytes(png)
+        svc.add_evidence(run.id, tmp_path / f"{label}.png", label, step=step)
+    svc.finish_run(run.id, "Total was 0", "fail", ["x"])
+    return {**seeded, "run": str(run.id)}
+
+
+def test_carousel_steps_through_screenshots(shot_run):
+    run = shot_run["run"]
+    result = _render(shot_run, [{"hash": f"#/runs/{run}", "click": ["▸ Step 1", "▸ Step 3"], "actions": [
+        {"click": "shot-1"}, {"wait": 80}, {"key": "ArrowRight"}, {"key": "ArrowRight"}, {"key": "ArrowRight"},
+        {"key": "ArrowRight"}, {"key": "ArrowLeft"}, {"swipe": -100}, {"swipe": 100}, {"swipe": 10}, {"key": "Escape"}]}])
+    acted, dots = result["steps"][0]["acted"], result["steps"][0]["dots"]
+    assert "Step 1 of 3" in acted[1] and "E-one" in acted[1] and "passed" in acted[1]
+    assert "Step 2 of 3" in acted[2] and "Total shown" in acted[2] and "Total was 0" in acted[2]
+    assert "Step 3 of 3" in acted[3] and "stuck" in acted[3]
+    assert "Step 3 of 3" not in acted[4] and "loose-shot" in acted[4]  # the loose image comes last, with no step
+    assert "Step 3 of 3" not in acted[5]  # → at the end stays
+    assert "Step 3 of 3" in acted[6]  # ← steps back
+    assert "Step 3 of 3" not in acted[7] and "Step 3 of 3" in acted[8] and "Step 3 of 3" in acted[9]  # swipes; 10 px is none
+    assert [d.split()[1:] for d in dots[1]] == [["ok", "on"], ["bad"], ["warn"], ["muted"]]
+    assert [d.split()[1:] for d in dots[3]] == [["ok"], ["bad"], ["warn", "on"], ["muted"]]
+    assert "Step 1 of 3" not in acted[-1] and dots[-1] == []  # Esc closed it
+
+
+def test_carousel_swipe_steps_and_view_screenshots_opens_at_the_step(shot_run):
+    run = shot_run["run"]
+    result = _render(shot_run, [{"hash": f"#/runs/{run}/step/2", "actions": [
+        {"click": "View screenshots"}, {"wait": 80}, {"swipe": -100}, {"swipe": 10}, {"swipe": 100}]}])
+    acted = result["steps"][0]["acted"]
+    assert "Step 2 of 3" in acted[1] and "Step 3 of 3" in acted[2]  # opened at step 2; a left swipe goes on
+    assert "Step 3 of 3" in acted[3]  # 10 px is no swipe
+    assert "Step 2 of 3" in acted[4]
+
+
 def test_run_page_marks_unrecorded_steps_and_scrolls_to_a_step(seeded, svc):
     t = svc.draft_test("ACME", "Two steps", "", [Step("A", "ea"), Step("B", "eb")])
     svc.approve_test(t.key, 1)

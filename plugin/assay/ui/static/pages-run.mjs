@@ -33,10 +33,100 @@ function stepClass(status) {
 
 // ---- evidence ----
 
-export function Shot({ ev }) {
+// A screenshot thumbnail; it opens the carousel at this image.
+export function Shot({ ev, onOpen }) {
   const src = fileUrl(`/api/evidence/${enc(ev.id)}`);
-  return html`<figure class="shot"><a href=${src} target="_blank" rel="noopener">
-    <img src=${src} alt=${ev.label} loading="lazy" /></a><figcaption class="muted small">${ev.label}</figcaption></figure>`;
+  return html`<figure class="shot"><button type="button" class="shot-btn" onClick=${() => onOpen && onOpen(ev)}>
+    <img src=${src} alt=${ev.label} loading="lazy" /><span class="muted small">${ev.label}</span></button></figure>`;
+}
+
+// ---- the screenshot carousel ----
+
+const SWIPE_PX = 40;
+
+// Every screenshot of the run, in step order (`none` last), then in evidence order, with its step and status.
+export function carouselItems(d) {
+  const by = d.evidence_by_step || {};
+  const recorded = new Map(((d.run && d.run.steps) || []).map((s) => [s.step, s]));
+  const items = [];
+  const add = (list, step) => {
+    const pages = list.filter((e) => e.kind === "page_html");
+    for (const ev of list.filter((e) => e.media_type.startsWith("image/"))) {
+      const rec = step === null ? null : recorded.get(step);
+      items.push({ ev, step, rec: rec || null, page: pages[0] || null, vstep: step === null ? null : d.version_steps.find((v) => v.step === step) });
+    }
+  };
+  for (const v of d.version_steps) add(by[String(v.step)] || [], v.step);
+  add(by.none || [], null);
+  return items;
+}
+
+export function Carousel({ items, start, total, project, requests, captures, onClose }) {
+  const [at, setAt] = useState(Math.min(Math.max(start || 0, 0), items.length - 1));
+  const [showRequests, setShowRequests] = useState(false);
+  const closeRef = useRef(null);
+  const touchX = useRef(null);
+  const go = (delta) => setAt((i) => Math.min(Math.max(i + delta, 0), items.length - 1));
+  useEffect(() => {
+    const onKey = (e) => {
+      if (e.key === "ArrowRight") go(1);
+      else if (e.key === "ArrowLeft") go(-1);
+      else if (e.key === "Escape") onClose();
+    };
+    document.addEventListener("keydown", onKey);
+    if (closeRef.current && closeRef.current.focus) closeRef.current.focus();
+    return () => document.removeEventListener("keydown", onKey);
+  }, []);
+  useEffect(() => setShowRequests(false), [at]);
+  const item = items[at];
+  if (!item) return null;
+  const { ev, step, rec, vstep } = item;
+  const status = rec ? rec.status : null;
+  const rule = rec && rec.rule && rec.rule.basis === "rule" && (rec.rule.items || [])[0];
+  const pageHtml = item.page;
+  const k = step === null ? 0 : (requests[String(step)] || 0);
+  const onTouchStart = (e) => { touchX.current = e.touches && e.touches[0] ? e.touches[0].clientX : null; };
+  const onTouchEnd = (e) => {
+    const t = e.changedTouches && e.changedTouches[0];
+    if (touchX.current !== null && t) {
+      const dx = t.clientX - touchX.current;
+      if (Math.abs(dx) > SWIPE_PX) go(dx < 0 ? 1 : -1);
+    }
+    touchX.current = null;
+  };
+  return html`<div class="carousel" role="dialog" aria-modal="true" aria-label="Screenshots"
+      onTouchStart=${onTouchStart} onTouchEnd=${onTouchEnd}>
+    <div class="carousel-bar"><span class="muted small">Screenshot ${at + 1} of ${items.length}</span>
+      <button type="button" class="btn" ref=${closeRef} onClick=${onClose}>Close</button></div>
+    <div class="carousel-stage">
+      <button type="button" class="btn" aria-label="Previous screenshot" disabled=${at === 0} onClick=${() => go(-1)}>‹</button>
+      <img src=${fileUrl(`/api/evidence/${enc(ev.id)}`)} alt=${ev.label} />
+      <button type="button" class="btn" aria-label="Next screenshot" disabled=${at === items.length - 1}
+        onClick=${() => go(1)}>›</button>
+    </div>
+    <div class="carousel-caption">
+      ${step === null ? html`<div><b>Other evidence</b> <span class="muted small">${ev.label}</span></div>` : html`
+        <div><b>Step ${step} of ${total}</b>
+          <span class=${"pill " + stepClass(status)}>${status ? words(status) : "not recorded"}</span>
+          ${(rec && rec.action) || (vstep && vstep.action)}</div>
+        <div class="sides">
+          <div><div class="muted small">Expected</div><p class="body">${(rec && rec.expected) || (vstep && vstep.expected)}</p></div>
+          <div><div class="muted small">Actual</div>
+            <p class="body">${rec && rec.actual ? rec.actual : html`<span class="muted">—</span>`}</p></div>
+        </div>
+        <div class="step-links">
+          ${pageHtml ? html`<a href=${fileUrl(`/api/evidence/${enc(pageHtml.id)}/view`)} target="_blank" rel="noopener">Page HTML ↗</a>` : null}
+          ${k ? html`<button type="button" class="btn small" aria-expanded=${showRequests}
+            onClick=${() => setShowRequests(!showRequests)}>Requests (${k})</button>` : null}
+          ${rule ? html`<a href=${`#/p/${enc(project)}/knowledge/${enc(rule.item_id)}`} target="_blank" rel="noopener">Rule ↗</a>` : null}
+        </div>
+        ${showRequests ? html`<${StepRequests} step=${step} captures=${captures} />` : null}`}
+    </div>
+    <div class="dots">${items.map((it, i) => html`<button type="button" key=${it.ev.id}
+      class=${`dot ${stepClass(it.rec ? it.rec.status : null)}${i === at ? " on" : ""}`}
+      aria-label=${`Screenshot ${i + 1}${it.step === null ? "" : `, step ${it.step}`}`} aria-current=${i === at}
+      onClick=${() => setAt(i)}></button>`)}</div>
+  </div>`;
 }
 
 function Download({ ev }) {
@@ -137,7 +227,7 @@ function StepRequests({ step, captures }) {
 }
 
 // One version step. `recorded` is the run's row for it, or undefined (the step was never recorded).
-export function StepRow({ project, vstep, recorded, evidence, requests, captures, focus }) {
+export function StepRow({ project, vstep, recorded, evidence, requests, captures, focus, onShot }) {
   const status = recorded ? recorded.status : null;
   const failed = FAILING.includes(status);
   const [open, setOpen] = useState(failed || focus);
@@ -170,7 +260,7 @@ export function StepRow({ project, vstep, recorded, evidence, requests, captures
         ? html`Rule: ${rule.citation || "cited knowledge"} ${(rule.items || []).map((it) => html`<${RefChip} key=${it.item_id}
             project=${project} r=${{ kind: "knowledge", id: it.item_id, version: it.version, title: "Rule" }} />`)}`
         : "Observed: written from what the app did, not from a rule."}</div>` : null}
-      ${shots.length ? html`<div class="gallery">${shots.map((ev) => html`<${Shot} key=${ev.id} ev=${ev} />`)}</div>` : null}
+      ${shots.length ? html`<div class="gallery">${shots.map((ev) => html`<${Shot} key=${ev.id} ev=${ev} onOpen=${onShot} />`)}</div>` : null}
       <div class="step-links">
         ${pages.map((ev) => html`<a key=${ev.id} href=${fileUrl(`/api/evidence/${enc(ev.id)}/view`)} target="_blank"
           rel="noopener">Page HTML ↗</a>`)}
@@ -255,7 +345,7 @@ export function LinkedBugs({ project, runId, bugs, steps }) {
 
 // ---- the page ----
 
-function Header({ d }) {
+function Header({ d, onView }) {
   const run = d.run;
   return html`<div>
     <div class="headline"><h1>${run.test_key} ${d.test_title}</h1>
@@ -265,6 +355,7 @@ function Header({ d }) {
         : ""}${run.kind === "trial" ? " · trial run" : ""}</div>
     <div class="actions">
       <a class="btn" href=${fileUrl(`/api/export/run/${enc(run.id)}`)} download>Export .md</a>
+      ${onView ? html`<button type="button" class="btn" onClick=${onView}>View screenshots</button>` : null}
     </div>
   </div>`;
 }
@@ -274,6 +365,10 @@ function RunBody({ d, step }) {
   const failed = run.verdict === "fail" || run.verdict === "blocked";
   const recorded = new Map((run.steps || []).map((s) => [s.step, s]));
   const by = d.evidence_by_step || {};
+  const items = carouselItems(d);
+  const [viewer, setViewer] = useState(null); // the index the carousel opened at, or null while it is closed
+  const viewStart = step ? Math.max(0, items.findIndex((i) => i.step === step)) : 0;
+  const openShot = (ev) => setViewer(Math.max(0, items.findIndex((i) => i.ev.id === ev.id)));
   const all = Object.values(by).flat();
   const captures = all.filter((e) => e.kind === "network");
   const loose = by.none || [];
@@ -283,16 +378,16 @@ function RunBody({ d, step }) {
   const others = loose.filter((e) => !e.media_type.startsWith("image/") && !e.media_type.startsWith("video/")
                                       && e.kind !== "page_html");
   return html`<div class="run-page">
-    <${Header} d=${d} />
+    <${Header} d=${d} onView=${items.length ? () => setViewer(viewStart) : null} />
     <${FailureStrip} text=${run.failure_summary} />
     ${run.actual ? html`<p><b>Actual:</b> ${run.actual}</p>` : null}
     ${run.observations && run.observations.length ? html`<ul>${run.observations.map((o, i) => html`<li key=${i}>${o}</li>`)}</ul>` : null}
     <h2>Steps</h2>
     ${d.version_steps.map((v) => html`<${StepRow} key=${v.step} project=${d.project} vstep=${v} recorded=${recorded.get(v.step)}
       evidence=${by[String(v.step)] || []} requests=${(d.requests_by_step || {})[String(v.step)] || 0}
-      captures=${captures} focus=${step === v.step} />`)}
+      captures=${captures} focus=${step === v.step} onShot=${openShot} />`)}
     ${loose.length ? html`<h2>Other evidence</h2>` : null}
-    ${images.length ? html`<div class="gallery">${images.map((ev) => html`<${Shot} key=${ev.id} ev=${ev} />`)}</div>` : null}
+    ${images.length ? html`<div class="gallery">${images.map((ev) => html`<${Shot} key=${ev.id} ev=${ev} onOpen=${openShot} />`)}</div>` : null}
     ${pages.map((ev) => html`<div key=${ev.id}><a href=${fileUrl(`/api/evidence/${enc(ev.id)}/view`)} target="_blank"
       rel="noopener">Page HTML ↗</a> <span class="muted small">${ev.label}</span></div>`)}
     ${videos.map((ev) => html`<figure key=${ev.id} class="video"><figcaption class="muted small">Video · ${ev.label}
@@ -300,6 +395,8 @@ function RunBody({ d, step }) {
     ${others.map((ev) => html`<${OtherEvidence} key=${ev.id} ev=${ev} failed=${failed} />`)}
     ${!all.length ? html`<p class="muted">This run has no evidence.</p>` : null}
     <${LinkedBugs} project=${d.project} runId=${run.id} bugs=${d.linked_bugs || []} steps=${d.version_steps.length} />
+    ${viewer !== null ? html`<${Carousel} items=${items} start=${viewer} total=${d.version_steps.length} project=${d.project}
+      requests=${d.requests_by_step || {}} captures=${captures} onClose=${() => setViewer(null)} />` : null}
   </div>`;
 }
 

@@ -64,13 +64,15 @@ class Node {
 }
 
 // Preact lowercases an event name only when the element has the on<name> property, as real elements do.
-for (const ev of ["click", "change", "input", "submit", "focus", "keydown"]) Node.prototype["on" + ev] = null;
+for (const ev of ["click", "change", "input", "submit", "focus", "keydown", "touchstart", "touchend"]) Node.prototype["on" + ev] = null;
 
 const doc = {
   createElement: (t) => new Node(1, t.toUpperCase()),
   createElementNS: (ns, t) => new Node(1, t.toUpperCase()),
   createTextNode: (d) => { const n = new Node(3, "#text"); n.data = String(d); return n; },
-  addEventListener() {}, removeEventListener() {},
+  listeners: {},
+  addEventListener(t, fn) { (doc.listeners[t] = doc.listeners[t] || []).push(fn); },
+  removeEventListener(t, fn) { doc.listeners[t] = (doc.listeners[t] || []).filter((f) => f !== fn); },
   execCommand: () => true,
 };
 doc.body = doc.createElement("body");
@@ -164,6 +166,17 @@ function anchors() {
   return out;
 }
 
+function classesOf(token) {
+  const out = [];
+  const walk = (n) => {
+    const c = n.attributes && n.attributes.class;
+    if (c && c.split(/\s+/).includes(token)) out.push(c);
+    n.childNodes.forEach(walk);
+  };
+  walk(doc.body);
+  return out;
+}
+
 const visible = () => doc.body.textContent.replace(/\s+/g, " ").trim();
 
 if (fixtures.steps.length && fixtures.steps[0].hash !== undefined) loc.hash = fixtures.steps[0].hash;
@@ -186,13 +199,27 @@ for (const step of fixtures.steps) {
     }
   }
   // actions: [{"type": [aria-label, text]}, {"choose": [label text, value]}, {"check": checkbox aria-label},
-  //           {"click": text}, {"wait": ms}],
+  //           {"click": text}, {"wait": ms}, {"key": "ArrowRight"} (a keydown on the document),
+  //           {"swipe": dx} (a touch move of dx px on the dialog)],
   // run without settling between them (so a debounce can still be pending), each result recorded.
   const acted = [];
+  const dots = [];  // after each action, the class attribute of every element with the class "dot"
   for (const a of step.actions || []) {
     try {
       if (a.wait) await new Promise((r) => setTimeout(r, a.wait));
       if (a.click) click(a.click);
+      if (a.key) {
+        for (const fn of [...(doc.listeners.keydown || [])]) fn({ type: "keydown", key: a.key, preventDefault() {} });
+        await settle();
+      }
+      if (a.swipe !== undefined) {
+        const dlg = find(doc.body, (n) => n.attributes.role === "dialog");
+        if (!dlg) throw new Error(`no dialog in: ${visible()}`);
+        const touch = (x) => ({ touches: [{ clientX: x }], changedTouches: [{ clientX: x }] });
+        for (const fn of dlg.listeners.touchstart || []) fn.call(dlg, { type: "touchstart", ...touch(200) });
+        for (const fn of dlg.listeners.touchend || []) fn.call(dlg, { type: "touchend", ...touch(200 + a.swipe) });
+        await settle();
+      }
       if (a.type) fireValue(find(doc.body, (n) => (n.localName === "input" || n.localName === "textarea")
                                              && n.attributes["aria-label"] === a.type[0]),
                             "input", a.type[1]);
@@ -207,10 +234,11 @@ for (const step of fixtures.steps) {
         fireValue(lab && find(lab, (n) => n.localName === "select"), "change", a.choose[1]);
       }
       acted.push(visible());
+      dots.push(classesOf("dot"));
     } catch (e) {
       acted.push(`ACTION FAILED: ${e.message}`);
     }
   }
-  out.push({ hash: loc.hash, text, clicked, acted, after: visible(), disabled: disabledButtons(), anchors: anchors() });
+  out.push({ hash: loc.hash, text, clicked, acted, dots, after: visible(), disabled: disabledButtons(), anchors: anchors() });
 }
 console.log(JSON.stringify({ steps: out, calls, posts, scrolled }));
