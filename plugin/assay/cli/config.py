@@ -2,6 +2,7 @@ import sys
 
 from assay import config, secrets
 from assay.cli import arg, command
+from assay.cli._common import PROJECT_ARG, backend
 from assay.errors import Invalid
 
 
@@ -32,15 +33,21 @@ def secret_list(args):
 
 
 @command("secret", "status", help="Show whether a secret is stored under an alias (never the value)",
-         args=[arg("alias")])
+         args=[arg("alias"), PROJECT_ARG])
 def secret_status(args):
-    present = secrets.provider().get(args.alias) is not None
-    return {"alias": args.alias, "status": "present" if present else "missing"}
+    prov = secrets.provider()
+    out = {"alias": args.alias, "status": "present" if prov.get(args.alias) is not None else "missing"}
+    project = args.project or config.load().get("active_project")
+    cred = next((c for c in backend().list_credentials(project) if c.alias == args.alias), None) if project else None
+    if cred:  # a registered credential: its status is per field
+        out["fields"] = {f: "present" if cred.set_here[f] else "missing" for f in cred.fields}
+        out["status"] = "present" if all(cred.set_here.values()) else "missing"
+    return out
 
 
 @command("secret", "forget", help="Delete the secret stored under an alias", args=[arg("alias")])
 def secret_forget(args):
     prov = secrets.provider()
-    existed = prov.get(args.alias) is not None
+    existed = args.alias in prov.aliases()
     prov.delete(args.alias)
     return {"alias": args.alias, "forgotten": existed}

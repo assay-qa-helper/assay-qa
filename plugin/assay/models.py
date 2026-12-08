@@ -157,6 +157,19 @@ class RunStep(Record):
 
 
 @dataclass(frozen=True)
+class Credential(Record):
+    project_key: str
+    alias: str
+    type: str
+    description: str
+    purpose: str
+    fields: list
+    created_by: str
+    created_at: datetime
+    set_here: dict
+
+
+@dataclass(frozen=True)
 class Run(Record):
     id: UUID
     test_key: str

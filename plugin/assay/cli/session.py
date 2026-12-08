@@ -23,7 +23,8 @@ def init(args):
 def show(args):
     svc = backend()
     s = svc.get_session(args.key, _project_opt(args))
-    return {"session": s.to_dict(), "gates": {k: v.to_dict() for k, v in svc.gate_status(s.key, s.project_key).items()}}
+    return {"session": s.to_dict(), "gates": {k: v.to_dict() for k, v in svc.gate_status(s.key, s.project_key).items()},
+            "needs_credentials": svc.missing_credentials(s.key, s.project_key)}
 
 
 @command("session", "set", help="Update session state: dotted.path=value pairs (value null deletes)",

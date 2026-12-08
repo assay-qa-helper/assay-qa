@@ -154,6 +154,12 @@ def secret(alias: str) -> str | None:
     return None if value is None else str(value)
 
 
+def stored_secret(alias: str) -> str | None:
+    """The value in secrets.yml, ignoring any ASSAY_SECRET_* override."""
+    value = _read_yaml(paths.secrets_file()).get(alias)
+    return None if value is None else str(value)
+
+
 def secret_aliases() -> list[str]:
     return sorted(_read_yaml(paths.secrets_file()))
 

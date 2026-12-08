@@ -7,6 +7,7 @@ import urllib.parse
 from typing import Protocol
 
 from assay import config
+from assay.errors import Invalid
 
 REDACTED = "[redacted secret]"
 MIN_SCRUB_LENGTH = 4
@@ -37,12 +38,19 @@ class FileProvider:
     def aliases(self) -> list[str]:
         return config.secret_aliases()
 
+    def stored_values(self) -> list[str]:
+        """Values kept in the file, even where an environment override hides them from get()."""
+        return [v for v in (config.stored_secret(a) for a in config.secret_aliases()) if v]
+
 
 _PROVIDERS = {"file": FileProvider}
 
 
 def provider() -> SecretsProvider:
     name = config.load()["secrets"]["provider"]
+    if name not in _PROVIDERS:
+        raise Invalid(f"unknown secrets provider '{name}'; use one of {sorted(_PROVIDERS)} "
+                      "(assay config set secrets.provider file)")
     return _PROVIDERS[name]()
 
 
@@ -54,6 +62,7 @@ def known_values() -> list[str]:
         value = prov.get(alias)
         if value:
             values.add(value)
+    values.update(getattr(prov, "stored_values", lambda: [])())
     for name, value in os.environ.items():
         if name.startswith("ASSAY_SECRET_") and value:
             values.add(value)
