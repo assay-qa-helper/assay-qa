@@ -196,7 +196,7 @@ def test_0018_backfills_evidence_step_and_kind(db):
     _fresh_schema(db, 17)
     uid, pids = _seed_pre_0015(db)
     rows = [("step 3: share dialog", "image/png"), ("Step 12 failure", "text/plain"),
-            ("network: 4 requests, 0 failed", "application/json"), ("run video", "video/webm")]
+            ("network: 4 requests, 0 failed", "application/json"), ("run video", "video/webm"), ("step 0 overview", "text/plain")]
     with db.connect() as conn:
         tid = conn.execute("insert into tests (project_id, key, seq) values (%s, 'ACME-T1', 1) returning id",
                            (pids["ACME"],)).fetchone()["id"]
@@ -214,6 +214,7 @@ def test_0018_backfills_evidence_step_and_kind(db):
     assert (got["Step 12 failure"]["step"], got["Step 12 failure"]["kind"]) == (12, None)
     assert (got["network: 4 requests, 0 failed"]["step"], got["network: 4 requests, 0 failed"]["kind"]) == (None, "network")
     assert (got["run video"]["step"], got["run video"]["kind"]) == (None, "video")
+    assert got["step 0 overview"]["step"] is None
     assert all(r["attached_after_run"] is False for r in got.values())
 
 

@@ -18,7 +18,7 @@ ALTER TABLE evidence
   ADD COLUMN attached_after_run boolean NOT NULL DEFAULT false;
 
 UPDATE evidence SET
-  step = (substring(label from '(?i)^step (\d+)'))::int,
+  step = nullif((substring(label from '(?i)^step (\d{1,9})'))::int, 0),
   kind = CASE WHEN media_type LIKE 'image/%' THEN 'screenshot'
               WHEN media_type LIKE 'video/%' THEN 'video'
               WHEN label LIKE 'network:%' THEN 'network'
