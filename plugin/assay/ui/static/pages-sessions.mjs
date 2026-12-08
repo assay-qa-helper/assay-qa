@@ -163,6 +163,17 @@ function Artifacts({ project, artifacts }) {
       <${ExportButton} kind="artifact" id=${a.key} /></div>`) : html`<p class="muted">No artifacts yet.</p>`}</section>`;
 }
 
+// A story's session lists the pull-request checks that relate to it.
+function PrChecks({ project, checks }) {
+  return html`<section><h2>PR checks</h2>
+    ${checks.length ? checks.map((c) => html`<div class="row" key=${c.session}>
+      <a href=${`#/p/${enc(project)}/sessions/${enc(c.session)}`}>${c.session}</a> ${c.title}
+      ${c.verdict ? html`<span class="pill">${c.verdict}</span>` : null}
+      <span class="muted">${when(c.at)}</span>
+      <a href=${`#/p/${enc(project)}/artifacts/${enc(c.artifact)}`}>${c.artifact}</a></div>`)
+      : html`<p class="muted">No PR checks yet.</p>`}</section>`;
+}
+
 function link(project, e) {
   if (e.kind === "artifact") return `#/p/${enc(project)}/artifacts/${enc(e.key)}`;
   if (e.kind === "execution") return `#/p/${enc(project)}/executions/${enc(e.key)}`;
@@ -276,5 +287,6 @@ export function SessionPage({ project, sessionKey }) {
     <${Proposals} proposals=${d.proposals} busy=${busy} guard=${guard} />
     <${Gates} d=${d} sessionKey=${s.key} busy=${busy} guard=${guard} />
     <${Artifacts} project=${project} artifacts=${d.artifacts} />
+    ${d.pr_checks ? html`<${PrChecks} project=${project} checks=${d.pr_checks} />` : null}
   </div>`;
 }

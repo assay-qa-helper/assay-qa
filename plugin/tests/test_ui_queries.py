@@ -791,3 +791,17 @@ def test_search_number_exact_first(svc, project):
     assert keys(q.search_tests(svc, "ACME", q="2")) == ["ACME-T2", "ACME-T3", "ACME-T12"]
     assert keys(q.search_tests(svc, "ACME", q="T12"))[0] == "ACME-T12"
     assert keys(q.search_tests(svc, "ACME", q="OTHER-T2")) == []  # another project's key names no test here
+
+
+def test_story_session_page_lists_pr_checks(svc, project):
+    story = svc.open_session("ACME", "ACME-12", "A", "analysis")
+    pr = svc.open_session("ACME", "acme/web#7", "pr", "pr", subject_kind="pr")
+    svc.save_artifact("ACME", session=pr.key, kind="pr_check", title="PR check acme/web#7", body_md="ok",
+                      data={"verdict": "Needs QA or changes", "items": ["ACME-12"]})
+    other = svc.open_session("ACME", "acme/web#8", "pr", "pr", subject_kind="pr")
+    svc.save_artifact("ACME", session=other.key, kind="pr_check", title="PR check acme/web#8", body_md="ok")
+    page = q.session_page(svc, story.key)
+    assert [(c["session"], c["title"], c["verdict"], c["pr"]) for c in page["pr_checks"]] == [
+        (pr.key, "PR check acme/web#7", "Needs QA or changes", "acme/web#7")]
+    assert page["pr_checks"][0]["at"]
+    assert "pr_checks" not in q.session_page(svc, pr.key)

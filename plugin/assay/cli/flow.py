@@ -50,8 +50,14 @@ def _dispatch_session(svc, args, project, params):
         if not params.get("change"):
             raise Invalid("a pr check needs --param change=<pull request URL, number or branch>")
         return svc.open_session(project, pr_subject(params["change"], params.get("repo")), flow="pr", mode="pr", subject_kind="pr").key
+    ref = args.key
+    if args.agent == "explorer" and args.mode == "survey":
+        try:  # an exploration's own session, which for a story's exploration is the story's
+            ref = svc.get_exploration(args.key).session or args.key
+        except (Invalid, NotFound):
+            pass
     try:
-        session = svc.get_session(args.key, project)
+        session = svc.get_session(ref, project)
         if session.lifecycle != "open":
             raise Invalid(f"{args.key}'s newest session {session.key} is {session.lifecycle}; start a new one with: "
                           f"assay session init {args.key} --new --flow <flow> --mode <mode>")

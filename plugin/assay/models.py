@@ -400,7 +400,8 @@ class AgentRun(Record):
 
 
 REF_KINDS = ("session", "artifact", "question", "knowledge", "source", "test", "run", "execution", "bug", "area")
-REF_RELS = ("about", "evidence", "contradicts", "verifies", "derived_from", "produced_by", "duplicates", "supersedes")
+REF_RELS = ("about", "evidence", "contradicts", "verifies", "derived_from", "produced_by", "duplicates", "supersedes",
+            "relates_to")
 
 
 @dataclass(frozen=True)

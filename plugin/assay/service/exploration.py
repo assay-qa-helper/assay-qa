@@ -105,7 +105,9 @@ class ExplorationMixin(ServiceBase):
 
     def start_exploration(self, project: str, environment: str, roles: list[str], areas=(),
                           budget_minutes: int | None = None, budget_entries: int | None = None,
-                          goal: str | None = None) -> Exploration:
+                          goal: str | None = None, story: str | None = None) -> Exploration:
+        """`story` runs the exploration inside that story's session (reopened when closed); without it the
+        exploration is a survey and opens a session of its own."""
         env = self.environment_info(project, environment)
         if env["exploration"] == "forbidden":
             raise NotApproved(f"environment {environment} is not open to exploration; mark it allowed or disposable "
@@ -138,10 +140,14 @@ class ExplorationMixin(ServiceBase):
                                   values (%s,%s,%s,%s,%s,%s,%s,%s,%s) returning id""",
                                (pid, environment, Jsonb(list(roles)), Jsonb(area_ids), minutes, entries, Jsonb(safety),
                                 self.actor.id, (goal or "").strip() or None)).fetchone()["id"]
-        # The exploration is a session of its own (opened outside the first transaction: it locks the project row).
-        title = (goal or "").strip() or f"Exploration {environment} {datetime.now(timezone.utc):%Y-%m-%d}"
-        session = self.open_session(project, str(eid), flow="exploration", mode="survey", subject_kind="exploration",
-                                    new=True, title=title)
+        # A survey is a session of its own; a story's exploration lives in the story's session. (Opened outside the
+        # first transaction: it locks the project row.)
+        if story:
+            session = self.open_session(project, story.strip(), flow="story", mode="exploration")
+        else:
+            title = (goal or "").strip() or f"Exploration {environment} {datetime.now(timezone.utc):%Y-%m-%d}"
+            session = self.open_session(project, str(eid), flow="exploration", mode="survey",
+                                        subject_kind="exploration", new=True, title=title)
         with self.db.connect() as conn:
             conn.execute("update explorations set session_id = %s where id = %s", (session.id, eid))
             return _exploration(self._exp_row(conn, eid))
@@ -172,7 +178,8 @@ class ExplorationMixin(ServiceBase):
                          (Jsonb(dict(counts or {})), row["id"]))
             conn.execute("""update sessions set lifecycle = 'closed', closed_at = now(), updated_by = %s, updated_at = now(),
                             version = version + 1, state = jsonb_set(state, '{status}', '"done"')
-                            where id = %s and lifecycle = 'open'""", (self.actor.id, row["session_id"]))
+                            where id = %s and lifecycle = 'open' and subject_kind = 'exploration'""",
+                         (self.actor.id, row["session_id"]))  # a story's session outlives its explorations
             conn.execute("update frontier_entries set claimed_by = null, claimed_at = null where claimed_by = %s",
                          (row["id"],))
             return _exploration(self._exp_row(conn, row["id"]))

@@ -261,3 +261,74 @@ def test_show_origin_in_page_payload(svc, proj):
     t = mk(svc, agent_run_id=explorer_run(svc, e).id)
     page = _test_detail(svc, t.key)["test"]
     assert (page["origin_session"], page["provenance"]) == (e.session, "recorded")
+
+
+# ---- a story keeps one session (migration 0025) ----
+
+MERGE = Path(migrate.__file__).parent / "migrations" / "0025_story_session_merge.sql"
+
+
+def test_explore_with_story_uses_story_session(svc, proj):
+    story = svc.open_session("ACME", "ACME-12", "A", "analysis")
+    e = svc.start_exploration("ACME", "staging", ["member"], goal="Try sharing", story="ACME-12")
+    assert e.session == story.key
+    assert [s.key for s in svc.list_sessions("ACME")] == [story.key]  # no session of its own
+    svc.approve_exploration(e.id)
+    svc.finish_exploration(e.id, {})
+    assert svc.get_session(story.key).lifecycle == "open"  # the story's session outlives the exploration
+
+
+def test_explore_with_story_reopens_closed_story_session(svc, proj):
+    story = svc.open_session("ACME", "ACME-12", "A", "analysis")
+    svc.close_session(story.key)
+    e = svc.start_exploration("ACME", "staging", ["member"], story="ACME-12")
+    assert (e.session, svc.get_session(story.key).lifecycle) == (story.key, "open")
+
+
+def test_survey_explore_opens_own_session(svc, proj):
+    story = svc.open_session("ACME", "ACME-12", "A", "analysis")
+    e = explore(svc)
+    assert e.session != story.key
+    s = svc.get_session(e.session)
+    assert (s.subject_kind, s.subject_ref) == ("exploration", str(e.id))
+    svc.approve_exploration(e.id)
+    svc.finish_exploration(e.id, {})
+    assert svc.get_session(e.session).lifecycle == "closed"
+
+
+def test_cli_explore_start_story(run_cli, svc, proj):
+    story = svc.open_session("ACME", "ACME-12", "A", "analysis")
+    out = run_cli("explore", "start", "--project", "ACME", "--env", "staging", "--role", "member", "--story", "ACME-12")
+    assert out["session"] == story.key
+
+
+def test_backfill_moves_story_exploration(svc, db, proj):
+    story = svc.open_session("ACME", "ACME-12", "A", "analysis")
+    other = svc.open_session("ACME", "ACME-13", "A", "analysis")
+    by_goal = explore(svc, "Explore ACME-12 sharing")
+    survey = explore(svc, "Learn the app")
+    two = explore(svc, "ACME-12 and ACME-13")  # names two stories: stays where it is
+    by_round = explore(svc, "Round work")
+    t = mk(svc, "Linked", story_ref="ACME-13")
+    svc.start_trial_round("ACME", "staging", [t.key], exploration_id=str(by_round.id))
+    run = explorer_run(svc, by_goal)
+    q = svc.open_question("ACME", "Who may share?", agent_run_id=run.id)
+    old = svc.get_exploration(by_goal.id).session
+    backfill_story(db)
+    assert svc.get_exploration(by_goal.id).session == story.key
+    assert svc.get_exploration(by_round.id).session == other.key
+    assert svc.get_exploration(survey.id).session != story.key
+    assert svc.get_exploration(two.id).session not in (story.key, other.key)
+    with db.connect() as conn:
+        assert conn.execute("select merged_into from sessions where key = %s", (old,)).fetchone()["merged_into"] == story.id
+        assert conn.execute("select session_id from agent_runs where id = %s", (run.id,)).fetchone()["session_id"] == story.id
+        assert conn.execute("select session_id from questions where id = %s", (q.id,)).fetchone()["session_id"] == story.id
+    shown = [s.key for s in svc.list_sessions("ACME")]
+    assert old not in shown and story.key in shown
+    backfill_story(db)  # running it again changes nothing
+    assert svc.get_exploration(by_goal.id).session == story.key
+
+
+def backfill_story(db):
+    with db.connect() as conn:
+        conn.execute(MERGE.read_text())

@@ -288,7 +288,8 @@ analysis, Assay question, proposed knowledge or test design comes out of this ch
    PR with the same number, or a re-run) can never overwrite each other:
    `F=$(mktemp ~/.assay/tmp/pr-check-<owner>-<name>-<n>-XXXXXX)`. Save that file as an artifact:
    `assay artifact save --session <W> --kind pr_check --title "PR check <owner/name>#<n>" --file "$F"
-   --data '{"verdict": "<verdict>"}'`. Return the path, the artifact key and the version, then the text in
+   --data '{"verdict": "<verdict>", "items": ["<item KEY>"]}'` (`items`: the tracker keys step 2 found, none when
+   there is no item; a key that has a story session links this PR session to it). Return the path, the artifact key and the version, then the text in
    full. The main session shows that file and posts that same file only on the user's yes.
 
 ```

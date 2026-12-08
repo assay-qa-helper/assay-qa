@@ -1585,3 +1585,17 @@ def test_area_knowledge_type_filter(mapped, svc):
     assert "Pay by card" in flow["after"] and "Coupon limit" not in flow["after"]
     assert "No knowledge of this type here." in role["after"] and "Pay by card" not in role["after"]
     assert "Coupon limit" in everything["after"] and "Pay by card" in everything["after"]
+
+
+def test_story_session_page_renders_pr_checks_and_reopened(session_world, svc):
+    w = session_world
+    svc.close_session(w["session"])
+    svc.open_session("ACME", "ACME-7", "A", "analysis")  # reopens it
+    pr = svc.open_session("ACME", "acme/web#7", "pr", "pr", subject_kind="pr")
+    svc.save_artifact("ACME", session=pr.key, kind="pr_check", title="PR check acme/web#7", body_md="ok",
+                      data={"verdict": "Ready with concerns", "items": ["ACME-7"]})
+    result = _render(w, [{"hash": f"#/p/ACME/sessions/{w['session']}"}])
+    page = result["steps"][0]
+    for want in ("PR checks", pr.key, "PR check acme/web#7", "Ready with concerns", "reopened by"):
+        assert want in page["text"], want
+    assert f"#/p/ACME/sessions/{pr.key}" in [a["href"] for a in page["anchors"]]

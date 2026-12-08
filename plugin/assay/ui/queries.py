@@ -1126,8 +1126,27 @@ def _timeline(conn, sid) -> list[dict]:
                              join executions e on e.id = ei.execution_id where r.session_id = %s
                              group by e.id""", (sid,)):
         out.append({"at": r["at"], "kind": "execution", "label": r["title"] or r["key"], "key": r["key"]})
+    for r in conn.execute("""select e.kind, e.created_at, u.name from session_events e join users u on u.id = e.actor_id
+                             where e.session_id = %s""", (sid,)):
+        out.append({"at": r["created_at"], "kind": r["kind"], "label": f"{r['kind']} by {r['name']}"})
     out.sort(key=lambda e: e["at"], reverse=True)
     return out
+
+
+def _pr_checks(conn, sid) -> list[dict]:
+    """The pull-request checks that relate to a story's session: the PR session, its title, the verdict of its newest
+    check and when it was made."""
+    rows = conn.execute("""select s.key, s.subject_ref, s.created_at, a.key as artifact, v.title, v.data, v.created_at as at
+                           from refs r join sessions s on s.id = r.from_id
+                           join lateral (select a.id, a.key from artifacts a
+                                         where a.session_id = s.id and a.kind = 'pr_check'
+                                         order by a.seq desc limit 1) a on true
+                           join lateral (select * from artifact_versions where artifact_id = a.id
+                                         order by version desc limit 1) v on true
+                           where r.from_kind = 'session' and r.rel = 'relates_to' and r.to_kind = 'session'
+                             and r.to_id = %s order by v.created_at desc""", (sid,)).fetchall()
+    return [{"session": r["key"], "pr": r["subject_ref"], "title": r["title"], "artifact": r["artifact"],
+             "verdict": (r["data"] or {}).get("verdict"), "at": r["at"]} for r in rows]
 
 
 def _proposals(conn, sid) -> list[dict]:
@@ -1151,6 +1170,7 @@ def session_page(svc, key: str) -> dict:
                                 order by created_at""", (session.id,)).fetchall()
         proposals = _proposals(conn, session.id)
         timeline = _timeline(conn, session.id)
+        pr_checks = _pr_checks(conn, session.id) if session.subject_kind == "story" else None
     questions = []
     all_refs = refs_of_many(svc, "question", [q["id"] for q in qrows])  # one batch, not one lookup per question
     for q in qrows:
@@ -1160,6 +1180,8 @@ def session_page(svc, key: str) -> dict:
     page = {"session": session.to_dict(), "gates": {g: a.to_dict() for g, a in gates.items()},
             "known_gates": KNOWN_GATES, "artifacts": artifacts, "questions": questions,
             "proposals": [dict(p) for p in proposals], "timeline": timeline}
+    if pr_checks is not None:
+        page["pr_checks"] = pr_checks
     if session.subject_kind == "exploration":
         page.update(_exploration_session(svc, session))
     return _plain(page)

@@ -7,10 +7,11 @@ from assay.cli._common import PROJECT_ARG, backend, project_key
 @command("explore", "start", help="Start an exploration (awaits the user's approval)",
          args=[PROJECT_ARG, arg("--env", required=True), arg("--role", action="append", required=True),
                arg("--area", action="append", default=[]), arg("--minutes", type=int), arg("--entries", type=int),
-               arg("--goal", help="what the user wants learned, in their words")])
+               arg("--goal", help="what the user wants learned, in their words"),
+               arg("--story", help="run inside this story's session (without it: a survey with a session of its own)")])
 def start(args):
     e = backend().start_exploration(project_key(args), args.env, args.role, args.area, args.minutes,
-                                    args.entries, args.goal)
+                                    args.entries, args.goal, args.story)
     return {"exploration": e.to_dict(), "session": e.session}
 
 
