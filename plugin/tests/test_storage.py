@@ -1,8 +1,10 @@
+import json
 from pathlib import Path
 import subprocess
 import sys
 import textwrap
 
+import psycopg.errors
 import pytest
 
 from conftest import pass_steps
@@ -256,3 +258,58 @@ def test_0020_backfills_page_html_kind_for_old_html_evidence(db):
     with db.connect() as conn:
         got = {r["label"]: r["kind"] for r in conn.execute("select label, kind from evidence")}
     assert got == {"old page": "page_html", "old shot": "screenshot", "old text": None, "kept kind": "console"}
+
+
+def test_0021_turns_session_analysis_into_artifact(db):
+    _fresh_schema(db, 20)
+    uid, pids = _seed_pre_0015(db)
+    with db.connect() as conn:
+        def source(title, content, age):
+            return conn.execute(
+                "insert into sources (project_id, kind, title, content, origin, author_id, created_at) "
+                "values (%s, 'document', %s, %s, 'test', %s, now() - %s * interval '1 hour') returning id",
+                (pids["ACME"], title, content, uid, age)).fetchone()["id"]
+        s_old, s_new = source("Analysis one", "# One", 5), source("Analysis two", "# Two", 2)
+
+        def session(n, analysis):
+            state = json.dumps({"status": "intake", "artifacts": {"analysis": str(analysis)}})
+            return conn.execute(
+                "insert into sessions (project_id, story_key, state, updated_by, created_by, key, seq, subject_kind, subject_ref) "
+                "values (%s, %s, %s, %s, %s, %s, %s, 'story', %s) returning id",
+                (pids["ACME"], f"ACME-{n}", state, uid, uid, f"ACME-W{n}", n, f"ACME-{n}")).fetchone()["id"]
+        # Created in the opposite order to the sources: numbering follows source order.
+        w2, w1, w3 = session(2, s_new), session(1, s_old), session(3, "not-a-uuid")
+        conn.execute("insert into gate_approvals (session_id, gate, approver_id) values (%s, 'analysis', %s)",
+                     (w1, uid))
+    migrate.apply(db)
+    with db.connect() as conn:
+        rows = conn.execute("""select a.id, a.key, a.session_id, a.kind, v.version, v.status, v.title, v.body_md,
+                                      v.author_id, v.created_at, s.created_at as src_at
+                               from artifacts a join artifact_versions v on v.artifact_id = a.id
+                               join sources s on s.title = v.title order by a.seq""").fetchall()
+        assert [(r["key"], r["status"], r["body_md"], r["session_id"], r["kind"], r["version"]) for r in rows] == [
+            ("ACME-D1", "approved", "# One", w1, "analysis", 1), ("ACME-D2", "draft", "# Two", w2, "analysis", 1)]
+        assert all(r["author_id"] == uid and r["created_at"] == r["src_at"] for r in rows)
+        refs = conn.execute("select from_id, to_id, rel, created_by from refs where from_kind = 'artifact' "
+                            "and to_kind = 'source'").fetchall()
+        assert {(r["from_id"], r["to_id"]) for r in refs} == {(rows[0]["id"], s_old), (rows[1]["id"], s_new)}
+        assert all(r["rel"] == "derived_from" and r["created_by"] == uid for r in refs)
+        assert conn.execute("select count(*) as n from artifacts where session_id = %s", (w3,)).fetchone()["n"] == 0
+        assert conn.execute("select count(*) as n from sources").fetchone()["n"] == 2
+        assert conn.execute("select state->'artifacts'->>'analysis' as a from sessions where id = %s",
+                            (w3,)).fetchone()["a"] == "not-a-uuid"
+
+
+def test_0021_kind_and_status_checked(db):
+    _fresh_schema(db, 21)
+    uid, pids = _seed_pre_0015(db)
+    with db.connect() as conn:
+        with pytest.raises(psycopg.errors.CheckViolation):
+            conn.execute("insert into artifacts (project_id, kind, key, seq) values (%s, 'memo', 'ACME-D1', 1)",
+                         (pids["ACME"],))
+    with db.connect() as conn:
+        aid = conn.execute("insert into artifacts (project_id, kind, key, seq) values (%s, 'note', 'ACME-D1', 1) "
+                           "returning id", (pids["ACME"],)).fetchone()["id"]
+        with pytest.raises(psycopg.errors.CheckViolation):
+            conn.execute("insert into artifact_versions (artifact_id, version, title, body_md, status, author_id) "
+                         "values (%s, 1, 't', 'b', 'final', %s)", (aid, uid))
