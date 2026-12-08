@@ -82,7 +82,7 @@ questions posted to the story, show the full comment text first and wait for an 
 5. After a crash, runs are left over: `assay dispatch status` lists the running ones and marks
    the `stale` ones. Offer to abort the stale ones (`assay dispatch abort <agent_run_id>`); never
    abort a run that is not stale without the user's say-so.
-6. Explorer and test-executor runs with the MCP browser driver: one per Claude Code window (the MCP
+6. Explorer and test-executor runs with the MCP browser driver: one per Claude Code session (the MCP
    browser is shared; a second one is refused). Otherwise use the CLI driver, where each run gets
    its own browser session.
 

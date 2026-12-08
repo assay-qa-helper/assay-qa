@@ -89,8 +89,10 @@ def test_driver_refs_cover_saved_sessions():
 
 
 def test_no_skill_mentions_single_agent_limit():
-    banned = ["One subagent at a time", "Only one browser agent", "the marker stays", "stale marker"]
-    files = [*PLUGIN.glob("skills/**/*.md"), *PLUGIN.glob("assay/templates/**/*.md")]
+    banned = ["One subagent at a time", "Only one browser agent", "the marker stays", "stale marker",
+              "share one browser"]
+    files = [*PLUGIN.glob("skills/**/*.md"), *PLUGIN.glob("assay/templates/**/*.md"),
+             *PLUGIN.glob("agents/*.md")]
     hits = [f"{p.relative_to(PLUGIN)}: {b}" for p in files
             for b in banned if b.lower() in p.read_text(encoding="utf-8").lower()]
     assert not hits, hits
