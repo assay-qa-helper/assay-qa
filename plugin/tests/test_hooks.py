@@ -656,3 +656,9 @@ def test_run_void_is_main_session_only():
     cmd = 'assay run void 1f2e --reason "wrong data" --replaced-by 3a4b'
     assert not decide(bash(cmd, **SUB)).allow
     assert decide(bash(cmd)).allow
+
+
+def test_origin_set_by_user_main_session_only():
+    cmd = 'assay test origin ACME-T4 --session ACME-W3'
+    assert not decide(bash(cmd, **SUB)).allow
+    assert decide(bash(cmd)).allow

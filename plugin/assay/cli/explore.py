@@ -11,7 +11,7 @@ from assay.cli._common import PROJECT_ARG, backend, project_key
 def start(args):
     e = backend().start_exploration(project_key(args), args.env, args.role, args.area, args.minutes,
                                     args.entries, args.goal)
-    return {"exploration": e.to_dict()}
+    return {"exploration": e.to_dict(), "session": e.session}
 
 
 @command("explore", "approve", help="Approve an exploration (user decision; gate explore)",
@@ -23,7 +23,8 @@ def approve(args):
 @command("explore", "status", help="Show an exploration and its remaining budget", args=[arg("exploration_id")])
 def status(args):
     svc = backend()
-    return {"exploration": svc.get_exploration(args.exploration_id).to_dict(),
+    e = svc.get_exploration(args.exploration_id)
+    return {"exploration": e.to_dict(), "session": e.session,
             "budget_left": svc.budget_left(args.exploration_id),
             "area_action_policies": svc.effective_action_policies(args.exploration_id),
             "area_exclusions": svc.effective_exclusions(args.exploration_id)}
@@ -32,4 +33,5 @@ def status(args):
 @command("explore", "finish", help="Finish an exploration with its counts (JSON object)",
          args=[arg("exploration_id"), arg("--counts", default="{}")])
 def finish(args):
-    return {"exploration": backend().finish_exploration(args.exploration_id, json.loads(args.counts)).to_dict()}
+    e = backend().finish_exploration(args.exploration_id, json.loads(args.counts))
+    return {"exploration": e.to_dict(), "session": e.session}

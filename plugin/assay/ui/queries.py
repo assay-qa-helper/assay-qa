@@ -1147,9 +1147,38 @@ def session_page(svc, key: str) -> dict:
         refs = all_refs[q["id"]]
         questions.append({"id": q["id"], "text": q["text"], "status": q["status"], "resolution": q["resolution"],
                           "refs": refs["from"] + refs["to"]})
-    return _plain({"session": session.to_dict(), "gates": {g: a.to_dict() for g, a in gates.items()},
-                   "known_gates": KNOWN_GATES, "artifacts": artifacts, "questions": questions,
-                   "proposals": [dict(p) for p in proposals], "timeline": timeline})
+    page = {"session": session.to_dict(), "gates": {g: a.to_dict() for g, a in gates.items()},
+            "known_gates": KNOWN_GATES, "artifacts": artifacts, "questions": questions,
+            "proposals": [dict(p) for p in proposals], "timeline": timeline}
+    if session.subject_kind == "exploration":
+        page.update(_exploration_session(svc, session))
+    return _plain(page)
+
+
+def _exploration_session(svc, session) -> dict:
+    """What an exploration session adds: the exploration itself, the tests it made, the knowledge it recorded and its
+    trial rounds."""
+    with svc.db.connect() as conn:
+        e = conn.execute("select * from explorations where session_id = %s", (session.id,)).fetchone()
+        tests = conn.execute("""select t.key, v.version, v.title, v.status, v.provenance
+                                from test_versions v join tests t on t.id = v.test_id
+                                where v.session_id = %s and v.version = 1 order by t.seq""", (session.id,)).fetchall()
+        knowledge = conn.execute("""select r.item_id, r.title, r.version, r.status from knowledge_revisions r
+                                    where r.item_id in (select item_id from knowledge_revisions where session_id = %s)
+                                      and r.version = (select max(version) from knowledge_revisions
+                                                       where item_id = r.item_id)
+                                    order by r.created_at""", (session.id,)).fetchall()
+        rounds = conn.execute("""select r.key, r.goal, r.environment, r.status, r.created_at,
+                                        (select count(*) from trial_round_tests m where m.round_id = r.id) as tests
+                                 from trial_rounds r where r.exploration_id = %s order by r.seq""",
+                              (e["id"] if e else None,)).fetchall()
+    exploration = None
+    if e:
+        exploration = {"id": e["id"], "goal": e["goal"], "environment": e["environment"], "roles": e["roles"],
+                       "counts": e["counts"], "status": e["status"], "created_at": e["created_at"],
+                       "finished_at": e["finished_at"]}
+    return {"exploration": exploration, "tests_created": [dict(t) for t in tests],
+            "knowledge": [dict(k) for k in knowledge], "trial_rounds": [dict(r) for r in rounds]}
 
 
 def artifact_page(svc, key: str, version: int | None = None) -> dict:

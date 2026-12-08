@@ -128,6 +128,9 @@ class TestVersion(Record):
     area_ref: str | None = None  # legacy: the single area old versions carried; never written now
     marks: dict | None = None  # {'obsolete': bool, 'needs_change': {note, at, by} | None}
     areas: list[str] = field(default_factory=list)  # area keys of the test's current membership
+    origin_session: str | None = None  # key of the session the test came from (version 1's)
+    provenance: str | None = None  # how that is known: recorded, exact, story, inferred, unknown, set_by_user
+    agent_run_id: UUID | None = None  # the agent run that wrote this version
 
 
 @dataclass(frozen=True)
@@ -279,6 +282,7 @@ class Exploration(Record):
     created_at: datetime
     finished_at: datetime | None
     goal: str | None = None
+    session: str | None = None  # key of the exploration's session
 
 
 @dataclass(frozen=True)

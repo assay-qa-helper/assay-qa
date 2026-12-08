@@ -18,10 +18,11 @@ SAFETY_DEFAULTS = {"sso_origins": [], "exclude_paths": [], "action_policy": "loo
                    "budget_entries": 40, "stale_days": 30}
 
 EXP_SELECT = """select e.*, p.key as project_key, su.name as started_by_name, au.name as approved_by_name,
+                  ss.key as session_key,
                   coalesce((select json_agg(a.key order by a.seq) from areas a
                             where a.id::text in (select jsonb_array_elements_text(e.area_ids))), '[]'::json) as area_keys
                 from explorations e join projects p on p.id = e.project_id join users su on su.id = e.started_by
-                left join users au on au.id = e.approved_by"""
+                left join users au on au.id = e.approved_by left join sessions ss on ss.id = e.session_id"""
 
 
 def origin_of(url: str) -> str:
@@ -35,7 +36,7 @@ def origin_of(url: str) -> str:
 def _exploration(r) -> Exploration:
     return Exploration(r["id"], r["project_key"], r["environment"], list(r["roles"]), list(r["area_keys"] or []),
                        r["budget_minutes"], r["budget_entries"], r["status"], dict(r["safety"]), dict(r["counts"]),
-                       r["started_by_name"], r["approved_by_name"], r["approved_at"], r["created_at"], r["finished_at"], r.get("goal"))
+                       r["started_by_name"], r["approved_by_name"], r["approved_at"], r["created_at"], r["finished_at"], r.get("goal"), r.get("session_key"))
 
 
 class ExplorationMixin(ServiceBase):
@@ -137,6 +138,12 @@ class ExplorationMixin(ServiceBase):
                                   values (%s,%s,%s,%s,%s,%s,%s,%s,%s) returning id""",
                                (pid, environment, Jsonb(list(roles)), Jsonb(area_ids), minutes, entries, Jsonb(safety),
                                 self.actor.id, (goal or "").strip() or None)).fetchone()["id"]
+        # The exploration is a session of its own (opened outside the first transaction: it locks the project row).
+        title = (goal or "").strip() or f"Exploration {environment} {datetime.now(timezone.utc):%Y-%m-%d}"
+        session = self.open_session(project, str(eid), flow="exploration", mode="survey", subject_kind="exploration",
+                                    new=True, title=title)
+        with self.db.connect() as conn:
+            conn.execute("update explorations set session_id = %s where id = %s", (session.id, eid))
             return _exploration(self._exp_row(conn, eid))
 
     def approve_exploration(self, exploration_id, note: str | None = None) -> Exploration:
@@ -163,6 +170,9 @@ class ExplorationMixin(ServiceBase):
                 raise Invalid("this exploration is already finished")
             conn.execute("""update explorations set status = 'finished', finished_at = now(), counts = %s where id = %s""",
                          (Jsonb(dict(counts or {})), row["id"]))
+            conn.execute("""update sessions set lifecycle = 'closed', closed_at = now(), updated_by = %s, updated_at = now(),
+                            version = version + 1, state = jsonb_set(state, '{status}', '"done"')
+                            where id = %s and lifecycle = 'open'""", (self.actor.id, row["session_id"]))
             conn.execute("update frontier_entries set claimed_by = null, claimed_at = null where claimed_by = %s",
                          (row["id"],))
             return _exploration(self._exp_row(conn, row["id"]))
