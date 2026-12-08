@@ -51,7 +51,11 @@ def _dispatch_session(svc, args, project, params):
             raise Invalid("a pr check needs --param change=<pull request URL, number or branch>")
         return svc.open_session(project, pr_subject(params["change"], params.get("repo")), flow="pr", mode="pr", subject_kind="pr").key
     try:
-        return svc.get_session(args.key, project).key
+        session = svc.get_session(args.key, project)
+        if session.lifecycle != "open":
+            raise Invalid(f"{args.key}'s newest session {session.key} is {session.lifecycle}; start a new one with: "
+                          f"assay session init {args.key} --new --flow <flow> --mode <mode>")
+        return session.key
     except NotFound:
         if not (args.agent == "explorer" and args.mode == "survey"):
             raise
@@ -106,10 +110,26 @@ def done(args):
             raise Invalid(f"{len(matches)} {args.agent} runs are running for {args.key}: "
                           + ", ".join(str(m.id) for m in matches) + "; finish one with: assay dispatch done <id>")
         run_id = matches[0].id
-    run = svc.finish_agent_run(run_id, "done")
+    return _finish(svc, run_id, "done")
+
+
+def _finish(svc, run_id, status):
+    """Finish a run and drop its bindings and legacy marker. A run that is already finished still has its
+    bindings and marker removed, and is reported as already finished rather than refused."""
+    try:
+        run = svc.finish_agent_run(run_id, status)
+        already = None
+    except Invalid:
+        run = svc.get_agent_run(run_id)
+        if run.status == "running":
+            raise
+        already = run.status
     agent_bindings.remove_for_run(str(run.id))
     dispatch.clear_marker_for_run(str(run.id))
-    return {"agent_run": run.to_dict()}
+    out = {"agent_run": run.to_dict()}
+    if already:
+        out["note"] = f"agent run {run.id} was already {already}; its agent bindings were removed"
+    return out
 
 
 @command("dispatch", "status", help="List the running agents of the project, with stale ones flagged",
@@ -131,10 +151,7 @@ def abort(args):
     if not args.agent_run_id:
         stale = [r.to_dict() for r in svc.list_agent_runs(project_key(args)) if r.stale]
         return {"aborted": [], "stale": stale, "hint": "abort one with: assay dispatch abort <agent_run_id>"}
-    run = svc.finish_agent_run(args.agent_run_id, "aborted")
-    agent_bindings.remove_for_run(str(run.id))
-    dispatch.clear_marker_for_run(str(run.id))
-    return {"agent_run": run.to_dict()}
+    return _finish(svc, args.agent_run_id, "aborted")
 
 
 def _driver_available(driver):

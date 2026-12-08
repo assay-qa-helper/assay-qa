@@ -24,8 +24,11 @@ S_SELECT = """select s.*, p.key as project_key, u.name as updated_by_name, cu.na
               from sessions s join projects p on p.id = s.project_id
               join users u on u.id = s.updated_by join users cu on cu.id = s.created_by
               left join lateral (select count(*) as n from questions where session_id = s.id and status = 'open') q on true
-              left join lateral (select count(*) as n from knowledge_revisions
-                                 where session_id = s.id and status = 'proposed') k on true
+              left join lateral (select count(*) as n from knowledge_revisions kr
+                                 where kr.item_id in (select item_id from knowledge_revisions where session_id = s.id)
+                                   and kr.status = 'proposed'
+                                   and kr.version = (select max(version) from knowledge_revisions
+                                                     where item_id = kr.item_id)) k on true
               left join lateral (select jsonb_agg(jsonb_build_object('agent', agent, 'item', item, 'id', id)
                                                   order by started_at) as runs
                                  from agent_runs where session_id = s.id and status = 'running') a on true"""
@@ -120,7 +123,10 @@ class SessionsMixin(ServiceBase):
         with self.db.connect() as conn:
             return _session(resolve_session(conn, ref, project))
 
-    def close_session(self, ref: str, project: str | None = None, cancel: bool = False) -> Session:
+    def close_session(self, ref: str, project: str | None = None, cancel: bool = False,
+                      aborted: list | None = None) -> Session:
+        """Close or cancel a session. Cancelling aborts its running agent runs; their ids are appended to
+        `aborted` when a list is given, so the caller can remove the runs' agent bindings."""
         with self.db.connect() as conn:
             row = resolve_session(conn, ref, project, lock=True)
             if row["lifecycle"] != "open":
@@ -128,8 +134,11 @@ class SessionsMixin(ServiceBase):
             conn.execute("""update sessions set lifecycle = %s, closed_at = now(), updated_by = %s, updated_at = now()
                             where id = %s""", ("cancelled" if cancel else "closed", self.actor.id, row["id"]))
             if cancel:
-                conn.execute("""update agent_runs set status = 'aborted', finished_at = now()
-                                where session_id = %s and status = 'running'""", (row["id"],))
+                ids = conn.execute("""update agent_runs set status = 'aborted', finished_at = now()
+                                      where session_id = %s and status = 'running' returning id""",
+                                   (row["id"],)).fetchall()
+                if aborted is not None:
+                    aborted.extend(str(r["id"]) for r in ids)
             return _session(conn.execute(S_SELECT + " where s.id = %s", (row["id"],)).fetchone())
 
     def list_sessions(self, project: str, days: int = 14, status: str | None = None,

@@ -2,9 +2,9 @@
 
 Use this reference when `assay setup check` reports `browser_driver: mcp`. The tools come from the
 Playwright MCP plugin; their names end in the operation shown (the server prefix varies).
-There is one MCP browser per Claude Code session, so a second browser agent in the same session is refused at bind; the
-prompt's `browser session` is `mcp`. If binding was refused for that reason, tell the main session to use
-the CLI driver.
+There is one MCP browser per Claude Code session, so a second browser agent in the same session is refused at bind.
+The prompt carries no `browser session` line for this driver: use the MCP browser of your Claude Code session.
+If binding was refused for that reason, tell the main session to use the CLI driver.
 
 ## Open
 

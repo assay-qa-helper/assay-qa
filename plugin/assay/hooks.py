@@ -374,14 +374,33 @@ def pre_tool_use(payload: dict, policy: dict, backend_factory: Callable[[], Any]
         try:
             gates = svc.gate_status(key, project)
         except Exception as exc:
-            if getattr(exc, "code", None) == "not_found":
+            reason = str(getattr(exc, "message", None) or exc)
+            if profile == "main" and getattr(exc, "code", None) == "invalid" and "several projects" in reason:
+                gates = _gates_in_active_project(svc, key)
+                if gates is None:
+                    names = reason.split("several projects: ", 1)[-1].split(";", 1)[0]
+                    return deny(f"{key} has QA sessions in several projects ({names}); set the active project "
+                                "(assay project use KEY) so the gate can be checked")
+            elif getattr(exc, "code", None) == "not_found":
                 if profile == "main":
                     continue  # no QA session for this issue: unrelated tracker work is not gated
                 return deny(message + f" (no QA session for {key})")
-            return deny(SETUP_MSG.format(reason=getattr(exc, "message", None) or str(exc)))
+            else:
+                return deny(SETUP_MSG.format(reason=reason))
         if gate not in gates:
             return deny(message)
     return Decision(True)
+
+
+def _gates_in_active_project(svc, key: str):
+    """The gates of key's session in the active project, or None without an active project or a session there."""
+    from assay import config
+
+    try:
+        active = config.load().get("active_project")
+        return svc.gate_status(key, active) if active else None
+    except Exception:
+        return None
 
 
 def _default_backend():

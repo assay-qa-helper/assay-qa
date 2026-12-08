@@ -40,7 +40,7 @@ def sweep(svc, project: str | None = None, run_id: str | None = None) -> dict:
         for e in conn.execute("select run_id, sha256 from evidence").fetchall():
             attached.setdefault(str(e["run_id"]), set()).add(e["sha256"])
     for folder in sorted(root.iterdir()):
-        if not folder.is_dir() or not _is_uuid(folder.name):
+        if folder.is_symlink() or not folder.is_dir() or not _is_uuid(folder.name):
             continue
         run = known.get(folder.name)
         if run is None:

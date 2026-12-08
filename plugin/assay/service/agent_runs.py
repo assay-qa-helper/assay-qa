@@ -74,7 +74,8 @@ class AgentRunsMixin(ServiceBase):
                                      (claude_session_id, row["id"])).fetchone()
                 if clash:
                     raise Conflict("another browser agent uses the MCP browser in this Claude session; "
-                                   "use the cli driver")
+                                   "use the cli driver; if that agent crashed, abort its run: assay dispatch status, "
+                                   "then assay dispatch abort <id>")
             conn.execute("""update agent_runs set claude_agent_id = %s, claude_session_id = %s,
                             bound_at = coalesce(bound_at, now()) where id = %s""",
                          (claude_agent_id, claude_session_id, row["id"]))

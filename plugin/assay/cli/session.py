@@ -64,7 +64,13 @@ def close(args):
 @command("session", "cancel", help="Cancel a session and abort its running agents (main session only)",
          args=[arg("key"), PROJECT_ARG])
 def cancel(args):
-    return {"session": backend().close_session(args.key, _project_opt(args), cancel=True).to_dict()}
+    from assay import agent_bindings
+
+    aborted: list[str] = []
+    session = backend().close_session(args.key, _project_opt(args), cancel=True, aborted=aborted)
+    for run_id in aborted:
+        agent_bindings.remove_for_run(run_id)
+    return {"session": session.to_dict(), "aborted_runs": aborted}
 
 
 @command("gate", "approve", help="Record the user's approval of a gate (main session only)",
