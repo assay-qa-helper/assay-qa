@@ -1,11 +1,14 @@
 from assay.cli import arg, command
 from assay.cli._common import PROJECT_ARG, backend, project_key
+from assay.errors import Invalid
 
 
 @command("ref", "add", help="Link two records: FROM REL TO, each kind:id[@version][#step] (ids or keys like ACME-T3)",
          args=[arg("from_"), arg("rel"), arg("to"), PROJECT_ARG, arg("--note")])
 def add(args):
     svc, project = backend(), project_key(args)
+    if args.from_.count(":") > 1:
+        raise Invalid("the relation goes in REL, not on FROM")
     src, _ = svc.parse_ref(project, args.from_)
     dst, _ = svc.parse_ref(project, args.to)
     return {"ref": svc.add_ref(project, src, args.rel, dst, args.note)}

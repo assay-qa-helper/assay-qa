@@ -96,7 +96,7 @@ def update(args):
 
 @command("bug", "create", help="File an approved bug in the tracker (main session only): a saved draft by its key, "
                                "or a JSON draft file; Assay keeps it with the tracker key",
-         args=[arg("key", nargs="?", help="a saved draft, e.g. ACME-B3"), arg("--file"), PROJECT_ARG])
+         args=[arg("key", nargs="?", help="a saved draft, e.g. ACME-B3"), arg("--file"), PROJECT_ARG, arg("--agent-run", help="the agent run this record comes from (subagents only)")])
 def create(args):
     svc = backend()
     if bool(args.key) == bool(args.file):
@@ -117,14 +117,14 @@ def create(args):
     tracker_key, problems = _file(svc, project, data)
     bug = svc.record_filed_bug(project.key, tracker_key, data["summary"], connectors.issue_url(project, tracker_key),
                                data.get("description") or "", data.get("runs") or [], data.get("tests") or [],
-                               note=_incomplete_note(problems))
+                               note=_incomplete_note(problems), agent_run_id=args.agent_run)
     return {"key": tracker_key, "bug": bug.to_dict(), "incomplete": problems}
 
 
 @command("bug", "link", help="Record a tracker issue filed another way (by hand, or through the tracker's MCP): for "
                              "a saved draft, or as a new bug with --summary and the runs and tests it came from",
          args=[arg("key", nargs="?"), arg("--tracker-key", required=True), arg("--summary"),
-               arg("--run", action="append", default=[]), arg("--test", action="append", default=[]), PROJECT_ARG])
+               arg("--run", action="append", default=[]), arg("--test", action="append", default=[]), PROJECT_ARG, arg("--agent-run", help="the agent run this record comes from (subagents only)")])
 def link(args):
     svc = backend()
     if args.key:
@@ -136,7 +136,8 @@ def link(args):
         raise Invalid("without a draft key, give --summary")
     project = svc.get_project(project_key(args))
     bug = svc.record_filed_bug(project.key, args.tracker_key, args.summary,
-                               connectors.issue_url(project, args.tracker_key), "", args.run, args.test)
+                               connectors.issue_url(project, args.tracker_key), "", args.run, args.test,
+                               agent_run_id=args.agent_run)
     return {"bug": bug.to_dict()}
 
 

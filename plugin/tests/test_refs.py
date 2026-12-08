@@ -160,3 +160,41 @@ def test_ref_check_lists_dangling(run_cli, svc, project, world):
         conn.execute("update refs set to_id = gen_random_uuid() where from_id = %s", (q.id,))
     out = run_cli("ref", "check", "--project", "ACME")
     assert out["count"] == 1 and out["dangling"][0]["missing"] == ["to"]
+
+
+def test_kb_revise_cli_with_agent_run(run_cli, svc, project, tmp_path):
+    s = svc.open_session("ACME", "ACME-12", "A", "analysis")
+    run = _agent_run(svc, s.key)
+    rev = svc.propose_knowledge("ACME", "domain_rule", "R", "b", [])
+    body = tmp_path / "b.md"
+    body.write_text("new body")
+    out = run_cli("kb", "revise", str(rev.item_id), "--base-version", 1, "--body-file", body, "--agent-run", run.id)
+    with svc.db.connect() as conn:
+        row = conn.execute("select session_id, agent_run_id from knowledge_revisions where id = %s",
+                           (out["revision"]["id"],)).fetchone()
+    assert (row["session_id"], row["agent_run_id"]) == (s.id, run.id)
+
+
+def test_bug_create_cli_with_agent_run(run_cli, svc, project, tmp_path, monkeypatch):
+    import json
+    from assay import connectors
+
+    class FakeTracker:
+        def create_issue(self, project, summary, description, fields=None, links=(), attachments=()):
+            return "SHOP-1"
+
+    monkeypatch.setattr(connectors, "for_project", lambda project: FakeTracker())
+    s = svc.open_session("ACME", "ACME-12", "A", "analysis")
+    run = _agent_run(svc, s.key)
+    f = tmp_path / "bug.json"
+    f.write_text(json.dumps({"summary": "Broken", "description": "Steps"}))
+    out = run_cli("bug", "create", "--file", f, "--project", "ACME", "--agent-run", run.id)
+    with svc.db.connect() as conn:
+        row = conn.execute("select session_id, agent_run_id from bugs where key = %s", (out["bug"]["key"],)).fetchone()
+    assert (row["session_id"], row["agent_run_id"]) == (s.id, run.id)
+
+
+def test_ref_add_rejects_rel_on_from(run_cli, svc, project, world):
+    out = run_cli("ref", "add", f"question:{world['question'].id}:contradicts", "about",
+                  f"test:{world['test'].key}", "--project", "ACME", ok=False)
+    assert out["error"]["code"] == "invalid" and "REL, not on FROM" in out["error"]["message"]

@@ -40,12 +40,13 @@ def propose(args):
 
 @command("kb", "revise", help="Create a new revision of a knowledge item",
          args=[arg("item"), arg("--base-version", type=int, required=True), arg("--title"), arg("--body-file"), CITE,
-               arg("--area"), arg("--structured-file")])
+               arg("--area"), arg("--structured-file"), arg("--agent-run", help="the agent run this record comes from (subagents only)")])
 def revise(args):
     rev = backend().revise_knowledge(args.item, args.base_version, title=args.title,
                                      body=read_text(args.body_file) if args.body_file else None,
                                      citations=_cites(args.cite) if args.cite else None,
-                                     structured=_structured(args.structured_file), area=args.area)
+                                     structured=_structured(args.structured_file), area=args.area,
+                                     agent_run_id=args.agent_run)
     return {"revision": rev.to_dict()}
 
 
