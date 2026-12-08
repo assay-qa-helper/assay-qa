@@ -10,7 +10,8 @@ def _data(path: str | None) -> dict | None:
     if path is None:
         return None
     try:
-        data = json.loads(read_text(path))
+        text = path.strip() if path.strip().startswith("{") else None
+        data = json.loads(text if text is not None else read_text(path))
     except json.JSONDecodeError as exc:
         raise Invalid(f"{path} is not valid JSON: {exc}") from exc
     if not isinstance(data, dict):
@@ -20,17 +21,22 @@ def _data(path: str | None) -> dict | None:
 
 @command("artifact", "save", help="Save a document: a new artifact (--session and --kind) or a new version "
                                   "(--artifact KEY); the same content again saves nothing",
-         args=[PROJECT_ARG, arg("--session"), arg("--kind"), arg("--artifact"), arg("--title", required=True),
+         args=[PROJECT_ARG, arg("--session"), arg("--kind"), arg("--artifact"), arg("--title", help="required for a new artifact; a new version keeps the latest title by default"),
                arg("--file", required=True, help="Markdown body ('-' for stdin)"),
-               arg("--data", help="JSON file holding an object (structured data, e.g. findings)"),
+               arg("--data", help="a JSON file, or inline JSON starting with { (an object: structured data, e.g. findings)"),
                arg("--ref", action="append", default=[], help="kind:id[@version][#step][:rel], repeatable"),
                arg("--agent-run", help="agent run id")])
 def save(args):
     svc, project = backend(), project_key(args)
     body, data = read_text(args.file), _data(args.data)
+    title = args.title
+    if not title or not title.strip():
+        if not args.artifact:
+            raise Invalid("a new artifact needs --title")
+        title = svc.get_artifact(args.artifact)[1].title
     refs = [svc.parse_ref(project, text) for text in args.ref]
     art, unchanged = svc.save_artifact(project, session=args.session, kind=args.kind, artifact=args.artifact,
-                                       title=args.title, body_md=body, data=data, refs=refs,
+                                       title=title, body_md=body, data=data, refs=refs,
                                        agent_run_id=args.agent_run)
     return {"artifact": art.to_dict(), "version": art.latest.version, "unchanged": unchanged}
 

@@ -174,3 +174,20 @@ def test_cli_posted(run_cli, svc, session, tmp_path):
     f.write_text("other")
     assert run_cli("artifact", "posted", "ACME-D1", "--version", 1, "--file", f, "--target", "ACME-9",
                    ok=False)["error"]["code"] == "invalid"
+
+
+def test_cli_save_inline_data_and_default_title(run_cli, svc, session, tmp_path):
+    body = tmp_path / "b.md"
+    body.write_text("one")
+    run_cli("artifact", "save", "--project", "ACME", "--session", "ACME-1", "--kind", "pr_check", "--title", "Check",
+            "--file", body, "--data", ' {"verdict": "approve"}')
+    assert svc.get_artifact("ACME-D1")[1].data == {"verdict": "approve"}
+    body.write_text("two")  # no --title: the latest title is kept
+    out = run_cli("artifact", "save", "--project", "ACME", "--artifact", "ACME-D1", "--file", body)
+    assert out["version"] == 2 and svc.get_artifact("ACME-D1")[1].title == "Check"
+    err = run_cli("artifact", "save", "--project", "ACME", "--session", "ACME-1", "--kind", "note", "--file", body,
+                  ok=False)
+    assert err["error"]["code"] == "invalid"
+    err = run_cli("artifact", "save", "--project", "ACME", "--artifact", "ACME-D1", "--file", body, "--data",
+                  "{bad", ok=False)
+    assert err["error"]["code"] == "invalid"

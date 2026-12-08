@@ -303,6 +303,8 @@ class ArtifactsMixin(ServiceBase):
         with self.db.connect() as conn:
             sid = resolve_session(conn, session, project)["id"]
             row = conn.execute("""select a.key from artifacts a join artifact_versions v on v.artifact_id = a.id
-                                  where a.session_id = %s and a.kind = 'pr_check' and v.data->>'sha256' = %s
-                                  order by a.seq limit 1""", (sid, digest)).fetchone()
+                                  where a.session_id = %s and a.kind = 'pr_check'
+                                    and (v.data->>'sha256' = %s
+                                         or encode(sha256(convert_to(v.body_md, 'UTF8')), 'hex') = %s)
+                                  order by a.seq limit 1""", (sid, digest, digest)).fetchone()
         return row["key"] if row else None

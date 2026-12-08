@@ -82,3 +82,13 @@ def test_skip_is_remembered(svc, project, run_cli):
     assert json.loads((paths.home() / "state" / "pr-drafts-skipped.json").read_text()) == [name]
     out = run_cli("artifact", "import-drafts", "--project", "ACME")
     assert {k: v for k, v in out.items() if k != "ok"} == {"imported": [], "already_imported": [], "unidentified": [], "skipped": []}
+
+
+def test_draft_saved_with_artifact_save_is_not_reimported(svc, project, run_cli):
+    svc.open_session("ACME", "acme/web#4", "pr", "pr", subject_kind="pr")
+    name = _draft("pr-check-acme-web-4-Ab12Cd")
+    saved = run_cli("artifact", "save", "--project", "ACME", "--session", "ACME-W1", "--kind", "pr_check",
+                    "--title", "PR check", "--file", paths.tmp_dir() / name)
+    out = run_cli("artifact", "import-drafts", "--project", "ACME")
+    assert out["imported"] == []
+    assert [(a["file"], a["artifact"]) for a in out["already_imported"]] == [(name, saved["artifact"]["key"])]
