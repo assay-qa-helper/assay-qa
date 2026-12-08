@@ -436,6 +436,7 @@ class ArtifactVersion(Record):
     author: str
     agent_run_id: UUID | None
     created_at: datetime
+    posts: list = field(default_factory=list)  # target, url, posted_by, posted_at
 
 
 @dataclass(frozen=True)

@@ -1,10 +1,15 @@
 """Artifacts: versioned documents (analysis, review, report, ...) a session produces."""
 from __future__ import annotations
 
+import hashlib
+import json
 import re
+from dataclasses import replace
+from pathlib import Path
 
 from psycopg.types.json import Jsonb
 
+from assay import paths, pr_drafts
 from assay.errors import Invalid, NotFound
 from assay.models import Artifact, ArtifactVersion, RefTarget, parse_ref
 from assay.secrets import known_values, scrub
@@ -15,6 +20,7 @@ KINDS = ("analysis", "grooming", "test_design", "review", "coverage", "pr_check"
          "execution_report", "exploration_report", "note")
 MAX_BODY_BYTES = 1024 * 1024
 KEY_RE = re.compile(r"^(.+)-D(\d+)$")
+PR_REF_RE = re.compile(r"^[^/\s#]+/[^/\s#]+#\d+$")
 A_SELECT = """select a.*, p.key as project_key, s.key as session_key,
                      v.version, v.title, v.body_md, v.data, v.status, v.agent_run_id, v.created_at as v_created_at,
                      u.name as author,
@@ -147,19 +153,22 @@ class ArtifactsMixin(ServiceBase):
     def get_artifact(self, key: str, version: int | None = None) -> tuple[Artifact, ArtifactVersion]:
         with self.db.connect() as conn:
             art = _artifact(self._artifact_row(conn, key))
+            posts = self._posts_by_version(conn, art.id)
+            art = replace(art, latest=replace(art.latest, posts=posts.get(art.latest.version, [])))
             if version is None or version == art.latest.version:
                 return art, art.latest
             row = conn.execute(V_SELECT + " where v.artifact_id = %s and v.version = %s",
                                (art.id, version)).fetchone()
             if not row:
                 raise NotFound(f"artifact {key} has no version {version}")
-            return art, _version(row, art.key, art.kind)
+            return art, replace(_version(row, art.key, art.kind), posts=posts.get(version, []))
 
     def artifact_history(self, key: str) -> list[ArtifactVersion]:
         with self.db.connect() as conn:
             art = _artifact(self._artifact_row(conn, key))
             rows = conn.execute(V_SELECT + " where v.artifact_id = %s order by v.version", (art.id,)).fetchall()
-        return [_version(r, art.key, art.kind) for r in rows]
+            posts = self._posts_by_version(conn, art.id)
+        return [replace(_version(r, art.key, art.kind), posts=posts.get(r["version"], [])) for r in rows]
 
     def list_artifacts(self, project: str, session: str | None = None, kind: str | None = None) -> list[Artifact]:
         with self.db.connect() as conn:
@@ -191,3 +200,109 @@ class ArtifactsMixin(ServiceBase):
                             where artifact_id = %s and status = 'approved' and version < %s""", (row["id"], version))
             conn.execute("update artifact_versions set status = 'approved' where id = %s", (v["id"],))
             return _artifact(self._artifact_row(conn, key))
+
+    def record_post(self, key: str, version: int, file: Path, target: str, url: str | None = None) -> dict:
+        """Record that a version's text was posted to `target`. The file must be that version's body, byte for byte."""
+        file = Path(file)
+        if not target or not target.strip():
+            raise Invalid("a post needs a target (owner/name#n or a tracker key)")
+        try:
+            digest = hashlib.sha256(file.read_bytes()).hexdigest()
+        except OSError as exc:
+            raise Invalid(f"cannot read {file}: {exc.strerror or exc}") from exc
+        with self.db.connect() as conn:
+            row = self._artifact_row(conn, key, lock=True)
+            v = conn.execute("select * from artifact_versions where artifact_id = %s and version = %s",
+                             (row["id"], version)).fetchone()
+            if not v:
+                raise NotFound(f"artifact {key} has no version {version}")
+            if hashlib.sha256(v["body_md"].encode()).hexdigest() != digest:
+                raise Invalid(f"{file} differs from {row['key']} v{version}; save it as a new version first "
+                              f"(assay artifact save --artifact {row['key']} --file {file})")
+            post = conn.execute("""insert into artifact_posts (artifact_version_id, target, url, sha256, posted_by)
+                                   values (%s,%s,%s,%s,%s) returning id, target, url, sha256, posted_at""",
+                                (v["id"], target.strip(), url, digest, self.actor.id)).fetchone()
+        return {"artifact": row["key"], "version": version, "target": post["target"], "url": post["url"],
+                "sha256": post["sha256"], "posted_by": self.actor.name, "posted_at": post["posted_at"].isoformat()}
+
+    def _posts_by_version(self, conn, artifact_id) -> dict[int, list[dict]]:
+        out: dict[int, list[dict]] = {}
+        for r in conn.execute("""select v.version, p.target, p.url, u.name as posted_by, p.posted_at
+                                 from artifact_posts p join artifact_versions v on v.id = p.artifact_version_id
+                                 join users u on u.id = p.posted_by where v.artifact_id = %s
+                                 order by p.posted_at, p.id""", (artifact_id,)).fetchall():
+            out.setdefault(r["version"], []).append({"target": r["target"], "url": r["url"],
+                                                     "posted_by": r["posted_by"],
+                                                     "posted_at": r["posted_at"].isoformat()})
+        return out
+
+    def import_pr_drafts(self, project: str, assign: dict[str, str] | None = None, skip: set[str] | None = None,
+                         dry_run: bool = False) -> dict:
+        """Turn PR comment drafts left in the temp folder into `pr_check` artifacts of their PR sessions."""
+        assign, skip = dict(assign or {}), set(skip or ())
+        tmp = paths.tmp_dir()
+        for name, ref in assign.items():
+            if "/" in name or not name.startswith("pr-check-") or not (tmp / name).is_file():
+                raise Invalid(f"{name} is not a pr-check draft in {tmp}")
+            if not PR_REF_RE.match(ref):
+                raise Invalid(f"'{ref}' is not a pull request reference (expected owner/name#n)")
+        skipped_file = paths.home() / "state" / "pr-drafts-skipped.json"
+        try:
+            remembered = set(json.loads(skipped_file.read_text()))
+        except (OSError, ValueError):
+            remembered = set()
+        with self.db.connect() as conn:
+            p = self._project_row(conn, project)
+            rows = conn.execute("""select subject_ref, key from sessions where project_id = %s and subject_kind = 'pr'
+                                   order by created_at desc, seq desc""", (p["id"],)).fetchall()
+        newest: dict[str, str] = {}
+        for r in rows:
+            newest.setdefault(r["subject_ref"].lower(), r["key"])
+        found = pr_drafts.scan(tmp, {r["subject_ref"] for r in rows})
+        todo = [(f["file"], f["ref"]) for f in found["identified"] if f["file"] not in assign]
+        todo += list(assign.items())
+        unidentified = [u for u in found["unidentified"] if u["file"] not in assign]
+        out = {"imported": [], "already_imported": [], "unidentified": [], "skipped": []}
+        for name in sorted(skip):
+            if name not in remembered:
+                out["skipped"].append(name)
+        remembered |= skip
+        if skip and not dry_run:
+            skipped_file.parent.mkdir(parents=True, exist_ok=True)
+            skipped_file.write_text(json.dumps(sorted(remembered)))
+        out["unidentified"] = [u for u in unidentified if u["file"] not in remembered]
+        for name, ref in sorted(todo):
+            if name in remembered:
+                continue
+            path = tmp / name
+            digest = pr_drafts.sha256_of(path)
+            session = newest.get(ref.lower())
+            if session and self._draft_imported(session, project, digest):
+                out["already_imported"].append({"file": name, "ref": ref, "artifact": self._draft_imported(
+                    session, project, digest)})
+                continue
+            if dry_run:
+                out["imported"].append({"file": name, "ref": ref, "session": session, "artifact": None})
+                continue
+            if not session:
+                session = self.open_session(project, ref, "pr", "pr", subject_kind="pr", new=True).key
+                self.close_session(session, project)
+                newest[ref.lower()] = session
+            try:
+                art, _ = self.save_artifact(
+                    project, session=session, kind="pr_check", title=f"PR check {ref}",
+                    body_md=path.read_text(encoding="utf-8", errors="replace"),
+                    data={"posting": "not_recorded", "imported_from": name, "sha256": digest})
+            except Invalid as exc:
+                out["unidentified"].append({"file": name, "reason": str(exc)})
+                continue
+            out["imported"].append({"file": name, "ref": ref, "session": session, "artifact": art.key})
+        return out
+
+    def _draft_imported(self, session: str, project: str, digest: str) -> str | None:
+        with self.db.connect() as conn:
+            sid = resolve_session(conn, session, project)["id"]
+            row = conn.execute("""select a.key from artifacts a join artifact_versions v on v.artifact_id = a.id
+                                  where a.session_id = %s and a.kind = 'pr_check' and v.data->>'sha256' = %s
+                                  order by a.seq limit 1""", (sid, digest)).fetchone()
+        return row["key"] if row else None

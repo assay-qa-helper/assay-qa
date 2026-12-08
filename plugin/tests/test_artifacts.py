@@ -123,10 +123,15 @@ def test_cli_artifact_roundtrip(run_cli, svc, project, tmp_path):
     body.write_text("# Doc 2")
     out = run_cli("artifact", "save", "--project", "ACME", "--artifact", "ACME-D1", "--title", "Doc", "--file", body)
     assert (out["version"], out["unchanged"]) == (2, False)
-    assert run_cli("artifact", "show", "ACME-D1", "--version", 1)["version"]["body_md"] == "# Doc"
+    shown = run_cli("artifact", "show", "ACME-D1", "--version", 1)
+    assert shown["version"]["body_md"] == "# Doc"
+    assert "latest" not in shown["artifact"] and "body_md" not in shown["artifact"]  # the body appears once
     assert [v["version"] for v in run_cli("artifact", "history", "ACME-D1")["versions"]] == [1, 2]
-    assert [a["key"] for a in run_cli("artifact", "list", "--project", "ACME", "--session", "ACME-1",
-                                      "--kind", "analysis")["artifacts"]] == ["ACME-D1"]
+    listed = run_cli("artifact", "list", "--project", "ACME", "--session", "ACME-1", "--kind", "analysis")["artifacts"]
+    assert [a["key"] for a in listed] == ["ACME-D1"]
+    assert "body_md" not in listed[0]
+    assert (listed[0]["kind"], listed[0]["title"], listed[0]["version"], listed[0]["status"],
+            listed[0]["approved_version"]) == ("analysis", "Doc", 2, "draft", None)
     assert run_cli("artifact", "approve", "ACME-D1", "--version", 2)["artifact"]["approved_version"] == 2
     data.write_text("[1]")
     err = run_cli("artifact", "save", "--project", "ACME", "--artifact", "ACME-D1", "--title", "Doc", "--file", body,
@@ -134,3 +139,38 @@ def test_cli_artifact_roundtrip(run_cli, svc, project, tmp_path):
     assert err["error"]["code"] == "invalid"
     run_cli("artifact", "save", "--project", "ACME", "--artifact", "ACME-D1", "--title", "Doc", "--file", body,
             "--agent-run", "not-a-uuid", ok=False)
+
+
+def test_posted_records_matching_file(svc, session, tmp_path):
+    svc.save_artifact("ACME", session="ACME-1", kind="pr_check", title="T", body_md="# Comment\n")
+    f = tmp_path / "c.md"
+    f.write_text("# Comment\n")
+    post = svc.record_post("ACME-D1", 1, f, "acme/web#4", "https://example.test/c/1")
+    assert (post["target"], post["url"], post["posted_by"]) == ("acme/web#4", "https://example.test/c/1", "tester")
+    _, v = svc.get_artifact("ACME-D1")
+    assert [(p["target"], p["url"], p["posted_by"]) for p in v.posts] == [
+        ("acme/web#4", "https://example.test/c/1", "tester")]
+    assert svc.artifact_history("ACME-D1")[0].posts[0]["target"] == "acme/web#4"
+
+
+def test_posted_refuses_a_file_that_differs(svc, session, tmp_path):
+    svc.save_artifact("ACME", session="ACME-1", kind="pr_check", title="T", body_md="# Comment\n")
+    f = tmp_path / "c.md"
+    f.write_text("# Comment, edited\n")
+    with pytest.raises(Invalid, match=r"differs from ACME-D1 v1; save it as a new version first "
+                                      r"\(assay artifact save --artifact ACME-D1 --file "):
+        svc.record_post("ACME-D1", 1, f, "acme/web#4")
+    assert svc.get_artifact("ACME-D1")[1].posts == []
+    with pytest.raises(NotFound):
+        svc.record_post("ACME-D1", 7, f, "acme/web#4")
+
+
+def test_cli_posted(run_cli, svc, session, tmp_path):
+    svc.save_artifact("ACME", session="ACME-1", kind="pr_check", title="T", body_md="hello")
+    f = tmp_path / "c.md"
+    f.write_text("hello")
+    out = run_cli("artifact", "posted", "ACME-D1", "--version", 1, "--file", f, "--target", "ACME-9")
+    assert out["post"]["target"] == "ACME-9"
+    f.write_text("other")
+    assert run_cli("artifact", "posted", "ACME-D1", "--version", 1, "--file", f, "--target", "ACME-9",
+                   ok=False)["error"]["code"] == "invalid"

@@ -180,7 +180,7 @@ def test_cli_session_new_close_cancel(run_cli):
     assert [s["key"] for s in run_cli("session", "list", "--status", "Done")["sessions"]] == ["ACME-W1"]
 
 
-def test_state_artifacts_read_view_and_write_refused(svc, project, run_cli):
+def test_state_artifacts_read_view_and_write_refused(svc, project, run_cli, db):
     svc.open_session("ACME", "ACME-12", "A", "analysis")
     svc.update_session("ACME-12", 1, {"artifacts": {"analysis": "legacy-src", "design": "legacy-design"}})
     svc.save_artifact("ACME", session="ACME-12", kind="analysis", title="a", body_md="1")
@@ -189,6 +189,9 @@ def test_state_artifacts_read_view_and_write_refused(svc, project, run_cli):
     want = {"analysis": "ACME-D2", "design": "legacy-design", "review": "ACME-D3"}
     assert svc.get_session("ACME-12").state["artifacts"] == want
     assert svc.list_sessions("ACME")[0].state["artifacts"] == want
+    with db.connect() as conn:  # the stored column holds none of the view's keys
+        stored = conn.execute("select state from sessions where subject_ref = 'ACME-12'").fetchone()["state"]
+    assert stored["artifacts"] == {"analysis": "legacy-src", "design": "legacy-design"}
     # the view is never stored: a later write merges into the stored value only
     s = svc.update_session("ACME-12", 2, {"agents": {"a": "done"}})
     assert s.state["artifacts"] == want

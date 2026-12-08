@@ -49,3 +49,7 @@ def ui_state_file() -> Path:
 def agent_bindings_dir() -> Path:
     """One small file per bound subagent: its Claude id -> its agent run (mode 0600). Nothing secret."""
     return home() / "state" / "agents"
+
+
+def exports_dir() -> Path:
+    return home() / "exports"
