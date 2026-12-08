@@ -104,3 +104,14 @@ def test_env_requires_command(capsys):
     with pytest.raises(Invalid):
         from assay import secret_inject
         secret_inject.run_with_env("tok", [])
+
+
+def test_env_child_gets_no_assay_secret_variables_and_times_out(monkeypatch):
+    from assay import secret_inject
+    secrets.provider().set("tok", VALUE)
+    monkeypatch.setenv("ASSAY_SECRET_OTHER", "other-secret-value")
+    out = secret_inject.run_with_env("tok", ["sh", "-c", "env | grep -c '^ASSAY_SECRET_' || true"])
+    assert out["stdout"].strip() == "0"
+    monkeypatch.setattr(secret_inject, "TIMEOUT", 1)
+    with pytest.raises(Invalid, match="timed out"):
+        secret_inject.run_with_env("tok", ["sleep", "5"])

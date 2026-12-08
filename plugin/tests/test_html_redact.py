@@ -51,3 +51,11 @@ def test_redact_unclosed_script():
 def test_redact_keeps_text_and_entities():
     out = red("scripts.html")
     assert "Hello &amp; welcome" in out and "<!-- keep me -->" in out and "<!doctype html>" in out.lower()
+
+
+def test_redact_more_url_attributes():
+    out = redact_html('<img srcset="/a.png?token=AAA 1x, /b.png?api_key=BBB 2x"><svg><use xlink:href="/s.svg?token=CCC"/></svg>'
+                      '<td background="/bg.png?token=DDD"></td><blockquote cite="/q?token=EEE">x</blockquote>')
+    for leaked in ("AAA", "BBB", "CCC", "DDD", "EEE"):
+        assert leaked not in out
+    assert "1x" in out and "2x" in out and "/b.png" in out

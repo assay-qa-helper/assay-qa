@@ -10,6 +10,7 @@ from assay import secrets
 from assay.errors import Invalid
 
 DRIVER = "playwright-cli"
+TIMEOUT = 60  # seconds, for fill and for a command run with a secret in its environment
 
 
 def _key(alias: str, field: str | None) -> str:
@@ -30,7 +31,7 @@ def fill(alias: str, field: str | None, target: str, session: str) -> dict:
     value = value_for(alias, field)
     try:
         proc = subprocess.run([DRIVER, f"-s={session}", "fill", target, value],
-                              capture_output=True, timeout=60)
+                              capture_output=True, timeout=TIMEOUT)
     except FileNotFoundError:
         raise Invalid(f"{DRIVER} is not installed or not on PATH") from None
     except subprocess.TimeoutExpired:
@@ -51,16 +52,18 @@ def run_with_env(alias: str, command: list[str]) -> dict:
     prefix = f"{alias}."
     fields = [k[len(prefix):] for k in sorted(prov.aliases()) if k.startswith(prefix)]
     keys = [(alias, f) for f in fields] if fields else [(alias, None)]
-    env = dict(os.environ)
+    env = {k: v for k, v in os.environ.items() if not k.startswith("ASSAY_SECRET_")}
     names = []
     for a, f in keys:
         name = _var(a, f)
         env[name] = value_for(a, f)
         names.append(name)
     try:
-        proc = subprocess.run(command, env=env, capture_output=True, text=True, errors="replace")
+        proc = subprocess.run(command, env=env, capture_output=True, text=True, errors="replace", timeout=TIMEOUT)
     except FileNotFoundError:
         raise Invalid(f"command not found: {command[0]}") from None
+    except subprocess.TimeoutExpired:
+        raise Invalid(f"{command[0]} timed out after {TIMEOUT} seconds") from None
     values = secrets.known_values()
     return {"exit_code": proc.returncode, "stdout": secrets.scrub(proc.stdout, values),
             "stderr": secrets.scrub(proc.stderr, values), "variables": names}

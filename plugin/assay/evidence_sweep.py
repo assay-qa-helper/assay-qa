@@ -9,6 +9,7 @@ import uuid
 from pathlib import Path
 
 from assay import paths
+from assay.service import runs
 
 
 def _sha256(path: Path) -> str:
@@ -27,6 +28,8 @@ def _is_uuid(name: str) -> bool:
 
 
 def sweep(svc, project: str | None = None, run_id: str | None = None) -> dict:
+    """Unattached files per run. `unknown_folders` (folders that match no run) is empty whenever a project or run
+    filter is given. A file over runs.MAX_EVIDENCE_BYTES is listed with sha256 None and too_large True, unhashed."""
     root = paths.tmp_dir()
     out = {"runs": [], "unknown_folders": []}
     if not root.is_dir():
@@ -54,12 +57,17 @@ def sweep(svc, project: str | None = None, run_id: str | None = None) -> dict:
         for f in sorted(folder.rglob("*")):
             if f.is_symlink() or not f.is_file():
                 continue
-            sha = _sha256(f)
-            if sha in have:
+            size = f.stat().st_size
+            too_large = size > runs.MAX_EVIDENCE_BYTES  # such a file could not be attached; do not read it
+            sha = None if too_large else _sha256(f)
+            if sha is not None and sha in have:
                 continue
             rel = f.relative_to(folder)
-            loose.append({"path": str(f), "size_bytes": f.stat().st_size, "sha256": sha,
-                          "raw_network": rel.parts[0] == "net" and len(rel.parts) > 1})
+            item = {"path": str(f), "size_bytes": size, "sha256": sha,
+                    "raw_network": rel.parts[0] == "net" and len(rel.parts) > 1}
+            if too_large:
+                item["too_large"] = True
+            loose.append(item)
         if loose:
             out["runs"].append({"run_id": folder.name, "test_key": run["test_key"], "run_status": run["status"],
                                 "folder": str(folder), "unattached": loose})

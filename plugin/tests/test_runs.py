@@ -206,3 +206,19 @@ def test_page_html_needs_html_extension(svc, approved, tmp_path):
     f.write_text(HTML)
     with pytest.raises(Invalid, match=r"\.html"):
         svc.add_evidence(run.id, f, "page", kind="page_html")
+
+
+def test_prepare_scrubs_a11y_console_network_whatever_media(tmp_path):
+    from assay import secrets
+    from assay.service.runs import _prepare_evidence_bytes
+    secrets.provider().set("tok", "s3cret-Value-42")
+    for name, kind in (("snap.yml", "a11y"), ("c.log", "console"), ("n.bin", "network"), ("a.png", "a11y")):
+        f = tmp_path / name
+        f.write_bytes(b"- text: s3cret-Value-42")
+        media = "application/octet-stream" if not name.endswith(".png") else "image/png"
+        out = _prepare_evidence_bytes(f, kind, media)
+        assert out is not None and b"s3cret-Value-42" not in out and b"[redacted secret]" in out
+    img = tmp_path / "shot.png"
+    img.write_bytes(b"\x89PNG s3cret-Value-42")
+    assert _prepare_evidence_bytes(img, "screenshot", "image/png") is None
+    assert _prepare_evidence_bytes(img, "video", "video/webm") is None

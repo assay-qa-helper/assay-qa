@@ -53,7 +53,7 @@ def _prepare_evidence_bytes(path: Path, kind, media) -> bytes | None:
             if isinstance(decoded, str):
                 text = decoded
         return scrub(redact_html(text)).encode("utf-8")
-    if kind in ("network", "console") or media.startswith("text/") or media == "application/json":
+    if kind in ("a11y", "network", "console") or media.startswith("text/") or media == "application/json":
         return scrub(path.read_bytes().decode("utf-8", errors="replace")).encode("utf-8")
     return None
 
