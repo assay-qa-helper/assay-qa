@@ -178,3 +178,23 @@ def test_cli_session_new_close_cancel(run_cli):
     assert run_cli("session", "close", "ACME-W1")["session"]["display_status"] == "Done"
     assert run_cli("session", "cancel", "ACME-12", "--project", "ACME")["session"]["display_status"] == "Cancelled"
     assert [s["key"] for s in run_cli("session", "list", "--status", "Done")["sessions"]] == ["ACME-W1"]
+
+
+def test_state_artifacts_read_view_and_write_refused(svc, project, run_cli):
+    svc.open_session("ACME", "ACME-12", "A", "analysis")
+    svc.update_session("ACME-12", 1, {"artifacts": {"analysis": "legacy-src", "design": "legacy-design"}})
+    svc.save_artifact("ACME", session="ACME-12", kind="analysis", title="a", body_md="1")
+    svc.save_artifact("ACME", session="ACME-12", kind="analysis", title="b", body_md="2")
+    svc.save_artifact("ACME", session="ACME-12", kind="review", title="r", body_md="3")
+    want = {"analysis": "ACME-D2", "design": "legacy-design", "review": "ACME-D3"}
+    assert svc.get_session("ACME-12").state["artifacts"] == want
+    assert svc.list_sessions("ACME")[0].state["artifacts"] == want
+    # the view is never stored: a later write merges into the stored value only
+    s = svc.update_session("ACME-12", 2, {"agents": {"a": "done"}})
+    assert s.state["artifacts"] == want
+    s = svc.update_session("ACME-12", 3, {"artifacts": {"analysis": None, "design": None}})
+    assert s.state["artifacts"] == {"analysis": "ACME-D2", "review": "ACME-D3"}
+    err = run_cli("session", "set", "ACME-12", "--project", "ACME", "--base-version", 4,
+                  "artifacts.analysis=src-9", ok=False)
+    assert "assay artifact save" in err["error"]["message"]
+    run_cli("session", "set", "ACME-12", "--project", "ACME", "--base-version", 4, "artifacts=null", ok=False)

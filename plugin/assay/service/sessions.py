@@ -15,7 +15,7 @@ KEY_RE = re.compile(r"^[A-Z][A-Z0-9_]*-W\d+$")
 STATUSES = ("Running", "Waiting", "Ongoing", "Done", "Cancelled")
 S_SELECT = """select s.*, p.key as project_key, u.name as updated_by_name, cu.name as created_by_name,
                      coalesce(q.n, 0) as open_questions, coalesce(k.n, 0) as proposed_knowledge,
-                     coalesce(a.runs, '[]'::jsonb) as running_agents,
+                     coalesce(a.runs, '[]'::jsonb) as running_agents, ar.by_kind as artifact_view,
                      case when s.lifecycle = 'cancelled' then 'Cancelled'
                           when s.lifecycle = 'closed' then 'Done'
                           when jsonb_array_length(coalesce(a.runs, '[]'::jsonb)) > 0 then 'Running'
@@ -31,7 +31,10 @@ S_SELECT = """select s.*, p.key as project_key, u.name as updated_by_name, cu.na
                                                      where item_id = kr.item_id)) k on true
               left join lateral (select jsonb_agg(jsonb_build_object('agent', agent, 'item', item, 'id', id)
                                                   order by started_at) as runs
-                                 from agent_runs where session_id = s.id and status = 'running') a on true"""
+                                 from agent_runs where session_id = s.id and status = 'running') a on true
+              left join lateral (select jsonb_object_agg(kind, key) as by_kind
+                                 from (select distinct on (kind) kind, key from artifacts
+                                       where session_id = s.id order by kind, seq desc) newest) ar on true"""
 
 
 def deep_merge(base: dict, changes: dict) -> dict:
@@ -47,7 +50,11 @@ def deep_merge(base: dict, changes: dict) -> dict:
 
 
 def _session(r) -> Session:
-    return Session(r["id"], r["project_key"], r["subject_ref"], r["version"], r["state"], r["updated_by_name"],
+    state = r["state"]
+    if r["artifact_view"]:
+        # read view: the newest artifact per kind overrides the legacy value; it is never stored
+        state = {**state, "artifacts": {**(state.get("artifacts") or {}), **r["artifact_view"]}}
+    return Session(r["id"], r["project_key"], r["subject_ref"], r["version"], state, r["updated_by_name"],
                    r["updated_at"], r["key"], r["subject_kind"], r["subject_ref"], r["title"], r["lifecycle"],
                    r["created_by_name"], r["created_at"], r["display_status"],
                    {"open_questions": r["open_questions"], "proposed_knowledge": r["proposed_knowledge"]},

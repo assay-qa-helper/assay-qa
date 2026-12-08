@@ -35,6 +35,8 @@ def set_(args):
         if "=" not in pair:
             raise Invalid(f"expected dotted.path=value, got '{pair}'")
         path, value = pair.split("=", 1)
+        if path == "artifacts" or path.startswith("artifacts."):
+            raise Invalid("artifacts are saved with: assay artifact save …")
         v = coerce(value)
         if v is None:
             # explicit delete marker survives set_dotted
