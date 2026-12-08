@@ -224,6 +224,7 @@ export function LinkedBugs({ project, runId, bugs, steps }) {
   const [busy, guard] = useGuard();
   const [results, setResults] = useState(null);
   const [latest, setLatest] = useState(null); // the list the last link or remove answered with
+  useEffect(() => setLatest(null), [bugs]); // a fresh load of the run page wins over that answer
   const shown = latest || bugs;
   const link = guard(async () => {
     const v = await openDialog(LinkBugsBody, { steps });
