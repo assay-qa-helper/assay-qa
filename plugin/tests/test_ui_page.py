@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from conftest import pass_steps
+from conftest import pass_step, pass_steps, start_video
 from assay.models import Step
 from assay.ui import api
 from assay.ui.server import UIServer
@@ -393,14 +393,14 @@ def full(seeded, svc):
     console = svc.add_evidence(run.id, tmp / "console.txt", "console errors")
     svc.add_evidence(run.id, tmp / "network.json", "network")
     svc.finish_run(run.id, "Price 0 was saved", "fail", ["price 0 saved without a message"])
-    ok = svc.start_run(t3.key, 1, "staging", execution=e1.key)
+    ok = svc.start_run(t3.key, 1, "staging", execution=e1.key, method="manual")
     pass_steps(svc, ok.id)
     svc.finish_run(ok.id, "Home shown", "pass")
     svc.finish_execution(e1.key)
     svc.approve_test(t1, 2, accept_observed=True)
     e2 = svc.rerun_execution(e1.key)["execution"]
     svc.approve_gate(e2.key, "execution")
-    rerun = svc.start_run(t1, 2, "staging", execution=e2.key)
+    rerun = svc.start_run(t1, 2, "staging", execution=e2.key, method="manual")
     pass_steps(svc, rerun.id)
     svc.finish_run(rerun.id, "Refused", "pass")
     svc.finish_execution(e2.key)
@@ -1184,7 +1184,7 @@ def failed_run(seeded, svc, tmp_path):
                                                       Step("Confirm", "E-three")])
     svc.approve_test(t.key, 1)
     run = svc.start_run(t.key, 1, "staging")
-    svc.record_step(run.id, 1, "passed", "fine")
+    pass_step(svc, run.id, 1, "fine")
     svc.record_step(run.id, 2, "assertion_failed", "Total was 0", reason="the total ignores the coupon")
     svc.record_step(run.id, 3, "missing_prerequisite", credential_alias="paypal_test_account")
     reqs = [{"step": 2, "method": "GET", "url": "https://x.test/a", "status": 200},
@@ -1222,13 +1222,14 @@ def shot_run(seeded, svc, tmp_path):
     t = svc.draft_test("ACME", "Shots", "", [Step("Open", "E-one"), Step("Pay", "Total shown"), Step("Confirm", "E-three")])
     svc.approve_test(t.key, 1)
     run = svc.start_run(t.key, 1, "staging")
-    svc.record_step(run.id, 1, "passed", "fine")
-    svc.record_step(run.id, 2, "assertion_failed", "Total was 0", reason="coupon ignored")
-    svc.record_step(run.id, 3, "blocked", "stuck", reason="stuck on login")
+    start_video(svc, run.id)
     png = b"\x89PNG\r\n\x1a\n" + b"0" * 20
     for label, step in (("loose-shot", None), ("shot-3", 3), ("shot-1", 1), ("shot-2", 2)):
         (tmp_path / f"{label}.png").write_bytes(png)
         svc.add_evidence(run.id, tmp_path / f"{label}.png", label, step=step)
+    svc.record_step(run.id, 1, "passed", "fine")
+    svc.record_step(run.id, 2, "assertion_failed", "Total was 0", reason="coupon ignored")
+    svc.record_step(run.id, 3, "blocked", "stuck", reason="stuck on login")
     svc.finish_run(run.id, "Total was 0", "fail", ["x"])
     return {**seeded, "run": str(run.id)}
 
@@ -1265,7 +1266,7 @@ def test_run_page_marks_unrecorded_steps_and_scrolls_to_a_step(seeded, svc):
     t = svc.draft_test("ACME", "Two steps", "", [Step("A", "ea"), Step("B", "eb")])
     svc.approve_test(t.key, 1)
     run = svc.start_run(t.key, 1, "staging")
-    svc.record_step(run.id, 1, "passed", "ok")
+    pass_step(svc, run.id, 1, "ok")
     svc.finish_run(run.id, "partial", "blocked", ["stopped early"])
     result = _render(seeded, [{"hash": f"#/runs/{run.id}/step/2"}])
     step = result["steps"][0]

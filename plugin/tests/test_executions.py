@@ -1,6 +1,6 @@
 import pytest
 
-from conftest import pass_steps
+from conftest import attach_proof, pass_step, pass_steps, start_video
 from assay.errors import Invalid, NotApproved, NotFound
 from assay.models import Step
 
@@ -338,7 +338,7 @@ def test_migration_wraps_existing_official_runs(pg_uri, request):
     assert nxt.key == "ACME-E5"
 
 
-def test_cli_execution_flow(run_cli, tmp_path):
+def test_cli_execution_flow(run_cli, svc, tmp_path):
     import json
 
     run_cli("project", "create", "ACME", "--name", "Acme")
@@ -358,7 +358,8 @@ def test_cli_execution_flow(run_cli, tmp_path):
     assert run["execution_key"] == exec_key
     actual = tmp_path / "actual.md"
     actual.write_text("Shared")
-    run_cli("run", "step", run["id"], 1, "--status", "passed")
+    attach_proof(svc, run["id"], 1)
+    run_cli("run", "step", run["id"], 1, "--status", "passed", "--actual", "the notebook was shared")
     run_cli("run", "finish", run["id"], "--verdict", "pass", "--actual-file", actual)
     shown = run_cli("execution", "show", exec_key)["execution"]
     assert [(i["test_key"], i["verdict"]) for i in shown["items"]] == [(key, "pass")]
@@ -640,6 +641,7 @@ def test_cli_rerun_and_plan_history(run_cli, tmp_path):
 def test_data_issue_not_a_failure_in_execution_and_coverage(svc, acme):
     t = mk(svc)
     run = svc.start_run(t.key, 1, "staging")
+    start_video(svc, run.id)
     svc.record_step(run.id, 1, "data_issue", "", "no suitable account")
     svc.finish_run(run.id, "x", "data_issue")
     item = svc.get_execution(run.execution_key).items[0]

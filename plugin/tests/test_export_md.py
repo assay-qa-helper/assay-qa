@@ -14,6 +14,7 @@ from assay.models import RefTarget, Step
 
 from test_ui_server import PNG, call, get, login  # noqa: F401  (server helpers)
 from test_ui_server import ui  # noqa: F401  (fixture)
+from conftest import pass_step, start_video
 
 NOW = datetime(2026, 12, 8, 9, 30, tzinfo=timezone.utc)
 GOLDEN = Path(__file__).parent / "fixtures" / "export"
@@ -45,7 +46,7 @@ def world(svc, project, tmp_path):
                                                       Step("Log in", "Home is shown")])
     svc.approve_test(test.key, 1)
     run = svc.start_run(test.key, 1, "local")
-    svc.record_step(run.id, 1, "passed", "form shown")
+    pass_step(svc, run.id, 1, "form shown")
     svc.record_step(run.id, 2, "assertion_failed", "error page shown", "login rejected")
     shot = tmp_path / "step2.png"
     shot.write_bytes(PNG)
@@ -164,7 +165,7 @@ def test_page_html_never_exported(svc, world, tmp_path):
     assert "saved page" not in text and "PAGE-HTML-MARKER" not in text
     assert "step 2: error" in text and "![step 2: error](assets/" in text
     names = [p.relative_to(out).parts[0] for p in res.files]
-    assert sorted(names) == ["assets", f"run-{world['run'][:8]}.md"]
+    assert sorted(set(names)) == ["assets", f"run-{world['run'][:8]}.md"]
     assert not any(p.suffix == ".html" for p in res.files) and all(
         b"PAGE-HTML-MARKER" not in p.read_bytes() for p in res.files)
     plain = export_md.export(svc, "run", world["run"], out_dir=tmp_path / "plain")

@@ -1,6 +1,6 @@
 import pytest
 
-from conftest import pass_steps
+from conftest import pass_step, pass_steps, start_video
 from assay.errors import Invalid, NotApproved
 from assay.models import Step
 
@@ -131,5 +131,6 @@ def test_trial_rounds_know_their_drafts(svc, run_cli, tmp_path):
 def test_trial_data_issue_verdict(svc, proj):
     t = draft(svc)
     r = svc.start_run(t.key, 1, "staging", kind="trial")
+    start_video(svc, r.id)
     svc.record_step(r.id, 1, "data_issue", "", "no suitable account")
     assert svc.finish_run(r.id, "x", "data_issue").verdict == "data_issue"

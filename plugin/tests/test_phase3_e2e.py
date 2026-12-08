@@ -11,6 +11,7 @@ import pytest
 from assay import config
 from assay.models import Step
 from assay.ui.server import UIServer
+from conftest import pass_step, start_video
 
 STATIC = Path(__file__).resolve().parent.parent / "assay" / "ui" / "static"
 PNG = (b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15\xc4\x89"
@@ -58,7 +59,7 @@ def failed(svc, project, tmp_path):
         knowledge_revision_ids=[k.id])
     svc.approve_test(t.key, 1, accept_observed=True)
     run = svc.start_run(t.key, 1, "staging")
-    svc.record_step(run.id, 1, "passed", "ok")
+    pass_step(svc, run.id, 1, "ok")
     svc.record_step(run.id, 2, "assertion_failed", "0 was accepted", reason="zero price accepted")
     shot = tmp_path / "s.png"
     shot.write_bytes(PNG)
@@ -156,7 +157,7 @@ def test_pass_with_linked_bugs_stays_pass(run_cli, svc, project):
     t = svc.draft_test("ACME", "Cart", "", [Step("Add", "Shown")])
     svc.approve_test(t.key, 1)
     run = svc.start_run(t.key, 1, "staging")
-    svc.record_step(run.id, 1, "passed", "ok")
+    pass_step(svc, run.id, 1, "ok")
     svc.finish_run(run.id, "fine", "pass", [])
     run_cli("run", "bugs", str(run.id), "add", "WEB-1")
     run_cli("run", "bugs", str(run.id), "add", "WEB-2", "--step", "1", "--note", "seen on the side")

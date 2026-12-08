@@ -37,6 +37,10 @@ RUN_SELECT = """select r.*, t.key as test_key, v.version as test_version, u.name
                 left join executions ex on ex.id = ei.execution_id"""
 
 
+def _norm(text) -> str:
+    return " ".join((text or "").split()).lower()
+
+
 def _prepare_evidence_bytes(path: Path, kind, media) -> bytes | None:
     """Content to store instead of the file (page HTML reduction, scrubbing), or None to copy the file as is."""
     if kind == "page_html":
@@ -150,6 +154,10 @@ class RunsMixin(ServiceBase):
             if isinstance(step, bool) or not isinstance(step, int) or not 1 <= step <= len(vsteps):
                 raise Invalid(f"step must be between 1 and {len(vsteps)}")
             vs = vsteps[step - 1]
+            if run["method"] == "agent_browser":
+                self._check_video_state(conn, run)
+                if status == "passed":
+                    self._check_proof(conn, run, step, actual, vs["expected"] if expected is None else expected)
             conn.execute("""insert into run_steps (run_id, step, status, action, expected, actual, reason, credential_alias, data_note)
                             values (%s,%s,%s,%s,%s,%s,%s,%s,%s)
                             on conflict (run_id, step) do update set status = excluded.status, action = excluded.action,
@@ -159,6 +167,42 @@ class RunsMixin(ServiceBase):
                          (run["id"], step, status, vs["action"], vs["expected"] if expected is None else expected,
                           actual or "", reason, credential_alias, data_note))
             return next(x for x in self._run(conn, run).steps if x.step == step)
+
+    def _check_video_state(self, conn, run) -> None:
+        settings = conn.execute("select settings from projects where id = %s", (run["project_id"],)).fetchone()["settings"]
+        mode = ((settings or {}).get("evidence") or {}).get("video", "failures")
+        if mode != "off" and not run["video"]:
+            raise Invalid(f"start the video before step 1 (evidence.video is {mode}): assay run video {run['id']} "
+                          f"started, or assay run video {run['id']} unavailable --reason \"…\"")
+
+    def _check_proof(self, conn, run, step: int, actual: str, expected: str) -> None:
+        """A passed agent step needs an actual that says what was seen and evidence attached since the run's previous
+        record of another step (both times are database now())."""
+        if not _norm(actual) or _norm(actual) == _norm(expected):
+            raise Invalid("a passed step needs --actual describing what you saw, not the expected text")
+        prev = conn.execute("""select coalesce(max(recorded_at), (select created_at from runs where id = %s)) as t
+                               from run_steps where run_id = %s and step <> %s""",
+                            (run["id"], run["id"], step)).fetchone()["t"]
+        seen = conn.execute("""select 1 from evidence where run_id = %s and step = %s and created_at > %s
+                               and kind in ('screenshot','a11y','page_html') limit 1""",
+                            (run["id"], step, prev)).fetchone()
+        if not seen:
+            raise Invalid(f"step {step} cannot pass without evidence seen at this step: attach a screenshot first "
+                          f"(assay run evidence {run['id']} <file> --step {step} --kind screenshot)")
+
+    def set_run_video(self, run_id, state: str, reason: str = "") -> Run:
+        if state not in ("started", "unavailable"):
+            raise Invalid("video state must be started or unavailable")
+        reason = scrub((reason or "").strip(), known_values())
+        if state == "unavailable" and not reason:
+            raise Invalid("video unavailable needs --reason: why no video can be recorded")
+        with self.db.connect() as conn:
+            run = self._run_row(conn, run_id, lock=True)
+            if run["status"] != "running":
+                raise Invalid(f"run {run['id']} is finished; the video state can only be set while it runs")
+            conn.execute("update runs set video = %s, video_reason = %s where id = %s",
+                         (state, reason or None, run["id"]))
+            return self._run(conn, self._run_row(conn, run["id"]))
 
     def _run_row(self, conn, run_id, lock=False):
         rid = self._uuid(run_id, "run id")

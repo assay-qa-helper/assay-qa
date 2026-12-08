@@ -76,10 +76,11 @@ def test_stage1_path(db, qa_home, youtrack, tmp_path):
     run = qa("run", "start", test["key"], "--version", 1, "--env", "local", "--driver", "cli")["run"]
     shot = tmp_path / "step-1.png"
     shot.write_bytes(PNG)
-    qa("run", "evidence", run["id"], shot, "--label", "step 1: share list")
+    qa("run", "video", run["id"], "started")
+    qa("run", "evidence", run["id"], shot, "--label", "step 1: share list", "--step", 1, "--kind", "screenshot")
     actual = tmp_path / "actual.md"
     actual.write_text("Share list shows 'Shared with 1 person'", encoding="utf-8")
-    qa("run", "step", run["id"], 1, "--status", "passed")
+    qa("run", "step", run["id"], 1, "--status", "passed", "--actual", "the share list showed one person")
     qa("run", "finish", run["id"], "--verdict", "pass", "--actual-file", actual)
 
     t.write_text(json.dumps({"steps": [{"action": "Share with member@example.test as Editor",

@@ -1,6 +1,6 @@
 import pytest
 
-from conftest import pass_steps
+from conftest import pass_step, pass_steps, start_video
 from assay.errors import Invalid, NotFound
 from assay.models import Citation, Step
 from assay.ui import queries as q
@@ -469,7 +469,7 @@ def test_trial_runs_list_drafts_tried_outside_executions(svc, project):
     d = q.trial_runs(svc, "ACME")
     assert d["total"] == 2
     assert [(r["test_key"], r["title"], r["test_version"], r["verdict"], r["evidence"]) for r in d["runs"]] == [
-        (other.key, "Coupon expires", 1, "mismatch", 0), (draft.key, "Coupon applies", 1, "runnable", 0)]
+        (other.key, "Coupon expires", 1, "mismatch", 0), (draft.key, "Coupon applies", 1, "runnable", 1)]
     assert [r["test_key"] for r in q.trial_runs(svc, "ACME", draft.key)["runs"]] == [draft.key]
     assert q.trial_runs(svc, "ACME", limit=1)["total"] == 2 and len(q.trial_runs(svc, "ACME", limit=1)["runs"]) == 1
     with pytest.raises(NotFound):
@@ -595,7 +595,7 @@ def test_execution_step_counts(svc, project):
     t = svc.draft_test("ACME", "Two steps", "", [Step("a", "b"), Step("c", "d")])
     svc.approve_test(t.key, 1)
     run = svc.start_run(t.key, 1, "local")
-    svc.record_step(run.id, 1, "passed", "ok")
+    pass_step(svc, run.id, 1, "ok")
     svc.record_step(run.id, 2, "assertion_failed", "bad", "why")
     out = api._execution(svc, run.execution_key)
     summary = out["run_summaries"][str(run.id)]
@@ -623,10 +623,11 @@ def test_ref_preview_kinds(svc, project, tmp_path):
     assert (p["key"], p["version"], p["highlight"], len(p["steps"])) == (t.key, 1, 2, 2)
 
     run = svc.start_run(t.key, 1, "local")
-    svc.record_step(run.id, 1, "passed", "ok")
+    start_video(svc, run.id)
     shot = tmp_path / "s.png"
     shot.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 16)
     ev = svc.add_evidence(run.id, shot, "shot", step=1, kind="screenshot")
+    svc.record_step(run.id, 1, "passed", "ok")
     p = q.ref_preview(svc, "run", run.id, step=1)
     assert (p["test_key"], p["step"], p["status"], p["expected"], p["actual"], p["screenshot"], p["href"]) == (
         t.key, 1, "passed", "b", "ok", str(ev.id), f"#/runs/{run.id}/step/1")

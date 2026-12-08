@@ -12,6 +12,7 @@ import pytest
 from assay import paths
 from assay.models import Step
 from assay.ui.server import UIServer
+from conftest import pass_step, start_video
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
 
@@ -882,7 +883,7 @@ def test_ui_bug_link_routes(ui, svc, project):
     cookie = login(srv, port)
     t = mk(svc)
     run = svc.start_run(t.key, 1, "local")
-    svc.record_step(run.id, 1, "passed", "Shared")
+    pass_step(svc, run.id, 1, "the notebook was shared")
     svc.finish_run(run.id, "Shared", "pass")
     path = f"/api/runs/{run.id}/bugs"
     resp, payload = post(port, path, {"add": ["WEB-1", "https://x.atlassian.net/browse/WEB-2"], "step": 1,

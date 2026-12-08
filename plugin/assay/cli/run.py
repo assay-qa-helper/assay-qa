@@ -40,6 +40,12 @@ def step_(args):
     return {"step": st.to_dict()}
 
 
+@command("run", "video", help="Say whether the run's video is started or unavailable (needed before step 1)",
+         args=[arg("run_id"), arg("state", choices=("started", "unavailable")), arg("--reason", default="")])
+def video(args):
+    return {"run": backend().set_run_video(args.run_id, args.state, args.reason).to_dict()}
+
+
 @command("run", "finish", help="Finish a run: pass|fail|blocked|data_issue (official) or runnable|mismatch|not_runnable|data_issue (trial)",
          args=[arg("run_id"), arg("--verdict", required=True), arg("--actual-file", required=True),
                arg("--observation", action="append", default=[])])
