@@ -223,18 +223,22 @@ function outcome(r) {
 export function LinkedBugs({ project, runId, bugs, steps }) {
   const [busy, guard] = useGuard();
   const [results, setResults] = useState(null);
+  const [latest, setLatest] = useState(null); // the list the last link or remove answered with
+  const shown = latest || bugs;
   const link = guard(async () => {
     const v = await openDialog(LinkBugsBody, { steps });
     if (!v) return;
     const out = await post(`/api/runs/${enc(runId)}/bugs`, v);
     setResults(out.results || []);
+    if (out.linked_bugs) setLatest(out.linked_bugs);
   });
   const remove = (b) => guard(async () => {
-    await post(`/api/runs/${enc(runId)}/bugs/remove`, { bug: b.key });
+    const out = await post(`/api/runs/${enc(runId)}/bugs/remove`, { bug: b.key });
+    if (out.linked_bugs) setLatest(out.linked_bugs);
     notify(`${b.key} unlinked from this run`);
   })();
   return html`<section class="linked-bugs"><h2>Linked bugs</h2>
-    ${bugs.length ? html`<ul class="plain">${bugs.map((b) => html`<li key=${b.key}>
+    ${shown.length ? html`<ul class="plain">${shown.map((b) => html`<li key=${b.key}>
         <${BugChip} project=${project} bug=${b} /> ${b.summary}
         ${b.step ? html` <span class="muted small">· step ${b.step}</span>` : null}
         ${b.note ? html` <span class="muted small">· ${b.note}</span>` : null}

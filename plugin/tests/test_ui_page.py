@@ -1226,16 +1226,23 @@ def test_run_page_marks_unrecorded_steps_and_scrolls_to_a_step(seeded, svc):
 
 def test_run_page_links_bugs_in_node(failed_run):
     run = failed_run["run"]
-    canned = {f"POST /api/runs/{run}/bugs": {"ok": True, "linked_bugs": [], "results": [
+    linked = [{"key": "ACME-B1", "tracker_key": "SHOP-1", "tracker_url": None, "summary": "Coupon ignored",
+               "status": "filed", "step": 2, "note": "seen twice", "manual": True}]
+    canned = {f"POST /api/runs/{run}/bugs/remove": {"ok": True, "removed": True, "linked_bugs": []},
+              f"POST /api/runs/{run}/bugs": {"ok": True, "linked_bugs": linked, "results": [
         {"input": "SHOP-1", "bug": {"key": "ACME-B1", "tracker_key": "SHOP-1"}, "created": True, "already_linked": False},
         {"input": "SHOP-2", "bug": {"key": "ACME-B2", "tracker_key": "SHOP-2"}, "created": False,
          "already_linked": True}]}}
     result = _render(failed_run, [{"hash": f"#/runs/{run}", "click": ["Link bugs…"], "actions": [
         {"type": ["Bugs to link", "SHOP-1\nSHOP-2"]}, {"type": ["Step", "2"]}, {"type": ["Note", "seen twice"]}, {"wait": 50},
-        {"click": "Link"}, {"wait": 150}]}], canned=canned)
-    assert [p["body"] for p in result["posts"]] == [{"add": ["SHOP-1", "SHOP-2"], "step": 2, "note": "seen twice"}]
-    after = result["steps"][0]["after"]
-    assert "SHOP-1 —created" in after and "SHOP-2 —already linked" in after
+        {"click": "Link"}, {"wait": 150}, {"click": "Remove"}, {"wait": 150}]}], canned=canned)
+    assert result["posts"][0]["body"] == {"add": ["SHOP-1", "SHOP-2"], "step": 2, "note": "seen twice"}
+    assert result["posts"][1]["path"] == f"/api/runs/{run}/bugs/remove"
+    assert result["posts"][1]["body"] == {"bug": "ACME-B1"}
+    linked_text, after = result["steps"][0]["acted"][-3], result["steps"][0]["after"]
+    assert "SHOP-1 —created" in linked_text and "SHOP-2 —already linked" in linked_text
+    assert "Coupon ignored" in linked_text and "Remove" in linked_text  # the new bug is listed after Link
+    assert "Coupon ignored" not in after and "No bugs linked to this run." in after  # and gone after Remove
 
 
 def test_execution_rows_open_run_in_new_tab(full):
