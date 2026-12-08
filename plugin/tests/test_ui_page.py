@@ -1606,3 +1606,44 @@ def test_execution_row_links_to_run_in_one_click(full):
     links = [a for a in result["steps"][0]["anchors"] if a["text"] == "Open run ↗"]
     assert links and all((a["target"], a["rel"]) == ("_blank", "noopener") and a["href"].startswith("#/runs/")
                          for a in links)
+
+
+def test_execution_page_filter_passed_and_approve_selected(seeded, svc):
+    """An execution page filters to Passed (ticking them), Approve selected posts the ticked tests with the execution
+    key and lists what was approved and what was skipped, with the reason; the trial round page does the same."""
+    keys = []
+    for title in ("Alpha", "Beta", "Gamma"):
+        keys.append(svc.draft_test("ACME", title, "", [Step("Do", "Done")]).key)
+        svc.approve_test(keys[-1], 1)
+    e = svc.start_execution("ACME", keys, "staging")["execution"]
+    svc.approve_gate(e.key, "execution")
+    for key, verdict in zip(keys, ("pass", "fail", "pass")):
+        run = svc.start_run(key, 1, "staging", execution=e.key, method="manual")
+        if verdict == "pass":
+            pass_steps(svc, run.id)
+            svc.finish_run(run.id, "ok", "pass")
+        else:
+            svc.finish_run(run.id, "bad", "fail", ["x"])
+    drafty = svc.draft_test("ACME", "Delta", "", [Step("Do", "Done")]).key
+    rnd = svc.start_trial_round("ACME", "staging", [drafty])["key"]
+    trial = svc.start_run(drafty, 1, "staging", kind="trial", trial_round=rnd)
+    pass_steps(svc, trial.id)
+    svc.finish_run(trial.id, "ok", "runnable")
+    done = {"ok": True, "approved": [{"test": keys[0], "version": 1}],
+            "skipped": [{"test": keys[2], "reason": "already approved"}]}
+    result = _render(seeded, [
+        {"hash": f"#/p/ACME/executions/{e.key}", "click": ["Passed"]},
+        {"click": ["Approve selected"]},
+        {"hash": f"#/p/ACME/executions/{e.key}", "click": ["Not passed"]},
+        {"hash": f"#/p/ACME/executions/trial/{rnd}", "click": ["Passed", "Approve selected"]},
+    ], canned={"POST /api/p/ACME/approve-from-runs": done})
+    passed, after, failed, trial_page = result["steps"]
+    assert "Approve selected (2)" in passed["clicked"][0]
+    assert keys[0] in passed["clicked"][0] and keys[2] in passed["clicked"][0] and "Beta" not in passed["clicked"][0]
+    for want in ("Approved 1", f"{keys[0]} v1", "Skipped 1", f"{keys[2]}: already approved"):
+        assert want in after["clicked"][0], want
+    assert "Beta" in failed["clicked"][0] and "Alpha" not in failed["clicked"][0]
+    assert "Approve selected (1)" in trial_page["clicked"][0] and "Delta" in trial_page["clicked"][0]
+    assert result["posts"][0]["path"] == "/api/p/ACME/approve-from-runs"
+    assert result["posts"][0]["body"] == {"source": e.key, "tests": [keys[0], keys[2]]}
+    assert result["posts"][1]["body"] == {"source": rnd, "tests": [drafty]}

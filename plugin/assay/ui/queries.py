@@ -878,6 +878,34 @@ def _trial_round(svc, project: str, round_id: str) -> dict:
                        "bugs": bugs.get(str(r["id"]), [])}) for r in voided]}
 
 
+def run_outcomes(svc, project: str, source: str) -> dict[str, dict]:
+    """What each test of an execution or a trial round ran: {test key: {version, outcome}}, the outcome `passed`
+    (verdict pass, or runnable for a trial), `voided` (its only runs are void) or `failed` (anything else, or not run).
+    `source` is an execution key or a trial round id."""
+    try:
+        ex = svc.get_execution(source)
+    except NotFound:
+        ex = None
+    if ex is not None and ex.project_key != project:
+        raise NotFound(f"no execution or trial round {source} in {project}")
+    out: dict[str, dict] = {}
+    if ex is not None:
+        with svc.db.connect() as conn:
+            sums = run_summaries(svc, conn, [r for i in ex.items for r in i.run_ids])
+        for i in ex.items:
+            gone = bool(i.run_ids) and all((sums.get(str(r)) or {}).get("voided") for r in i.run_ids)
+            outcome = "passed" if i.verdict == "pass" else "voided" if gone else "failed"
+            out[i.test_key] = {"version": i.version, "outcome": outcome}
+        return out
+    for r in _trial_round(svc, project, source)["runs"]:  # live runs first, then the void ones
+        if r.get("voided"):
+            out.setdefault(r["test_key"], {"version": r["test_version"], "outcome": "voided"})
+        else:
+            out[r["test_key"]] = {"version": r["test_version"],
+                                  "outcome": "passed" if r["verdict"] == "runnable" else "failed"}
+    return out
+
+
 # ---- bugs ----
 
 def _bugs_by_run(conn, run_ids) -> dict[str, list[dict]]:

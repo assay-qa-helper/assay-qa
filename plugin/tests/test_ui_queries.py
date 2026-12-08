@@ -825,3 +825,31 @@ def test_trial_round_marks_mismatch_item(svc, project):
     by = {r["test_key"]: r["summary"] for r in d["runs"]}
     assert by[a]["verdict"] == "mismatch" and by[a]["failure_summary"] == "mismatch: button missing"
     assert by[b]["failure_summary"] is None
+
+
+def test_run_outcomes_of_an_execution_and_a_trial_round(svc, project):
+    """What each test ran in a source: the pinned version and passed, failed (also not run) or voided."""
+    a, b, c = (svc.approve_test(svc.draft_test("ACME", n, "", [Step("a", "b")]).key, 1).key for n in "ABC")
+    e = svc.start_execution("ACME", [a, b, c], "staging")["execution"]
+    svc.approve_gate(e.key, "execution")
+    ra = svc.start_run(a, 1, "staging", execution=e.key)
+    pass_steps(svc, ra.id)
+    svc.finish_run(ra.id, "ok", "pass")
+    rb = svc.start_run(b, 1, "staging", execution=e.key)
+    svc.finish_run(rb.id, "bad", "fail", ["x"])
+    rc = svc.start_run(c, 1, "staging", execution=e.key)
+    pass_steps(svc, rc.id)
+    svc.finish_run(rc.id, "ok", "pass")
+    svc.void_run(rc.id, "wrong environment")
+    assert q.run_outcomes(svc, "ACME", e.key) == {a: {"version": 1, "outcome": "passed"},
+                                                  b: {"version": 1, "outcome": "failed"},
+                                                  c: {"version": 1, "outcome": "voided"}}
+    d = svc.draft_test("ACME", "D", "", [Step("a", "b")]).key
+    rnd = svc.start_trial_round("ACME", "staging", [d])["key"]
+    assert q.run_outcomes(svc, "ACME", rnd) == {d: {"version": 1, "outcome": "failed"}}
+    r = svc.start_run(d, 1, "staging", kind="trial", trial_round=rnd)
+    pass_steps(svc, r.id)
+    svc.finish_run(r.id, "ok", "runnable")
+    assert q.run_outcomes(svc, "ACME", rnd) == {d: {"version": 1, "outcome": "passed"}}
+    with pytest.raises(NotFound):
+        q.run_outcomes(svc, "ACME", "ACME-E99")
