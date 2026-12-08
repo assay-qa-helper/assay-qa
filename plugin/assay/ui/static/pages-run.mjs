@@ -264,7 +264,7 @@ function Header({ d }) {
       ${run.execution_key ? html` · <a href=${`#/p/${enc(d.project)}/executions/${enc(run.execution_key)}`}>${run.execution_key}</a>`
         : ""}${run.kind === "trial" ? " · trial run" : ""}</div>
     <div class="actions">
-      <button type="button" class="btn" disabled title="Export arrives with the exports">Export .md</button>
+      <a class="btn" href=${fileUrl(`/api/export/run/${enc(run.id)}`)} download>Export .md</a>
     </div>
   </div>`;
 }

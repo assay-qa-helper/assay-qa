@@ -28,6 +28,7 @@ ALLOWED: dict[str, tuple | None] = {
     "browser_driver": ("mcp", "cli", None),
     "database_url": None,
     "secrets.provider": ("file",),
+    "ui.base_url": None,  # an http(s):// address, or None (checked in set_value)
 }
 for _agent in ("tech-analyst", "explorer", "test-reviewer", "test-executor"):
     ALLOWED[f"agents.{_agent}.model"] = ("sonnet", "opus", "haiku", "fable", None)
@@ -126,6 +127,10 @@ def set_value(dotted: str, value: str | None) -> dict:
     choices = ALLOWED[dotted]
     if choices is not None and v not in choices:
         raise Invalid(f"{dotted} must be one of {[c for c in choices if c is not None]}")
+    if dotted == "ui.base_url" and v is not None:
+        if not re.fullmatch(r"https?://\S+", v):
+            raise Invalid(f"ui.base_url must start with http:// or https://, not '{v}'")
+        v = v.rstrip("/")
     if dotted == "agents.stale_hours" and v is not None:
         v = _positive_hours(dotted, v)
     cfg = load()

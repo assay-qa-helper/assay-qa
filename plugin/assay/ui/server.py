@@ -43,7 +43,7 @@ from assay.ui import api
 BIND = "127.0.0.1"
 KEY_TTL_SECONDS = 600
 SESSION_IDLE_SECONDS = 8 * 3600  # a session unused this long is forgotten; the person runs assay ui again
-MEDIA_TYPE = re.compile(r"[\w.+-]+/[\w.+-]+", re.ASCII)
+MEDIA_TYPE = re.compile(r"[\w.+-]+/[\w.+-]+(; charset=utf-8)?", re.ASCII)
 _now = time.monotonic
 MAX_BODY = 1 << 20
 _SEGMENT_OK = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*\Z")
@@ -365,9 +365,12 @@ class _Handler(BaseHTTPRequestHandler):
         if isinstance(result, api.File):
             media = result.media_type if MEDIA_TYPE.fullmatch(result.media_type or "") else "application/octet-stream"
             extra = {"Content-Security-Policy": EVIDENCE_CSP}
-            if not media.startswith(INLINE_EVIDENCE):
+            if result.filename:
+                name = re.sub(r"[^A-Za-z0-9._-]", "_", result.filename)
+                extra["Content-Disposition"] = f'attachment; filename="{name}"'
+            elif not media.startswith(INLINE_EVIDENCE):
                 extra["Content-Disposition"] = "attachment"
-            data = result.path.read_bytes()
+            data = result.body if result.body is not None else result.path.read_bytes()
             extra["Accept-Ranges"] = "bytes"
             status, window = 200, _byte_range(self.headers.get("Range"), len(data))
             if window == "unsatisfiable":

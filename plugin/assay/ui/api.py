@@ -6,12 +6,15 @@ Origin, X-Assay) is the server's job and happens before any route here is reache
 """
 from __future__ import annotations
 
+import io
 import re
+import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import parse_qs
 
+from assay import export_md
 from assay.errors import Invalid, NotApproved, NotFound, QAError
 from assay.models import _plain
 from assay.service.sessions import STATUSES
@@ -28,9 +31,11 @@ ID = r"([0-9A-Fa-f-]{32,36})"
 @dataclass
 class File:
     """A file response (evidence), sent as bytes with its stored media type."""
-    path: Path
+    path: Path | None
     media_type: str
     page_html: bool = False
+    body: bytes | None = None      # a generated file (an export): sent instead of reading `path`
+    filename: str | None = None    # the name a download is saved as
 
 
 def http_status(exc: QAError) -> int:
@@ -190,7 +195,20 @@ def _page_html_view(svc, evidence_id: str) -> File:
     return File(path, media, page_html=True)
 
 
-DEFAULT_SESSION_STATUSES = "Ongoing,Waiting,Running"
+def _export(svc, kind: str, ref: str, version: int | None) -> File:
+    """A Markdown export as a download: one file, or a session as a zip. Secrets are masked before it leaves."""
+    files, _ = export_md.render_masked(svc, kind, ref, version)
+    if len(files) == 1:
+        [(name, text)] = files.items()
+        return File(None, "text/markdown; charset=utf-8", body=text.encode("utf-8"), filename=name)
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        for name, text in files.items():
+            zf.writestr(name, text)
+    return File(None, "application/zip", body=buf.getvalue(), filename=f"{ref}.zip")
+
+
+DEFAULT_SESSION_STATUSES ="Ongoing,Waiting,Running"
 
 
 def _sessions(svc, project: str, q: dict) -> dict:
@@ -242,6 +260,7 @@ GET_ROUTES: list[tuple[str, Callable[..., Any]]] = [
     (rf"/api/bugs/{KEY}", lambda svc, q, b: queries.bug_detail(svc, b)),
     (rf"/api/p/{KEY}/sessions", lambda svc, q, p: _sessions(svc, p, q)),
     (rf"/api/sessions/{KEY}", lambda svc, q, k: queries.session_page(svc, k)),
+    (rf"/api/export/{KEY}/{KEY}", lambda svc, q, k, r: _export(svc, k, r, _opt_int(q, "v"))),
     (rf"/api/refs/preview/{KEY}/{ID}", lambda svc, q, k, i: {"preview": queries.ref_preview(
         svc, k, i, _opt_int(q, "v"), _opt_int(q, "step"))}),
     (rf"/api/refs/{KEY}/{ID}", lambda svc, q, k, i: queries.refs_of(svc, k, i)),

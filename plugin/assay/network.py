@@ -30,9 +30,15 @@ def _mask(value) -> str:
     return f"[redacted, {len(str(value))} chars]"
 
 
+def redact_text_counted(text: str) -> tuple[str, int]:
+    """redact_text, and how many tokens it replaced."""
+    text, jwts = JWT.subn("[redacted JWT]", text)
+    text, tokens = BEARER.subn(lambda m: f"{m.group(1)} [redacted]", text)
+    return text, jwts + tokens
+
+
 def redact_text(text: str) -> str:
-    text = JWT.sub("[redacted JWT]", text)
-    return BEARER.sub(lambda m: f"{m.group(1)} [redacted]", text)
+    return redact_text_counted(text)[0]
 
 
 def _redact_json(value):

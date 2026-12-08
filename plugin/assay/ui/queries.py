@@ -8,7 +8,7 @@ from __future__ import annotations
 import json
 
 from assay.errors import Invalid, NotFound
-from assay.models import _plain
+from assay.models import REF_KINDS, _plain
 from assay.service.runs import RUN_SELECT
 
 PAGE_SIZES = (50, 100, 200)
@@ -1036,12 +1036,20 @@ def _labels(conn, kind: str, ids) -> dict:
             for r in conn.execute(sql, (list(ids),))}
 
 
-def refs_of(svc, kind: str, id) -> dict:
-    """The refs from and to one record, each with the other end's key, title and status (one query per kind)."""
-    out = {"from": svc.refs_from(kind, id), "to": svc.refs_to(kind, id)}
+def refs_of_many(svc, kind: str, ids) -> dict:
+    """{id: {"from": [...], "to": [...]}} for many records of one kind: the refs from and to each, with the other end's
+    key, title and status. Two queries for the refs and one per kind of other end, however many ids."""
+    if kind not in REF_KINDS:
+        raise Invalid(f"ref kind must be one of {list(REF_KINDS)}")
+    uuids = [svc._uuid(i) for i in ids]
+    out = {u: {"from": [], "to": []} for u in uuids}
+    if not uuids:
+        return out
     with svc.db.connect() as conn:
         for side, other in (("from", "to"), ("to", "from")):
-            rows = out[side]
+            rows = [dict(r) for r in conn.execute(
+                f"select * from refs_all where {side}_kind = %s and {side}_id = any(%s::uuid[]) "
+                "order by origin, rel, to_kind", (kind, uuids))]
             labels = {k: _labels(conn, k, {r[f"{other}_id"] for r in rows if r[f"{other}_kind"] == k})
                       for k in {r[f"{other}_kind"] for r in rows}}
             for r in rows:
@@ -1049,7 +1057,13 @@ def refs_of(svc, kind: str, id) -> dict:
                 r[f"{other}_key"] = lab["key"]
                 r["title"] = lab["title"]
                 r["status"] = lab["status"]
-    return {"from": _plain(out["from"]), "to": _plain(out["to"])}
+                out[r[f"{side}_id"]][side].append(r)
+    return {u: {"from": _plain(v["from"]), "to": _plain(v["to"])} for u, v in out.items()}
+
+
+def refs_of(svc, kind: str, id) -> dict:
+    """The refs from and to one record, each with the other end's key, title and status (one query per kind)."""
+    return next(iter(refs_of_many(svc, kind, [id]).values()))
 
 
 # ---- sessions ----
@@ -1106,8 +1120,9 @@ def session_page(svc, key: str) -> dict:
         proposals = _proposals(conn, session.id)
         timeline = _timeline(conn, session.id)
     questions = []
+    all_refs = refs_of_many(svc, "question", [q["id"] for q in qrows])  # one batch, not one lookup per question
     for q in qrows:
-        refs = refs_of(svc, "question", q["id"])
+        refs = all_refs[q["id"]]
         questions.append({"id": q["id"], "text": q["text"], "status": q["status"], "resolution": q["resolution"],
                           "refs": refs["from"] + refs["to"]})
     return _plain({"session": session.to_dict(), "gates": {g: a.to_dict() for g, a in gates.items()},

@@ -1206,7 +1206,9 @@ def test_run_page_renders_failures_first(failed_run):
                  "Export .md"):
         assert want in text, want
     assert "E-one" not in text  # passed: collapsed
-    assert "Export .md" in result["steps"][0]["disabled"]
+    assert "Export .md" not in result["steps"][0]["disabled"]
+    [export] = [a for a in result["steps"][0]["anchors"] if a["text"] == "Export .md"]
+    assert export["href"].endswith(f"/api/export/run/{failed_run['run']}")
     page_html = [a for a in result["steps"][0]["anchors"] if a["text"] == "Page HTML ↗"]
     assert [(a["target"], a["rel"]) for a in page_html] == [("_blank", "noopener")]
     assert page_html[0]["href"].endswith("/view") and page_html[0]["href"].startswith("/api/evidence/")
