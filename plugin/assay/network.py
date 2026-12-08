@@ -112,14 +112,31 @@ def parse_detail(text: str) -> dict:
     return out
 
 
-def build(folder: Path) -> dict:
+def missing_label(steps: list[int]) -> str:
+    """`, steps 6–7 not captured` for the label of a capture that lacks some steps' request lists."""
+    if not steps:
+        return ""
+    ranges, start = [], steps[0]
+    for prev, cur in zip(steps, steps[1:] + [None]):
+        if cur != prev + 1:
+            ranges.append(str(start) if start == prev else f"{start}–{prev}")
+            start = cur
+    return f", step{'s' if len(steps) > 1 else ''} {', '.join(ranges)} not captured"
+
+
+def build(folder: Path, total_steps: int | None = None) -> dict:
     folder = Path(folder)
     step_files = sorted(folder.glob("step-*.txt"))
     if not step_files:
         raise Invalid(f"no step-NN.txt request lists in {folder}")
+    have = {int(re.sub(r"\D", "", f.stem) or 0) for f in step_files}
+    missing = [n for n in range(1, max(total_steps or 0, max(have)) + 1) if n not in have]
     seen, requests = {}, []
     for f in step_files:
         step = int(re.sub(r"\D", "", f.stem) or 0)
+        gap = [step]
+        while gap[0] - 1 >= 1 and gap[0] - 1 in missing:
+            gap.insert(0, gap[0] - 1)
         for idx, method, url, status, status_text in parse_list(f.read_text(encoding="utf-8", errors="replace")):
             if idx in seen:
                 continue
@@ -137,9 +154,12 @@ def build(folder: Path) -> dict:
                 "request_body": redact_body(body(f"{idx}.request")),
                 "response_body": redact_body(body(f"{idx}.response")),
             })
+            if len(gap) > 1:
+                requests[-1]["step_uncertain"] = True
+                requests[-1]["possible_steps"] = gap
     requests.sort(key=lambda r: r["index"])
     return {"assay_network": 1, "count": len(requests), "failed": sum(1 for r in requests if r["status"] >= 400),
-            "requests": requests}
+            "missing_steps": missing, "requests": requests}
 
 
 def fetch_with_cli(folder: Path, session: str) -> int:

@@ -135,6 +135,12 @@ function Download({ ev }) {
     <span class="muted small">${ev.media_type} · ${Math.max(1, Math.round(ev.size_bytes / 1024))} KB</span></div>`;
 }
 
+// "step 8", or "step 6–8?" when the capture of the steps before it is missing.
+function stepLabel(r) {
+  const p = r.step_uncertain && r.possible_steps && r.possible_steps.length ? r.possible_steps : null;
+  return p ? `step ${p[0]}–${p[p.length - 1]}?` : `step ${r.step}`;
+}
+
 function Request({ r, open }) {
   let path = r.url;
   try {
@@ -150,7 +156,7 @@ function Request({ r, open }) {
     : html`<span class="muted">(none)</span>`);
   return html`<details class="req" open=${open}>
     <summary><b>${r.method}</b> <span class=${r.status >= 400 ? "bad" : "ok"}>${r.status}</span> <code>${path}</code>
-      <span class="muted"> step ${r.step}${r.duration ? ` · ${r.duration}` : ""}</span></summary>
+      <span class="muted"> ${stepLabel(r)}${r.duration ? ` · ${r.duration}` : ""}</span></summary>
     <p class="muted small">${r.url}</p>
     <h5>Request headers</h5>${headers(r.request_headers)}
     <h5>Request body</h5>${body(r.request_body)}

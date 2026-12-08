@@ -91,15 +91,19 @@ def network_(args):
                                    for row in network.parse_list(f.read_text(encoding="utf-8", errors="replace"))})}
     if args.cli_session:
         network.fetch_with_cli(folder, args.cli_session)
-    data = network.build(folder)
+    svc = backend()
+    run = svc.get_run(args.run_id)
+    data = network.build(folder, total_steps=len(svc.get_test(run.test_key, run.test_version).steps))
+    label = (f"network: {data['count']} requests, {data['failed']} failed"
+             f"{network.missing_label(data['missing_steps'])}")
     with tempfile.TemporaryDirectory() as tmp:
         out = Path(tmp) / "network.json"
         out.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
-        ev = backend().add_evidence(args.run_id, out, f"network: {data['count']} requests, {data['failed']} failed",
-                                  kind="network")
+        ev = svc.add_evidence(args.run_id, out, label, kind="network")
     if not args.keep_raw:
         shutil.rmtree(folder, ignore_errors=True)
-    return {"evidence": ev.to_dict(), "requests": data["count"], "failed": data["failed"]}
+    return {"evidence": ev.to_dict(), "requests": data["count"], "failed": data["failed"],
+            "missing_steps": data["missing_steps"]}
 
 
 @command("run", "bugs", help="Link bugs to a run by hand: add <link-or-key>… [--step n] [--note …] | remove <key> | list "

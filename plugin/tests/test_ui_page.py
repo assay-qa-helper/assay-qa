@@ -1462,3 +1462,19 @@ def test_artifact_page_approve_and_version_select_in_node(seeded, svc):
     assert "First" in step["acted"][1] and "Approve v1" in step["acted"][1]
     assert [(p["path"], p["body"]) for p in result["posts"]] == [(f"/api/artifacts/{art.key}/approve", {"version": 1})]
     assert result["downloads"] == [{"href": f"/api/export/artifact/{art.key}?v=1", "download": ""}]
+
+
+def test_run_page_marks_uncertain_request_step(seeded, svc, tmp_path):
+    t = svc.draft_test("ACME", "Gap flow", "", [Step("One", "E1"), Step("Two", "E2")])
+    svc.approve_test(t.key, 1)
+    run = svc.start_run(t.key, 1, "staging")
+    svc.set_run_video(run.id, "started")
+    svc.record_step(run.id, 1, "assertion_failed", "bad", reason="why")
+    svc.record_step(run.id, 2, "assertion_failed", "bad", reason="why")
+    reqs = [{"step": 2, "step_uncertain": True, "possible_steps": [1, 2], "method": "GET",
+             "url": "https://x.test/a", "status": 200}]
+    (tmp_path / "net.json").write_text(json.dumps({"assay_network": 1, "count": 1, "requests": reqs}))
+    svc.add_evidence(run.id, tmp_path / "net.json", "network", kind="network")
+    svc.finish_run(run.id, "bad", "fail", ["x"])
+    result = _render({**seeded}, [{"hash": f"#/runs/{run.id}", "click": ["Requests (1)"]}])
+    assert "step 1–2?" in result["steps"][0]["text"]

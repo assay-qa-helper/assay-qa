@@ -549,3 +549,42 @@ def test_cli_run_video(svc, project, run_cli):
     assert (out["run"]["video"], out["run"]["video_reason"]) == ("unavailable", "no recorder")
     out = run_cli("run", "video", run.id, "started")
     assert out["run"]["video"] == "started"
+
+
+def _console_run(svc, project, ignore):
+    if ignore is not None:
+        svc.update_project_settings("ACME", project.settings_version, {"evidence": {"console_ignore": ignore}})
+    t = svc.draft_test("ACME", "Console", "", [Step("Open", "Page opens")])
+    svc.approve_test(t.key, 1)
+    return svc.start_run(t.key, 1, "local")
+
+
+def _stored(svc, run_id):
+    return Path(svc.get_run(run_id).evidence[-1].path).read_text()
+
+
+def test_console_ignore_removes_lines(svc, project, tmp_path):
+    run = _console_run(svc, project, ["Permissions policy violation"])
+    f = tmp_path / "c.log"
+    f.write_text("[ERROR] Permissions policy violation: unload is not allowed\n[ERROR] real failure\n"
+                 "[ERROR] Permissions policy violation: unload again\n")
+    svc.add_evidence(run.id, f, "console", 1, "console")
+    text = _stored(svc, run.id)
+    assert "real failure" in text and "unload" not in text
+    assert text.rstrip().endswith("(2 line(s) ignored by evidence.console_ignore)")
+
+
+def test_console_all_ignored(svc, project, tmp_path):
+    run = _console_run(svc, project, ["noise"])
+    f = tmp_path / "c.log"
+    f.write_text("[ERROR] noise one\n[ERROR] noise two\n")
+    svc.add_evidence(run.id, f, "console", 1, "console")
+    assert _stored(svc, run.id).strip() == "(2 line(s) ignored by evidence.console_ignore)"
+
+
+def test_console_ignore_absent_keeps_all(svc, project, tmp_path):
+    run = _console_run(svc, project, None)
+    f = tmp_path / "c.log"
+    f.write_text("[ERROR] noise one\n[ERROR] two\n")
+    svc.add_evidence(run.id, f, "console", 1, "console")
+    assert _stored(svc, run.id) == "[ERROR] noise one\n[ERROR] two\n"

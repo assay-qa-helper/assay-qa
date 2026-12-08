@@ -41,7 +41,23 @@ def _norm(text) -> str:
     return " ".join((text or "").split()).lower()
 
 
-def _prepare_evidence_bytes(path: Path, kind, media) -> bytes | None:
+def _drop_ignored_lines(text: str, ignore) -> str:
+    """Console lines containing any `evidence.console_ignore` substring are removed; the count is noted at the end."""
+    needles = [s for s in (ignore or ()) if isinstance(s, str) and s]
+    if not needles:
+        return text
+    lines = text.splitlines(keepends=True)
+    kept = [ln for ln in lines if not any(n in ln for n in needles)]
+    dropped = len(lines) - len(kept)
+    if not dropped:
+        return text
+    body = "".join(kept)
+    if body and not body.endswith("\n"):
+        body += "\n"
+    return f"{body}({dropped} line(s) ignored by evidence.console_ignore)\n"
+
+
+def _prepare_evidence_bytes(path: Path, kind, media, console_ignore=()) -> bytes | None:
     """Content to store instead of the file (page HTML reduction, scrubbing), or None to copy the file as is."""
     if kind == "page_html":
         if path.suffix.lower() not in (".html", ".htm"):
@@ -59,7 +75,10 @@ def _prepare_evidence_bytes(path: Path, kind, media) -> bytes | None:
                 text = decoded
         return scrub(redact_html(text)).encode("utf-8")
     if kind in ("a11y", "network", "console") or media.startswith("text/") or media == "application/json":
-        return scrub(path.read_bytes().decode("utf-8", errors="replace")).encode("utf-8")
+        text = path.read_bytes().decode("utf-8", errors="replace")
+        if kind == "console":
+            text = _drop_ignored_lines(text, console_ignore)
+        return scrub(text).encode("utf-8")
     return None
 
 
@@ -322,7 +341,12 @@ class RunsMixin(ServiceBase):
                 count = len(self._version_steps(conn, run))
                 if not 1 <= step <= count:
                     raise Invalid(f"step {step} does not exist; this run's version has {count} step(s)")
-            data = _prepare_evidence_bytes(file, kind, media)
+            ignore = ()
+            if kind == "console":
+                settings = conn.execute("select settings from projects where id = %s",
+                                        (run["project_id"],)).fetchone()["settings"]
+                ignore = ((settings or {}).get("evidence") or {}).get("console_ignore") or ()
+            data = _prepare_evidence_bytes(file, kind, media, ignore)
             if data is None:
                 h = hashlib.sha256()
                 with file.open("rb") as fh:

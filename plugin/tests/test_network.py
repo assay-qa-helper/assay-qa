@@ -122,3 +122,47 @@ def test_list_indexes_only(svc, run_cli, raw):
     out = run_cli("run", "network", str(run.id), "--dir", raw, "--list-indexes")
     assert out == {"ok": True, "indexes": [2, 3]} and raw.exists()
     assert svc.get_run(run.id).evidence == []
+
+
+def _lists(tmp_path, steps):
+    d = tmp_path / "gap"
+    d.mkdir()
+    for n, idx in steps.items():
+        (d / f"step-{n:02d}.txt").write_text(
+            f"1. [GET] http://127.0.0.1/a{idx} => [200] OK\n".replace("1.", f"{idx}.", 1))
+    return d
+
+
+def test_gap_marks_requests_uncertain(tmp_path):
+    d = _lists(tmp_path, {1: 6, 2: 7, 3: 8, 4: 9, 5: 10, 8: 11})
+    data = network.build(d, total_steps=8)
+    *before, second = data["requests"]
+    assert [r["step"] for r in before] == [1, 2, 3, 4, 5] and not any(r.get("step_uncertain") for r in before)
+    assert second["step"] == 8 and second["step_uncertain"] is True and second["possible_steps"] == [6, 7, 8]
+    assert data["missing_steps"] == [6, 7]
+
+
+def test_missing_trailing_steps_reported(tmp_path):
+    d = _lists(tmp_path, {1: 10, 2: 11})
+    data = network.build(d, total_steps=4)
+    assert data["missing_steps"] == [3, 4]
+    assert not any(r.get("step_uncertain") for r in data["requests"])
+    assert network.build(d)["missing_steps"] == []
+
+
+def test_label_names_missing_ranges():
+    assert network.missing_label([6, 7]) == ", steps 6–7 not captured"
+    assert network.missing_label([3]) == ", step 3 not captured"
+    assert network.missing_label([1, 2, 4, 6, 7]) == ", steps 1–2, 4, 6–7 not captured"
+    assert network.missing_label([]) == ""
+
+
+def test_run_network_cli_label_names_gaps(svc, run_cli, tmp_path):
+    svc.create_project("DEMO", "Demo", {})
+    t = svc.draft_test("DEMO", "t", "", [Step("a", "b"), Step("c", "d"), Step("e", "f")])
+    svc.approve_test(t.key, 1)
+    run = svc.start_run(t.key, 1, "local")
+    d = _lists(tmp_path, {1: 10})
+    run_cli("run", "network", str(run.id), "--dir", d)
+    [ev] = svc.get_run(run.id).evidence
+    assert ev.label == "network: 1 requests, 0 failed, steps 2–3 not captured"
