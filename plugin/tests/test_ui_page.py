@@ -500,10 +500,11 @@ def test_task6_pages_render_in_node(full):
         {"hash": "#/p/ACME/plans"},
         {"hash": f"#/p/ACME/plans/{plan}", "click": ["Rounds 1"]},
         {"hash": "#/p/ACME/executions"},
-        {"hash": f"#/p/ACME/executions/{e1}", "click": ["Open run", f"{e1} · run 1"], "actions": [{"wait": 300}]},
+        {"hash": f"#/p/ACME/executions/{e1}", "click": ["Open run"]},
+        {"hash": f"#/runs/{full['run']}", "actions": [{"wait": 300}]},
         {"hash": "#/p/ACME/approvals", "click": ["Questions 1"]},
     ])
-    sets, set_page, plans, plan_page, execs, ex, approvals = result["steps"]
+    sets, set_page, plans, plan_page, execs, ex, run_page, approvals = result["steps"]
 
     for want in ("Sets", "New set", "Suggest sets from areas (1)", s, "Smoke", "Tests", "Description"):
         assert want in sets["text"], want
@@ -533,9 +534,10 @@ def test_task6_pages_render_in_node(full):
                  "Copy run command", "Price must be above zero", f"v1 → v2 in {e2}", f"pass · {e2}",
                  "📷 1 · console 1 · network 1", "Login works", f"From plan {plan}"):
         assert want in d, want
-    opened, first_run = ex["clicked"]
-    assert f"{e2} · run 1" in opened and "This run has no evidence." in opened
-    run = ex["after"]
+    [opened] = ex["clicked"]
+    for want in (f"{e1} · run 1", f"{e2} · run 1", "failed with 1 observation(s)", "2 not run", "Open run ↗"):
+        assert want in opened, want
+    run = run_page["after"]
     for want in ("Actual: Price 0 was saved", "price 0 saved without a message", "Enter 0", "step 1: the edit form",
                  "console errors", "Error: price rejected by server", "Failed requests (1)", "500", "/api/price?id=7",
                  "secrets redacted"):
@@ -969,17 +971,17 @@ def test_trial_rounds_on_executions_page_and_test_detail(seeded, svc):
     svc.finish_run(run.id, "The total ignores the coupon", "mismatch")
     result = _render(seeded, [
         {"hash": "#/p/ACME/executions"},
-        {"hash": f"#/p/ACME/executions/trial/{run.id}", "click": ["Show"]},
+        {"hash": f"#/p/ACME/executions/trial/{run.id}"},
         {"hash": f"#/p/ACME/tests/{t2}", "click": ["Trial runs 1"]},
     ])
     page, round_, detail = result["steps"]
     for want in ("Executions 0 · 1 trial", "No executions yet.", "Trial rounds", "Trial ·", "staging", "1 mismatch",
                  "runnable — the draft ran as written"):
         assert want in page["text"], want
-    for want in ("Trial round", "1 mismatch", "1 test", t2, "Cart total", "v1", "mismatch", "Show"):
+    for want in ("Trial round", "1 mismatch", "1 test", t2, "Cart total", "v1", "mismatch", "1 not run",
+                 "Open run ↗"):
         assert want in round_["text"], want
-    assert "The total ignores the coupon" in round_["clicked"][0] and "Hide" in round_["clicked"][0]
-    assert "mismatch" in detail["clicked"][0] and "Show" in detail["clicked"][0]
+    assert "mismatch" in detail["clicked"][0] and "Open run ↗" in detail["clicked"][0]
     assert result["posts"] == []
 
 
@@ -1165,6 +1167,81 @@ def test_ref_chip_renders_and_expands(seeded, svc):
 
 def test_every_run_link_opens_in_a_new_tab():
     """Run pages open beside the page that links to them, so the reader keeps their place."""
+    found = 0
     for name, text in _modules().items():
         for m in re.finditer(r"""<a\b[^>]*href=(?:\$\{)?[`"']?[^>]*#/runs/[^>]*>""", text):
+            found += 1
             assert 'target="_blank"' in m.group(0) and 'rel="noopener"' in m.group(0), (name, m.group(0))
+    assert found >= 1, "no run link found: the pattern matches nothing"
+
+
+@pytest.fixture
+def failed_run(seeded, svc, tmp_path):
+    """A 3-step official run: step 1 passed, step 2 an assertion failure with page HTML and two requests, step 3 a
+    missing credential."""
+    t = svc.draft_test("ACME", "Checkout flow", "", [Step("Open the cart", "E-one"), Step("Pay", "Total shown"),
+                                                      Step("Confirm", "E-three")])
+    svc.approve_test(t.key, 1)
+    run = svc.start_run(t.key, 1, "staging")
+    svc.record_step(run.id, 1, "passed", "fine")
+    svc.record_step(run.id, 2, "assertion_failed", "Total was 0", reason="the total ignores the coupon")
+    svc.record_step(run.id, 3, "missing_prerequisite", credential_alias="paypal_test_account")
+    reqs = [{"step": 2, "method": "GET", "url": "https://x.test/a", "status": 200},
+            {"step": 2, "method": "POST", "url": "https://x.test/b", "status": 500}]
+    (tmp_path / "page.html").write_text("<html><body>hi</body></html>")
+    (tmp_path / "net.json").write_text(json.dumps({"assay_network": 1, "count": 2, "requests": reqs}))
+    svc.add_evidence(run.id, tmp_path / "page.html", "page at step 2", step=2, kind="page_html")
+    svc.add_evidence(run.id, tmp_path / "net.json", "network", kind="network")
+    svc.finish_run(run.id, "Total was 0", "fail", ["total ignores coupon"])
+    return {**seeded, "run": str(run.id)}
+
+
+def test_run_page_renders_failures_first(failed_run):
+    result = _render(failed_run, [{"hash": f"#/runs/{failed_run['run']}"}])
+    text = result["steps"][0]["text"]
+    for want in ("2 of 3 steps failed: step 2 assertion failed, step 3 missing credential `paypal_test_account`",
+                 "Checkout flow", "v1", "staging", "tester", "fail",
+                 "Step 2", "Expected", "Total shown", "Actual", "Total was 0", "the total ignores the coupon",
+                 "missing credential paypal_test_account", "Page HTML ↗", "Requests (2)", "Linked bugs",
+                 "Export .md"):
+        assert want in text, want
+    assert "E-one" not in text  # passed: collapsed
+    assert "Export .md" in result["steps"][0]["disabled"]
+    page_html = [a for a in result["steps"][0]["anchors"] if a["text"] == "Page HTML ↗"]
+    assert [(a["target"], a["rel"]) for a in page_html] == [("_blank", "noopener")]
+    assert page_html[0]["href"].endswith("/view") and page_html[0]["href"].startswith("/api/evidence/")
+
+
+def test_run_page_marks_unrecorded_steps_and_scrolls_to_a_step(seeded, svc):
+    t = svc.draft_test("ACME", "Two steps", "", [Step("A", "ea"), Step("B", "eb")])
+    svc.approve_test(t.key, 1)
+    run = svc.start_run(t.key, 1, "staging")
+    svc.record_step(run.id, 1, "passed", "ok")
+    svc.finish_run(run.id, "partial", "blocked", ["stopped early"])
+    result = _render(seeded, [{"hash": f"#/runs/{run.id}/step/2"}])
+    step = result["steps"][0]
+    assert "not run" in step["text"] and "eb" in step["text"]  # the step asked for is expanded
+    assert result["scrolled"] == ["step-2"]
+
+
+def test_run_page_links_bugs_in_node(failed_run):
+    run = failed_run["run"]
+    canned = {f"POST /api/runs/{run}/bugs": {"ok": True, "linked_bugs": [], "results": [
+        {"input": "SHOP-1", "bug": {"key": "ACME-B1", "tracker_key": "SHOP-1"}, "created": True, "already_linked": False},
+        {"input": "SHOP-2", "bug": {"key": "ACME-B2", "tracker_key": "SHOP-2"}, "created": False,
+         "already_linked": True}]}}
+    result = _render(failed_run, [{"hash": f"#/runs/{run}", "click": ["Link bugs…"], "actions": [
+        {"type": ["Bugs to link", "SHOP-1\nSHOP-2"]}, {"type": ["Step", "2"]}, {"type": ["Note", "seen twice"]}, {"wait": 50},
+        {"click": "Link"}, {"wait": 150}]}], canned=canned)
+    assert [p["body"] for p in result["posts"]] == [{"add": ["SHOP-1", "SHOP-2"], "step": 2, "note": "seen twice"}]
+    after = result["steps"][0]["after"]
+    assert "SHOP-1 —created" in after and "SHOP-2 —already linked" in after
+
+
+def test_execution_rows_open_run_in_new_tab(full):
+    result = _render(full, [{"hash": f"#/p/ACME/executions/{full['e1']}", "click": ["Open run", "Open run"]}])
+    step = result["steps"][0]
+    assert "1 passed" in step["clicked"][1] and "Open run ↗" in step["clicked"][1]
+    links = [a for a in step["anchors"] if a["text"] == "Open run ↗"]
+    assert links and all((a["target"], a["rel"]) == ("_blank", "noopener") and a["href"].startswith("#/runs/")
+                         for a in links)

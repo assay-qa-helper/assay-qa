@@ -161,3 +161,18 @@ white-space:pre-wrap;word-break:break-word;font-size:12px}
 .ref-preview{display:block;border:1px solid var(--line);background:var(--card);border-radius:8px;padding:6px 12px;margin:4px 0;max-width:640px}
 .ref-preview .body{white-space:pre-wrap;margin:4px 0}.ref-steps{margin:4px 0;padding-left:20px}.ref-steps .hl{background:var(--sel);font-weight:600}
 .ref-preview .thumb{max-width:240px;max-height:160px;border:1px solid var(--line);border-radius:4px}
+
+/* run page */
+.failure-strip{border-left:4px solid var(--bad);background:var(--card);padding:8px 12px;margin:10px 0;border-radius:4px}
+.step{border:1px solid var(--line);border-radius:8px;margin:6px 0;background:var(--card)}
+.step.failed{border-left:4px solid var(--bad)}
+.step-head{display:flex;gap:10px;align-items:baseline;width:100%;text-align:left;background:none;border:0;padding:8px 12px;font:inherit;color:inherit;cursor:pointer}
+.step-head:focus-visible{outline:2px solid var(--accent)}
+.step-n{font-weight:600;white-space:nowrap}.step-action{flex:1}
+.step-body{padding:0 12px 10px}
+.sides{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.sides .body{white-space:pre-wrap;margin:2px 0}
+.step-links{display:flex;gap:12px;align-items:center;margin:6px 0}
+.linked-bugs{margin-top:18px}
+ul.plain{list-style:none;padding:0}ul.plain li{margin:4px 0}
+.runsum{margin:4px 0}

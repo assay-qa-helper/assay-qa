@@ -121,10 +121,11 @@ function BugDetail({ project, bugKey }) {
       <a href=${`#/p/${enc(project)}/tests/${enc(t.key)}`}>${t.key}</a> ${t.title}</li>`)}</ul>`
       : html`<p class="muted">No test named.</p>`}
     ${d.runs.length ? html`<table class="tbl">
-      <thead><tr><th>Run of</th><th>Kind</th><th>Verdict</th><th>Environment</th><th>When</th></tr></thead>
+      <thead><tr><th>Run of</th><th>Kind</th><th>Verdict</th><th>Environment</th><th>When</th><th></th></tr></thead>
       <tbody>${d.runs.map((r) => html`<tr key=${r.id}><td>${r.test_key} v${r.test_version}</td><td>${r.kind}</td>
         <td>${(r.verdict || "—").replace(/_/g, " ")}</td><td>${r.environment}</td>
-        <td class="muted">${when(r.created_at)}</td></tr>`)}</tbody></table>` : null}
+        <td class="muted">${when(r.created_at)}</td>
+        <td><a href=${`#/runs/${enc(r.id)}`} target="_blank" rel="noopener">Open run ↗</a></td></tr>`)}</tbody></table>` : null}
   </div>`;
 }
 

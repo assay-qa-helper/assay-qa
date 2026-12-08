@@ -1,15 +1,14 @@
-// Executions: the list, one execution (first pass against final, its reruns, per-test results) and the run view
-// (steps with screenshots, the video, console and network for failures). The UI never runs, reruns or approves an
+// Executions: the list, one execution (first pass against final, its reruns, per-test results with a summary row per
+// run that opens the run page in a new tab). The UI never runs, reruns or approves an
 // execution: it copies the chat line instead.
-import { useEffect, useState } from "./vendor/htm-preact-standalone.mjs";
-import { getText, fileUrl, query } from "./api.mjs";
+import { useState } from "./vendor/htm-preact-standalone.mjs";
+import { query } from "./api.mjs";
 import {
   html, enc, when, plural, useFetch, useProject, useGuard, Loading, copyRunCommand, copyLine, countLine,
   verdictClass, openDialog, copyText,
 } from "./components.mjs";
 import { BugChips } from "./pages-bugs.mjs";
-
-const TEXT_LIMIT = 2 * 1024 * 1024; // larger text evidence downloads instead of showing inline
+import { kindOf, RunSummary } from "./pages-run.mjs";
 
 function VerdictText({ verdict, from }) {
   const label = !verdict || verdict === "not_run" ? "not run" : verdict.replace(/_/g, " ");
@@ -51,12 +50,11 @@ export function ExecutionsPage({ project }) {
 }
 
 // Trial runs: drafts tried before approval ("explore and test"). They are not executions and count for no result;
-// each opens in place with its evidence.
+// each has a summary row linking to its run page.
 export function TrialRunList({ project, runs, showTest = true }) {
-  const [open, setOpen] = useState(null);
   return html`<table class="tbl">
     <thead><tr>${showTest ? html`<th>Test</th><th>Title</th>` : null}<th>Version</th><th>Verdict</th>
-      <th>Environment</th><th>Evidence</th><th>When</th><th></th></tr></thead>
+      <th>Environment</th><th>Evidence</th><th>When</th></tr></thead>
     <tbody>${runs.map((r) => html`
       <tr key=${r.id || r.test_key}>
         ${showTest ? html`<td><a href=${`#/p/${enc(project)}/tests/${enc(r.test_key)}`}>${r.test_key}</a></td>
@@ -66,11 +64,9 @@ export function TrialRunList({ project, runs, showTest = true }) {
           bugs=${r.bugs} /></td>
         <td>${r.environment}</td><td>${r.evidence || "—"}</td>
         <td class="muted">${r.id ? when(r.finished_at || r.created_at) : "—"}</td>
-        <td>${r.id ? html`<button type="button" class="btn small" onClick=${() => setOpen(open === r.id ? null : r.id)}>
-          ${open === r.id ? "Hide" : "Show"}</button>` : null}</td>
       </tr>
-      ${r.id && open === r.id ? html`<tr key=${r.id + "-view"}><td colspan=${showTest ? 8 : 6}>
-        <${RunView} runId=${r.id} /></td></tr>` : null}`)}</tbody>
+      ${r.id ? html`<tr key=${r.id + "-run"} class="runrow"><td colspan=${showTest ? 7 : 5}>
+        <${RunSummary} runId=${r.id} /></td></tr>` : null}`)}</tbody>
   </table>`;
 }
 
@@ -130,14 +126,6 @@ export function TrialRoundPage({ project, roundId }) {
 
 // ---- evidence ----
 
-function kindOf(ev) {
-  if (ev.media_type.startsWith("image/")) return "image";
-  if (ev.media_type.startsWith("video/")) return "video";
-  if (/console/i.test(ev.label)) return "console";
-  if (/network|har\b|requests/i.test(ev.label)) return "network";
-  return "file";
-}
-
 function EvidenceCounts({ evidence }) {
   if (!evidence.length) return html`<span class="muted">—</span>`;
   const n = {};
@@ -149,146 +137,11 @@ function EvidenceCounts({ evidence }) {
   return parts.reduce((acc, p, i) => (i ? [...acc, " · ", p] : [p]), []);
 }
 
-function stepOf(label) {
-  const m = /^\s*step\s*(\d+)/i.exec(label || "");
-  return m ? Number(m[1]) : null;
-}
-
-function Shot({ ev }) {
-  const src = fileUrl(`/api/evidence/${enc(ev.id)}`);
-  return html`<figure class="shot"><a href=${src} target="_blank" rel="noopener">
-    <img src=${src} alt=${ev.label} loading="lazy" /></a><figcaption class="muted small">${ev.label}</figcaption></figure>`;
-}
-
-function Download({ ev }) {
-  return html`<div><a href=${fileUrl(`/api/evidence/${enc(ev.id)}`)} download>${ev.label}</a>
-    <span class="muted small">${ev.media_type} · ${Math.max(1, Math.round(ev.size_bytes / 1024))} KB</span></div>`;
-}
-
-function Request({ r, open }) {
-  let path = r.url;
-  try {
-    const u = new URL(r.url);
-    path = u.pathname + u.search;
-  } catch (e) { /* keep the raw url */ }
-  const body = (b) => {
-    if (b === null || b === undefined || b === "") return html`<span class="muted">(no body)</span>`;
-    try { return html`<pre>${JSON.stringify(JSON.parse(b), null, 2)}</pre>`; } catch (e) { return html`<pre>${String(b)}</pre>`; }
-  };
-  const headers = (h) => (h && Object.keys(h).length
-    ? html`<table class="kv">${Object.keys(h).sort().map((k) => html`<tr key=${k}><td>${k}</td><td>${h[k]}</td></tr>`)}</table>`
-    : html`<span class="muted">(none)</span>`);
-  return html`<details class="req" open=${open}>
-    <summary><b>${r.method}</b> <span class=${r.status >= 400 ? "bad" : "ok"}>${r.status}</span> <code>${path}</code>
-      <span class="muted"> step ${r.step}${r.duration ? ` · ${r.duration}` : ""}</span></summary>
-    <p class="muted small">${r.url}</p>
-    <h5>Request headers</h5>${headers(r.request_headers)}
-    <h5>Request body</h5>${body(r.request_body)}
-    <h5>Response headers</h5>${headers(r.response_headers)}
-    <h5>Response body</h5>${body(r.response_body)}
-  </details>`;
-}
-
-function Network({ data }) {
-  const reqs = data.requests || [];
-  const failed = reqs.filter((r) => r.status >= 400);
-  const bySteps = {};
-  for (const r of reqs) (bySteps[r.step] = bySteps[r.step] || []).push(r);
-  return html`<div class="net">
-    <div><b>Network</b> <span class="muted">${plural(reqs.length, "request")} · ${failed.length} failed · secrets redacted</span></div>
-    ${failed.length ? html`<div class="bad">Failed requests (${failed.length})</div>
-      ${failed.map((r, i) => html`<${Request} key=${i} r=${r} open=${failed.length <= 3} />`)}` : null}
-    <details><summary>All requests by step</summary>
-      ${Object.keys(bySteps).sort((a, b) => Number(a) - Number(b)).map((s) => html`<details key=${s}>
-        <summary>Step ${s} — ${plural(bySteps[s].length, "request")}</summary>
-        ${bySteps[s].map((r, i) => html`<${Request} key=${i} r=${r} open=${false} />`)}</details>`)}
-    </details>
-  </div>`;
-}
-
-// Console output or a network capture, read as text when its section is open.
-function TextEvidence({ ev, failed }) {
-  const [open, setOpen] = useState(failed);
-  const [text, setText] = useState(null);
-  const [error, setError] = useState(null);
-  useEffect(() => {
-    if (!open || text !== null) return undefined;
-    let live = true;
-    getText(`/api/evidence/${enc(ev.id)}`).then((t) => live && setText(t), (e) => live && setError(e.message));
-    return () => { live = false; };
-  }, [open]);
-  let content = html`<p class="muted">Loading…</p>`;
-  if (error) content = html`<p class="error">${error}</p>`;
-  else if (text !== null) {
-    let net = null;
-    if (ev.media_type === "application/json") {
-      try {
-        const parsed = JSON.parse(text);
-        if (parsed && parsed.assay_network === 1) net = parsed;
-      } catch (e) { net = null; }
-    }
-    content = net ? html`<${Network} data=${net} />` : html`<pre>${text}</pre>`;
-  }
-  return html`<details class="evidence" open=${open} onToggle=${(e) => setOpen(e.target.open)}>
-    <summary>${ev.label} <span class="muted small">${kindOf(ev)}</span></summary>
-    ${open ? content : null}
-  </details>`;
-}
-
-// ---- the run view ----
-
-export function RunView({ runId }) {
-  const state = useFetch(`/api/runs/${enc(runId)}`);
-  const run = state.data ? state.data.run : null;
-  const version = useFetch(`/api/tests/${enc(run ? run.test_key : "")}/versions/${run ? run.test_version : 0}`, !!run);
-  if (!run) return html`<${Loading} state=${state} />`;
-  const steps = version.data ? version.data.test.steps : [];
-  const evidence = run.evidence || [];
-  const images = evidence.filter((e) => kindOf(e) === "image");
-  const videos = evidence.filter((e) => kindOf(e) === "video");
-  const others = evidence.filter((e) => kindOf(e) !== "image" && kindOf(e) !== "video");
-  const byStep = {};
-  for (const ev of images) {
-    const n = stepOf(ev.label);
-    if (n !== null && n >= 1 && n <= steps.length) (byStep[n] = byStep[n] || []).push(ev);
-  }
-  const loose = images.filter((ev) => !Object.values(byStep).some((list) => list.includes(ev)));
-  const failed = run.verdict === "fail" || run.verdict === "blocked";
-  return html`<div class="run">
-    <div class="row"><b class=${verdictClass(run.verdict)}>${run.verdict || run.status}</b>
-      <span class="muted">v${run.test_version} · ${run.environment} · ${run.driver || run.method} · ${run.author} ·
-        ${when(run.finished_at || run.created_at)}</span></div>
-    ${run.actual ? html`<p><b>Actual:</b> ${run.actual}</p>` : null}
-    ${run.observations && run.observations.length ? html`<ul>${run.observations.map((o, i) => html`<li key=${i}>${o}</li>`)}</ul>` : null}
-    ${steps.length ? html`<table class="tbl steps">
-      <thead><tr><th>#</th><th>Action</th><th>Expected</th><th>Screenshot</th></tr></thead>
-      <tbody>${steps.map((s, i) => html`<tr key=${i}>
-        <td>${i + 1}</td><td>${s.action}</td><td>${s.expected}</td>
-        <td>${(byStep[i + 1] || []).map((ev) => html`<${Shot} key=${ev.id} ev=${ev} />`)}
-          ${byStep[i + 1] ? null : html`<span class="muted">—</span>`}</td>
-      </tr>`)}</tbody>
-    </table>` : null}
-    ${loose.length ? html`<div class="gallery">${loose.map((ev) => html`<${Shot} key=${ev.id} ev=${ev} />`)}</div>` : null}
-    ${videos.map((ev) => html`<figure key=${ev.id} class="video"><figcaption class="muted small">Video · ${ev.label}
-        </figcaption>
-      <video src=${fileUrl(`/api/evidence/${enc(ev.id)}`)} controls preload="metadata"></video></figure>`)}
-    ${others.map((ev) => (ev.media_type.startsWith("text/") || ev.media_type === "application/json") && ev.size_bytes <= TEXT_LIMIT
-      ? html`<${TextEvidence} key=${ev.id} ev=${ev} failed=${failed} />`
-      : html`<${Download} key=${ev.id} ev=${ev} />`)}
-    ${!evidence.length ? html`<p class="muted">This run has no evidence.</p>` : null}
-  </div>`;
-}
-
-// Every run of one test in this execution and its reruns, newest last; the newest opens first.
-function RunsOfTest({ runs }) {
-  const [current, setCurrent] = useState(runs.length ? runs[runs.length - 1].id : null);
+// Every run of one test in this execution and its reruns, newest last: one summary row each, linking to its page.
+function RunsOfTest({ runs, counts }) {
   if (!runs.length) return html`<p class="muted">Not run yet.</p>`;
-  return html`<div>
-    ${runs.length > 1 ? html`<div class="tabbar" role="tablist">${runs.map((r) => html`<button type="button" key=${r.id}
-        role="tab" aria-selected=${r.id === current} class=${"btn small" + (r.id === current ? " on" : "")}
-        onClick=${() => setCurrent(r.id)}>${r.label}</button>`)}</div>` : null}
-    <${RunView} key=${current} runId=${current} />
-  </div>`;
+  return html`<div>${runs.map((r) => html`<${RunSummary} key=${r.id} runId=${r.id} label=${r.label}
+    counts=${counts[r.id] || {}} />`)}</div>`;
 }
 
 // ---- #/p/KEY/executions/E ----
@@ -430,7 +283,7 @@ export function ExecutionDetailPage({ project, execKey }) {
           <td><button type="button" class="btn small" aria-expanded=${open === item.test_key}
               onClick=${() => toggle(item.test_key)}>${open === item.test_key ? "Hide run" : "Open run"}</button></td>
         </tr>
-        ${open === item.test_key ? html`<tr class="runrow"><td colspan=${cols}><${RunsOfTest} runs=${runs} /></td></tr>` : null}`)}
+        ${open === item.test_key ? html`<tr class="runrow"><td colspan=${cols}><${RunsOfTest} runs=${runs} counts=${d.step_counts || {}} /></td></tr>` : null}`)}
       </tbody>
     </table>
     ${!e.items.length ? html`<p class="muted">This execution has no tests.</p>` : null}

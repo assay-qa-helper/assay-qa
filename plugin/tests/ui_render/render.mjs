@@ -8,6 +8,8 @@ import { pathToFileURL } from "node:url";
 const [staticDir, fixturesPath] = process.argv.slice(2);
 const fixtures = JSON.parse(readFileSync(fixturesPath, "utf8"));
 
+const scrolled = [];  // the ids of the elements scrolled into view
+
 class Node {
   constructor(nodeType, name) {
     this.nodeType = nodeType;
@@ -48,6 +50,7 @@ class Node {
   contains(n) { for (let x = n; x; x = x.parentNode) if (x === this) return true; return false; }
   querySelector() { return null; }
   focus() {}
+  scrollIntoView() { scrolled.push(this.attributes.id || this.nodeName); }
   select() {}
   get textContent() {
     if (this.nodeType === 3) return this.data;
@@ -148,6 +151,19 @@ function disabledButtons() {
   return out;
 }
 
+function anchors() {
+  const out = [];
+  const walk = (n) => {
+    if (n.localName === "a") {
+      out.push({ href: n.attributes.href, target: n.attributes.target, rel: n.attributes.rel,
+                 text: n.textContent.replace(/\s+/g, " ").trim() });
+    }
+    n.childNodes.forEach(walk);
+  };
+  walk(doc.body);
+  return out;
+}
+
 const visible = () => doc.body.textContent.replace(/\s+/g, " ").trim();
 
 if (fixtures.steps.length && fixtures.steps[0].hash !== undefined) loc.hash = fixtures.steps[0].hash;
@@ -195,6 +211,6 @@ for (const step of fixtures.steps) {
       acted.push(`ACTION FAILED: ${e.message}`);
     }
   }
-  out.push({ hash: loc.hash, text, clicked, acted, after: visible(), disabled: disabledButtons() });
+  out.push({ hash: loc.hash, text, clicked, acted, after: visible(), disabled: disabledButtons(), anchors: anchors() });
 }
-console.log(JSON.stringify({ steps: out, calls, posts }));
+console.log(JSON.stringify({ steps: out, calls, posts, scrolled }));
