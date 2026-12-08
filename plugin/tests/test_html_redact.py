@@ -29,6 +29,14 @@ def test_redact_masks_url_tokens_and_meta():
     assert 'content="[redacted]"' in out
 
 
+def test_redact_masks_formaction_poster_object_ping_and_meta_refresh():
+    out = red("urls.html")
+    for gone in ("refresh111", "formaction222", "poster333", "object444", "ping555", "ping666"):
+        assert gone not in out, gone
+    assert out.count("token=%5Bredacted%5D") == 6 and out.count("q=shoes") == 6
+    assert 'content="5; url=https://x.test/next?' in out
+
+
 def test_redact_removes_handlers():
     out = red("handlers.html")
     assert "steal" not in out and "srcdoc" not in out and "onclick" not in out and "onload" not in out

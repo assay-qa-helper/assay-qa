@@ -69,12 +69,13 @@ def known_values() -> list[str]:
     return sorted((v for v in values if len(v) >= MIN_SCRUB_LENGTH), key=lambda v: (-len(v), v))
 
 
-def scrub(text: str | None) -> str | None:
-    """Replace every known secret value, and its HTML-escaped and URL-encoded forms, in text."""
+def scrub(text: str | None, values: list[str] | None = None) -> str | None:
+    """Replace every known secret value, and its HTML-escaped and URL-encoded forms, in text. Pass `values`
+    (from known_values()) to scrub several fields without re-reading the secret stores each time."""
     if not text:
         return text
     forms: set[str] = set()
-    for value in known_values():
+    for value in (known_values() if values is None else values):
         forms.update((value, html.escape(value), urllib.parse.quote(value, safe=""),
                       urllib.parse.quote_plus(value)))
     for form in sorted(forms, key=lambda f: (-len(f), f)):

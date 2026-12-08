@@ -9,10 +9,18 @@ from html.parser import HTMLParser
 
 from assay.network import redact_url
 
-URL_ATTRS = ("href", "src", "action")
+URL_ATTRS = ("href", "src", "action", "formaction", "poster")
+_REFRESH = re.compile(r"(?is)^(\s*[^;,]*[;,]\s*(?:url\s*=\s*)?)(['\"]?)(.*?)\2\s*$")
 BUTTON_TYPES = ("submit", "button", "reset")
 META_SECRET = re.compile(r"(?i)csrf|xsrf|token")
 _CTRL = re.compile(r"[\x00-\x20]+")
+
+
+def _clean_refresh(value: str) -> str:
+    m = _REFRESH.match(value)
+    if not m:
+        return value
+    return m.group(1) + m.group(2) + _clean_url(m.group(3)) + m.group(2)
 
 
 def _clean_url(value: str) -> str:
@@ -46,8 +54,12 @@ class _Redactor(HTMLParser):
             if v is None:
                 parts.append(k)
                 continue
-            if k in URL_ATTRS:
+            if k in URL_ATTRS or (k == "data" and tag == "object"):
                 v = _clean_url(v)
+            elif k == "ping":
+                v = " ".join(_clean_url(u) for u in v.split())
+            elif tag == "meta" and k == "content" and (names.get("http-equiv") or "").strip().lower() == "refresh":
+                v = _clean_refresh(v)
             elif meta_secret and k == "content":
                 v = "[redacted]"
             parts.append(f'{k}="{html.escape(v, quote=True)}"')

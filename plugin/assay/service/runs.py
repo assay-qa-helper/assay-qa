@@ -13,6 +13,7 @@ from assay import paths
 from assay.errors import Invalid, NotApproved, NotFound
 from assay.html_redact import redact_html
 from assay.models import Evidence, Run, RunStep
+from assay.secrets import known_values, scrub
 from assay.service.base import ServiceBase
 
 MAX_EVIDENCE_BYTES = 200 * 1024 * 1024  # room for a video of a long run
@@ -51,7 +52,9 @@ def _prepare_evidence_bytes(path: Path, kind, media) -> bytes | None:
                 raise Invalid("page HTML starts with a quote but is not a JSON string") from None
             if isinstance(decoded, str):
                 text = decoded
-        return redact_html(text).encode("utf-8")
+        return scrub(redact_html(text)).encode("utf-8")
+    if kind in ("network", "console") or media.startswith("text/") or media == "application/json":
+        return scrub(path.read_bytes().decode("utf-8", errors="replace")).encode("utf-8")
     return None
 
 
@@ -111,6 +114,9 @@ class RunsMixin(ServiceBase):
             raise Invalid(f"a {status} step needs a reason")
         if status in ("assertion_failed", "mismatch") and not (actual or "").strip():
             raise Invalid(f"a {status} step needs the actual result")
+        known = known_values()
+        actual, reason = scrub(actual or "", known), scrub(reason, known)
+        expected = scrub(expected, known) if expected is not None else None
         with self.db.connect() as conn:
             run = self._run_row(conn, run_id, lock=True)
             if run["status"] != "running":
@@ -276,6 +282,9 @@ class RunsMixin(ServiceBase):
         observations = [o for o in observations if o and o.strip()]
         if verdict == "pass" and observations:
             raise Invalid("a run with observations cannot pass; record fail or blocked, or open a question")
+        known = known_values()
+        actual = scrub(actual, known)
+        observations = [scrub(o, known) for o in observations]
         with self.db.connect() as conn:
             run = self._run_row(conn, run_id, lock=True)
             if run["status"] != "running":

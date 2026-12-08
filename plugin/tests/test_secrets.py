@@ -128,3 +128,70 @@ def test_config_secrets_provider_only_file():
     config.set_value("secrets.provider", "file")
     with pytest.raises(Invalid):
         config.set_value("secrets.provider", "keychain")
+
+
+# --- known values scrubbed from everything a run stores ---
+
+SECRET = "tok-abcdef-123"
+
+
+@pytest.fixture
+def srun(svc, project):
+    from assay.models import Step
+    svc.add_source("ACME", "document", "Spec", "Owners can share.", "user")
+    t = svc.draft_test("ACME", "Scrub", "", [Step("Open", "Page", basis="observed"),
+                                             Step("Share", "Shared", basis="observed")])
+    svc.approve_test(t.key, 1, accept_observed=True)
+    secrets.provider().set("yt", SECRET)
+    return svc.start_run(t.key, 1, "local")
+
+
+def _stored(ev):
+    return open(ev.path, "rb").read()
+
+
+def test_step_actual_scrubbed(svc, srun):
+    s = svc.record_step(srun.id, 1, "assertion_failed", f"saw {SECRET}", f"because {SECRET}",
+                        expected=f"not {SECRET}")
+    assert SECRET not in (s.actual + s.reason + s.expected)
+    assert "[redacted secret]" in s.actual and "[redacted secret]" in s.reason and "[redacted secret]" in s.expected
+
+
+def test_finish_actual_and_observations_scrubbed(svc, srun):
+    svc.record_step(srun.id, 1, "passed")
+    r = svc.finish_run(srun.id, f"ended with {SECRET}", "fail", [f"obs {SECRET}", "plain"])
+    assert SECRET not in r.actual and "[redacted secret]" in r.actual
+    assert r.observations == ["obs [redacted secret]", "plain"]
+
+
+def test_console_evidence_scrubbed(svc, srun, tmp_path):
+    f = tmp_path / "console.txt"
+    f.write_text(f"log line {SECRET}\n")
+    ev = svc.add_evidence(srun.id, f, "console", kind="console")
+    assert SECRET.encode() not in _stored(ev) and b"[redacted secret]" in _stored(ev)
+    j = tmp_path / "d.json"
+    j.write_text(json.dumps({"k": SECRET}))
+    ev = svc.add_evidence(srun.id, j, "json")
+    assert SECRET.encode() not in _stored(ev)
+
+
+def test_page_html_text_node_scrubbed(svc, srun, tmp_path):
+    f = tmp_path / "page.html"
+    f.write_text(f"<html><body><p>your key is {SECRET}</p></body></html>")
+    ev = svc.add_evidence(srun.id, f, "page", kind="page_html")
+    data = _stored(ev)
+    assert SECRET.encode() not in data and b"[redacted secret]" in data
+
+
+def test_binary_evidence_untouched(svc, srun, tmp_path):
+    import hashlib
+    png = b"\x89PNG\r\n\x1a\n" + SECRET.encode() + b"\x00\x01"
+    f = tmp_path / "shot.png"
+    f.write_bytes(png)
+    ev = svc.add_evidence(srun.id, f, "shot")
+    assert ev.sha256 == hashlib.sha256(png).hexdigest() and _stored(ev) == png
+
+
+def test_scrub_accepts_precomputed_values():
+    assert secrets.scrub("a abcd b", values=["abcd"]) == "a [redacted secret] b"
+    assert secrets.scrub("a abcd b", values=[]) == "a abcd b"
