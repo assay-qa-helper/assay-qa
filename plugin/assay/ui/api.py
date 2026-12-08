@@ -164,16 +164,13 @@ def _execution(svc, key: str) -> dict:
                where t.key = any(%s) order by v.test_id, v.version desc""",
             (list({i.test_key for i in execution.items}),))}
         bugs = queries._bugs_by_run(conn, run_ids)
-        step_counts: dict[str, dict[str, int]] = {}
-        for r in conn.execute("""select run_id, status, count(*) as n from run_steps where run_id = any(%s::uuid[])
-                                 group by run_id, status""", (run_ids,)):
-            step_counts.setdefault(str(r["run_id"]), {})[r["status"]] = r["n"]
+        summaries = queries.run_summaries(svc, conn, run_ids)
     evidence: dict[str, list[dict]] = {}
     for r in rows:
         evidence.setdefault(str(r["run_id"]), []).append(_plain({k: r[k] for k in ("id", "label", "media_type",
                                                                                    "size_bytes")}))
     return {"execution": execution.to_dict(), "reruns": [e.to_dict() for e in reruns], "titles": titles,
-            "evidence": evidence, "bugs": bugs, "step_counts": step_counts}
+            "evidence": evidence, "bugs": bugs, "run_summaries": summaries}
 
 
 def _search(svc, project, q):

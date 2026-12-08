@@ -1245,3 +1245,15 @@ def test_execution_rows_open_run_in_new_tab(full):
     links = [a for a in step["anchors"] if a["text"] == "Open run ↗"]
     assert links and all((a["target"], a["rel"]) == ("_blank", "noopener") and a["href"].startswith("#/runs/")
                          for a in links)
+
+
+def test_run_page_rule_items_are_pinned_to_the_cited_revision(seeded, svc):
+    run = svc.start_run(seeded["t1"], 1, "staging")
+    pass_steps(svc, run.id)
+    svc.finish_run(run.id, "fine", "pass")
+    step = _getter(seeded)(f"/api/runs/{run.id}")["run"]["steps"][0]
+    assert step["rule"]["basis"] == "rule" and step["rule"]["items"] == [
+        {"item_id": str(seeded["kb"].item_id), "version": 1}]
+    result = _render(seeded, [{"hash": f"#/runs/{run.id}", "click": ["▸ Step 1", "▸"]}])
+    assert "Rule v1" in result["steps"][0]["clicked"][0]
+    assert any(c.startswith(f"GET /api/refs/preview/knowledge/{seeded['kb'].item_id}?v=1") for c in result["calls"])

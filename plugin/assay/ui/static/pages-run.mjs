@@ -8,6 +8,7 @@ import {
   html, enc, when, plural, useFetch, useGuard, Loading, Shell, openDialog, notify, verdictClass,
 } from "./components.mjs";
 import { BugChip } from "./pages-bugs.mjs";
+import { RefChip } from "./refs.mjs";
 
 const TEXT_LIMIT = 2 * 1024 * 1024; // larger text evidence downloads instead of showing inline
 const FAILING = ["assertion_failed", "mismatch", "error", "blocked", "missing_prerequisite"];
@@ -136,7 +137,7 @@ function StepRequests({ step, captures }) {
 }
 
 // One version step. `recorded` is the run's row for it, or undefined (the step was never recorded).
-export function StepRow({ vstep, recorded, evidence, requests, captures, focus }) {
+export function StepRow({ project, vstep, recorded, evidence, requests, captures, focus }) {
   const status = recorded ? recorded.status : null;
   const failed = FAILING.includes(status);
   const [open, setOpen] = useState(failed || focus);
@@ -165,10 +166,10 @@ export function StepRow({ vstep, recorded, evidence, requests, captures, focus }
       ${status === "missing_prerequisite" && recorded.credential_alias
         ? html`<p class="warn">missing credential <code>${recorded.credential_alias}</code> — set it, then run again.</p>` : null}
       ${recorded && recorded.reason ? html`<p><b>Reason:</b> ${recorded.reason}</p>` : null}
-      ${rule ? html`<p class="small muted">${rule.basis === "rule"
-        ? html`Rule: ${rule.citation || "cited knowledge"}${(rule.knowledge_revision_ids || []).length
-          ? ` (${plural(rule.knowledge_revision_ids.length, "knowledge revision")})` : ""}`
-        : "Observed: written from what the app did, not from a rule."}</p>` : null}
+      ${rule ? html`<div class="small muted">${rule.basis === "rule"
+        ? html`Rule: ${rule.citation || "cited knowledge"} ${(rule.items || []).map((it) => html`<${RefChip} key=${it.item_id}
+            project=${project} r=${{ kind: "knowledge", id: it.item_id, version: it.version, title: "Rule" }} />`)}`
+        : "Observed: written from what the app did, not from a rule."}</div>` : null}
       ${shots.length ? html`<div class="gallery">${shots.map((ev) => html`<${Shot} key=${ev.id} ev=${ev} />`)}</div>` : null}
       <div class="step-links">
         ${pages.map((ev) => html`<a key=${ev.id} href=${fileUrl(`/api/evidence/${enc(ev.id)}/view`)} target="_blank"
@@ -276,14 +277,13 @@ function RunBody({ d, step }) {
   const pages = loose.filter((e) => e.kind === "page_html");
   const others = loose.filter((e) => !e.media_type.startsWith("image/") && !e.media_type.startsWith("video/")
                                       && e.kind !== "page_html");
-  // failed steps first only in what opens: the rows keep the order of the test
   return html`<div class="run-page">
     <${Header} d=${d} />
     <${FailureStrip} text=${run.failure_summary} />
     ${run.actual ? html`<p><b>Actual:</b> ${run.actual}</p>` : null}
     ${run.observations && run.observations.length ? html`<ul>${run.observations.map((o, i) => html`<li key=${i}>${o}</li>`)}</ul>` : null}
     <h2>Steps</h2>
-    ${d.version_steps.map((v) => html`<${StepRow} key=${v.step} vstep=${v} recorded=${recorded.get(v.step)}
+    ${d.version_steps.map((v) => html`<${StepRow} key=${v.step} project=${d.project} vstep=${v} recorded=${recorded.get(v.step)}
       evidence=${by[String(v.step)] || []} requests=${(d.requests_by_step || {})[String(v.step)] || 0}
       captures=${captures} focus=${step === v.step} />`)}
     ${loose.length ? html`<h2>Other evidence</h2>` : null}
@@ -311,25 +311,18 @@ export function RunPage({ runId, step }) {
 const COUNT_ORDER = ["passed", "assertion_failed", "mismatch", "error", "blocked", "missing_prerequisite", "skipped",
                      "not_run"];
 
-function countsOf(steps) {
-  const n = {};
-  for (const s of steps || []) n[s.status] = (n[s.status] || 0) + 1;
-  return n;
-}
-
-// Verdict, the failure summary, the step-status counts and a link to the run page (a new tab). `counts` is
-// {status: n} when the caller has it; a run with no recorded steps has none.
-export function RunSummary({ runId, counts, label }) {
-  const state = useFetch(`/api/runs/${enc(runId)}`);
-  const run = state.data ? state.data.run : null;
-  const n = counts || (run ? countsOf(run.steps) : null);
-  const parts = n ? COUNT_ORDER.filter((k) => n[k]).map((k) => html`<span class=${stepClass(k)}>${n[k]} ${words(k)}</span>`) : [];
+// Verdict, the failure summary, the step-status counts and a link to the run page (a new tab). `summary` is the
+// list payload's {verdict, status, failure_summary, step_counts}; step_counts is {} for a run with no recorded steps.
+export function RunSummary({ runId, summary, label }) {
+  const run = summary || null;
+  const n = (run && run.step_counts) || {};
+  const parts = COUNT_ORDER.filter((k) => n[k]).map((k) => html`<span class=${stepClass(k)}>${n[k]} ${words(k)}</span>`);
   return html`<div class="runsum">
     ${label ? html`<b>${label}</b> ` : null}
-    ${run ? html`<b class=${verdictClass(run.verdict)}>${words(run.verdict || run.status)}</b>` : html`<span class="muted">…</span>`}
+    ${run ? html`<b class=${verdictClass(run.verdict)}>${words(run.verdict || run.status)}</b>` : null}
     ${run && run.failure_summary ? html` <span class="bad">${run.failure_summary}</span>` : null}
-    <div class="muted small">${n && parts.length ? parts.reduce((acc, p, i) => (i ? [...acc, " · ", p] : [p]), [])
-      : (run ? "no steps recorded" : "")}
+    <div class="muted small">${parts.length ? parts.reduce((acc, p, i) => (i ? [...acc, " · ", p] : [p]), [])
+      : "no steps recorded"}
       <a href=${`#/runs/${enc(runId)}`} target="_blank" rel="noopener">Open run ↗</a></div>
   </div>`;
 }

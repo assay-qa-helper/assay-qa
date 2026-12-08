@@ -66,7 +66,7 @@ export function TrialRunList({ project, runs, showTest = true }) {
         <td class="muted">${r.id ? when(r.finished_at || r.created_at) : "—"}</td>
       </tr>
       ${r.id ? html`<tr key=${r.id + "-run"} class="runrow"><td colspan=${showTest ? 7 : 5}>
-        <${RunSummary} runId=${r.id} /></td></tr>` : null}`)}</tbody>
+        <${RunSummary} runId=${r.id} summary=${r.summary} /></td></tr>` : null}`)}</tbody>
   </table>`;
 }
 
@@ -138,10 +138,10 @@ function EvidenceCounts({ evidence }) {
 }
 
 // Every run of one test in this execution and its reruns, newest last: one summary row each, linking to its page.
-function RunsOfTest({ runs, counts }) {
+function RunsOfTest({ runs, summaries }) {
   if (!runs.length) return html`<p class="muted">Not run yet.</p>`;
   return html`<div>${runs.map((r) => html`<${RunSummary} key=${r.id} runId=${r.id} label=${r.label}
-    counts=${counts[r.id] || {}} />`)}</div>`;
+    summary=${summaries[r.id]} />`)}</div>`;
 }
 
 // ---- #/p/KEY/executions/E ----
@@ -283,7 +283,7 @@ export function ExecutionDetailPage({ project, execKey }) {
           <td><button type="button" class="btn small" aria-expanded=${open === item.test_key}
               onClick=${() => toggle(item.test_key)}>${open === item.test_key ? "Hide run" : "Open run"}</button></td>
         </tr>
-        ${open === item.test_key ? html`<tr class="runrow"><td colspan=${cols}><${RunsOfTest} runs=${runs} counts=${d.step_counts || {}} /></td></tr>` : null}`)}
+        ${open === item.test_key ? html`<tr class="runrow"><td colspan=${cols}><${RunsOfTest} runs=${runs} summaries=${d.run_summaries || {}} /></td></tr>` : null}`)}
       </tbody>
     </table>
     ${!e.items.length ? html`<p class="muted">This execution has no tests.</p>` : null}

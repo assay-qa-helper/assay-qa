@@ -598,7 +598,9 @@ def test_execution_step_counts(svc, project):
     svc.record_step(run.id, 1, "passed", "ok")
     svc.record_step(run.id, 2, "assertion_failed", "bad", "why")
     out = api._execution(svc, run.execution_key)
-    assert out["step_counts"] == {str(run.id): {"passed": 1, "assertion_failed": 1}}
+    summary = out["run_summaries"][str(run.id)]
+    assert summary["step_counts"] == {"passed": 1, "assertion_failed": 1}
+    assert summary["failure_summary"] == "1 of 2 steps failed: step 2 assertion failed"
 
 
 def _id(svc, table, key):

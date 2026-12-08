@@ -9,6 +9,7 @@ import json
 
 from assay.errors import Invalid, NotFound
 from assay.models import _plain
+from assay.service.runs import RUN_SELECT
 
 PAGE_SIZES = (50, 100, 200)
 GROUPS = ("area", "set", "plan", "none")
@@ -644,7 +645,7 @@ def knowledge_detail(svc, item_id: str) -> dict:
 
 # ---- trial runs ----
 
-def trial_runs(svc, project: str, test_key: str | None = None, limit: int = 200) -> dict:
+def _trial_runs(svc, project: str, test_key: str | None = None, limit: int = 200) -> dict:
     """Trial runs (draft tests tried before approval; they stay outside executions), newest first: one test's, or
     the project's latest `limit`, each with the tried version's title and its number of evidence files."""
     with svc.db.connect() as conn:
@@ -664,6 +665,43 @@ def trial_runs(svc, project: str, test_key: str | None = None, limit: int = 200)
             (project, test_key, test_key)).fetchone()["n"]
         bugs = _bugs_by_run(conn, [r["id"] for r in rows])
     return {"runs": [_plain({**dict(r), "bugs": bugs.get(str(r["id"]), [])}) for r in rows], "total": total}
+
+
+def run_summaries(svc, conn, run_ids) -> dict[str, dict]:
+    """What a run's summary row shows, for many runs in one batch: verdict, status, the failure summary and the
+    step-status counts ({} when no step was recorded)."""
+    ids = [str(i) for i in run_ids if i]
+    if not ids:
+        return {}
+    runs = svc._runs(conn, conn.execute(RUN_SELECT + " where r.id = any(%s::uuid[])", (ids,)).fetchall())
+    out = {}
+    for r in runs:
+        counts: dict[str, int] = {}
+        for st in r.steps:
+            counts[st.status] = counts.get(st.status, 0) + 1
+        out[str(r.id)] = {"verdict": r.verdict, "status": r.status, "failure_summary": r.failure_summary,
+                          "step_counts": counts}
+    return out
+
+
+def _with_summaries(svc, out: dict) -> dict:
+    """Each run of a trial list gets its `summary` (one batched read)."""
+    with svc.db.connect() as conn:
+        sums = run_summaries(svc, conn, [r.get("id") for r in out["runs"]])
+    for r in out["runs"]:
+        if r.get("id"):
+            r["summary"] = sums.get(str(r["id"]))
+    return out
+
+
+def trial_runs(svc, project: str, test_key: str | None = None, limit: int = 200) -> dict:
+    """Trial runs, newest first, each with its summary-row data."""
+    return _with_summaries(svc, _trial_runs(svc, project, test_key, limit))
+
+
+def trial_round(svc, project: str, round_id: str) -> dict:
+    """One trial round: its runs carry their summary-row data."""
+    return _with_summaries(svc, _trial_round(svc, project, round_id))
 
 
 # Trial runs carry no round of their own: a round is the project's trial runs on one environment with no gap above
@@ -772,7 +810,7 @@ def trial_rounds(svc, project: str) -> dict:
     return {"rounds": sorted(explicit + grouped, key=lambda r: r["started_at"], reverse=True)}
 
 
-def trial_round(svc, project: str, round_id: str) -> dict:
+def _trial_round(svc, project: str, round_id: str) -> dict:
     """One trial round: its summary and each draft with its latest trial run in it (drafts not tried yet too), with
     how many times it was tried. `round_id` is a round's key, or for older runs the first run's id."""
     with svc.db.connect() as conn:
@@ -863,6 +901,17 @@ def run_page(svc, run_id) -> dict:
         row = svc._run_row(conn, run_id)  # carries the version's title and steps: no second lookup of the version
         run = svc._runs(conn, [row])[0]
     data = run.to_dict()
+    revs = {rid for st in data.get("steps") or [] for rid in (st.get("rule") or {}).get("knowledge_revision_ids", [])}
+    items: dict[str, dict] = {}
+    if revs:
+        with svc.db.connect() as conn:
+            for r in conn.execute("select id, item_id, version from knowledge_revisions where id = any(%s::uuid[])",
+                                  (list(revs),)):
+                items[str(r["id"])] = {"item_id": str(r["item_id"]), "version": r["version"]}
+    for st in data.get("steps") or []:  # the rule's knowledge, as items pinned to the revision the test cites
+        rule = st.get("rule") or {}
+        if rule.get("basis") == "rule":
+            rule["items"] = [items[r] for r in rule.get("knowledge_revision_ids", []) if r in items]
     for ev in data.get("evidence") or []:
         ev.pop("path", None)  # the page fetches evidence by id; local paths never leave the server
     groups: dict[str, list[dict]] = {}
