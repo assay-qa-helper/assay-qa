@@ -126,3 +126,10 @@ def test_trial_rounds_know_their_drafts(svc, run_cli, tmp_path):
                               from projects p, users u where p.key = 'ACME' and u.name = 'tester'
                               returning id""").fetchone()["id"]
     assert svc.start_trial_round("ACME", "staging", [b], exploration_id=str(eid))["goal"] == "explore the cart"
+
+
+def test_trial_data_issue_verdict(svc, proj):
+    t = draft(svc)
+    r = svc.start_run(t.key, 1, "staging", kind="trial")
+    svc.record_step(r.id, 1, "data_issue", "", "no suitable account")
+    assert svc.finish_run(r.id, "x", "data_issue").verdict == "data_issue"

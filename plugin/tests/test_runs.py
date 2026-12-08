@@ -269,3 +269,136 @@ def test_list_runs_query_count_is_constant(svc, two_step, tmp_path):
         make_run()
     assert len(svc.list_runs(test_key=two_step.key)) == 6
     assert count_list() == one
+
+
+# ---- data issue, substituted data, void ----
+
+def _two_step(svc, title="Two steps"):
+    t = svc.draft_test("ACME", title, "", [Step("Open", "Opened"), Step("Share", "Shared")])
+    return svc.approve_test(t.key, 1)
+
+
+def _finish_data_issue(svc, run_id):
+    return svc.finish_run(run_id, "no test data", "data_issue")
+
+
+def test_data_issue_step_needs_reason(svc, approved):
+    run = svc.start_run(approved.key, 1, "local")
+    with pytest.raises(Invalid, match="data_issue step needs a reason"):
+        svc.record_step(run.id, 1, "data_issue", "")
+    st = svc.record_step(run.id, 1, "data_issue", "", "no unlocked account found; searched users A-F")
+    assert st.status == "data_issue"
+
+
+def test_only_data_issues_must_finish_data_issue(svc, approved):
+    for verdict in ("fail", "blocked"):
+        run = svc.start_run(approved.key, 1, "local")
+        svc.record_step(run.id, 1, "data_issue", "", "wrong account")
+        with pytest.raises(Invalid) as e:
+            svc.finish_run(run.id, "x", verdict)
+        assert str(e.value) == "the only problems are data issues: finish with --verdict data_issue"
+        assert svc.finish_run(run.id, "x", "data_issue").verdict == "data_issue"
+
+
+def test_data_issue_verdict_needs_data_issue_step(svc, approved):
+    run = svc.start_run(approved.key, 1, "local")
+    with pytest.raises(Invalid, match="needs at least one data_issue step"):
+        svc.finish_run(run.id, "x", "data_issue")
+    svc.record_step(run.id, 1, "passed", "ok")
+    with pytest.raises(Invalid, match="needs at least one data_issue step"):
+        svc.finish_run(run.id, "x", "data_issue")
+
+
+def test_data_issue_with_real_failure_is_fail(svc, project):
+    t = _two_step(svc)
+    run = svc.start_run(t.key, 1, "local")
+    svc.record_step(run.id, 1, "data_issue", "", "wrong account")
+    svc.record_step(run.id, 2, "assertion_failed", "button missing", "no share button")
+    with pytest.raises(Invalid, match="a product failure was seen"):
+        svc.finish_run(run.id, "x", "data_issue")
+    assert svc.finish_run(run.id, "x", "fail").verdict == "fail"
+
+
+def test_data_issue_with_observation_may_fail(svc, approved):
+    run = svc.start_run(approved.key, 1, "local")
+    svc.record_step(run.id, 1, "data_issue", "", "wrong account")
+    assert svc.finish_run(run.id, "x", "fail", ["page showed a 500 error"]).verdict == "fail"
+
+
+def test_data_note_stored_on_passed_step(svc, approved):
+    run = svc.start_run(approved.key, 1, "local")
+    st = svc.record_step(run.id, 1, "passed", "ok", data_note="used user B instead of A: A is locked")
+    assert st.data_note == "used user B instead of A: A is locked"
+    assert svc.get_run(run.id).steps[0].data_note == "used user B instead of A: A is locked"
+    again = svc.record_step(run.id, 1, "passed", "ok")
+    assert again.data_note is None
+
+
+def _finished(svc, test, verdict="pass"):
+    run = svc.start_run(test.key, 1, "local")
+    if verdict == "pass":
+        pass_steps(svc, run.id)
+    else:
+        svc.record_step(run.id, 1, "assertion_failed", "bad", "broken")
+    return svc.finish_run(run.id, "x", verdict)
+
+
+def test_void_refuses_running_run(svc, approved):
+    run = svc.start_run(approved.key, 1, "local")
+    with pytest.raises(Invalid, match="only a finished run can be voided"):
+        svc.void_run(run.id, "wrong data")
+
+
+def test_void_needs_reason(svc, approved):
+    run = _finished(svc, approved)
+    with pytest.raises(Invalid, match="needs a reason"):
+        svc.void_run(run.id, "  ")
+    done = svc.void_run(run.id, "ran on the wrong account")
+    assert done.void_reason == "ran on the wrong account" and done.voided_at is not None
+    with pytest.raises(Invalid, match="already void"):
+        svc.void_run(run.id, "again")
+
+
+def test_void_replaced_by_same_test_only(svc, approved):
+    other = svc.approve_test(svc.draft_test("ACME", "Other", "", [Step("a", "b")]).key, 1)
+    run = _finished(svc, approved)
+    stranger = _finished(svc, other)
+    with pytest.raises(Invalid, match="same test"):
+        svc.void_run(run.id, "why", replaced_by=stranger.id)
+    with pytest.raises(Invalid, match="itself"):
+        svc.void_run(run.id, "why", replaced_by=run.id)
+    mine = _finished(svc, approved)
+    assert str(svc.void_run(run.id, "why", replaced_by=mine.id).replaced_by) == str(mine.id)
+
+
+def test_void_only_run_resets_item(svc, approved):
+    run = _finished(svc, approved)
+    item = svc.get_execution(run.execution_key).items[0]
+    assert item.verdict == "pass"
+    svc.void_run(run.id, "wrong data")
+    item = svc.get_execution(run.execution_key).items[0]
+    assert item.verdict == "not_run"
+    assert item.run_ids == [str(run.id)]  # still listed, never counted
+
+
+def test_void_keeps_replacing_result(svc, approved):
+    bad = _finished(svc, approved)
+    good = _finished(svc, approved, "fail")
+    svc.void_run(good.id, "mistaken", replaced_by=bad.id)
+    assert svc.get_execution(bad.execution_key).items[0].verdict == "pass"
+    assert svc.get_run(good.id).verdict == "fail"  # the voided run keeps its own verdict, shown as void
+
+
+def test_run_video_columns_in_to_dict(svc, approved):
+    run = svc.start_run(approved.key, 1, "local")
+    d = svc.get_run(run.id).to_dict()
+    assert d["video"] is None and d["video_reason"] is None and d["voided_at"] is None
+
+
+def test_cli_run_void_json(run_cli, svc, approved):
+    run = _finished(svc, approved)
+    out = run_cli("run", "void", str(run.id), "--reason", "wrong data")["run"]
+    assert out["void_reason"] == "wrong data" and out["voided_at"]
+    again = run_cli("run", "step", str(svc.start_run(approved.key, 1, "local").id), 1, "--status", "passed",
+                    "--actual", "ok", "--data-note", "used B instead of A: locked")["step"]
+    assert again["data_note"] == "used B instead of A: locked"

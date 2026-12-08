@@ -154,6 +154,7 @@ class RunStep(Record):
     reason: str
     credential_alias: str | None
     rule: dict
+    data_note: str | None = None
 
 
 @dataclass(frozen=True)
@@ -189,6 +190,11 @@ class Run(Record):
     execution_key: str | None = None
     steps: list[RunStep] = field(default_factory=list)
     failure_summary: str | None = None
+    voided_at: datetime | None = None
+    void_reason: str | None = None
+    replaced_by: UUID | None = None
+    video: str | None = None
+    video_reason: str | None = None
 
 
 @dataclass(frozen=True)

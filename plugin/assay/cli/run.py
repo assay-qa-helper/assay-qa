@@ -32,20 +32,26 @@ def evidence(args):
 @command("run", "step", help="Record one step's result: status, expected/actual, reason, credential",
          args=[arg("run_id"), arg("n", type=int), arg("--status", required=True), arg("--expected"),
                arg("--actual-file"), arg("--actual", default=""), arg("--reason", default=""),
-               arg("--credential")])
+               arg("--credential"), arg("--data-note", default="")])
 def step_(args):
     actual = read_text(args.actual_file) if args.actual_file else args.actual
     st = backend().record_step(args.run_id, args.n, args.status, actual, args.reason, args.expected,
-                               args.credential)
+                               args.credential, args.data_note)
     return {"step": st.to_dict()}
 
 
-@command("run", "finish", help="Finish a run: pass|fail|blocked (official) or runnable|mismatch|not_runnable (trial)",
+@command("run", "finish", help="Finish a run: pass|fail|blocked|data_issue (official) or runnable|mismatch|not_runnable|data_issue (trial)",
          args=[arg("run_id"), arg("--verdict", required=True), arg("--actual-file", required=True),
                arg("--observation", action="append", default=[])])
 def finish(args):
     run = backend().finish_run(args.run_id, read_text(args.actual_file), args.verdict, args.observation)
     return {"run": run.to_dict()}
+
+
+@command("run", "void", help="Void a finished run with a reason: it stops counting but stays visible (main session only)",
+         args=[arg("run_id"), arg("--reason", required=True), arg("--replaced-by")])
+def void(args):
+    return {"run": backend().void_run(args.run_id, args.reason, args.replaced_by).to_dict()}
 
 
 @command("run", "show", help="Show a run with its pinned test version and evidence", args=[arg("run_id")])

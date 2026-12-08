@@ -32,6 +32,7 @@ with cur as (
   join projects p on p.id = t.project_id
   left join execution_items ei on ei.id = r.execution_item_id left join executions e on e.id = ei.execution_id
   where p.key = %(project)s and r.kind = 'official' and r.status = 'finished' and r.verdict is not null
+    and r.voided_at is null and r.verdict <> 'data_issue'
   order by v.test_id, r.finished_at desc, r.created_at desc
 ), f as (
   select cur.*, l.verdict, l.execution,

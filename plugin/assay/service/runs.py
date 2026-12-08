@@ -20,10 +20,10 @@ from assay.service.credentials import ALIAS_RE
 MAX_EVIDENCE_BYTES = 200 * 1024 * 1024  # room for a video of a long run
 mimetypes.add_type("video/webm", ".webm")
 mimetypes.add_type("application/zip", ".zip")
-VERDICTS = ("pass", "fail", "blocked")
-TRIAL_VERDICTS = ("runnable", "mismatch", "not_runnable")
+VERDICTS = ("pass", "fail", "blocked", "data_issue")
+TRIAL_VERDICTS = ("runnable", "mismatch", "not_runnable", "data_issue")
 STEP_STATUSES = ("passed", "assertion_failed", "mismatch", "error", "blocked", "skipped", "not_run",
-                 "missing_prerequisite")
+                 "missing_prerequisite", "data_issue")
 FAILING = ("assertion_failed", "mismatch", "error", "blocked", "missing_prerequisite")
 RUN_KINDS = ("official", "trial")
 METHODS = ("agent_browser", "manual")
@@ -99,7 +99,7 @@ class RunsMixin(ServiceBase):
                          "knowledge_revision_ids": list(kids.get(r["test_version_id"], []))}
                         if vs.get("basis", "rule") == "rule" else {"basis": "observed"})
                 steps.append(RunStep(x["step"], x["status"], x["action"], x["expected"], x["actual"], x["reason"],
-                                     x["credential_alias"], rule))
+                                     x["credential_alias"], rule, x["data_note"]))
             failing = [x for x in steps if x.status in FAILING]
             summary = None
             if failing:
@@ -114,7 +114,8 @@ class RunsMixin(ServiceBase):
             out.append(Run(r["id"], r["test_key"], r["test_version"], r["environment"], r["method"], r["driver"],
                            r["status"], r["actual"], r["verdict"], list(r["observations"]), evidence.get(r["id"], []),
                            r["author"], r["created_at"], r["finished_at"], r["kind"], r["execution_key"], steps,
-                           summary))
+                           summary, r["voided_at"], r["void_reason"], r["replaced_by"], r["video"],
+                           r["video_reason"]))
         return out
 
     def _version_steps(self, conn, r) -> list[dict]:
@@ -122,7 +123,8 @@ class RunsMixin(ServiceBase):
         return list(row["steps"])
 
     def record_step(self, run_id, step: int, status: str, actual: str = "", reason: str = "",
-                    expected: str | None = None, credential_alias: str | None = None) -> RunStep:
+                    expected: str | None = None, credential_alias: str | None = None,
+                    data_note: str | None = None) -> RunStep:
         if status not in STEP_STATUSES:
             raise Invalid(f"step status must be one of {list(STEP_STATUSES)}")
         if credential_alias and not ALIAS_RE.match(credential_alias):
@@ -132,12 +134,13 @@ class RunsMixin(ServiceBase):
         reason = (reason or "").strip()
         if status == "missing_prerequisite" and credential_alias and not reason:
             reason = f"needs credential `{credential_alias}` on this machine"
-        if status in FAILING and not reason:
+        if (status in FAILING or status == "data_issue") and not reason:
             raise Invalid(f"a {status} step needs a reason")
         if status in ("assertion_failed", "mismatch") and not (actual or "").strip():
             raise Invalid(f"a {status} step needs the actual result")
         known = known_values()
         actual, reason = scrub(actual or "", known), scrub(reason, known)
+        data_note = scrub(data_note.strip(), known) if data_note and data_note.strip() else None
         expected = scrub(expected, known) if expected is not None else None
         with self.db.connect() as conn:
             run = self._run_row(conn, run_id, lock=True)
@@ -147,13 +150,14 @@ class RunsMixin(ServiceBase):
             if isinstance(step, bool) or not isinstance(step, int) or not 1 <= step <= len(vsteps):
                 raise Invalid(f"step must be between 1 and {len(vsteps)}")
             vs = vsteps[step - 1]
-            conn.execute("""insert into run_steps (run_id, step, status, action, expected, actual, reason, credential_alias)
-                            values (%s,%s,%s,%s,%s,%s,%s,%s)
+            conn.execute("""insert into run_steps (run_id, step, status, action, expected, actual, reason, credential_alias, data_note)
+                            values (%s,%s,%s,%s,%s,%s,%s,%s,%s)
                             on conflict (run_id, step) do update set status = excluded.status, action = excluded.action,
                               expected = excluded.expected, actual = excluded.actual, reason = excluded.reason,
-                              credential_alias = excluded.credential_alias, recorded_at = now()""",
+                              credential_alias = excluded.credential_alias, data_note = excluded.data_note,
+                              recorded_at = now()""",
                          (run["id"], step, status, vs["action"], vs["expected"] if expected is None else expected,
-                          actual or "", reason, credential_alias))
+                          actual or "", reason, credential_alias, data_note))
             return next(x for x in self._run(conn, run).steps if x.step == step)
 
     def _run_row(self, conn, run_id, lock=False):
@@ -325,17 +329,25 @@ class RunsMixin(ServiceBase):
                         raise Invalid(f"cannot {verdict}: step {i} has no result")
                     if recorded[i] != "passed":
                         raise Invalid(f"cannot {verdict}: step {i} is {recorded[i]}")
+            elif verdict == "data_issue":
+                if "data_issue" not in recorded.values():
+                    raise Invalid("a data_issue verdict needs at least one data_issue step; record it: assay run step "
+                                  f"{run['id']} <n> --status data_issue --reason \"which data was wrong, what was searched\"")
+                real = [f"step {i} is {s}" for i, s in sorted(recorded.items()) if s in FAILING]
+                if real:
+                    raise Invalid(f"cannot finish data_issue: a product failure was seen ({'; '.join(real)}); "
+                                  "finish with --verdict fail or blocked")
+                self._fill_not_run(conn, run, vsteps, recorded)
             else:
+                if verdict in ("fail", "blocked") and not observations and "data_issue" in recorded.values() and \
+                        all(s in ("passed", "data_issue") for s in recorded.values()):
+                    raise Invalid("the only problems are data issues: finish with --verdict data_issue")
                 if verdict in ("fail", "blocked") and not observations and \
                         all(s == "passed" for s in recorded.values()):
                     raise Invalid(f"a {verdict} run needs at least one step that did not pass or one observation; "
                                   f"record the failing step: assay run step {run['id']} <n> --status "
                                   f"assertion_failed --actual … --reason …, or pass --observation \"…\"")
-                for i, vs in enumerate(vsteps, 1):
-                    if i not in recorded:
-                        conn.execute("""insert into run_steps (run_id, step, status, action, expected, actual, reason)
-                                        values (%s,%s,'not_run',%s,%s,'','')""",
-                                     (run["id"], i, vs["action"], vs["expected"]))
+                self._fill_not_run(conn, run, vsteps, recorded)
             conn.execute("""update runs set status='finished', actual=%s, verdict=%s, observations=%s, finished_at=now()
                             where id=%s""", (actual, verdict, Jsonb(observations), run["id"]))
             # A run started without an execution got a standalone one-item execution; finishing the run finishes it.
@@ -343,6 +355,37 @@ class RunsMixin(ServiceBase):
                             from execution_items i
                             where i.id = %s and e.id = i.execution_id and e.status = 'open' and e.standalone""",
                          (run["execution_item_id"],))
+            return self._run(conn, self._run_row(conn, run["id"]))
+
+    def _fill_not_run(self, conn, run, vsteps, recorded) -> None:
+        for i, vs in enumerate(vsteps, 1):
+            if i not in recorded:
+                conn.execute("""insert into run_steps (run_id, step, status, action, expected, actual, reason)
+                                values (%s,%s,'not_run',%s,%s,'','')""",
+                             (run["id"], i, vs["action"], vs["expected"]))
+
+    def void_run(self, run_id, reason: str, replaced_by=None) -> Run:
+        """Take a finished run out of every result (item verdict, coverage, reports) without deleting it: it stays
+        visible, marked void with its reason. `replaced_by` is another run of the same test."""
+        reason = scrub((reason or "").strip(), known_values())
+        if not reason:
+            raise Invalid("a void needs a reason: assay run void <run> --reason \"what was wrong\"")
+        with self.db.connect() as conn:
+            run = self._run_row(conn, run_id, lock=True)
+            if run["status"] != "finished":
+                raise Invalid(f"run {run['id']} is still running; only a finished run can be voided")
+            if run["voided_at"]:
+                raise Invalid(f"run {run['id']} is already void")
+            rep = None
+            if replaced_by:
+                rep = self._run_row(conn, replaced_by)
+                if rep["id"] == run["id"]:
+                    raise Invalid("a run cannot be replaced by itself")
+                if rep["test_key"] != run["test_key"] or rep["project_id"] != run["project_id"]:
+                    raise Invalid(f"--replaced-by must be a run of the same test ({run['test_key']}); "
+                                  f"{rep['id']} is a run of {rep['test_key']}")
+            conn.execute("update runs set voided_at = now(), void_reason = %s, replaced_by = %s where id = %s",
+                         (reason, rep["id"] if rep else None, run["id"]))
             return self._run(conn, self._run_row(conn, run["id"]))
 
     def evidence_file(self, evidence_id) -> tuple[Path, str]:

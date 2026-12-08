@@ -19,7 +19,7 @@ from assay.errors import Invalid, NotFound
 SCOPES = ("area", "story", "test", "run")
 TEXT_LIMIT = 200_000
 VERDICT_CLASS = {"pass": "ok", "runnable": "ok", "fail": "bad", "mismatch": "bad", "blocked": "warn",
-                 "not_runnable": "warn", None: "muted"}
+                 "not_runnable": "warn", "data_issue": "warn", None: "muted"}
 
 CSS = """
 :root{--bg:#fbfbfa;--fg:#1d1d1b;--muted:#6b6b66;--line:#e3e2de;--card:#fff;--ok:#1f7a45;--bad:#b3261e;
@@ -158,19 +158,24 @@ class _Builder:
                 f'<details><summary>All requests by step</summary>{steps}</details></div>')
 
     def run(self, run) -> str:
-        cls = VERDICT_CLASS.get(run.verdict, "muted")
+        cls = "muted" if run.voided_at else VERDICT_CLASS.get(run.verdict, "muted")
         kind = '<span class="chip">trial</span>' if run.kind == "trial" else ""
+        if run.voided_at:
+            kind += f'<span class="chip">Void</span><span class="muted">{_e(run.void_reason or "")}</span>'
+        label = "Data issue" if run.verdict == "data_issue" else (run.verdict or run.status)
+        notes = "".join(f"<li>Step {s.step} data: {_e(s.data_note)}</li>" for s in run.steps if s.data_note)
         obs = "".join(f"<li>{_e(o)}</li>" for o in run.observations)
         images = [e for e in run.evidence if e.media_type.startswith("image/")]
         videos = [e for e in run.evidence if e.media_type.startswith("video/")]
         others = [e for e in run.evidence if e not in images and e not in videos]
         slides = "".join(self.evidence(e).replace("<figure>", f'<figure><span class="count">{i} / {len(images)}</span>', 1)
                          for i, e in enumerate(images, 1))
-        return (f'<div class="run"><div class="row"><b class="{cls}">{_e(run.verdict or run.status)}</b>{kind}'
+        return (f'<div class="run"><div class="row"><b class="{cls}">{_e(label)}</b>{kind}'
                 f'<span>v{run.test_version} · {_e(run.environment)} · {_e(run.driver or run.method)} · '
                 f'{_e(run.author)} · {_when(run.finished_at or run.created_at)}</span></div>'
                 + (f"<p><b>Actual:</b> {_e(run.actual)}</p>" if run.actual else "")
                 + (f"<ul>{obs}</ul>" if obs else "")
+                + (f"<ul>{notes}</ul>" if notes else "")
                 + (f'<div class="carousel">{slides}</div>' if images else "")
                 + "".join(self.evidence(e) for e in videos)
                 + "".join(self.evidence(e) for e in others) + "</div>")
@@ -184,9 +189,10 @@ class _Builder:
                                      if t.areas else "") if x)
         approved = f"approved by {_e(t.approved_by)} {_when(t.approved_at)}" if t.approved_by else _e(t.status)
         runs_html = "".join(self.run(r) for r in runs) or '<p class="muted">No runs yet.</p>'
-        latest = runs[0] if runs else None
+        counted = [r for r in runs if not r.voided_at]
+        latest = counted[0] if counted else None
         verdict = latest.verdict if latest else None
-        badge = (f'<span class="badge {VERDICT_CLASS.get(verdict, "muted")}">{_e(verdict or "no runs")}'
+        badge = (f'<span class="badge {VERDICT_CLASS.get(verdict, "muted")}">{_e("Data issue" if verdict == "data_issue" else (verdict or "no runs"))}'
                  f'{" (trial)" if latest and latest.kind == "trial" else ""}</span>')
         opened = " open" if VERDICT_CLASS.get(verdict) in ("bad", "warn") else ""
         return (f'<details class="test" id="{_e(t.key)}"{opened}><summary>{badge}<b>{_e(t.key)}</b>'
@@ -243,8 +249,10 @@ def build(svc, scope: str, key: str) -> Path:
             extra = _area_extras(svc, key)
         all_runs = {t.key: svc.list_runs(t.key, kind=None) for t in tests}
         order = {"bad": 0, "warn": 1, "muted": 2, "ok": 3}
-        tests = sorted(tests, key=lambda t: (order[VERDICT_CLASS.get(all_runs[t.key][0].verdict if all_runs[t.key] else None,
-                                                                       "muted")], t.key))
+        def _latest(t):
+            counted = [r for r in all_runs[t.key] if not r.voided_at]
+            return counted[0].verdict if counted else None
+        tests = sorted(tests, key=lambda t: (order[VERDICT_CLASS.get(_latest(t), "muted")], t.key))
         body = "".join(b.test(t, all_runs[t.key]) for t in tests) or '<p class="muted">No tests yet.</p>'
         counts = {"tests": len(tests), "runs": sum(len(r) for r in all_runs.values())}
         extra = _summary_bar(tests, all_runs) + extra
@@ -261,18 +269,19 @@ def build(svc, scope: str, key: str) -> Path:
 
 
 def _summary_bar(tests, all_runs) -> str:
-    tally = {"passed": 0, "failed": 0, "blocked": 0, "not run": 0, "trial only": 0}
+    tally = {"passed": 0, "failed": 0, "blocked": 0, "data issue": 0, "not run": 0, "trial only": 0}
     for t in tests:
-        runs = all_runs[t.key]
+        runs = [r for r in all_runs[t.key] if not r.voided_at]
         official = [r for r in runs if r.kind == "official"]
         if official:
             v = official[0].verdict
-            tally["passed" if v == "pass" else "failed" if v == "fail" else "blocked"] += 1
+            tally["passed" if v == "pass" else "failed" if v == "fail" else "data issue" if v == "data_issue"
+                  else "blocked"] += 1
         elif runs:
             tally["trial only"] += 1
         else:
             tally["not run"] += 1
-    cls = {"passed": "ok", "failed": "bad", "blocked": "warn"}
+    cls = {"passed": "ok", "failed": "bad", "blocked": "warn", "data issue": "warn"}
     return '<div class="bar">' + "".join(
         f'<div class="stat" title="{v} {_e(k)}"><b class="{cls.get(k, "")}">{v}</b>{_e(k)}</div>' for k, v in tally.items() if v or k in cls
     ) + "</div>"

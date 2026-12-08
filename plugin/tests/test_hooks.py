@@ -650,3 +650,9 @@ def test_secret_fill_only_for_browser_profiles_and_env_main_only():
         assert not decide(bash(ENV, **who)).allow, agent
         assert not decide(bash('assay secret env acme -- sh -c "echo hi"', **who)).allow, agent
     assert not decide(bash(FILL, **SUB)).allow and not decide(bash(ENV, **SUB)).allow  # unbound / unknown agents
+
+
+def test_run_void_is_main_session_only():
+    cmd = 'assay run void 1f2e --reason "wrong data" --replaced-by 3a4b'
+    assert not decide(bash(cmd, **SUB)).allow
+    assert decide(bash(cmd)).allow

@@ -635,3 +635,20 @@ def test_cli_rerun_and_plan_history(run_cli, tmp_path):
     hist = run_cli("plan", "history", plan)["history"]
     assert [(h["execution"], [(i["test_key"], i["first_verdict"]) for i in h["items"]]) for h in hist] == [
         (e1, [(keys[0], "fail"), (keys[1], "not_run")])]
+
+
+def test_data_issue_not_a_failure_in_execution_and_coverage(svc, acme):
+    t = mk(svc)
+    run = svc.start_run(t.key, 1, "staging")
+    svc.record_step(run.id, 1, "data_issue", "", "no suitable account")
+    svc.finish_run(run.id, "x", "data_issue")
+    item = svc.get_execution(run.execution_key).items[0]
+    assert item.verdict == "data_issue"
+    from assay.ui import queries
+    assert queries.search_tests(svc, "ACME")["items"][0]["last"] is None  # coverage counts it as not run
+    voided = svc.start_run(t.key, 1, "staging")
+    pass_steps(svc, voided.id)
+    svc.finish_run(voided.id, "x", "pass")
+    assert queries.search_tests(svc, "ACME")["items"][0]["last"]["verdict"] == "pass"
+    svc.void_run(voided.id, "wrong data")
+    assert queries.search_tests(svc, "ACME")["items"][0]["last"] is None
