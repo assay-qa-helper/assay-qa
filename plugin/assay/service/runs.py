@@ -48,7 +48,7 @@ class RunsMixin(ServiceBase):
 
     def start_run(self, test_key: str, version: int, environment: str, method: str = "agent_browser",
                   driver: str | None = None, kind: str = "official", execution: str | None = None,
-                  trial_round: str | None = None) -> Run:
+                  trial_round: str | None = None, agent_run_id=None) -> Run:
         """An official run belongs to an item of `execution` (gate approved on that key); without one it gets a
         one-item execution of its own, finished with the run. Trial runs stay outside executions."""
         if kind not in RUN_KINDS:
@@ -92,11 +92,12 @@ class RunsMixin(ServiceBase):
                 item_id = conn.execute("""insert into execution_items (execution_id, test_id, test_version_id, position)
                                           values (%s,%s,%s,1) returning id""",
                                        (eid, v["test_id"], v["id"])).fetchone()["id"]
+            run_ref, session_id = self._provenance(conn, v["project_id"], agent_run_id)
             rid = conn.execute("""insert into runs (test_version_id, environment, method, driver, author_id, kind,
-                                                    execution_item_id, trial_round_id)
-                                  values (%s,%s,%s,%s,%s,%s,%s,%s) returning id""",
+                                                    execution_item_id, trial_round_id, session_id, agent_run_id)
+                                  values (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) returning id""",
                                (v["id"], environment, method, driver, self.actor.id, kind, item_id,
-                                round_id)).fetchone()["id"]
+                                round_id, session_id, run_ref)).fetchone()["id"]
             return self._run(conn, self._run_row(conn, rid))
 
     def _execution_item_for_run(self, conn, execution: str, test_key: str, version: int, environment: str):

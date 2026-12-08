@@ -357,3 +357,38 @@ class AgentRun(Record):
     finished_at: datetime | None
     stale: bool
     claude_session_id: str | None = None
+
+
+REF_KINDS = ("session", "artifact", "question", "knowledge", "source", "test", "run", "execution", "bug", "area")
+REF_RELS = ("about", "evidence", "contradicts", "verifies", "derived_from", "produced_by", "duplicates", "supersedes")
+
+
+@dataclass(frozen=True)
+class RefTarget:
+    kind: str
+    id: UUID
+    version: int | None = None
+    step: int | None = None
+
+
+def parse_ref(text: str, resolve=None) -> tuple[RefTarget, str]:
+    """`kind:id[@version][#step][:rel]` -> (target, rel). `id` is a UUID or, for kinds that have keys, a key that
+    `resolve(kind, key)` turns into a UUID. rel defaults to `about`."""
+    import re
+    from assay.errors import Invalid
+
+    kind, sep, rest = (text or "").partition(":")
+    if not sep or kind not in REF_KINDS:
+        raise Invalid(f"'{text}': expected kind:id[@version][#step][:rel], kind one of {list(REF_KINDS)}")
+    rest, _, rel = rest.partition(":")
+    m = re.fullmatch(r"([^@#:]+)(?:@(\d+))?(?:#(\d+))?", rest)
+    if not m:
+        raise Invalid(f"'{text}': expected kind:id[@version][#step][:rel]")
+    ident, version, step = m.group(1), m.group(2), m.group(3)
+    try:
+        rid = UUID(ident)
+    except ValueError:
+        if resolve is None:
+            raise Invalid(f"'{ident}' is not an id") from None
+        rid = resolve(kind, ident)
+    return RefTarget(kind, rid, int(version) if version else None, int(step) if step else None), rel or "about"

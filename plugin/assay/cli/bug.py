@@ -68,14 +68,15 @@ def _incomplete_note(problems: list[str]) -> str | None:
 
 @command("bug", "draft", help="Save a bug draft (JSON: summary, description, runs, tests, and for filing: project, "
                               "fields, links, attachments); it waits for the user",
-         args=[arg("--file", required=True), PROJECT_ARG])
+         args=[arg("--file", required=True), PROJECT_ARG, arg("--agent-run", help="the agent run this record comes from (subagents only)")])
 def draft(args):
     data = json.loads(read_text(args.file))
     if not isinstance(data, dict):
         raise Invalid("a bug draft is a JSON object")
     payload = _payload(data)
     bug = backend().draft_bug(project_key(args), str(data.get("summary") or ""), str(data.get("description") or ""),
-                              payload, data.get("runs") or [], data.get("tests") or [])
+                              payload, data.get("runs") or [], data.get("tests") or [],
+                              agent_run_id=args.agent_run)
     return {"bug": bug.to_dict()}
 
 

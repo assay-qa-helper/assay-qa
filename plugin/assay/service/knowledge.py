@@ -72,16 +72,19 @@ class KnowledgeMixin(ServiceBase):
                 raise Invalid(f"quote not found in source {sid}; cite the exact text")
 
     def _insert_revision(self, conn, item_id, version, title, body, status, citations, supersedes=None, structured=None,
-                         note=None):
+                         note=None, agent_run_id=None):
         if status not in STATUSES:
             raise Invalid(f"status must be one of {list(STATUSES)}")
         if not title or body is None:
             raise Invalid("knowledge needs a title and a body")
+        run_id, session_id = self._provenance(
+            conn, conn.execute("select project_id from knowledge_items where id = %s", (item_id,)).fetchone()["project_id"],
+            agent_run_id)
         rid = conn.execute("""insert into knowledge_revisions (item_id, version, title, body, status, author_id, supersedes,
-                                                                structured, note)
-                              values (%s,%s,%s,%s,%s,%s,%s,%s,%s) returning id""",
+                                                                structured, note, session_id, agent_run_id)
+                              values (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) returning id""",
                            (item_id, version, title, body, status, self.actor.id, supersedes,
-                            Jsonb(structured or {}), note)).fetchone()["id"]
+                            Jsonb(structured or {}), note, session_id, run_id)).fetchone()["id"]
         for c in citations:
             conn.execute("insert into citations (revision_id, source_id, quote) values (%s,%s,%s)",
                          (rid, self._uuid(c.source_id), c.quote))
@@ -100,7 +103,7 @@ class KnowledgeMixin(ServiceBase):
 
     def propose_knowledge(self, project: str, type: str, title: str, body: str,
                           citations: list[Citation], area: str | None = None,
-                          structured: dict | None = None) -> KnowledgeRevision:
+                          structured: dict | None = None, agent_run_id=None) -> KnowledgeRevision:
         if type not in KNOWLEDGE_TYPES:
             raise Invalid(f"knowledge type must be one of {list(KNOWLEDGE_TYPES)}")
         structured = _check_structured(type, structured)
@@ -110,10 +113,12 @@ class KnowledgeMixin(ServiceBase):
             area_id = self._area_id(conn, pid, area)
             item_id = conn.execute("insert into knowledge_items (project_id, type, area_id) values (%s,%s,%s) returning id",
                                    (pid, type, area_id)).fetchone()["id"]
-            return self._insert_revision(conn, item_id, 1, title, body, "proposed", citations, structured=structured)
+            return self._insert_revision(conn, item_id, 1, title, body, "proposed", citations, structured=structured,
+                                         agent_run_id=agent_run_id)
 
     def revise_knowledge(self, item_id, base_version: int, *, title=None, body=None, status=None,
-                         citations=None, structured=None, area=None, note=None) -> KnowledgeRevision:
+                         citations=None, structured=None, area=None, note=None,
+                         agent_run_id=None) -> KnowledgeRevision:
         iid = self._uuid(item_id, "knowledge item id")
         with self.db.connect() as conn:
             item = conn.execute("select * from knowledge_items where id = %s for update", (iid,)).fetchone()
@@ -141,7 +146,7 @@ class KnowledgeMixin(ServiceBase):
                                          current.title if title is None else title,
                                          current.body if body is None else body,
                                          new_status, new_cites, supersedes=current.id, structured=new_structured,
-                                         note=note)
+                                         note=note, agent_run_id=agent_run_id)
 
     def list_knowledge(self, project: str, type: str | None = None, status: str | None = None,
                        area: str | None = None) -> list[KnowledgeRevision]:

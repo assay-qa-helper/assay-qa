@@ -56,7 +56,7 @@ class BugsMixin(ServiceBase):
             conn.execute("insert into bug_tests (bug_id, test_id) values (%s,%s) on conflict do nothing", (bug_id, tid))
 
     def _new_bug(self, conn, project, summary, description, fields, run_ids, test_keys, status="draft",
-                 tracker_key=None, tracker_url=None) -> Bug:
+                 tracker_key=None, tracker_url=None, agent_run_id=None) -> Bug:
         if not summary or not summary.strip():
             raise Invalid("a bug needs a summary")
         if fields is not None and not isinstance(fields, dict):
@@ -67,20 +67,23 @@ class BugsMixin(ServiceBase):
                            (p["id"],)).fetchone()["n"]
         key = f"{project}-B{seq}"
         decided = status != "draft"
+        run_ref, session_id = self._provenance(conn, p["id"], agent_run_id)
         bid = conn.execute("""insert into bugs (project_id, key, seq, summary, description, fields, status, tracker_key,
-                                                tracker_url, created_by, decided_by, decided_at)
-                              values (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s, case when %s then now() end) returning id""",
+                                                tracker_url, created_by, decided_by, decided_at, session_id, agent_run_id)
+                              values (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s, case when %s then now() end, %s, %s)
+                              returning id""",
                            (p["id"], key, seq, summary.strip(), description or "", Jsonb(fields or {}), status,
                             tracker_key, tracker_url, self.actor.id, self.actor.id if decided else None,
-                            decided)).fetchone()["id"]
+                            decided, session_id, run_ref)).fetchone()["id"]
         self._link_bug(conn, bid, p["id"], run_ids, test_keys)
         return self._bug(conn, self._bug_row(conn, key))
 
     def draft_bug(self, project: str, summary: str, description: str = "", fields: dict | None = None,
-                  run_ids=(), test_keys=()) -> Bug:
+                  run_ids=(), test_keys=(), agent_run_id=None) -> Bug:
         """A bug draft (any agent may write one); it waits for the user."""
         with self.db.connect() as conn:
-            return self._new_bug(conn, project, summary, description, fields, run_ids, test_keys)
+            return self._new_bug(conn, project, summary, description, fields, run_ids, test_keys,
+                                 agent_run_id=agent_run_id)
 
     def update_bug(self, key: str, summary: str | None = None, description: str | None = None,
                    fields: dict | None = None, run_ids=(), test_keys=()) -> Bug:

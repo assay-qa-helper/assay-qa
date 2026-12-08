@@ -30,10 +30,11 @@ def _cites(values):
 
 @command("kb", "propose", help="Propose a knowledge item (status proposed)",
          args=[PROJECT_ARG, arg("--type", required=True), arg("--title", required=True),
-               arg("--body-file", required=True), CITE, arg("--area"), arg("--structured-file")])
+               arg("--body-file", required=True), CITE, arg("--area"), arg("--structured-file"), arg("--agent-run", help="the agent run this record comes from (subagents only)")])
 def propose(args):
     rev = backend().propose_knowledge(project_key(args), args.type, args.title, read_text(args.body_file),
-                                      _cites(args.cite), area=args.area, structured=_structured(args.structured_file))
+                                      _cites(args.cite), area=args.area, structured=_structured(args.structured_file),
+                                      agent_run_id=args.agent_run)
     return {"revision": rev.to_dict()}
 
 

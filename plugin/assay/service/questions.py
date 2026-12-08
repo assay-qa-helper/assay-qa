@@ -19,13 +19,17 @@ class QuestionsMixin(ServiceBase):
                         r["author"], r["resolved_by_name"], r["resolved_revision_id"], r["created_at"],
                         r.get("resolution_note"))
 
-    def open_question(self, project: str, text: str, source_ids=(), knowledge_item_ids=()) -> Question:
+    def open_question(self, project: str, text: str, source_ids=(), knowledge_item_ids=(), refs=(),
+                      agent_run_id=None) -> Question:
+        """`refs` are (RefTarget, rel) pairs; `agent_run_id` records which agent run (and session) asked."""
         if not text.strip():
             raise Invalid("question text is empty")
         with self.db.connect() as conn:
             pid = self._project_row(conn, project)["id"]
-            qid = conn.execute("insert into questions (project_id, text, author_id) values (%s,%s,%s) returning id",
-                               (pid, text, self.actor.id)).fetchone()["id"]
+            run_id, session_id = self._provenance(conn, pid, agent_run_id)
+            qid = conn.execute("""insert into questions (project_id, text, author_id, session_id, agent_run_id)
+                                  values (%s,%s,%s,%s,%s) returning id""",
+                               (pid, text, self.actor.id, session_id, run_id)).fetchone()["id"]
             for sid in source_ids:
                 s = conn.execute("select project_id from sources where id = %s", (self._uuid(sid),)).fetchone()
                 if not s or s["project_id"] != pid:
@@ -37,6 +41,10 @@ class QuestionsMixin(ServiceBase):
                     raise Invalid(f"knowledge item {kid} is not in project {project}")
                 conn.execute("insert into question_links (question_id, knowledge_item_id) values (%s,%s)",
                              (qid, self._uuid(kid)))
+            from assay.models import RefTarget
+
+            for target, rel in refs:
+                self._insert_ref(conn, pid, RefTarget("question", qid), rel, target)
             return self._question(conn, conn.execute(Q_SELECT + " where q.id = %s", (qid,)).fetchone())
 
     def resolve_question(self, question_id, resolution: str, knowledge_revision_id=None, note=None) -> Question:

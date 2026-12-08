@@ -7,7 +7,8 @@ from assay.cli._common import PROJECT_ARG, backend, read_text
                arg("--method", default="agent_browser"), arg("--driver"),
                arg("--trial", action="store_true", help="trial run of a draft (never an official result)"),
                arg("--execution", help="the execution this run belongs to (its `execution` gate must be approved)"),
-               arg("--round", help="the trial round this trial run belongs to (from `assay trial start`)")])
+               arg("--round", help="the trial round this trial run belongs to (from `assay trial start`)"),
+               arg("--agent-run", help="the agent run this record comes from (subagents only)")])
 def start(args):
     from assay.errors import Invalid
 
@@ -16,7 +17,7 @@ def start(args):
         raise Invalid("a trial run belongs to a trial round: assay trial start --env <env> --test <key> … gives its "
                       "key; then add --round <key>")
     run = backend().start_run(args.key, args.version, args.env, args.method, args.driver, kind, args.execution,
-                              trial_round=args.round)
+                              trial_round=args.round, agent_run_id=args.agent_run)
     return {"run": run.to_dict()}
 
 
