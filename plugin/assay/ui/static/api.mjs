@@ -71,6 +71,7 @@ async function call(method, path, body) {
   }
   if (!resp.ok || !data || data.ok !== true) {
     const err = (data && data.error) || {};
+    if (method === "POST") changed(); // a refused write (e.g. 409: someone else got there first) still means the data moved: refetch
     throw new ApiError(resp.status, err.code || "error", err.message || `request failed (${resp.status})`);
   }
   if (method === "POST") changed();

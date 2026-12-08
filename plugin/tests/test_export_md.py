@@ -241,3 +241,17 @@ def test_every_document_has_references_from_refs_all(svc, world):
     index = export_md.render(svc, "session", world["session"], now=NOW)[f"{world['session']}/index.md"]
     assert "| execution |" in run_text.split("## References")[1]
     assert f"| test | {world['test']} |" in index.split("## References")[1]
+
+
+def test_export_masks_url_secret_parameters(svc, world):
+    with svc.db.connect() as conn:
+        conn.execute("update run_steps set actual = %s where run_id = %s and step = 2",
+                     ("redirected to https://app.example/cb?token=abc123&page=2", world["run"]))
+        conn.execute("update artifact_versions set body_md = body_md || E'\\n\\nSee https://x.example/p?api_key=zzz9'")
+    art = export_md.export(svc, "artifact", world["art"])
+    run = export_md.export(svc, "run", world["run"])
+    for res in (art, run):
+        text = res.path.read_text()
+        assert "abc123" not in text and "zzz9" not in text
+    assert "page=2" in run.path.read_text() and "token=%5Bredacted%5D" in run.path.read_text()
+    assert any("token pattern" in m for m in art.masked + run.masked)

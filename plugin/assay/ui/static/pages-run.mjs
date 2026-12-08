@@ -339,7 +339,7 @@ export function LinkedBugs({ project, runId, bugs, steps }) {
       : html`<p class="muted">No bugs linked to this run.</p>`}
     <div class="actions"><button type="button" class="btn" disabled=${busy} onClick=${link}>Link bugs…</button></div>
     ${results ? html`<ul class="plain results">${results.map((r, i) => html`<li key=${i}><code>${r.input}</code> —
-      ${outcome(r)}${r.bug ? html` <span class="muted small">(${r.bug.tracker_key || r.bug.key})</span>` : null}</li>`)}</ul>`
+      ${outcome(r)}${r.bug ? html` <span class="muted small">(${r.bug})</span>` : null}</li>`)}</ul>`
       : null}
   </section>`;
 }

@@ -16,13 +16,14 @@ You are given a test key (required) and optionally a story key.
 ## 0. Should this run at all?
 
 `assay test show KEY` → the latest **approved** version `N` (a draft cannot be handed off; say so).
-`assay source find --origin scenario-spec:KEY@vN`:
+`assay artifact list --kind handoff_spec` → the artifact titled "Scenario spec KEY" (call its key `<A>`), then
+`assay artifact show <A>` → `data.test_version` is the test version the spec was written for:
 
 | State | Action |
 |---|---|
-| No spec for version N | Generate. |
-| A spec for version N exists | Skip: "The scenario spec for KEY is current (version N) — nothing to regenerate." Show where it is. |
-| Only specs for older versions | Regenerate, and say the test definition changed since version M. |
+| No such artifact | Generate; save it as a new artifact. |
+| `data.test_version` is N | Skip: "The scenario spec for KEY is current (version N) — nothing to regenerate." Show where it is. |
+| `data.test_version` is older (M) | Regenerate and save a new version of `<A>` (`--artifact <A>`), and say the test definition changed since version M. |
 
 A test whose product behaviour changed should first get a new approved version (the designer
 revises the steps); regenerating from stale steps only launders the staleness. Running the test
@@ -95,8 +96,10 @@ the automation side cannot re-derive. The Given/When/Then is the cheap part and 
 ## 4. Save and hand off
 
 1. Write the spec to `~/.assay/tmp/specs/KEY-vN.md`.
-2. `assay artifact save --session <W> --kind handoff_spec --title "Scenario spec KEY" --file <file>`
-   so every teammate finds it instead of regenerating it.
+2. First spec for this test: `assay artifact save --session <W> --kind handoff_spec --title "Scenario spec KEY"
+   --data '{"test":"KEY","test_version":N}' --file <file>`. A regenerated spec: `assay artifact save
+   --artifact <A> --data '{"test":"KEY","test_version":N}' --file <file>` (a new version of the same
+   artifact). Either way every teammate finds one spec instead of regenerating it.
 3. Tell the user where the file is, that the automation side takes it from here, and that the
    manual test KEY stays as it is (the automated test links to it rather than replacing it). Do not
    offer to write the automation yourself.

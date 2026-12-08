@@ -372,6 +372,8 @@ def _mask(name: str, text: str, values: list[str]) -> tuple[str, list[str]]:
     hits = [f"{name}: secret value"] * (text.count(secrets.REDACTED) - before + text.count(_EARLY))
     text = text.replace(_EARLY, secrets.REDACTED)
     text, tokens = network.redact_text_counted(text)
+    text, urls = network.redact_urls_counted(text)
+    tokens += urls
     return text, hits + [f"{name}: token pattern"] * tokens
 
 
