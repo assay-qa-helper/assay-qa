@@ -2,10 +2,10 @@
 // run that opens the run page in a new tab). The UI never runs, reruns or approves an
 // execution: it copies the chat line instead.
 import { useState } from "./vendor/htm-preact-standalone.mjs";
-import { query, fileUrl } from "./api.mjs";
+import { query } from "./api.mjs";
 import {
   html, enc, when, plural, useFetch, useProject, useGuard, Loading, copyRunCommand, copyLine, countLine,
-  verdictClass, openDialog, copyText,
+  verdictClass, openDialog, copyText, ExportButton,
 } from "./components.mjs";
 import { BugChips } from "./pages-bugs.mjs";
 import { kindOf, RunSummary } from "./pages-run.mjs";
@@ -248,7 +248,7 @@ export function ExecutionDetailPage({ project, execKey }) {
                                                       environments: envs }))}>Rerun…</button>
       <button type="button" class="btn" disabled=${busy || !e.items.length}
         onClick=${guard(() => copyRunCommand(subject, envs))}>Copy run command</button>
-      <a class="btn" href=${fileUrl(`/api/export/execution/${enc(e.key)}`)} download>Export .md</a>
+      <${ExportButton} kind="execution" id=${e.key} />
     </div>
     <div class="muted line">
       ${e.parent_key ? html`Rerun of <a href=${`#/p/${enc(project)}/executions/${enc(e.parent_key)}`}>${e.parent_key}</a> · ` : null}

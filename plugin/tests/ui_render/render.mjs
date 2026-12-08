@@ -9,6 +9,7 @@ const [staticDir, fixturesPath] = process.argv.slice(2);
 const fixtures = JSON.parse(readFileSync(fixturesPath, "utf8"));
 
 const scrolled = [];  // the ids of the elements scrolled into view
+const downloads = [];  // anchors a script clicked: {href, download}
 
 class Node {
   constructor(nodeType, name) {
@@ -50,6 +51,9 @@ class Node {
   contains(n) { for (let x = n; x; x = x.parentNode) if (x === this) return true; return false; }
   querySelector() { return null; }
   focus() {}
+  click() {  // a script clicking an anchor (a download): recorded, never followed
+    if (this.localName === "a") downloads.push({ href: this.attributes.href, download: "download" in this.attributes ? this.attributes.download : null });
+  }
   scrollIntoView() { scrolled.push(this.attributes.id || this.nodeName); }
   select() {}
   get textContent() {
@@ -166,6 +170,36 @@ function anchors() {
   return out;
 }
 
+function buttonLabels() {
+  const out = [];
+  const walk = (n) => {
+    if (n.localName === "button") out.push(n.textContent.replace(/\s+/g, " ").trim());
+    n.childNodes.forEach(walk);
+  };
+  walk(doc.body);
+  return out;
+}
+
+function imageSources() {
+  const out = [];
+  const walk = (n) => {
+    if (n.localName === "img") out.push(n.attributes.src);
+    n.childNodes.forEach(walk);
+  };
+  walk(doc.body);
+  return out;
+}
+
+function tagCounts() {  // how many elements of each tag the page has (what was rendered as elements, not as text)
+  const out = {};
+  const walk = (n) => {
+    if (n.nodeType === 1) out[n.localName] = (out[n.localName] || 0) + 1;
+    n.childNodes.forEach(walk);
+  };
+  walk(doc.body);
+  return out;
+}
+
 function classesOf(token) {
   const out = [];
   const walk = (n) => {
@@ -226,6 +260,7 @@ for (const step of fixtures.steps) {
       if (a.check) {
         const box = find(doc.body, (n) => n.localName === "input" && n.attributes["aria-label"] === a.check);
         if (!box) throw new Error(`no checkbox "${a.check}" in: ${visible()}`);
+        if (box.checked === undefined) box.checked = "checked" in box.attributes; // a checked prop is set as an attribute here
         box.checked = !box.checked;
         for (const fn of box.listeners.change || []) fn.call(box, { type: "change", target: box, currentTarget: box });
       }
@@ -239,6 +274,7 @@ for (const step of fixtures.steps) {
       acted.push(`ACTION FAILED: ${e.message}`);
     }
   }
-  out.push({ hash: loc.hash, text, clicked, acted, dots, after: visible(), disabled: disabledButtons(), anchors: anchors() });
+  out.push({ hash: loc.hash, text, clicked, acted, dots, after: visible(), disabled: disabledButtons(), anchors: anchors(),
+             buttons: buttonLabels(), images: imageSources(), tags: tagCounts() });
 }
-console.log(JSON.stringify({ steps: out, calls, posts, scrolled }));
+console.log(JSON.stringify({ steps: out, calls, posts, scrolled, downloads }));

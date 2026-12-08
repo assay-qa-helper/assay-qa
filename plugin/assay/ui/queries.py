@@ -347,6 +347,8 @@ def project_summary(svc, project: str) -> dict:
                 """select count(*) as n from trial_rounds r join projects p on p.id = r.project_id where p.key = %s"""),
             "bugs": c("""select count(*) as n from bugs b join projects p on p.id = b.project_id
                          where p.key = %s and b.status <> 'dismissed'"""),
+            "sessions": c("""select count(*) as n from sessions s join projects p on p.id = s.project_id
+                             where p.key = %s and s.lifecycle = 'open'"""),
         }
 
 
@@ -1128,3 +1130,22 @@ def session_page(svc, key: str) -> dict:
     return _plain({"session": session.to_dict(), "gates": {g: a.to_dict() for g, a in gates.items()},
                    "known_gates": KNOWN_GATES, "artifacts": artifacts, "questions": questions,
                    "proposals": [dict(p) for p in proposals], "timeline": timeline})
+
+
+def artifact_page(svc, key: str, version: int | None = None) -> dict:
+    """An artifact at one version (the latest by default): its text and posts, every version, and its refs. Only the
+    refs written for that version are returned, so a finding shows the evidence its own version cited."""
+    art, v = svc.get_artifact(key, version)
+    refs = refs_of(svc, "artifact", art.id)
+    with svc.db.connect() as conn:  # the view has no note; a finding's refs are the ones noted "finding:<id>"
+        notes = {(r["rel"], r["to_kind"], str(r["to_id"]), r["to_version"], r["to_step"]): r["note"] for r in conn.execute(
+            """select rel, to_kind, to_id, to_version, to_step, note from refs
+               where from_kind = 'artifact' and from_id = %s and from_version = %s""", (art.id, v.version))}
+    own = [{**r, "note": notes.get((r["rel"], r["to_kind"], str(r["to_id"]), r["to_version"], r["to_step"]))}
+           for r in refs["from"] if r.get("from_version") == v.version]
+    history = [{"version": h.version, "status": h.status, "title": h.title, "author": h.author,
+                "created_at": h.created_at} for h in svc.artifact_history(key)]
+    return _plain({"artifact": {"key": art.key, "kind": art.kind, "project": art.project_key,
+                                "session": art.session_key, "approved_version": art.approved_version,
+                                "latest_version": art.latest.version},
+                   "version": v.to_dict(), "history": history, "refs": {"from": own, "to": refs["to"]}})

@@ -90,7 +90,7 @@ function Structured({ value }) {
 }
 
 // The user's own wording. Save confirms it (it is their decision); Save as draft leaves it proposed. Its sources stay.
-function EditKnowledgeBody({ k, close }) {
+export function EditKnowledgeBody({ k, close }) {
   const [title, setTitle] = useState(k.title);
   const [body, setBody] = useState(k.body);
   const ok = !!(title.trim() && body.trim());

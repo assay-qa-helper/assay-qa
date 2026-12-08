@@ -6,6 +6,7 @@ import { useEffect, useRef, useState } from "./vendor/htm-preact-standalone.mjs"
 import { getText, fileUrl, post } from "./api.mjs";
 import {
   html, enc, when, plural, useFetch, useGuard, Loading, Shell, openDialog, notify, verdictClass,
+  ExportButton,
 } from "./components.mjs";
 import { BugChip } from "./pages-bugs.mjs";
 import { RefChip } from "./refs.mjs";
@@ -354,7 +355,7 @@ function Header({ d, onView }) {
       ${run.execution_key ? html` · <a href=${`#/p/${enc(d.project)}/executions/${enc(run.execution_key)}`}>${run.execution_key}</a>`
         : ""}${run.kind === "trial" ? " · trial run" : ""}</div>
     <div class="actions">
-      <a class="btn" href=${fileUrl(`/api/export/run/${enc(run.id)}`)} download>Export .md</a>
+      <${ExportButton} kind="run" id=${run.id} />
       ${onView ? html`<button type="button" class="btn" onClick=${onView}>View screenshots</button>` : null}
     </div>
   </div>`;

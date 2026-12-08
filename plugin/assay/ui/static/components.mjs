@@ -3,7 +3,7 @@
 import {
   html, createContext, useContext, useEffect, useMemo, useRef, useState,
 } from "./vendor/htm-preact-standalone.mjs";
-import { get, subscribe, dataVersion, onStopped } from "./api.mjs";
+import { get, subscribe, dataVersion, onStopped, fileUrl } from "./api.mjs";
 
 export { html };
 
@@ -73,6 +73,20 @@ export async function copyText(text) {
     ta.remove();
     return ok;
   }
+}
+
+// "Export .md": a button (actions are buttons) that saves the record's Markdown. The browser downloads it through a
+// throwaway anchor; the server names the file.
+export function ExportButton({ kind, id, version, label = "Export .md", disabled }) {
+  const go = () => {
+    const a = document.createElement("a");
+    a.setAttribute("href", fileUrl(`/api/export/${enc(kind)}/${enc(id)}`) + (version ? `?v=${version}` : ""));
+    a.setAttribute("download", "");
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  };
+  return html`<button type="button" class="btn" disabled=${disabled} onClick=${go}>${label}</button>`;
 }
 
 // ---- notices (short messages after an action) ----
@@ -345,7 +359,7 @@ function StoppedBanner() {
 
 const TABS = [
   ["tests", "Tests"], ["areas", "Areas"], ["knowledge", "Knowledge"], ["sets", "Sets"], ["plans", "Plans"], ["executions", "Executions"],
-  ["bugs", "Bugs"], ["approvals", "Approvals"],
+  ["bugs", "Bugs"], ["sessions", "Sessions"], ["approvals", "Approvals"],
 ];
 
 function TabCount({ id, summary }) {

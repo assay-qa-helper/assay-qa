@@ -1,0 +1,216 @@
+// Sessions: the project's sessions with what is waiting on someone, and one session: its timeline, open questions
+// (answered here), knowledge proposals (confirm, reject, edit), gates (approve), artifacts, close and cancel.
+// Every decision goes through the same service calls as the CLI, as the logged-in user, "via: ui".
+import { useEffect, useState } from "./vendor/htm-preact-standalone.mjs";
+import { post, query } from "./api.mjs";
+import {
+  html, enc, when, plural, useFetch, useGuard, useProject, Loading, notify, confirmDialog, openDialog,
+  ExportButton,
+} from "./components.mjs";
+import { EvidenceBlock } from "./refs.mjs";
+import { EditKnowledgeBody } from "./pages-knowledge.mjs";
+
+const STATUSES = ["Ongoing", "Waiting", "Running", "Done", "Cancelled"];
+const DEFAULT_ON = ["Ongoing", "Waiting", "Running"];
+const KINDS = ["story", "pr", "exploration", "bug", "execution", "adhoc"];
+const words = (s) => String(s || "").replace(/_/g, " ");
+
+function StatusPill({ status }) {
+  const cls = status === "Waiting" ? " warn" : status === "Done" || status === "Cancelled" ? " grey" : "";
+  return html`<span class=${"pill" + cls}>${status}</span>`;
+}
+
+// "2 questions · 1 proposal": what the session waits for from a person.
+function waitingLine(w) {
+  const parts = [];
+  if (w && w.open_questions) parts.push(plural(w.open_questions, "question"));
+  if (w && w.proposed_knowledge) parts.push(plural(w.proposed_knowledge, "proposal"));
+  return parts.join(" · ");
+}
+
+export function SessionsPage({ project }) {
+  const me = useProject().user;
+  const [on, setOn] = useState(DEFAULT_ON);
+  const [kind, setKind] = useState("");
+  const [person, setPerson] = useState("");
+  const [people, setPeople] = useState([]);
+  const q = query({ status: on.join(","), kind, person });
+  const state = useFetch(`/api/p/${enc(project)}/sessions?${q}`, on.length > 0);
+  const rows = state.data ? state.data.sessions : [];
+  useEffect(() => { // everyone seen so far stays pickable, also after the list is narrowed to one person
+    const seen = rows.map((r) => r.created_by).filter((n) => n && !people.includes(n));
+    if (seen.length) setPeople([...people, ...seen].sort());
+  }, [state.data]);
+  const toggle = (s) => setOn(on.includes(s) ? on.filter((x) => x !== s) : [...on, s]);
+  const names = [...new Set([...(me ? [me] : []), ...people])].sort();
+  return html`<div class="detail">
+    <div class="headline"><h1>Sessions</h1></div>
+    <div class="filters">
+      ${STATUSES.map((s) => html`<button type="button" key=${s} class=${"chip" + (on.includes(s) ? " on" : "")}
+        aria-pressed=${on.includes(s)} onClick=${() => toggle(s)}>${s}</button>`)}
+      <label>Subject <select aria-label="Subject kind" value=${kind} onChange=${(e) => setKind(e.target.value)}>
+        <option value="">Any</option>${KINDS.map((k) => html`<option key=${k} value=${k}>${k}</option>`)}</select></label>
+      <label>Person <select aria-label="Person" value=${person} onChange=${(e) => setPerson(e.target.value)}>
+        <option value="">Anyone</option>${names.map((n) => html`<option key=${n} value=${n}>${n}</option>`)}</select></label>
+    </div>
+    ${on.length ? html`<${Loading} state=${state}>${rows.length ? html`<table class="rows">
+      <thead><tr><th>Session</th><th>Subject</th><th>Title</th><th>Status</th><th>Waiting</th><th>Running</th>
+        <th>Last activity</th></tr></thead>
+      <tbody>${rows.map((s) => html`<tr key=${s.key}>
+        <td><a href=${`#/p/${enc(project)}/sessions/${enc(s.key)}`}>${s.key}</a></td>
+        <td>${s.subject_kind} ${s.subject_ref}</td>
+        <td>${s.title || html`<span class="muted">—</span>`}</td>
+        <td><${StatusPill} status=${s.display_status} /></td>
+        <td>${waitingLine(s.waiting) || html`<span class="muted">nothing</span>`}</td>
+        <td>${s.running_agents.length ? s.running_agents.map((a) => `${a.agent} on ${a.item}`).join(", ")
+          : html`<span class="muted">—</span>`}</td>
+        <td class="muted">${when(s.last_activity)}</td></tr>`)}</tbody></table>`
+      : html`<p class="muted">No sessions match.</p>`}<//>`
+      : html`<p class="muted">Choose at least one status.</p>`}
+  </div>`;
+}
+
+// ---- one session ----
+
+function AnswerBody({ q, close }) {
+  const [text, setText] = useState("");
+  const [record, setRecord] = useState(true);
+  const submit = (e) => {
+    e.preventDefault();
+    if (text.trim()) close({ resolution: text.trim(), record });
+  };
+  return html`<form onSubmit=${submit}>
+    <h3>Answer the question</h3>
+    <p>${q.text}</p>
+    <label class="field">Answer
+      <textarea aria-label="Answer" rows="4" value=${text} onInput=${(e) => setText(e.target.value)}></textarea></label>
+    <label class="check"><input type="checkbox" aria-label="Record as an interview answer" checked=${record}
+      onChange=${(e) => setRecord(e.target.checked)} /> Record as an interview answer</label>
+    <p class="muted small">Recorded, it becomes a source the answer can be traced to; the question is resolved either way.</p>
+    <div class="dialog-buttons">
+      <button type="button" class="btn" onClick=${() => close(null)}>Cancel</button>
+      <button type="submit" class="btn primary" disabled=${!text.trim()}>Save answer</button>
+    </div>
+  </form>`;
+}
+
+function Questions({ project, questions, busy, guard }) {
+  const answer = (q) => guard(async () => {
+    const v = await openDialog(AnswerBody, { q });
+    if (!v) return;
+    // the answer is the user's own decision; "record" keeps it as an interview-answer source too
+    await post(`/api/questions/${enc(q.id)}/answer`, { resolution: v.resolution, record: v.record });
+    notify("Answer saved");
+  });
+  return html`<section><h2>Questions</h2>
+    ${questions.length ? questions.map((q) => html`<div class="card" key=${q.id}>
+      <div class="headline"><b>${q.text}</b> <span class=${"pill" + (q.status === "open" ? " warn" : "")}>${q.status}</span>
+        ${q.status === "open" ? html`<button type="button" class="btn primary" disabled=${busy}
+          onClick=${answer(q)}>Answer</button>` : null}</div>
+      ${q.resolution ? html`<p><b>Answer:</b> ${q.resolution}</p>` : null}
+      <${EvidenceBlock} project=${project} refs=${q.refs.filter((r) => r.from_kind === "question")} />
+    </div>`) : html`<p class="muted">No questions.</p>`}</section>`;
+}
+
+function Proposals({ proposals, busy, guard }) {
+  const decide = (p, verb) => guard(async () => {
+    const body = { base_version: p.base_version };
+    if (verb === "confirm") await post(`/api/knowledge/${enc(p.item_id)}/confirm`, body);
+    else await post(`/api/knowledge/${enc(p.item_id)}/dispute`, body);
+    notify(`“${p.title}” ${verb === "confirm" ? "confirmed" : "rejected"}`);
+  });
+  const edit = (p) => guard(async () => {
+    const v = await openDialog(EditKnowledgeBody, { k: { title: p.title, body: p.body } }, { wide: true });
+    if (!v) return;
+    await post(`/api/knowledge/${enc(p.item_id)}/edit`, { base_version: p.base_version, ...v });
+    notify(v.draft ? `“${v.title}” saved as proposed` : `“${v.title}” saved and confirmed`);
+  });
+  return html`<section><h2>Knowledge proposals</h2>
+    ${proposals.length ? proposals.map((p) => html`<div class="card" key=${p.item_id}>
+      <div><b>${p.title}</b> <span class="pill warn">proposed v${p.version}</span></div>
+      <p class="body">${p.body}</p>
+      <div class="actions">
+        <button type="button" class="btn primary" disabled=${busy} onClick=${decide(p, "confirm")}>Confirm</button>
+        <button type="button" class="btn" disabled=${busy} onClick=${decide(p, "dispute")}>Reject</button>
+        <button type="button" class="btn" disabled=${busy} onClick=${edit(p)}>Edit and confirm</button>
+      </div></div>`) : html`<p class="muted">No proposals waiting.</p>`}</section>`;
+}
+
+function Gates({ d, sessionKey, busy, guard }) {
+  const approve = (gate) => guard(async () => {
+    await post(`/api/sessions/${enc(sessionKey)}/gates/${enc(gate)}/approve`, {});
+    notify(`${words(gate)} approved`);
+  });
+  const open = d.session.lifecycle === "open";
+  return html`<section><h2>Gates</h2>
+    ${d.known_gates.map((g) => {
+      const a = d.gates[g];
+      return html`<div class="row" key=${g}><b>${words(g)}</b>
+        ${a ? html` <span class="pill">approved</span> <span class="muted">by ${a.approver}, ${when(a.created_at)}${a.note
+            ? ` — “${a.note}”` : ""}</span>`
+          : html` <span class="pill warn">not approved</span>
+            ${open ? html` <button type="button" class="btn" disabled=${busy} onClick=${approve(g)}>Approve</button>` : null}`}
+      </div>`;
+    })}</section>`;
+}
+
+function Artifacts({ project, artifacts }) {
+  return html`<section><h2>Artifacts</h2>
+    ${artifacts.length ? artifacts.map((a) => html`<div class="row" key=${a.key}>
+      <a href=${`#/p/${enc(project)}/artifacts/${enc(a.key)}`}>${a.key}</a> <span class="pill">${words(a.kind)}</span>
+      ${a.title} <span class="muted">v${a.latest_version} · ${a.status}${a.approved_version ? ` · v${a.approved_version} approved` : ""}</span>
+      <${ExportButton} kind="artifact" id=${a.key} /></div>`) : html`<p class="muted">No artifacts yet.</p>`}</section>`;
+}
+
+function link(project, e) {
+  if (e.kind === "artifact") return `#/p/${enc(project)}/artifacts/${enc(e.key)}`;
+  if (e.kind === "execution") return `#/p/${enc(project)}/executions/${enc(e.key)}`;
+  return null;
+}
+
+function Timeline({ project, items }) {
+  return html`<section><h2>Timeline</h2>
+    ${items.length ? html`<ul class="timeline">${items.map((e, i) => html`<li key=${i}>
+      <span class="muted">${when(e.at)}</span> <span class="pill">${words(e.kind)}</span>
+      ${e.kind === "run" ? html`<a href=${`#/runs/${enc(e.id)}`} target="_blank" rel="noopener">${e.label}</a>`
+        : link(project, e) ? html`<a href=${link(project, e)}>${e.label}${e.version ? ` v${e.version}` : ""}</a>`
+        : `${e.label}${e.version ? ` v${e.version}` : ""}`}</li>`)}</ul>`
+      : html`<p class="muted">Nothing has happened yet.</p>`}</section>`;
+}
+
+export function SessionPage({ project, sessionKey }) {
+  const state = useFetch(`/api/sessions/${enc(sessionKey)}`);
+  const [busy, guard] = useGuard();
+  const d = state.data;
+  if (!d) return html`<${Loading} state=${state} />`;
+  const s = d.session;
+  const open = s.lifecycle === "open";
+  const end = (verb) => guard(async () => {
+    const cancel = verb === "cancel";
+    const ok = await confirmDialog({ title: `${cancel ? "Cancel" : "Close"} session ${s.key}`,
+      okLabel: cancel ? "Yes, cancel it" : "Yes, close it", danger: cancel,
+      message: cancel ? "The session is marked cancelled and leaves the default list. Nothing it produced is deleted."
+        : "The session is marked done. Its artifacts, questions and knowledge stay as they are." });
+    if (!ok) return;
+    if (cancel) await post(`/api/sessions/${enc(s.key)}/cancel`, {});
+    else await post(`/api/sessions/${enc(s.key)}/close`, {});
+    notify(`Session ${s.key} ${cancel ? "cancelled" : "closed"}`);
+  });
+  return html`<div class="detail">
+    <div class="muted crumbs"><a href=${`#/p/${enc(project)}/sessions`}>Sessions</a> › ${s.key}</div>
+    <div class="headline"><h1>${s.title || s.subject_ref}</h1><${StatusPill} status=${s.display_status} /></div>
+    <div class="row muted">${s.key} · ${s.subject_kind} ${s.subject_ref} · started by ${s.created_by}, ${when(s.created_at)}
+      ${s.running_agents.length ? ` · running: ${s.running_agents.map((a) => `${a.agent} on ${a.item}`).join(", ")}` : ""}</div>
+    <div class="actions">
+      <${ExportButton} kind="session" id=${s.key} label="Export session .md" />
+      <${ExportButton} kind="questions" id=${s.key} label="Export questions .md" />
+      ${open ? html`<button type="button" class="btn" disabled=${busy} onClick=${end("close")}>Close session</button>
+        <button type="button" class="btn" disabled=${busy} onClick=${end("cancel")}>Cancel session</button>` : null}
+    </div>
+    <${Timeline} project=${project} items=${d.timeline} />
+    <${Questions} project=${project} questions=${d.questions} busy=${busy} guard=${guard} />
+    <${Proposals} proposals=${d.proposals} busy=${busy} guard=${guard} />
+    <${Gates} d=${d} sessionKey=${s.key} busy=${busy} guard=${guard} />
+    <${Artifacts} project=${project} artifacts=${d.artifacts} />
+  </div>`;
+}

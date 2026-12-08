@@ -188,3 +188,14 @@ ul.plain{list-style:none;padding:0}ul.plain li{margin:4px 0}
 .dot.ok{border-color:var(--ok)}.dot.bad{border-color:var(--bad)}.dot.warn{border-color:var(--warn)}
 .dot.on{background:currentColor;transform:scale(1.3)}.dot.ok.on{background:var(--ok)}.dot.bad.on{background:var(--bad)}
 .dot.warn.on{background:var(--warn)}.dot.muted.on{background:var(--muted)}
+
+/* sessions and artifacts */
+.chip{border:1px solid var(--line);background:var(--card);color:inherit;border-radius:999px;padding:2px 12px;font:inherit;cursor:pointer}
+.chip.on{background:var(--sel);border-color:var(--accent)}.chip:focus-visible{outline:2px solid var(--accent)}
+.rows{width:100%;border-collapse:collapse;margin:8px 0}.rows th,.rows td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line);vertical-align:top}
+.check{display:flex;gap:6px;align-items:center;margin:8px 0}
+.timeline{list-style:none;padding:0;margin:6px 0}.timeline li{padding:3px 0}
+.posts{margin:6px 0;padding-left:20px}
+.md{max-width:80ch;line-height:1.5}.md-code{background:var(--code);padding:8px 12px;border-radius:6px;overflow:auto}
+.md-code code{padding:0}.md-table{border-collapse:collapse;margin:8px 0}.md-table th,.md-table td{border:1px solid var(--line);padding:4px 8px;text-align:left}
+.md-link{text-decoration:underline dotted;cursor:help}

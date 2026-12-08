@@ -1016,3 +1016,21 @@ def test_session_writes_need_x_assay(ui, svc, project, db):
         assert resp.status == 403, path
     assert svc.get_session(s.key).lifecycle == "open" and svc.gate_status(s.key) == {}
     assert svc.list_questions("ACME")[0].status == "open" and _sources(db) == []
+
+
+def test_artifact_page_api_versions_and_summary_count(ui, svc, project):
+    srv, port = ui
+    cookie = login(srv, port)
+    s = svc.open_session("ACME", "ACME-7", "A", "analysis")
+    art, _ = svc.save_artifact("ACME", session=s.key, kind="review", title="Review", body_md="One",
+                               data={"findings": [{"id": "F1", "text": "x"}]})
+    svc.save_artifact("ACME", artifact=art.key, title="Review", body_md="Two")
+    page = js(get(port, f"/api/artifacts/{art.key}", cookie)[1])
+    assert page["version"]["version"] == 2 and page["version"]["body_md"] == "Two"
+    assert [(h["version"], h["status"]) for h in page["history"]] == [(1, "draft"), (2, "draft")]
+    assert page["artifact"]["session"] == s.key and page["refs"] == {"from": [], "to": []}
+    assert js(get(port, f"/api/artifacts/{art.key}?v=1", cookie)[1])["version"]["body_md"] == "One"
+    assert get(port, f"/api/artifacts/{art.key}?v=9", cookie)[0].status == 404
+    assert js(get(port, "/api/p/ACME/summary", cookie)[1])["summary"]["sessions"] == 1
+    svc.close_session(s.key)
+    assert js(get(port, "/api/p/ACME/summary", cookie)[1])["summary"]["sessions"] == 0
