@@ -69,9 +69,11 @@ matters for testing.
 ## 6. Save the analysis
 
 Write the analysis with the template in `references/templates.md` (analysis or grooming) to a file
-in `~/.assay/tmp/`, then save it: `assay artifact save --session <W> --kind analysis --title
-"Analysis KEY" --file <md> [--data <json>]`. A re-analysis of the same story saves a new version of
-the same artifact. Mark yourself done in the session:
+in `~/.assay/tmp/`. First analysis: `assay artifact save --session <W> --kind analysis --title
+"Analysis KEY" --file <md> [--data <json>]`. Re-analysis of the same story: `assay artifact save
+--artifact <KEY> --file <md> [--data <json>]` (find `<KEY>` with `assay artifact list --session <W>
+--kind analysis`); it saves a new version that supersedes the earlier one, never a second analysis
+artifact. Mark yourself done in the session:
 `assay session set KEY --base-version V agents.analyst=done`.
 
 ## 7. Return

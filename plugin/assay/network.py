@@ -159,3 +159,19 @@ def fetch_with_cli(folder: Path, session: str) -> int:
             subprocess.run([exe, f"-s={session}", command, str(i), "--filename", str(Path(folder) / f"{i}.{suffix}")],
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60, check=False)
     return len(indexes)
+
+
+URL_IN_TEXT = re.compile(r"https?://[^\s<>\"')\]]+\?[^\s<>\"')\]]*")
+
+
+def redact_urls_counted(text: str) -> tuple[str, int]:
+    """Mask secret query parameters (`?token=...`) of every URL in free text; how many URLs changed."""
+    count = 0
+
+    def sub(m):
+        nonlocal count
+        out = redact_url(m.group(0))
+        count += out != m.group(0)
+        return out
+
+    return URL_IN_TEXT.sub(sub, text), count

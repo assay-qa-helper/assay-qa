@@ -308,3 +308,14 @@ def test_run_bugs_cli(run_cli, svc, acme, passed):
     assert run_cli("run", "bugs", passed, "remove", "WEB-1")["removed"] is True
     run_cli("run", "bugs", passed, "add", "nonsense", ok=False)
     assert [b["tracker_key"] for b in run_cli("run", "bugs", passed, "list")["bugs"]] == ["WEB-2"]
+
+
+def test_a_key_filed_while_the_tracker_is_read_is_reused(svc, acme, passed):
+    """Two people paste the same new key: the second one's write finds the bug the first filed, not a duplicate."""
+    def lookup(key):
+        svc.record_filed_bug("ACME", key, "Filed by someone else")  # lands between the read and the write
+        return "Summary"
+
+    got = svc.link_run_bugs(passed, ["WEB-5"], lookup=lookup)
+    assert [(r["bug"], r["created"]) for r in got] == [("ACME-B1", False)]
+    assert len(svc.list_bugs("ACME")) == 1 and len(svc.run_bugs(passed)) == 1

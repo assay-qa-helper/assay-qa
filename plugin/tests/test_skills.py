@@ -175,3 +175,25 @@ def test_no_skill_types_secret_values():
         text = doc.read_text(encoding="utf-8")
         assert "type the alias's value" not in text, doc.name
         assert not re.search(r"\b(fill|type)\b[^\n]*\"<(password|secret|token)", text, re.I), doc.name
+
+
+def test_handoff_and_reanalysis_save_new_versions_of_the_same_artifact(run_cli, project, tmp_path):
+    """The documented command shapes: step 0 finds the spec through `artifact list --kind handoff_spec` and
+    `artifact show` (data.test_version); a regenerated spec and a re-analysis use --artifact."""
+    handoff, analyst = _skill("automation-handoff"), _skill("feature-analyst")
+    assert "assay artifact list --kind handoff_spec" in handoff and "source find --origin scenario-spec" not in handoff
+    assert "--artifact <A>" in handoff and "--artifact <KEY>" in analyst
+    s = run_cli("session", "init", "ACME-1", "--project", "ACME", "--flow", "A", "--mode", "analysis")["session"]["key"]
+    f1, f2 = tmp_path / "a.md", tmp_path / "b.md"
+    f1.write_text("spec one"), f2.write_text("spec two")
+    first = run_cli("artifact", "save", "--project", "ACME", "--session", s, "--kind", "handoff_spec",
+                    "--title", "Scenario spec ACME-T1", "--data", '{"test":"ACME-T1","test_version":1}',
+                    "--file", str(f1))["artifact"]["key"]
+    listed = run_cli("artifact", "list", "--project", "ACME", "--kind", "handoff_spec")["artifacts"]
+    [found] = [a for a in listed if a["title"] == "Scenario spec ACME-T1"]
+    assert found["key"] == first
+    assert run_cli("artifact", "show", first)["version"]["data"]["test_version"] == 1
+    again = run_cli("artifact", "save", "--project", "ACME", "--artifact", first, "--data", '{"test":"ACME-T1","test_version":2}',
+                    "--file", str(f2))
+    assert (again["artifact"]["key"], again["version"]) == (first, 2)
+    assert len(run_cli("artifact", "list", "--project", "ACME", "--kind", "handoff_spec")["artifacts"]) == 1

@@ -1279,8 +1279,8 @@ def test_run_page_links_bugs_in_node(failed_run):
                "status": "filed", "step": 2, "note": "seen twice", "manual": True}]
     canned = {f"POST /api/runs/{run}/bugs/remove": {"ok": True, "removed": True, "linked_bugs": []},
               f"POST /api/runs/{run}/bugs": {"ok": True, "linked_bugs": linked, "results": [
-        {"input": "SHOP-1", "bug": {"key": "ACME-B1", "tracker_key": "SHOP-1"}, "created": True, "already_linked": False},
-        {"input": "SHOP-2", "bug": {"key": "ACME-B2", "tracker_key": "SHOP-2"}, "created": False,
+        {"input": "SHOP-1", "bug": "ACME-B1", "created": True, "already_linked": False},
+        {"input": "SHOP-2", "bug": "ACME-B2", "created": False,
          "already_linked": True}]}}
     result = _render(failed_run, [{"hash": f"#/runs/{run}", "click": ["Link bugs…"], "actions": [
         {"type": ["Bugs to link", "SHOP-1\nSHOP-2"]}, {"type": ["Step", "2"]}, {"type": ["Note", "seen twice"]}, {"wait": 50},
@@ -1290,6 +1290,7 @@ def test_run_page_links_bugs_in_node(failed_run):
     assert result["posts"][1]["body"] == {"bug": "ACME-B1"}
     linked_text, after = result["steps"][0]["acted"][-3], result["steps"][0]["after"]
     assert "SHOP-1 —created" in linked_text and "SHOP-2 —already linked" in linked_text
+    assert "(ACME-B1)" in linked_text and "(ACME-B2)" in linked_text and "[object" not in linked_text
     assert "Coupon ignored" in linked_text and "Remove" in linked_text  # the new bug is listed after Link
     assert "Coupon ignored" not in after and "No bugs linked to this run." in after  # and gone after Remove
 
@@ -1400,6 +1401,18 @@ def test_session_writes_in_node(session_world):
         (f"/api/sessions/{key}/gates/analysis/approve", {}),
         (f"/api/sessions/{key}/close", {})]
     assert all(p["headers"].get("X-Assay") == "1" for p in result["posts"])
+
+
+def test_answer_conflict_refreshes_the_page_and_keeps_the_error(session_world):
+    w = session_world
+    key, q = w["session"], w["question"]
+    conflict = {"__status": 409, "body": {"ok": False, "error": {"code": "conflict", "message": "already answered"}}}
+    result = _render(w, [{"hash": f"#/p/ACME/sessions/{key}", "actions": [
+        {"click": "Answer"}, {"wait": 50}, {"type": ["Answer", "Zero is refused"]}, {"wait": 50},
+        {"click": "Save answer"}, {"wait": 300}]}], canned={f"POST /api/questions/{q}/answer": conflict})
+    page = [c for c in result["calls"] if c.startswith("GET ") and f"/sessions/{key}" in c]
+    assert len(page) >= 2, result["calls"]  # the page was fetched again after the refused write
+    assert "already answered" in result["steps"][0]["acted"][-1] or "already answered" in result["steps"][0]["after"]
 
 
 def test_session_buttons_hidden_once_closed(session_world, svc):

@@ -106,8 +106,9 @@ globalThis.fetch = async (path, init = {}) => {
   calls.push(`${method} ${path}`);
   if (method === "POST") posts.push({ path, body: JSON.parse(init.body), headers: init.headers });
   const key = `${method} ${path}`;
-  const hit = fixtures.responses[key] || fixtures.responses[`${method} ${path.split("?")[0]}`];
-  const status = hit ? 200 : 404;
+  let hit = fixtures.responses[key] || fixtures.responses[`${method} ${path.split("?")[0]}`];
+  let status = hit ? 200 : 404;
+  if (hit && typeof hit === "object" && hit.__status) { status = hit.__status; hit = hit.body; }  // a canned failure
   const body = hit || { ok: false, error: { code: "not_found", message: `no fixture for ${key}` } };
   return { status, ok: status === 200, json: async () => (typeof body === "string" ? JSON.parse(body) : body),
            text: async () => (typeof body === "string" ? body : JSON.stringify(body)) };

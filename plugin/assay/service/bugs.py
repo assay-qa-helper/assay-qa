@@ -206,6 +206,14 @@ class BugsMixin(ServiceBase):
 
         results = []
         with self.db.connect() as conn:
+            # the project lock, then a re-check: someone else may have filed this tracker key while the tracker was read
+            conn.execute("select id from projects where id = %s for update", (run["project_id"],))
+            for (kind, key) in parsed:
+                if kind != "assay" and (kind, key) not in known:
+                    row = conn.execute("select key from bugs where project_id = %s and tracker_key = %s order by seq",
+                                       (run["project_id"], key)).fetchone()
+                    if row:
+                        known[(kind, key)] = row["key"]
             for (kind, key), text in parsed.items():
                 created = (kind, key) not in known
                 if created:
