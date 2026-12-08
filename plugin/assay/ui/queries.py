@@ -659,12 +659,12 @@ def _trial_runs(svc, project: str, test_key: str | None = None, limit: int = 200
                    (select count(*) from evidence e where e.run_id = r.id) as evidence
             from runs r join test_versions v on v.id = r.test_version_id join tests t on t.id = v.test_id
             join projects p on p.id = t.project_id join users u on u.id = r.author_id
-            where p.key = %s and r.kind = 'trial' and r.voided_at is null and (%s::text is null or t.key = %s)
+            where p.key = %s and r.kind = 'trial' and (%s::text is null or t.key = %s)
             order by r.created_at desc, r.id limit %s""", (project, test_key, test_key, limit)).fetchall()
         total = conn.execute("""
             select count(*) as n from runs r join test_versions v on v.id = r.test_version_id
             join tests t on t.id = v.test_id join projects p on p.id = t.project_id
-            where p.key = %s and r.kind = 'trial' and r.voided_at is null and (%s::text is null or t.key = %s)""",
+            where p.key = %s and r.kind = 'trial' and (%s::text is null or t.key = %s)""",
             (project, test_key, test_key)).fetchone()["n"]
         bugs = _bugs_by_run(conn, [r["id"] for r in rows])
     return {"runs": [_plain({**dict(r), "bugs": bugs.get(str(r["id"]), [])}) for r in rows], "total": total}
@@ -718,11 +718,11 @@ TRIAL_VERDICTS = ("runnable", "mismatch", "not_runnable", "data_issue")
 def _trial_rows(conn, project):
     return conn.execute("""
         select r.id, t.key as test_key, t.seq, v.version as test_version, v.title, r.environment, r.status, r.verdict,
-               r.created_at, r.finished_at, u.name as author,
+               r.created_at, r.finished_at, u.name as author, r.voided_at,
                (select count(*) from evidence e where e.run_id = r.id) as evidence
         from runs r join test_versions v on v.id = r.test_version_id join tests t on t.id = v.test_id
         join projects p on p.id = t.project_id join users u on u.id = r.author_id
-        where p.key = %s and r.kind = 'trial' and r.voided_at is null and r.trial_round_id is null order by r.created_at, r.id""",
+        where p.key = %s and r.kind = 'trial' and r.trial_round_id is null order by r.created_at, r.id""",
         (project,)).fetchall()
 
 
@@ -737,16 +737,17 @@ def _rounds(rows) -> list[list[dict]]:
     return rounds
 
 
-def _round_summary(runs) -> dict:
+def _round_summary(all_runs) -> dict:
+    runs = [r for r in all_runs if not r["voided_at"]]  # a void run stays listed but never counts
     latest = {}
     for r in runs:
         latest[r["test_key"]] = r  # runs are in time order: the last one per test wins
     counts = {v: sum(1 for r in latest.values() if r["verdict"] == v) for v in TRIAL_VERDICTS}
     counts["unfinished"] = sum(1 for r in latest.values() if r["verdict"] is None)
-    return _plain({"id": str(runs[0]["id"]), "kind": "grouped", "status": "finished",
-                   "environment": runs[0]["environment"], "author": runs[0]["author"],
-                   "started_at": runs[0]["created_at"], "finished_at": max(r["finished_at"] or r["created_at"]
-                                                                           for r in runs),
+    return _plain({"id": str(all_runs[0]["id"]), "kind": "grouped", "status": "finished",
+                   "environment": all_runs[0]["environment"], "author": all_runs[0]["author"],
+                   "started_at": all_runs[0]["created_at"],
+                   "finished_at": max(r["finished_at"] or r["created_at"] for r in all_runs),
                    "tests": len(latest), "runs": len(runs), "verdicts": counts})
 
 
@@ -821,7 +822,15 @@ def _trial_round(svc, project: str, round_id: str) -> dict:
         _project(conn, project)
         explicit = next((x for x in _explicit_rounds(conn, project) if x["row"]["key"] == round_id), None)
         if explicit:
-            ids = [i["id"] for i in explicit["items"] if i["id"] is not None]
+            voided = conn.execute("""
+                select r.id, t.key as test_key, v.version as test_version, v.title, r.environment, r.status, r.verdict,
+                       r.created_at, r.finished_at, u.name as author,
+                       (select count(*) from evidence e where e.run_id = r.id) as evidence
+                from runs r join test_versions v on v.id = r.test_version_id join tests t on t.id = v.test_id
+                join users u on u.id = r.author_id
+                where r.trial_round_id = %s and r.voided_at is not null order by r.created_at, r.id""",
+                                   (explicit["row"]["id"],)).fetchall()
+            ids = [i["id"] for i in explicit["items"] if i["id"] is not None] + [v["id"] for v in voided]
             bugs = _bugs_by_run(conn, ids)
             runs = [_plain({"id": i["id"], "test_key": i["test_key"],
                             "test_version": i["test_version"] or i["latest_version"],
@@ -830,6 +839,9 @@ def _trial_round(svc, project: str, round_id: str) -> dict:
                             "verdict": i["verdict"], "created_at": i["created_at"], "finished_at": i["finished_at"],
                             "author": i["author"], "evidence": i["evidence"] or 0, "tries": i["tries"],
                             "bugs": bugs.get(str(i["id"]), []) if i["id"] else []}) for i in explicit["items"]]
+            runs += [_plain({**{k: v[k] for k in ("id", "test_key", "test_version", "title", "environment", "status",
+                                                  "verdict", "created_at", "finished_at", "author", "evidence")},
+                             "tries": 0, "voided": True, "bugs": bugs.get(str(v["id"]), [])}) for v in voided]
             return {"round": explicit["summary"], "runs": runs}
         rounds = _rounds(_trial_rows(conn, project))
         goals = _round_goals(conn, project, rounds)
@@ -840,13 +852,19 @@ def _trial_round(svc, project: str, round_id: str) -> dict:
     tries: dict[str, int] = {}
     latest = {}
     for r in found:
+        if r["voided_at"]:
+            continue  # listed after the live runs, marked void; never a draft's latest run or a try
         tries[r["test_key"]] = tries.get(r["test_key"], 0) + 1
         latest[r["test_key"]] = r
     items = sorted(latest.values(), key=lambda r: r["seq"])
+    voided = [r for r in found if r["voided_at"]]
+    keys = ("id", "test_key", "test_version", "title", "environment", "status", "verdict", "created_at", "finished_at",
+            "author", "evidence")
     return {"round": {**_round_summary(found), "goal": goals.get(round_id)},
-            "runs": [_plain({**{k: r[k] for k in ("id", "test_key", "test_version", "title", "environment", "status",
-                                                  "verdict", "created_at", "finished_at", "author", "evidence")},
-                             "tries": tries[r["test_key"]], "bugs": bugs.get(str(r["id"]), [])}) for r in items]}
+            "runs": [_plain({**{k: r[k] for k in keys}, "tries": tries[r["test_key"]],
+                             "bugs": bugs.get(str(r["id"]), [])}) for r in items]
+            + [_plain({**{k: r[k] for k in keys}, "tries": 0, "voided": True,
+                       "bugs": bugs.get(str(r["id"]), [])}) for r in voided]}
 
 
 # ---- bugs ----

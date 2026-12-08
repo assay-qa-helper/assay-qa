@@ -726,8 +726,30 @@ def test_trial_round_ignores_void_runs_and_counts_data_issue(svc, project):
     d = q.trial_round(svc, "ACME", rnd["key"])
     assert d["round"]["verdicts"] == {"runnable": 1, "mismatch": 0, "not_runnable": 0, "data_issue": 1,
                                       "unfinished": 0, "not_run": 1}
-    assert [(r["test_key"], r["verdict"]) for r in d["runs"]] == [(a, "runnable"), (b, "data_issue"), (c, None)]
-    assert q.trial_runs(svc, "ACME")["total"] == 2  # a voided trial run is not listed
+    # the item whose only run was voided shows not run; the void run is still listed, marked void
+    assert [(r["test_key"], r["verdict"], r.get("voided", False)) for r in d["runs"]] == [
+        (a, "runnable", False), (b, "data_issue", False), (c, None, False), (c, "mismatch", True)]
+    assert d["runs"][2]["status"] == "not_run" and d["runs"][2]["tries"] == 0
+    assert q.trial_runs(svc, "ACME")["total"] == 3  # listed, but never counted in the round
+    with svc.db.connect() as conn:
+        sums = q.run_summaries(svc, conn, [d["runs"][3]["id"]])
+    assert list(sums.values())[0]["voided"] is True
+
+
+def test_grouped_round_lists_void_run_but_counts_only_real(svc, project):
+    a = svc.draft_test("ACME", "A", "", [Step("a", "b")]).key
+    r1 = svc.start_run(a, 1, "staging", kind="trial")
+    pass_steps(svc, r1.id)
+    svc.finish_run(r1.id, "ok", "runnable")
+    r2 = svc.start_run(a, 1, "staging", kind="trial")
+    svc.finish_run(r2.id, "bad", "mismatch")
+    svc.void_run(r2.id, "wrong data")
+    [rnd] = q.trial_rounds(svc, "ACME")["rounds"]
+    assert (rnd["tests"], rnd["runs"]) == (1, 1)
+    assert rnd["verdicts"]["runnable"] == 1 and rnd["verdicts"]["mismatch"] == 0
+    d = q.trial_round(svc, "ACME", rnd["id"])
+    assert [(r["verdict"], r.get("voided", False), r["tries"]) for r in d["runs"]] == [
+        ("runnable", False, 1), ("mismatch", True, 0)]
 
 
 def test_run_page_void_banner(svc, project):

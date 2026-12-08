@@ -56,10 +56,10 @@ export function TrialRunList({ project, runs, showTest = true }) {
     <thead><tr>${showTest ? html`<th>Test</th><th>Title</th>` : null}<th>Version</th><th>Verdict</th>
       <th>Environment</th><th>Evidence</th><th>When</th></tr></thead>
     <tbody>${runs.map((r) => html`
-      <tr key=${r.id || r.test_key}>
+      <tr key=${r.id || r.test_key} class=${r.voided ? "void" : ""}>
         ${showTest ? html`<td><a href=${`#/p/${enc(project)}/tests/${enc(r.test_key)}`}>${r.test_key}</a></td>
           <td>${r.title}</td>` : null}
-        <td>v${r.test_version}</td><td><${VerdictText} verdict=${r.verdict || r.status} />${r.tries > 1
+        <td>v${r.test_version}</td><td>${r.voided ? html`<span class="pill grey">void</span> ` : null}<${VerdictText} verdict=${r.verdict || r.status} />${r.tries > 1
           ? html` <span class="muted small">· tried ${r.tries}×</span>` : null}<${BugChips} project=${project}
           bugs=${r.bugs} /></td>
         <td>${r.environment}</td><td>${r.evidence || "—"}</td>
@@ -70,7 +70,7 @@ export function TrialRunList({ project, runs, showTest = true }) {
   </table>`;
 }
 
-const TRIAL_WORDS = [["runnable", "runnable"], ["mismatch", "mismatch"], ["not_runnable", "not runnable"],
+const TRIAL_WORDS = [["runnable", "runnable"], ["mismatch", "mismatch"], ["not_runnable", "not runnable"], ["data_issue", "Data issue"],
                      ["unfinished", "unfinished"], ["not_run", "not run yet"]];
 
 function TrialCounts({ verdicts }) {

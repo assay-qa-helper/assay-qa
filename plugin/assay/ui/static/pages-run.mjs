@@ -363,7 +363,7 @@ function Header({ d, onView }) {
       ${run.execution_key ? html` · <a href=${`#/p/${enc(d.project)}/executions/${enc(run.execution_key)}`}>${run.execution_key}</a>`
         : ""}${run.kind === "trial" ? " · trial run" : ""}</div>
     ${run.voided_at ? html`<div class="void-banner" role="note"><b>Void:</b> ${run.void_reason}${run.replaced_by
-      ? html` · replaced by <a href=${`#/runs/${enc(run.replaced_by)}`} target="_blank" rel="noopener">another run ↗</a>` : null}</div>` : null}
+      ? html` · replaced by <a href=${`#/runs/${enc(run.replaced_by)}`} target="_blank" rel="noopener">run ${String(run.replaced_by).slice(0, 8)} ↗</a>` : null}</div>` : null}
     ${run.video === "unavailable" ? html`<div class="muted small">Video unavailable: ${run.video_reason}</div>` : null}
     <div class="actions">
       <${ExportButton} kind="run" id=${run.id} />
