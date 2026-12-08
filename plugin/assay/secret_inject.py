@@ -27,10 +27,23 @@ def value_for(alias: str, field: str | None) -> str:
     return value
 
 
-def fill(alias: str, field: str | None, target: str, session: str) -> dict:
+def pick_field(alias: str, field: str | None, fields: list[str]) -> str:
+    """The field of a registered credential to use. Only the fields the credential registers are allowed."""
+    if field is None:
+        if len(fields) == 1:
+            return fields[0]
+        raise Invalid(f"credential `{alias}` has several fields; pass --field (one of {fields})")
+    if field not in fields:
+        raise Invalid(f"credential `{alias}` has no field `{field}` (fields: {fields})")
+    return field
+
+
+def fill(alias: str, field: str | None, target: str, session: str, fields: list[str]) -> dict:
+    """`fields` are the fields registered for `alias` in the project's credentials; other stored secrets are refused."""
+    field = pick_field(alias, field, fields)
     value = value_for(alias, field)
-    try:
-        proc = subprocess.run([DRIVER, f"-s={session}", "fill", target, value],
+    try:  # `--` so that a value starting with `-` is a positional argument, not an option
+        proc = subprocess.run([DRIVER, f"-s={session}", "fill", target, "--", value],
                               capture_output=True, timeout=TIMEOUT)
     except FileNotFoundError:
         raise Invalid(f"{DRIVER} is not installed or not on PATH") from None
@@ -45,13 +58,11 @@ def _var(alias: str, field: str | None) -> str:
     return re.sub("[^A-Z0-9]", "_", _key(alias, field).replace(".", "_").upper())
 
 
-def run_with_env(alias: str, command: list[str]) -> dict:
+def run_with_env(alias: str, fields: list[str], command: list[str]) -> dict:
+    """Run `command` with every registered field of credential `alias` in its environment."""
     if not command:
         raise Invalid("no command to run; use: assay secret env <alias> -- <command…>")
-    prov = secrets.provider()
-    prefix = f"{alias}."
-    fields = [k[len(prefix):] for k in sorted(prov.aliases()) if k.startswith(prefix)]
-    keys = [(alias, f) for f in fields] if fields else [(alias, None)]
+    keys = [(alias, f) for f in fields]
     env = {k: v for k, v in os.environ.items() if not k.startswith("ASSAY_SECRET_")}
     names = []
     for a, f in keys:

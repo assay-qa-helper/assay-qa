@@ -12,11 +12,17 @@ name: every run gets its own, so parallel runs never share a browser. Install: `
 credential the user stored (`assay credential list` shows the aliases and their fields): for each field,
 `assay secret fill <alias> --field username|password --target <ref> --session $S` (`<ref>` is the field's
 element ref from the latest snapshot). Assay types the value itself and prints nothing; never type a
-secret with `fill` or `type`, and never print one. A credential that is not stored on this machine is a
+secret with `fill` or `type`, and never print one. Only credentials registered with `assay credential add`
+can be filled; any other stored secret is refused. A credential that is not stored on this machine is a
 `missing_prerequisite` step (see the skill).
-- **API tools** (curl, a test script) that need a stored secret run through
-  `assay secret env <alias> -- <command>`: the value reaches the command as an environment variable named
-  from the key (`alias.password` becomes `ALIAS_PASSWORD`), and the output is scrubbed.
+- After `secret fill` the **username** can show in the snapshots you read (a textbox's current value is part
+  of the snapshot), so it can reach the transcript. A password field's value is not shown. Do not copy a
+  username into an actual result, reason or label by hand.
+- **API tools** (curl, a test script) that need a stored secret: `assay secret env` is for the main session
+  only, and a subagent is refused. Record the step as `blocked` and say in the observation that the main
+  session has to make that call.
+- The value is passed to `playwright-cli` as a command argument, so it is visible in the process list on
+  this machine while the fill runs (fine on a single-user machine).
 
 ## Resize
 

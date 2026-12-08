@@ -85,7 +85,8 @@ def test_no_secret_value_anywhere_after_secret_fill(svc, db, approved, project, 
     run = run_cmd("run", "start", approved.key, "--version", 1, "--env", "qa", "--agent-run", ar.id)["run"]
     rid = run["id"]
 
-    run_cmd("secret", "fill", "paypal_test_account", "--field", "password", "--target", "e12", "--session", "s1")
+    run_cmd("secret", "fill", "paypal_test_account", "--field", "password", "--target", "e12", "--session", "s1",
+            "--project", "ACME")
     run_cmd("run", "step", rid, 2, "--status", "assertion_failed", "--expected", "Shared",
             "--actual", f"typed {VALUE} into the field", "--reason", f"wrong page after {VALUE}")
 

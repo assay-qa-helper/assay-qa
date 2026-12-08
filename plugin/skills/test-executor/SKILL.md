@@ -65,7 +65,9 @@ main session does that.
 
    The verdict follows the step results: `pass` (and `runnable` in trial mode) needs every step recorded
    as `passed`, and `assay run finish` refuses it otherwise. With any other verdict, steps you did not
-   record are stored as `not_run`.
+   record are stored as `not_run`. `fail` and `blocked` need at least one recorded step that did not pass
+   (`assay run step <run_id> <n> --status … --reason …`) or at least one `--observation`;
+   `assay run finish` refuses them otherwise.
 
    Write what actually happened to a file and run
    `assay run finish <run_id> --verdict pass|fail|blocked --actual-file <file> [--observation "…"]…`.

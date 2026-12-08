@@ -1,7 +1,9 @@
 """Secrets providers and scrubbing. Secret values are never printed, logged or put in errors."""
 from __future__ import annotations
 
+import base64
 import html
+import json
 import os
 import urllib.parse
 from typing import Protocol
@@ -54,11 +56,18 @@ def provider() -> SecretsProvider:
     return _PROVIDERS[name]()
 
 
+def _b64(text: str) -> str:
+    return base64.b64encode(text.encode("utf-8")).decode("ascii")
+
+
 def known_values() -> list[str]:
-    """Every stored secret value and ASSAY_SECRET_* env value of 4+ characters, longest first, distinct."""
+    """Every stored secret value and ASSAY_SECRET_* env value of 4+ characters, plus the base64 form of each
+    value and of `username:password` for every credential that has both fields (the Basic auth header form),
+    longest first, distinct."""
     prov = provider()
     values: set[str] = set()
-    for alias in prov.aliases():
+    aliases = prov.aliases()
+    for alias in aliases:
         value = prov.get(alias)
         if value:
             values.add(value)
@@ -66,7 +75,15 @@ def known_values() -> list[str]:
     for name, value in os.environ.items():
         if name.startswith("ASSAY_SECRET_") and value:
             values.add(value)
-    return sorted((v for v in values if len(v) >= MIN_SCRUB_LENGTH), key=lambda v: (-len(v), v))
+    raw = {v for v in values if len(v) >= MIN_SCRUB_LENGTH}
+    out = set(raw)
+    out.update(_b64(v) for v in raw)
+    for alias in aliases:
+        if alias.endswith(".password"):
+            user, password = prov.get(alias[:-len("password")] + "username"), prov.get(alias)
+            if user and password:
+                out.add(_b64(f"{user}:{password}"))
+    return sorted(out, key=lambda v: (-len(v), v))
 
 
 def scrub(text: str | None, values: list[str] | None = None) -> str | None:
@@ -76,8 +93,9 @@ def scrub(text: str | None, values: list[str] | None = None) -> str | None:
         return text
     forms: set[str] = set()
     for value in (known_values() if values is None else values):
-        forms.update((value, html.escape(value), urllib.parse.quote(value, safe=""),
-                      urllib.parse.quote_plus(value)))
+        forms.update((value, html.escape(value), html.escape(value, quote=False),
+                      urllib.parse.quote(value, safe=""), urllib.parse.quote_plus(value),
+                      json.dumps(value)[1:-1], json.dumps(value, ensure_ascii=False)[1:-1]))
     for form in sorted(forms, key=lambda f: (-len(f), f)):
         if form:
             text = text.replace(form, REDACTED)

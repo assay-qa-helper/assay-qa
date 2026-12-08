@@ -160,7 +160,7 @@ def test_evidence_step_out_of_range_invalid(svc, two_step, tmp_path, step):
 
 def test_evidence_after_run_allowed_only_with_flag(svc, two_step, tmp_path):
     run = svc.start_run(two_step.key, 1, "local")
-    svc.finish_run(run.id, "x", "blocked")
+    svc.finish_run(run.id, "x", "blocked", ["stopped"])
     f = tmp_path / "s.png"
     f.write_bytes(PNG)
     with pytest.raises(Invalid):

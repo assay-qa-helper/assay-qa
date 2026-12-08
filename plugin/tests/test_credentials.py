@@ -148,7 +148,7 @@ def test_known_values_include_file_value_under_env_override(monkeypatch):
     secrets.provider().set("x", "from-file-1")
     monkeypatch.setenv("ASSAY_SECRET_X", "from-env-22")
     assert secrets.provider().get("x") == "from-env-22"
-    assert set(secrets.known_values()) == {"from-file-1", "from-env-22"}
+    assert {"from-file-1", "from-env-22"} <= set(secrets.known_values())
     assert secrets.scrub("a from-file-1 b from-env-22") == "a [redacted secret] b [redacted secret]"
 
 

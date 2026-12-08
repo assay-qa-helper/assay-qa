@@ -190,3 +190,16 @@ def test_bug_create_refuses_tmp_html_attachment(run_cli, svc, acme, tmp_path, mo
     f.write_text(json.dumps({"summary": "S", "description": "D", "attachments": [str(page)]}))
     out = run_cli("bug", "create", "--file", str(f), ok=False)
     assert out["error"]["code"] == "invalid" and "page HTML stays in Assay" in out["error"]["message"]
+
+
+def test_bug_create_refuses_kind_null_html_evidence(run_cli, svc, acme, tmp_path, monkeypatch):
+    """Evidence stored before kinds existed (kind NULL, text/html) is page HTML too."""
+    ev = _page_html(svc, acme, tmp_path)
+    with svc.db.connect() as conn:
+        conn.execute("update evidence set kind = null where id = %s", (ev.id,))
+    monkeypatch.setattr(connectors, "for_project", lambda project: pytest.fail("must not reach the tracker"))
+    run_cli("project", "use", "ACME")
+    f = tmp_path / "bug.json"
+    f.write_text(json.dumps({"summary": "S", "description": "D", "attachments": [ev.path]}))
+    out = run_cli("bug", "create", "--file", str(f), ok=False)
+    assert out["error"]["code"] == "invalid" and "page HTML stays in Assay" in out["error"]["message"]

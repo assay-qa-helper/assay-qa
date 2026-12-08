@@ -60,7 +60,7 @@ def test_step_rerecorded_replaces(svc, run):
 
 
 def test_step_after_finish_refused(svc, run):
-    svc.finish_run(run.id, "x", "fail")
+    svc.finish_run(run.id, "x", "fail", ["page crashed"])
     with pytest.raises(Invalid, match="finished"):
         svc.record_step(run.id, 1, "passed")
 
@@ -94,9 +94,30 @@ def test_runnable_trial_needs_all_passed(svc, project):
 
 def test_fail_fills_unrecorded_as_not_run(svc, run):
     svc.record_step(run.id, 1, "passed")
-    svc.finish_run(run.id, "x", "fail")
+    svc.finish_run(run.id, "x", "fail", ["the app crashed after step 1"])
     got = svc.get_run(run.id)
     assert [(s.step, s.status) for s in got.steps] == [(1, "passed"), (2, "not_run")]
+
+
+@pytest.mark.parametrize("verdict", ["fail", "blocked"])
+def test_fail_or_blocked_needs_a_failing_step_or_an_observation(svc, run, verdict):
+    with pytest.raises(Invalid, match=r"assay run step .*--observation"):
+        svc.finish_run(run.id, "x", verdict)
+    svc.record_step(run.id, 1, "passed")  # passed steps alone do not explain a failure
+    with pytest.raises(Invalid, match="observation"):
+        svc.finish_run(run.id, "x", verdict)
+    assert svc.get_run(run.id).status == "running"
+
+
+def test_fail_with_non_passed_step_is_accepted(svc, run):
+    svc.record_step(run.id, 1, "skipped")
+    assert svc.finish_run(run.id, "x", "blocked").verdict == "blocked"
+
+
+def test_fail_with_observation_only_summarises_observations(svc, run):
+    got = svc.finish_run(run.id, "x", "fail", ["login page returned 500", "  ", "retry also failed"])
+    assert got.failure_summary == "failed with 2 observation(s): login page returned 500; retry also failed"
+    assert [s.status for s in got.steps] == ["not_run", "not_run"]
 
 
 def test_run_show_has_rule_and_summary(svc, approved, run):
@@ -125,3 +146,21 @@ def test_cli_run_step(run_cli, svc, run, tmp_path):
     assert out["step"]["actual"] == "nope"
     shown = run_cli("run", "show", run.id)
     assert shown["run"]["failure_summary"] == "1 of 2 steps failed: step 2 mismatch"
+
+
+def test_credential_alias_must_be_well_formed(svc, run):
+    for bad in ("hunter2 is my password", "a.b", "x" * 65, "-lead"):
+        with pytest.raises(Invalid, match="alias"):
+            svc.record_step(run.id, 1, "missing_prerequisite", reason="r", credential_alias=bad)
+    assert svc.record_step(run.id, 1, "missing_prerequisite", credential_alias="paypal-test").credential_alias \
+        == "paypal-test"
+
+
+def test_evidence_label_is_scrubbed(svc, run, tmp_path):
+    from assay import secrets
+    secrets.provider().set("acct.password", "Hunter2-Secret")
+    f = tmp_path / "s.txt"
+    f.write_text("x")
+    ev = svc.add_evidence(run.id, f, "step 2: logged in as Hunter2-Secret")
+    assert ev.label == "step 2: logged in as [redacted secret]"
+    assert svc.get_run(run.id).evidence[0].label == ev.label

@@ -5,11 +5,15 @@ Reads names, sizes and sha256 hashes only; never opens a file for display, copie
 from __future__ import annotations
 
 import hashlib
+import re
 import uuid
 from pathlib import Path
 
 from assay import paths
 from assay.service import runs
+
+
+_RAW_HTML = re.compile(r"(?i)^step-?0*(\d+)\.html?$")
 
 
 def _sha256(path: Path) -> str:
@@ -40,8 +44,11 @@ def sweep(svc, project: str | None = None, run_id: str | None = None) -> dict:
                                join tests t on t.id = v.test_id join projects p on p.id = t.project_id""").fetchall()
         known = {str(r["id"]): r for r in rows}
         attached: dict[str, set[str]] = {}
-        for e in conn.execute("select run_id, sha256 from evidence").fetchall():
+        html_steps: dict[str, set[int]] = {}  # steps with stored page HTML (redacted: its hash is not the file's)
+        for e in conn.execute("select run_id, sha256, step, kind from evidence").fetchall():
             attached.setdefault(str(e["run_id"]), set()).add(e["sha256"])
+            if e["kind"] == "page_html" and e["step"] is not None:
+                html_steps.setdefault(str(e["run_id"]), set()).add(e["step"])
     for folder in sorted(root.iterdir()):
         if folder.is_symlink() or not folder.is_dir() or not _is_uuid(folder.name):
             continue
@@ -53,9 +60,13 @@ def sweep(svc, project: str | None = None, run_id: str | None = None) -> dict:
         if (project and run["project_key"] != project) or (run_id and folder.name != run_id):
             continue
         have = attached.get(folder.name, set())
+        html_have = html_steps.get(folder.name, set())
         loose = []
         for f in sorted(folder.rglob("*")):
             if f.is_symlink() or not f.is_file():
+                continue
+            m = _RAW_HTML.match(f.name) if f.parent == folder else None
+            if m and int(m.group(1)) in html_have:  # attached as page HTML already; only the redacted copy is stored
                 continue
             size = f.stat().st_size
             too_large = size > runs.MAX_EVIDENCE_BYTES  # such a file could not be attached; do not read it

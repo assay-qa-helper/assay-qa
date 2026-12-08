@@ -89,7 +89,7 @@ def test_attach_marks_after_run_and_step_from_name(svc, two_steps):
     f.write_bytes(b"png")
     g = _folder(two_steps) / "step-02.png"
     g.write_bytes(b"png2")
-    svc.finish_run(two_steps.id, "x", "blocked")
+    svc.finish_run(two_steps.id, "x", "blocked", ["stopped"])
     out = late_attach.attach(svc, str(two_steps.id), g, None, None, None)
     ev = out["evidence"][0]
     assert ev["step"] == 2 and ev["attached_after_run"] is True and ev["kind"] == "screenshot"
@@ -106,7 +106,7 @@ def test_attach_running_run_refused(svc, run):
 
 
 def test_attach_outside_run_folder_refused(svc, run, tmp_path):
-    svc.finish_run(run.id, "x", "blocked")
+    svc.finish_run(run.id, "x", "blocked", ["stopped"])
     folder = _folder(run)
     (folder / "ok.png").write_bytes(b"ok")
     outside = tmp_path / "other" / "x.png"
@@ -127,7 +127,7 @@ def test_attach_outside_run_folder_refused(svc, run, tmp_path):
 
 
 def test_attach_raw_network_file_refused(svc, run):
-    svc.finish_run(run.id, "x", "blocked")
+    svc.finish_run(run.id, "x", "blocked", ["stopped"])
     net = _folder(run) / "net"
     net.mkdir()
     (net / "2.txt").write_text("authorization: Bearer abc")
@@ -136,7 +136,7 @@ def test_attach_raw_network_file_refused(svc, run):
 
 
 def test_attach_network_redacts(svc, run):
-    svc.finish_run(run.id, "x", "blocked")
+    svc.finish_run(run.id, "x", "blocked", ["stopped"])
     shutil.copytree(NET_FIX, _folder(run) / "net")
     out = late_attach.attach(svc, str(run.id), None, None, None, None, network=True)
     ev = out["evidence"][0]
@@ -150,7 +150,7 @@ def test_attach_network_redacts(svc, run):
 
 
 def test_attached_file_leaves_sweep(svc, two_steps):
-    svc.finish_run(two_steps.id, "x", "blocked")
+    svc.finish_run(two_steps.id, "x", "blocked", ["stopped"])
     f = _folder(two_steps) / "step-01.png"
     f.write_bytes(b"pic")
     assert evidence_sweep.sweep(svc)["runs"]
@@ -159,7 +159,7 @@ def test_attached_file_leaves_sweep(svc, two_steps):
 
 
 def test_attach_step_required_unless_network_video_console(svc, run):
-    svc.finish_run(run.id, "x", "blocked")
+    svc.finish_run(run.id, "x", "blocked", ["stopped"])
     f = _folder(run) / "notes.txt"
     f.write_text("n")
     with pytest.raises(Invalid, match="step"):
@@ -169,9 +169,50 @@ def test_attach_step_required_unless_network_video_console(svc, run):
 
 
 def test_attach_cli_needs_exactly_one_of_file_or_network(svc, run, run_cli):
-    svc.finish_run(run.id, "x", "blocked")
+    svc.finish_run(run.id, "x", "blocked", ["stopped"])
     run_cli("evidence", "attach", str(run.id), ok=False)
     f = _folder(run) / "step-1.png"
     f.write_bytes(b"p")
     run_cli("evidence", "attach", str(run.id), str(f), "--network", ok=False)
     assert run_cli("evidence", "attach", str(run.id), str(f))["evidence"][0]["step"] == 1
+
+
+# ---- page HTML: kind inference and the sweep ----
+def test_html_without_kind_is_page_html_and_redacted(svc, run, tmp_path):
+    f = tmp_path / "step-01.html"
+    f.write_text('<html><body><script>token()</script><input type="hidden" name="csrf" value="CSRFSECRET">'
+                 '<p>hello</p></body></html>')
+    ev = svc.add_evidence(str(run.id), f, "page")
+    assert ev.kind == "page_html"
+    stored = Path(ev.path).read_text()
+    assert "CSRFSECRET" not in stored and "token()" not in stored and "hello" in stored
+    g = tmp_path / "other.htm"
+    g.write_text("<p>x</p>")
+    assert svc.add_evidence(str(run.id), g, "page2").kind == "page_html"
+    txt = tmp_path / "notes.txt"
+    txt.write_text("plain")
+    assert svc.add_evidence(str(run.id), txt, "notes").kind is None
+
+
+def test_sweep_treats_raw_page_html_as_attached_once_page_html_exists_for_that_step(svc, two_steps):
+    folder = _folder(two_steps)
+    raw = folder / "step-01.html"
+    raw.write_text('<html><body><input type="hidden" name="csrf" value="CSRFSECRET"><p>a</p></body></html>')
+    other = folder / "step-02.html"
+    other.write_text("<p>b</p>")
+    assert {Path(f["path"]).name for f in evidence_sweep.sweep(svc)["runs"][0]["unattached"]} == {
+        "step-01.html", "step-02.html"}
+    svc.add_evidence(str(two_steps.id), raw, "page", 1, "page_html")
+    left = {Path(f["path"]).name for f in evidence_sweep.sweep(svc)["runs"][0]["unattached"]}
+    assert left == {"step-02.html"}  # the stored copy is redacted, so the hash differs; step and kind match
+
+
+def test_late_attach_html_without_kind_is_redacted_and_kept_from_the_tracker(svc, two_steps):
+    folder = _folder(two_steps)
+    raw = folder / "step-02.html"
+    raw.write_text('<html><body><input type="hidden" name="csrf" value="CSRFSECRET"><p>b</p></body></html>')
+    svc.finish_run(two_steps.id, "x", "fail", ["stopped"])
+    ev = late_attach.attach(svc, str(two_steps.id), raw, None, None, None)["evidence"][0]
+    assert ev["kind"] == "page_html" and ev["step"] == 2
+    assert "CSRFSECRET" not in Path(ev["path"]).read_text()
+    assert ev["path"] in svc.page_html_paths()

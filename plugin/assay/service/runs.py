@@ -15,6 +15,7 @@ from assay.html_redact import redact_html
 from assay.models import Evidence, Run, RunStep
 from assay.secrets import known_values, scrub
 from assay.service.base import ServiceBase
+from assay.service.credentials import ALIAS_RE
 
 MAX_EVIDENCE_BYTES = 200 * 1024 * 1024  # room for a video of a long run
 mimetypes.add_type("video/webm", ".webm")
@@ -60,7 +61,8 @@ def _prepare_evidence_bytes(path: Path, kind, media) -> bytes | None:
 
 def page_html_paths(conn) -> set[str]:
     """Stored paths of page HTML evidence: Assay keeps these; they are never attached to tracker issues."""
-    return {r["path"] for r in conn.execute("select path from evidence where kind = 'page_html'")}
+    return {r["path"] for r in conn.execute(
+        "select path from evidence where kind = 'page_html' or (kind is null and media_type = 'text/html')")}
 
 
 class RunsMixin(ServiceBase):
@@ -76,6 +78,10 @@ class RunsMixin(ServiceBase):
                                           if x.status == "missing_prerequisite" and x.credential_alias
                                           else x.status.replace("_", " ")) for x in failing]
             summary = f"{len(failing)} of {len(self._version_steps(conn, r))} steps failed: " + ", ".join(parts)
+        elif r["verdict"] in ("fail", "blocked") and r["observations"]:
+            obs = list(r["observations"])
+            word = "failed" if r["verdict"] == "fail" else "blocked"
+            summary = f"{word} with {len(obs)} observation(s): " + "; ".join(obs)
         return Run(r["id"], r["test_key"], r["test_version"], r["environment"], r["method"], r["driver"], r["status"],
                    r["actual"], r["verdict"], list(r["observations"]), ev, r["author"], r["created_at"], r["finished_at"],
                    r["kind"], r["execution_key"], steps, summary)
@@ -105,6 +111,8 @@ class RunsMixin(ServiceBase):
                     expected: str | None = None, credential_alias: str | None = None) -> RunStep:
         if status not in STEP_STATUSES:
             raise Invalid(f"step status must be one of {list(STEP_STATUSES)}")
+        if credential_alias and not ALIAS_RE.match(credential_alias):
+            raise Invalid("a credential alias is letters, digits, '_' or '-' (no '.'), up to 64 characters")
         if credential_alias and status != "missing_prerequisite":
             raise Invalid("a credential belongs only to a missing_prerequisite step")
         reason = (reason or "").strip()
@@ -239,7 +247,8 @@ class RunsMixin(ServiceBase):
             raise Invalid(f"evidence kind must be one of {list(EVIDENCE_KINDS)}, not `{kind}`")
         media = mimetypes.guess_type(file.name)[0] or "application/octet-stream"
         if kind is None:
-            kind = "screenshot" if media.startswith("image/") else "video" if media.startswith("video/") else None
+            kind = ("screenshot" if media.startswith("image/") else "video" if media.startswith("video/")
+                    else "page_html" if media == "text/html" else None)
         size = file.stat().st_size
         if size > MAX_EVIDENCE_BYTES:
             raise Invalid(f"evidence file is {size} bytes; the limit is {MAX_EVIDENCE_BYTES}")
@@ -273,7 +282,8 @@ class RunsMixin(ServiceBase):
             row = conn.execute("""insert into evidence (run_id, label, sha256, path, size_bytes, media_type, step, kind,
                                                         attached_after_run)
                                   values (%s,%s,%s,%s,%s,%s,%s,%s,%s) returning *""",
-                               (run["id"], label, sha, str(dest), size, media, step, kind, after_run)).fetchone()
+                               (run["id"], scrub(label, known_values()), sha, str(dest), size, media, step, kind,
+                                after_run)).fetchone()
         return Evidence(row["id"], row["run_id"], row["label"], sha, size, media, str(dest), step, kind, after_run)
 
     def finish_run(self, run_id, actual: str, verdict: str, observations=()) -> Run:
@@ -302,6 +312,11 @@ class RunsMixin(ServiceBase):
                     if recorded[i] != "passed":
                         raise Invalid(f"cannot {verdict}: step {i} is {recorded[i]}")
             else:
+                if verdict in ("fail", "blocked") and not observations and \
+                        all(s == "passed" for s in recorded.values()):
+                    raise Invalid(f"a {verdict} run needs at least one step that did not pass or one observation; "
+                                  f"record the failing step: assay run step {run['id']} <n> --status "
+                                  f"assertion_failed --actual … --reason …, or pass --observation \"…\"")
                 for i, vs in enumerate(vsteps, 1):
                     if i not in recorded:
                         conn.execute("""insert into run_steps (run_id, step, status, action, expected, actual, reason)

@@ -3,8 +3,8 @@ import sys
 
 from assay import config, secrets
 from assay.cli import arg, command
-from assay.cli._common import PROJECT_ARG, backend
-from assay.errors import Invalid
+from assay.cli._common import PROJECT_ARG, backend, project_key
+from assay.errors import Invalid, Unavailable
 
 
 @command("config", "show", help="Show the effective per-user configuration")
@@ -39,7 +39,12 @@ def secret_status(args):
     prov = secrets.provider()
     out = {"alias": args.alias, "status": "present" if prov.get(args.alias) is not None else "missing"}
     project = args.project or config.load().get("active_project")
-    cred = next((c for c in backend().list_credentials(project) if c.alias == args.alias), None) if project else None
+    try:
+        cred = (next((c for c in backend().list_credentials(project) if c.alias == args.alias), None)
+                if project else None)
+    except Unavailable:  # the database cannot be reached: this command must still answer
+        cred = None
+        out["note"] = "the database is not reachable, so per-field status is not shown"
     if cred:  # a registered credential: its status is per field
         out["fields"] = {f: "present" if cred.set_here[f] else "missing" for f in cred.fields}
         out["status"] = "present" if all(cred.set_here.values()) else "missing"
@@ -54,16 +59,28 @@ def secret_forget(args):
     return {"alias": args.alias, "forgotten": existed}
 
 
-@command("secret", "fill", help="Fill a browser field with a stored secret (the value is never printed)",
-         args=[arg("alias"), arg("--target", required=True), arg("--session", required=True), arg("--field")])
+def _registered_fields(args) -> list[str]:
+    """Fields of the credential `alias` registered in the project. Any other stored secret (the database password,
+    tracker tokens) is refused; the message names the alias, never a value."""
+    project = project_key(args)
+    cred = next((c for c in backend().list_credentials(project) if c.alias == args.alias), None)
+    if not cred:
+        raise Invalid(f"`{args.alias}` is not a credential registered in {project}; this command only uses "
+                      f"registered credentials (assay credential list)")
+    return list(cred.fields)
+
+
+@command("secret", "fill", help="Fill a browser field with a registered credential's value (never printed)",
+         args=[arg("alias"), arg("--target", required=True), arg("--session", required=True), arg("--field"),
+               PROJECT_ARG])
 def secret_fill(args):
     from assay import secret_inject
-    return secret_inject.fill(args.alias, args.field, args.target, args.session)
+    return secret_inject.fill(args.alias, args.field, args.target, args.session, _registered_fields(args))
 
 
-@command("secret", "env", help="Run a command with a stored secret in its environment; output is scrubbed",
-         args=[arg("alias"), arg("cmd", nargs=argparse.REMAINDER)])
+@command("secret", "env", help="Run a command with a registered credential in its environment; output is scrubbed",
+         args=[PROJECT_ARG, arg("alias"), arg("cmd", nargs=argparse.REMAINDER)])
 def secret_env(args):
     from assay import secret_inject
     cmd = args.cmd[1:] if args.cmd[:1] == ["--"] else args.cmd
-    return secret_inject.run_with_env(args.alias, cmd)
+    return secret_inject.run_with_env(args.alias, _registered_fields(args), cmd)

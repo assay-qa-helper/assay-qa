@@ -56,6 +56,7 @@ bash_patterns:
   approve: '\bassay["'']?\s+(gate\s+(approve|clear)|session\s+(close|cancel)|test\s+(approve|obsolete|restore|needs-change)|kb\s+(confirm|dispute)|bug\s+(create|link|dismiss|import)|explore\s+approve|area\s+(policy|confirm)|review\s+confirm|frontier\s+exclude|role\s+forget|project\s+reset)\b'
   tracker_write: '\bassay["'']?\s+story\s+(comment|tag)\b'
   browser: '\bplaywright-cli\b'
+  secret_fill: '\bassay["'']?\s+secret\s+fill\b'
   repo_write: '\bgit\b[^|;&]*?\s(commit|push|checkout|switch|reset|merge|rebase|clean|stash|apply|am|cherry-pick|revert|restore|rm|mv|add|tag|pull|init|clone|update-ref|config|gc|notes|worktree|submodule|replace|filter-branch|branch\s+-[dDmMcCf])\b'
   gh_write: '\bgh\s+(?!(pr\s+(view|list|diff|checks|status)|issue\s+(view|list)|repo\s+view|search|auth\s+status|run\s+(view|list))\b)\S+'
 
@@ -81,7 +82,7 @@ profiles:
       - '\bassay["'']?\s+trial\s+(start|finish)\b'
       - '\bassay["'']?\s+run\s+start\b(?![^|;&\n]*\s--(execution|trial)\b)'
       - '\bassay["'']?\s+(project\s+set|config\s+set|kb\s+revise)\b'
-      - '\bassay["'']?\s+secret\s+(set|forget)\b'
+      - '\bassay["'']?\s+secret\s+(set|forget|env)\b'
       - '\bassay["'']?\s+credential\s+(add|remove)\b'
       - '\bassay["'']?\s+evidence\s+attach\b'
       - 'python[0-9.]*\s+(-c\b|-\s|-$|<<)'
@@ -97,23 +98,23 @@ profiles:
 
   subagent-unknown:
     deny_tools: [$browser]
-    deny_bash: [$browser]
+    deny_bash: [$browser, $secret_fill]
 
   tech-analyst:
     deny_tools: [$browser, Agent]
-    deny_bash: [$browser, $repo_write, $gh_write]
+    deny_bash: [$browser, $secret_fill, $repo_write, $gh_write]
 
   test-reviewer:
     deny_tools: [$browser, Agent]
-    deny_bash: [$browser]
+    deny_bash: [$browser, $secret_fill]
 
   analyst:
     deny_tools: [$browser, Agent]
-    deny_bash: [$browser]
+    deny_bash: [$browser, $secret_fill]
 
   designer:
     deny_tools: [$browser, Agent]
-    deny_bash: [$browser]
+    deny_bash: [$browser, $secret_fill]
 
   explorer:
     deny_tools: [Agent]

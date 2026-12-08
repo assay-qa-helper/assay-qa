@@ -77,7 +77,11 @@ def test_known_values_longest_first_distinct():
     secrets.provider().set("a", "abcd")
     secrets.provider().set("b", "abcdefgh")
     secrets.provider().set("c", "abcd")
-    assert secrets.known_values() == ["abcdefgh", "abcd"]
+    import base64
+    got = secrets.known_values()
+    assert [v for v in got if len(v) <= 8 and "=" not in v] == ["abcdefgh", "abcd"]
+    assert set(got) == {"abcdefgh", "abcd", base64.b64encode(b"abcdefgh").decode(), base64.b64encode(b"abcd").decode()}
+    assert got == sorted(got, key=lambda v: (-len(v), v))
 
 
 def test_scrub_catches_escaped_forms():
@@ -195,3 +199,44 @@ def test_binary_evidence_untouched(svc, srun, tmp_path):
 def test_scrub_accepts_precomputed_values():
     assert secrets.scrub("a abcd b", values=["abcd"]) == "a [redacted secret] b"
     assert secrets.scrub("a abcd b", values=[]) == "a abcd b"
+
+
+def test_scrub_covers_base64_and_basic_auth_forms():
+    import base64
+    secrets.provider().set("acct.username", "alice@example.com")
+    secrets.provider().set("acct.password", "p4ss-Word-99")
+    secrets.provider().set("tok", "tok-abcdef-123")
+    basic = base64.b64encode(b"alice@example.com:p4ss-Word-99").decode()
+    forms = [base64.b64encode(b"p4ss-Word-99").decode(), base64.b64encode(b"tok-abcdef-123").decode(), basic]
+    for form in forms:
+        assert secrets.scrub(f"Authorization: Basic {form}") == "Authorization: Basic [redacted secret]", form
+    assert basic in secrets.known_values()
+
+
+def test_scrub_covers_json_escaped_and_text_node_html_forms():
+    value = 'pa"ss\\w<&>\'rd'
+    secrets.provider().set("pw", value)
+    forms = [json.dumps(value)[1:-1], json.dumps(value, ensure_ascii=False)[1:-1], html.escape(value, quote=True),
+             html.escape(value, quote=False)]
+    for form in forms:
+        assert secrets.scrub(f"x {form} y") == "x [redacted secret] y", form
+
+
+def test_secret_status_works_without_database(capsys, monkeypatch):
+    from assay.cli import config as cli_config
+    from assay.errors import Unavailable
+
+    def _down():
+        raise Unavailable("database unreachable: connection refused; run /assay:setup")
+
+    config.set_value("active_project", "ACME")
+    monkeypatch.setattr(cli_config, "backend", _down)
+    secrets.provider().set("database-password", "db-pass-123")
+    assert cli.main(["secret", "status", "database-password"]) == 0
+    out = capsys.readouterr().out
+    body = _body(out)
+    assert body["alias"] == "database-password" and body["status"] == "present"
+    assert "not reachable" in body["note"]
+    assert "db-pass-123" not in out
+    assert cli.main(["secret", "status", "nothing"]) == 0
+    assert _body(capsys.readouterr().out)["status"] == "missing"

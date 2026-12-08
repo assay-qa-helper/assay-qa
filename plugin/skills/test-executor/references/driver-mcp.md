@@ -11,9 +11,11 @@ If binding was refused for that reason, tell the main session to use the CLI dri
 `browser_navigate` with `url`. If a login page appears and the test needs an account: this driver has
 no `secret fill`, so ask the user to log in in the MCP browser window, then save the role state (see
 **Saved sessions**). Never type a secret yourself and never print one. A credential that is not stored on
-this machine is a `missing_prerequisite` step (see the skill). API tools that need a stored secret run
-through `assay secret env <alias> -- <command>`: the value reaches the command as an environment variable
-named from the key (`alias.password` becomes `ALIAS_PASSWORD`), and the output is scrubbed.
+this machine is a `missing_prerequisite` step (see the skill). API tools that need a stored secret
+(`assay secret env <alias> -- <command>`, registered credentials only) are for the main session only: a
+subagent is refused, so record the step as `blocked` and say in the observation that the main session
+has to make that call. Once the user has logged in, a username can show in the snapshots you read; a
+password field's value does not. Do not copy a username into an actual result, reason or label by hand.
 
 ## Resize
 

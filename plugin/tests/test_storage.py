@@ -236,3 +236,23 @@ def test_0018_run_steps_status_checked(db):
         conn.execute("insert into run_steps (run_id, step, status, action) values (%s, 1, 'passed', 'a')", (rid,))
     with db.connect() as conn, pytest.raises(psycopg.errors.CheckViolation):
         conn.execute("insert into run_steps (run_id, step, status, action) values (%s, 2, 'flaky', 'a')", (rid,))
+
+
+def test_0020_backfills_page_html_kind_for_old_html_evidence(db):
+    _fresh_schema(db, 19)
+    uid, pids = _seed_pre_0015(db)
+    with db.connect() as conn:
+        tid = conn.execute("insert into tests (project_id, key, seq) values (%s, 'ACME-T1', 1) returning id",
+                           (pids["ACME"],)).fetchone()["id"]
+        vid = conn.execute("insert into test_versions (test_id, version, title, steps, status, author_id) "
+                           "values (%s, 1, 't', '[]', 'draft', %s) returning id", (tid, uid)).fetchone()["id"]
+        rid = conn.execute("insert into runs (test_version_id, environment, method, author_id) "
+                           "values (%s, 'qa', 'manual', %s) returning id", (vid, uid)).fetchone()["id"]
+        for label, media, kind in [("old page", "text/html", None), ("old shot", "image/png", "screenshot"),
+                                   ("old text", "text/plain", None), ("kept kind", "text/html", "console")]:
+            conn.execute("insert into evidence (run_id, label, sha256, path, size_bytes, media_type, kind) "
+                         "values (%s, %s, 'x', 'p', 1, %s, %s)", (rid, label, media, kind))
+    migrate.apply(db)
+    with db.connect() as conn:
+        got = {r["label"]: r["kind"] for r in conn.execute("select label, kind from evidence")}
+    assert got == {"old page": "page_html", "old shot": "screenshot", "old text": None, "kept kind": "console"}
