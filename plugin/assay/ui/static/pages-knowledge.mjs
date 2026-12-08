@@ -7,6 +7,7 @@ import {
   html, enc, when, plural, useFetch, useGuard, Loading, notify, confirmDialog, openDialog,
 } from "./components.mjs";
 import { pickArea } from "./testlist.mjs";
+import { EvidenceBlock, ReferencedBy, useRefs } from "./refs.mjs";
 
 export const KNOWLEDGE_TYPES = ["domain_rule", "flow", "check", "help_doc", "page", "role", "entity", "heuristic",
                                 "locator", "test_data", "environment"];
@@ -111,6 +112,7 @@ function EditKnowledgeBody({ k, close }) {
 
 function KnowledgeDetail({ project, itemId }) {
   const state = useFetch(`/api/knowledge/${enc(itemId)}`);
+  const refs = useRefs("knowledge", itemId);
   const [busy, guard] = useGuard();
   const d = state.data;
   if (!d) return html`<${Loading} state=${state} />`;
@@ -160,6 +162,8 @@ function KnowledgeDetail({ project, itemId }) {
         <div class="muted small">${c.source_title || c.source_id}${c.source_kind ? ` · ${words(c.source_kind)}` : ""}</div>
         <p class="body">“${c.quote}”</p></div>`)
       : html`<p class="muted">It cites no source.</p>`}
+    <${EvidenceBlock} project=${project} refs=${refs.data && refs.data.from} />
+    <${ReferencedBy} project=${project} refs=${refs.data && refs.data.to} />
     <h3>Tests that cite it</h3>
     ${d.tests.length ? html`<table class="tbl">
         <thead><tr><th>Test</th><th>Title</th><th>Status</th><th>Cites</th></tr></thead>

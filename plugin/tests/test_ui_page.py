@@ -1141,3 +1141,30 @@ def test_a_real_trial_round_shows_its_author_and_untried_drafts(seeded, svc):
         assert want in page["text"], want
     for want in ("test the cart", "open", t2, "runnable", t3, "Checkout total", "not run"):
         assert want in round_["text"], want
+
+
+def test_ref_chip_renders_and_expands(seeded, svc):
+    """A knowledge item lists the tests that cite it as "Referenced by" chips; ▸ expands a chip's preview in place
+    (the test's steps). A test lists the knowledge it verifies under "Evidence", and ▸ shows that text."""
+    item = str(seeded["kb"].item_id)
+    svc.open_question("ACME", "Is zero a price?", knowledge_item_ids=[item])
+    result = _render(seeded, [
+        {"hash": f"#/p/ACME/knowledge/{item}", "click": ["▸", "▸"]},
+        {"hash": f"#/p/ACME/tests/{seeded['t1']}", "click": ["▸"]},
+    ])
+    kb, test = result["steps"]
+    for want in ("Referenced by", seeded["t1"], "Is zero a price?"):
+        assert want in kb["text"], want
+    assert "Enter 0" in kb["clicked"][1] and "Refused" in kb["clicked"][1]
+    assert "question · Is zero a price? · open" in kb["clicked"][1]
+    for want in ("Evidence", "Prices"):
+        assert want in test["text"], want
+    assert "A price is positive" in test["clicked"][0]
+    assert any(c.startswith(f"GET /api/refs/preview/test/") for c in result["calls"])
+
+
+def test_every_run_link_opens_in_a_new_tab():
+    """Run pages open beside the page that links to them, so the reader keeps their place."""
+    for name, text in _modules().items():
+        for m in re.finditer(r"""<a\b[^>]*href=(?:\$\{)?[`"']?[^>]*#/runs/[^>]*>""", text):
+            assert 'target="_blank"' in m.group(0) and 'rel="noopener"' in m.group(0), (name, m.group(0))

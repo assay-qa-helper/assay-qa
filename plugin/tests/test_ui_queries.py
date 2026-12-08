@@ -599,3 +599,67 @@ def test_execution_step_counts(svc, project):
     svc.record_step(run.id, 2, "assertion_failed", "bad", "why")
     out = api._execution(svc, run.execution_key)
     assert out["step_counts"] == {str(run.id): {"passed": 1, "assertion_failed": 1}}
+
+
+def _id(svc, table, key):
+    with svc.db.connect() as conn:
+        return conn.execute(f"select id from {table} where key = %s", (key,)).fetchone()["id"]
+
+
+def test_ref_preview_kinds(svc, project, tmp_path):
+    kb = svc.propose_knowledge("ACME", "domain_rule", "Prices", "A price is positive", [])
+    svc.revise_knowledge(kb.item_id, 1, body="A price is positive and under 1000")
+    p = q.ref_preview(svc, "knowledge", kb.item_id, 1)
+    assert (p["body"], p["version"], p["current_version"], p["newer_exists"]) == (
+        "A price is positive", 1, 2, True)
+    assert q.ref_preview(svc, "knowledge", kb.item_id)["newer_exists"] is False
+
+    t = svc.draft_test("ACME", "Two steps", "", [Step("a", "b"), Step("c", "d")])
+    svc.approve_test(t.key, 1)
+    tid = _id(svc, "tests", t.key)
+    p = q.ref_preview(svc, "test", tid, 1, 2)
+    assert (p["key"], p["version"], p["highlight"], len(p["steps"])) == (t.key, 1, 2, 2)
+
+    run = svc.start_run(t.key, 1, "local")
+    svc.record_step(run.id, 1, "passed", "ok")
+    shot = tmp_path / "s.png"
+    shot.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 16)
+    ev = svc.add_evidence(run.id, shot, "shot", step=1, kind="screenshot")
+    p = q.ref_preview(svc, "run", run.id, step=1)
+    assert (p["test_key"], p["step"], p["status"], p["expected"], p["actual"], p["screenshot"], p["href"]) == (
+        t.key, 1, "passed", "b", "ok", str(ev.id), f"#/runs/{run.id}/step/1")
+    assert q.ref_preview(svc, "run", run.id, step=2)["screenshot"] is None
+
+    svc.open_session("ACME", "ACME-1", "A", "analysis")
+    a, _ = svc.save_artifact("ACME", session="ACME-1", kind="note", title="Doc",
+                             body_md="# Doc\nintro\n## One\nfirst\n## Two\nsecond")
+    p = q.ref_preview(svc, "artifact", a.id)
+    assert (p["key"], p["version"], p["status"]) == (a.key, 1, "draft")
+    assert "first" in p["excerpt"] and "second" not in p["excerpt"]
+
+    question = svc.open_question("ACME", "Is SSO in scope?")
+    p = q.ref_preview(svc, "question", question.id)
+    assert (p["title"], p["status"], p["id"]) == ("Is SSO in scope?", "open", str(question.id))
+    assert q.ref_preview(svc, "session", _id(svc, "sessions", "ACME-W1"))["key"] == "ACME-W1"
+
+    missing = "00000000-0000-0000-0000-000000000000"
+    for kind in ("knowledge", "test", "run", "artifact", "question", "bug", "nonsense"):
+        with pytest.raises(NotFound):
+            q.ref_preview(svc, kind, missing)
+    with pytest.raises(NotFound):
+        q.ref_preview(svc, "knowledge", kb.item_id, 9)
+
+
+def test_refs_of_resolves_keys_in_batch(svc, project):
+    from assay.models import RefTarget
+
+    t1, t2 = mk(svc), mk(svc, title="Other")
+    ids = {t1.key: _id(svc, "tests", t1.key), t2.key: _id(svc, "tests", t2.key)}
+    question = svc.open_question("ACME", "Why?", refs=[(RefTarget("test", ids[t1.key], 1, 1), "about"),
+                                                      (RefTarget("test", ids[t2.key]), "about")])
+    out = q.refs_of(svc, "question", question.id)
+    assert sorted((r["to_key"], r["title"]) for r in out["from"]) == [(t1.key, "Owner shares"), (t2.key, "Other")]
+    assert out["to"] == []  # "from" are the rows leaving the record, "to" the rows pointing at it
+    back = q.refs_of(svc, "test", ids[t1.key])
+    assert back["from"] == []
+    assert [(r["from_kind"], r["title"], r["from_key"]) for r in back["to"]] == [("question", "Why?", None)]

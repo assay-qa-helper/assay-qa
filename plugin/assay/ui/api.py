@@ -45,6 +45,15 @@ def _one(query: dict, name: str) -> str | None:
     return vals[0] if vals[0] != "" else None
 
 
+def _opt_int(query: dict, name: str) -> int | None:
+    raw = _one(query, name)
+    if raw is None:
+        return None
+    if not raw.isdigit():
+        raise Invalid(f"{name} must be a whole number")
+    return int(raw)
+
+
 def _int_param(query: dict, name: str, default: int) -> int:
     raw = _one(query, name)
     if raw is None:
@@ -106,7 +115,8 @@ def _test_detail(svc, key: str) -> dict:
                                     where r.id = any(%s) order by r.title""",
                                  (list(latest.knowledge_revision_ids),)).fetchall()
     test = latest.to_dict()
-    return {"test": test, "versions": sorted(versions, key=lambda v: v["version"]), "sets": sets, "plans": plans,
+    return {"test": test, "test_id": str(tid), "versions": sorted(versions, key=lambda v: v["version"]),
+            "sets": sets, "plans": plans,
             "marks": test.get("marks"), "areas": areas, "area_changes": area_changes,
             "knowledge": [_plain(dict(k)) for k in knowledge]}
 
@@ -217,6 +227,9 @@ GET_ROUTES: list[tuple[str, Callable[..., Any]]] = [
     (rf"/api/p/{KEY}/bugs", lambda svc, q, p: {"bugs": [b.to_dict() for b in svc.list_bugs(
         p, _one(q, "status") or None, _one(q, "test") or None, _one(q, "run") or None)]}),
     (rf"/api/bugs/{KEY}", lambda svc, q, b: queries.bug_detail(svc, b)),
+    (rf"/api/refs/preview/{KEY}/{ID}", lambda svc, q, k, i: {"preview": queries.ref_preview(
+        svc, k, i, _opt_int(q, "v"), _opt_int(q, "step"))}),
+    (rf"/api/refs/{KEY}/{ID}", lambda svc, q, k, i: queries.refs_of(svc, k, i)),
 ]
 
 

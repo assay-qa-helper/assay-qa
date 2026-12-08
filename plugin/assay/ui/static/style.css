@@ -150,3 +150,14 @@ white-space:pre-wrap;word-break:break-word;font-size:12px}
 @media (max-width:760px){.area-tree{width:auto;min-width:0}}
 .steps-edit textarea{width:100%;box-sizing:border-box;font:inherit}
 .nowrap{white-space:nowrap}
+
+.ref-block{margin:12px 0}.ref-group{margin:4px 0}
+.ref-chip-wrap{display:inline-block;vertical-align:top;margin:0 6px 4px 0;max-width:100%}
+.ref-chip{display:inline-flex;gap:6px;align-items:center;border:1px solid var(--line);background:var(--chip);border-radius:999px;padding:1px 10px 1px 2px}
+.ref-chip a,.ref-chip>span{display:inline-flex;gap:6px;align-items:center}
+.ref-toggle{font:inherit;line-height:1;color:var(--muted);background:none;border:0;padding:2px 6px;cursor:pointer;border-radius:999px}
+.ref-toggle:hover{color:var(--fg)}.ref-toggle:focus-visible{outline:2px solid var(--accent)}
+.ref-icon{color:var(--muted)}.ref-title{max-width:28ch;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ref-preview{display:block;border:1px solid var(--line);background:var(--card);border-radius:8px;padding:6px 12px;margin:4px 0;max-width:640px}
+.ref-preview .body{white-space:pre-wrap;margin:4px 0}.ref-steps{margin:4px 0;padding-left:20px}.ref-steps .hl{background:var(--sel);font-weight:600}
+.ref-preview .thumb{max-width:240px;max-height:160px;border:1px solid var(--line);border-radius:4px}
