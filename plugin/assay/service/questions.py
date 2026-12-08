@@ -1,7 +1,9 @@
 from __future__ import annotations
 
-from assay.errors import Invalid, NotFound
-from assay.models import Question
+from datetime import date
+
+from assay.errors import Conflict, Invalid, NotFound
+from assay.models import Question, RefTarget
 from assay.service.base import ServiceBase
 
 Q_SELECT = """select q.*, p.key as project_key, a.name as author, rb.name as resolved_by_name
@@ -41,8 +43,6 @@ class QuestionsMixin(ServiceBase):
                     raise Invalid(f"knowledge item {kid} is not in project {project}")
                 conn.execute("insert into question_links (question_id, knowledge_item_id) values (%s,%s)",
                              (qid, self._uuid(kid)))
-            from assay.models import RefTarget
-
             for target, rel in refs:
                 self._insert_ref(conn, pid, RefTarget("question", qid), rel, target)
             return self._question(conn, conn.execute(Q_SELECT + " where q.id = %s", (qid,)).fetchone())
@@ -63,6 +63,31 @@ class QuestionsMixin(ServiceBase):
             conn.execute("""update questions set status='resolved', resolution=%s, resolved_by=%s,
                             resolved_revision_id=%s, resolved_at=now(), resolution_note=%s where id=%s""",
                          (resolution, self.actor.id, rid, note, qid))
+            return self._question(conn, conn.execute(Q_SELECT + " where q.id = %s", (qid,)).fetchone())
+
+    def answer_question(self, question_id, answer: str, record_source: bool = True, note: str = "via: ui") -> Question:
+        """Answer a question from the UI. Everything happens in one transaction under the question's lock: an already
+        resolved question is refused (Conflict) before anything is written. With `record_source` the answer is kept
+        as an `interview_answer` source, linked question -> evidence -> source, and then the question is resolved."""
+        qid = self._uuid(question_id, "question id")
+        if not answer.strip():
+            raise Invalid("a resolution is required")
+        with self.db.connect() as conn:
+            q = conn.execute("select * from questions where id = %s for update", (qid,)).fetchone()
+            if not q:
+                raise NotFound(f"question {qid} does not exist")
+            if q["status"] != "open":
+                raise Conflict(f"question {qid} is already resolved")
+            if record_source:
+                sid = conn.execute(
+                    """insert into sources (project_id, kind, title, content, origin, metadata, author_id, session_id)
+                       values (%s,'interview_answer',%s,%s,%s,'{}'::jsonb,%s,%s) returning id""",
+                    (q["project_id"], q["text"][:120], f"Q: {q['text']}\n\nA: {answer}",
+                     f"ui: {self.actor.name}, {date.today().isoformat()}", self.actor.id, q["session_id"])
+                ).fetchone()["id"]
+                self._insert_ref(conn, q["project_id"], RefTarget("question", qid), "evidence", RefTarget("source", sid))
+            conn.execute("""update questions set status='resolved', resolution=%s, resolved_by=%s,
+                            resolved_at=now(), resolution_note=%s where id=%s""", (answer, self.actor.id, note, qid))
             return self._question(conn, conn.execute(Q_SELECT + " where q.id = %s", (qid,)).fetchone())
 
     def list_questions(self, project: str, status: str = "open") -> list[Question]:

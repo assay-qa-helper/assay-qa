@@ -149,17 +149,23 @@ class SessionsMixin(ServiceBase):
             return _session(conn.execute(S_SELECT + " where s.id = %s", (row["id"],)).fetchone())
 
     def list_sessions(self, project: str, days: int = 14, status: str | None = None,
-                      subject_kind: str | None = None) -> list[Session]:
+                      subject_kind: str | None = None, statuses: list[str] | None = None,
+                      person: str | None = None) -> list[Session]:
+        """Sessions updated in the last `days`, newest activity first. `status` is one displayed status, `statuses` any
+        of several (both case-insensitive); `person` is the user who started the session."""
         since = datetime.now(timezone.utc) - timedelta(days=days)
         with self.db.connect() as conn:
             self._project_row(conn, project)
             rows = conn.execute(S_SELECT + " where p.key = %s and s.updated_at >= %s order by s.updated_at desc",
                                 (project, since)).fetchall()
         out = [_session(r) for r in rows]
-        if status:
-            out = [s for s in out if s.display_status.lower() == status.lower()]
+        wanted = {x.lower() for x in ([status] if status else []) + list(statuses or [])}
+        if wanted:
+            out = [s for s in out if s.display_status.lower() in wanted]
         if subject_kind:
             out = [s for s in out if s.subject_kind == subject_kind]
+        if person:
+            out = [s for s in out if s.created_by == person]
         return out
 
     def approve_gate(self, ref: str, gate: str, note: str | None = None, project: str | None = None) -> GateApproval:

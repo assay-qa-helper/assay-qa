@@ -14,6 +14,7 @@ from urllib.parse import parse_qs
 
 from assay.errors import Invalid, NotApproved, NotFound, QAError
 from assay.models import _plain
+from assay.service.sessions import STATUSES
 from assay.ui import queries
 
 STATUS_BY_CODE = {"invalid": 400, "not_found": 404, "conflict": 409, "not_approved": 403, "unavailable": 503}
@@ -79,8 +80,8 @@ def _int(body: dict, name: str) -> int:
     return v
 
 
-def _bool(body: dict, name: str) -> bool:
-    v = body.get(name, False)
+def _bool(body: dict, name: str, default: bool = False) -> bool:
+    v = body.get(name, default)
     if not isinstance(v, bool):
         raise Invalid(f"{name} must be true or false")
     return v
@@ -189,6 +190,21 @@ def _page_html_view(svc, evidence_id: str) -> File:
     return File(path, media, page_html=True)
 
 
+DEFAULT_SESSION_STATUSES = "Ongoing,Waiting,Running"
+
+
+def _sessions(svc, project: str, q: dict) -> dict:
+    statuses = [s.strip() for s in (_one(q, "status") or DEFAULT_SESSION_STATUSES).split(",") if s.strip()]
+    bad = [s for s in statuses if s.lower() not in {x.lower() for x in STATUSES}]
+    if bad:
+        raise Invalid(f"status must be some of {list(STATUSES)}")
+    rows = svc.list_sessions(project, days=_int_param(q, "days", 90), statuses=statuses,
+                             subject_kind=_one(q, "kind"), person=_one(q, "person"))
+    return {"sessions": [{"key": s.key, "subject_kind": s.subject_kind, "subject_ref": s.subject_ref, "title": s.title,
+                          "display_status": s.display_status, "waiting": s.waiting, "running_agents": s.running_agents,
+                          "created_by": s.created_by, "last_activity": _plain(s.updated_at)} for s in rows]}
+
+
 GET_ROUTES: list[tuple[str, Callable[..., Any]]] = [
     (r"/api/projects", lambda svc, q: {"projects": queries.projects_overview(svc), "user": svc.actor.name}),
     (rf"/api/p/{KEY}/summary", lambda svc, q, p: _summary(svc, p)),
@@ -224,6 +240,8 @@ GET_ROUTES: list[tuple[str, Callable[..., Any]]] = [
     (rf"/api/p/{KEY}/bugs", lambda svc, q, p: {"bugs": [b.to_dict() for b in svc.list_bugs(
         p, _one(q, "status") or None, _one(q, "test") or None, _one(q, "run") or None)]}),
     (rf"/api/bugs/{KEY}", lambda svc, q, b: queries.bug_detail(svc, b)),
+    (rf"/api/p/{KEY}/sessions", lambda svc, q, p: _sessions(svc, p, q)),
+    (rf"/api/sessions/{KEY}", lambda svc, q, k: queries.session_page(svc, k)),
     (rf"/api/refs/preview/{KEY}/{ID}", lambda svc, q, k, i: {"preview": queries.ref_preview(
         svc, k, i, _opt_int(q, "v"), _opt_int(q, "step"))}),
     (rf"/api/refs/{KEY}/{ID}", lambda svc, q, k, i: queries.refs_of(svc, k, i)),
@@ -451,8 +469,14 @@ POST_ROUTES: list[tuple[str, Callable[..., Any]]] = [
     (rf"/api/bugs/{KEY}/link", _link_bug),
     (rf"/api/runs/{ID}/bugs", _run_bugs_add),
     (rf"/api/runs/{ID}/bugs/remove", _run_bugs_remove),
-    (rf"/api/questions/{ID}/answer", lambda svc, b, i: {"question": svc.resolve_question(
-        i, _text(b, "resolution"), note=UI_APPROVAL_NOTE).to_dict()}),
+    (rf"/api/questions/{ID}/answer", lambda svc, b, i: {"question": svc.answer_question(
+        i, _text(b, "resolution"), record_source=_bool(b, "record", True), note=UI_APPROVAL_NOTE).to_dict()}),
+    (rf"/api/sessions/{KEY}/close", lambda svc, b, k: {"session": svc.close_session(k).to_dict()}),
+    (rf"/api/sessions/{KEY}/cancel", lambda svc, b, k: {"session": svc.close_session(k, cancel=True).to_dict()}),
+    (rf"/api/sessions/{KEY}/gates/([a-z][a-z0-9_]*)/approve", lambda svc, b, k, g: {
+        "gate": svc.approve_gate(k, g, _text(b, "note", required=False) or UI_APPROVAL_NOTE).to_dict()}),
+    (rf"/api/artifacts/{KEY}/approve", lambda svc, b, k: {"artifact": svc.approve_artifact(
+        k, _int(b, "version"), UI_APPROVAL_NOTE).to_dict()}),
     *AREA_POSTS,
 ]
 

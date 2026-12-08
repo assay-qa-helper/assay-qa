@@ -907,3 +907,112 @@ def test_ui_bug_link_routes(ui, svc, project):
     assert [b["tracker_key"] for b in js(payload)["linked_bugs"]] == ["WEB-2"]
     resp, _ = post(port, path + "/remove", {}, cookie)
     assert resp.status == 400
+
+
+def _question_in_session(svc, db, text="Is zero allowed?"):
+    s = svc.open_session("ACME", "ACME-7", "A", "analysis")
+    qn = svc.open_question("ACME", text)
+    with db.connect() as conn:
+        conn.execute("update questions set session_id = %s where id = %s", (s.id, qn.id))
+    return s, qn
+
+
+def _sources(db):
+    with db.connect() as conn:
+        return conn.execute("select * from sources where kind = 'interview_answer'").fetchall()
+
+
+def test_sessions_api_list_and_page(ui, svc, project, db):
+    srv, port = ui
+    cookie = login(srv, port)
+    s, qn = _question_in_session(svc, db)
+    done = svc.open_session("ACME", "ACME-8", "A", "analysis")
+    svc.close_session(done.key)
+    rows = js(get(port, "/api/p/ACME/sessions", cookie)[1])["sessions"]
+    assert [r["key"] for r in rows] == [s.key]
+    assert rows[0]["display_status"] == "Waiting" and rows[0]["waiting"]["open_questions"] == 1
+    assert rows[0]["created_by"] == "tester" and rows[0]["last_activity"]
+    assert {r["key"] for r in js(get(port, "/api/p/ACME/sessions?status=Done", cookie)[1])["sessions"]} == {done.key}
+    assert get(port, "/api/p/ACME/sessions?status=Bogus", cookie)[0].status == 400
+    page = js(get(port, f"/api/sessions/{s.key}", cookie)[1])
+    assert [x["id"] for x in page["questions"]] == [str(qn.id)]
+
+
+def test_answer_records_source_and_resolves(ui, svc, project, db):
+    srv, port = ui
+    cookie = login(srv, port)
+    s, qn = _question_in_session(svc, db)
+    resp, payload = post(port, f"/api/questions/{qn.id}/answer", {"resolution": "Zero is refused"}, cookie)
+    assert resp.status == 200
+    got = js(payload)["question"]
+    assert got["status"] == "resolved" and got["resolution"] == "Zero is refused" and got["resolved_by"] == "tester"
+    [src] = _sources(db)
+    assert src["title"] == "Is zero allowed?" and src["content"] == "Q: Is zero allowed?\n\nA: Zero is refused"
+    assert src["origin"].startswith("ui: tester, ") and src["session_id"] == s.id
+    refs = js(get(port, f"/api/refs/question/{qn.id}", cookie)[1])
+    assert [(r["rel"], r["to_kind"], r["to_id"]) for r in refs["from"]] == [("evidence", "source", str(src["id"]))]
+    q2 = svc.open_question("ACME", "Another?")
+    resp, _ = post(port, f"/api/questions/{q2.id}/answer", {"resolution": "No", "record": False}, cookie)
+    assert resp.status == 200 and len(_sources(db)) == 1
+
+
+def test_second_answer_conflicts_without_side_effects(ui, svc, project, db):
+    srv, port = ui
+    cookie = login(srv, port)
+    _, qn = _question_in_session(svc, db)
+    assert post(port, f"/api/questions/{qn.id}/answer", {"resolution": "First"}, cookie)[0].status == 200
+    resp, payload = post(port, f"/api/questions/{qn.id}/answer", {"resolution": "Second"}, cookie)
+    assert resp.status == 409 and "already resolved" in js(payload)["error"]["message"]
+    assert len(_sources(db)) == 1
+    assert svc.list_questions("ACME", "all")[0].resolution == "First"
+
+
+def test_another_user_answers_from_ui(svc, project, db):
+    from assay.service import Service
+
+    _, qn = _question_in_session(svc, db)
+    svc2 = Service.for_local_user(db, "other")
+    srv = UIServer(lambda: svc2)
+    port = srv.start()
+    try:
+        cookie = login(srv, port)
+        resp, payload = post(port, f"/api/questions/{qn.id}/answer", {"resolution": "Yes"}, cookie)
+        assert resp.status == 200 and js(payload)["question"]["resolved_by"] == "other"
+        assert _sources(db)[0]["origin"].startswith("ui: other, ")
+    finally:
+        srv.stop()
+
+
+def test_session_gate_artifact_close_cancel_writes(ui, svc, project):
+    srv, port = ui
+    cookie = login(srv, port)
+    s = svc.open_session("ACME", "ACME-7", "A", "analysis")
+    art, _ = svc.save_artifact("ACME", session=s.key, kind="analysis", title="Analysis", body_md="Body")
+    resp, payload = post(port, f"/api/sessions/{s.key}/gates/analysis/approve", {"note": "looks right"}, cookie)
+    assert resp.status == 200 and js(payload)["gate"]["note"] == "looks right"
+    resp, _ = post(port, f"/api/sessions/{s.key}/gates/analysis/approve", {}, cookie)
+    assert resp.status == 200 and svc.gate_status(s.key)["analysis"].note == "via: ui"
+    resp, payload = post(port, f"/api/artifacts/{art.key}/approve", {"version": 1}, cookie)
+    assert resp.status == 200 and js(payload)["artifact"]["approved_version"] == 1
+    assert post(port, f"/api/artifacts/{art.key}/approve", {"version": 5}, cookie)[0].status == 404
+    resp, payload = post(port, f"/api/sessions/{s.key}/close", {}, cookie)
+    assert resp.status == 200 and js(payload)["session"]["display_status"] == "Done"
+    assert post(port, f"/api/sessions/{s.key}/close", {}, cookie)[0].status == 400
+    s2 = svc.open_session("ACME", "ACME-9", "A", "analysis")
+    resp, payload = post(port, f"/api/sessions/{s2.key}/cancel", {}, cookie)
+    assert resp.status == 200 and js(payload)["session"]["display_status"] == "Cancelled"
+
+
+def test_session_writes_need_x_assay(ui, svc, project, db):
+    srv, port = ui
+    cookie = login(srv, port)
+    s, qn = _question_in_session(svc, db)
+    art, _ = svc.save_artifact("ACME", session=s.key, kind="analysis", title="Analysis", body_md="Body")
+    for path, body in ((f"/api/sessions/{s.key}/close", {}), (f"/api/sessions/{s.key}/cancel", {}),
+                       (f"/api/sessions/{s.key}/gates/analysis/approve", {}),
+                       (f"/api/artifacts/{art.key}/approve", {"version": 1}),
+                       (f"/api/questions/{qn.id}/answer", {"resolution": "x"})):
+        resp, _ = call(port, "POST", path, body, cookie=cookie, origin=f"http://127.0.0.1:{port}")
+        assert resp.status == 403, path
+    assert svc.get_session(s.key).lifecycle == "open" and svc.gate_status(s.key) == {}
+    assert svc.list_questions("ACME")[0].status == "open" and _sources(db) == []

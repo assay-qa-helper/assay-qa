@@ -1050,3 +1050,66 @@ def refs_of(svc, kind: str, id) -> dict:
                 r["title"] = lab["title"]
                 r["status"] = lab["status"]
     return {"from": _plain(out["from"]), "to": _plain(out["to"])}
+
+
+# ---- sessions ----
+
+KNOWN_GATES = ["analysis", "exploration", "execution", "tracker_write"]
+
+
+def _timeline(conn, sid) -> list[dict]:
+    """What happened in a session, newest first: one query per kind of entity."""
+    out = []
+    for r in conn.execute("""select a.key, v.version, v.title, v.created_at from artifact_versions v
+                             join artifacts a on a.id = v.artifact_id where a.session_id = %s""", (sid,)):
+        out.append({"at": r["created_at"], "kind": "artifact", "label": r["title"], "key": r["key"],
+                    "version": r["version"]})
+    for r in conn.execute("""select id, agent, item, status, started_at from agent_runs where session_id = %s""", (sid,)):
+        out.append({"at": r["started_at"], "kind": "agent_run", "label": f"{r['agent']} on {r['item']} ({r['status']})",
+                    "id": r["id"]})
+    for r in conn.execute("select gate, created_at, cleared_at from gate_approvals where session_id = %s", (sid,)):
+        out.append({"at": r["created_at"], "kind": "gate",
+                    "label": f"{r['gate']} approved" + (" (cleared)" if r["cleared_at"] else ""), "key": r["gate"]})
+    for r in conn.execute("""select r.id, r.created_at, r.verdict, r.status, t.key from runs r
+                             join test_versions v on v.id = r.test_version_id join tests t on t.id = v.test_id
+                             where r.session_id = %s""", (sid,)):
+        out.append({"at": r["created_at"], "kind": "run", "label": f"{r['key']}: {r['verdict'] or r['status']}",
+                    "id": r["id"]})
+    for r in conn.execute("""select e.key, e.title, min(r.created_at) as at from runs r
+                             join execution_items ei on ei.id = r.execution_item_id
+                             join executions e on e.id = ei.execution_id where r.session_id = %s
+                             group by e.id""", (sid,)):
+        out.append({"at": r["at"], "kind": "execution", "label": r["title"] or r["key"], "key": r["key"]})
+    out.sort(key=lambda e: e["at"], reverse=True)
+    return out
+
+
+def _proposals(conn, sid) -> list[dict]:
+    """Knowledge items with a revision from this session whose latest revision is still proposed."""
+    return conn.execute("""select r.item_id, r.title, r.version, r.body, r.version as base_version, r.status
+                           from knowledge_revisions r
+                           where r.item_id in (select item_id from knowledge_revisions where session_id = %s)
+                             and r.version = (select max(version) from knowledge_revisions where item_id = r.item_id)
+                             and r.status = 'proposed' order by r.created_at""", (sid,)).fetchall()
+
+
+def session_page(svc, key: str) -> dict:
+    session = svc.get_session(key)
+    project = session.project_key
+    gates = svc.gate_status(session.key, project)
+    artifacts = [{"key": a.key, "kind": a.kind, "title": a.latest.title, "latest_version": a.latest.version,
+                  "status": a.latest.status, "approved_version": a.approved_version}
+                 for a in svc.list_artifacts(project, session=session.key)]
+    with svc.db.connect() as conn:
+        qrows = conn.execute("""select id, text, status, resolution from questions where session_id = %s
+                                order by created_at""", (session.id,)).fetchall()
+        proposals = _proposals(conn, session.id)
+        timeline = _timeline(conn, session.id)
+    questions = []
+    for q in qrows:
+        refs = refs_of(svc, "question", q["id"])
+        questions.append({"id": q["id"], "text": q["text"], "status": q["status"], "resolution": q["resolution"],
+                          "refs": refs["from"] + refs["to"]})
+    return _plain({"session": session.to_dict(), "gates": {g: a.to_dict() for g, a in gates.items()},
+                   "known_gates": KNOWN_GATES, "artifacts": artifacts, "questions": questions,
+                   "proposals": [dict(p) for p in proposals], "timeline": timeline})

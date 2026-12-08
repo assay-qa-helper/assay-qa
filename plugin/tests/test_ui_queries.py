@@ -665,3 +665,42 @@ def test_refs_of_resolves_keys_in_batch(svc, project):
     back = q.refs_of(svc, "test", ids[t1.key])
     assert back["from"] == []
     assert [(r["from_kind"], r["title"], r["from_key"]) for r in back["to"]] == [("question", "Why?", None)]
+
+
+def test_session_page_lists_artifacts_questions_proposals(svc, project, db):
+    s = svc.open_session("ACME", "ACME-7", "A", "analysis")
+    art, _ = svc.save_artifact("ACME", session=s.key, kind="analysis", title="Analysis", body_md="Body")
+    svc.approve_gate(s.key, "analysis", note="ok")
+    qn = svc.open_question("ACME", "Is zero allowed?")
+    src = svc.add_source("ACME", "document", "Spec", "text", "doc:1")
+    from assay.models import RefTarget
+
+    with db.connect() as conn:
+        conn.execute("update questions set session_id = %s where id = %s", (s.id, qn.id))
+        pid = conn.execute("select id from projects where key = 'ACME'").fetchone()["id"]
+        svc._insert_ref(conn, pid, RefTarget("question", qn.id), "about", RefTarget("source", src.id))
+        agent = conn.execute("select id from users limit 1").fetchone()["id"]
+        conn.execute("""insert into agent_runs (project_id, session_id, agent, item, host, started_by, status)
+                        values (%s,%s,'analyst','ACME-7','h',%s,'done')""", (pid, s.id, agent))
+    kb = svc.propose_knowledge("ACME", "domain_rule", "Prices", "A price is positive", [])
+    with db.connect() as conn:
+        conn.execute("update knowledge_revisions set session_id = %s where id = %s", (s.id, kb.id))
+    other = svc.propose_knowledge("ACME", "domain_rule", "Other", "Not from this session", [])
+    page = q.session_page(svc, s.key)
+    assert page["session"]["key"] == s.key and page["known_gates"] == ["analysis", "exploration", "execution",
+                                                                        "tracker_write"]
+    assert set(page["gates"]) == {"analysis"} and page["gates"]["analysis"]["approver"] == "tester"
+    assert [(a["key"], a["kind"], a["latest_version"], a["status"], a["approved_version"]) for a in page["artifacts"]] \
+        == [(art.key, "analysis", 1, "draft", None)]
+    [question] = page["questions"]
+    assert question["text"] == "Is zero allowed?" and question["status"] == "open"
+    assert [(r["to_kind"], r["to_key"] if "to_key" in r else None, r["title"]) for r in question["refs"]] \
+        == [("source", None, "Spec")]
+    assert [(p["item_id"], p["title"], p["base_version"], p["status"]) for p in page["proposals"]] \
+        == [(str(kb.item_id), "Prices", 1, "proposed")]
+    assert other.item_id not in [p["item_id"] for p in page["proposals"]]
+    kinds = [e["kind"] for e in page["timeline"]]
+    assert sorted(kinds) == ["agent_run", "artifact", "gate"]
+    assert [e["at"] for e in page["timeline"]] == sorted((e["at"] for e in page["timeline"]), reverse=True)
+    svc.revise_knowledge(str(kb.item_id), 1, status="confirmed")
+    assert q.session_page(svc, s.key)["proposals"] == []
