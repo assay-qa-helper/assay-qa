@@ -565,6 +565,11 @@ suite uses a real `pgserver` today, and stays that way.
   - migration of the old marker and of `story_key` uniqueness
   - `session init` compatibility
 
+- Added during implementation (user request): past PR checks become closed `pr` sessions (migration
+  0017, subject `owner/name#n`, also used for new PR checks); `assay evidence sweep` lists files in
+  `~/.assay/tmp/<run_id>/` never attached to their run (read-only; raw network captures flagged).
+  Session keys are `{PROJECT}-W{n}` (`-S` is taken by test sets); `execution` is a subject kind.
+
 **Phase 2: Step results, evidence by step, secrets.**
 - §6 schema and CLI, executor skill update, page-HTML capture and redaction. §10 provider,
   credentials table, `secret fill`, missing-credential steps.
@@ -581,6 +586,9 @@ suite uses a real `pgserver` today, and stays that way.
   - provider contract tests
   - a secret-leak scan over all tables after a test run
 
+- Late attach: evidence listed by `evidence sweep` can be attached to a finished run, tied to its
+  step and marked "attached after the run"; raw network files only after redaction.
+
 **Phase 3: Artifacts, refs in the UI, Sessions tab, run page, carousel, export.**
 - §4.3 (with migration of analysis sources), skill changes to `artifact save`, §7, §8, §9, plus the UI
   run page and carousel (§6 UI).
@@ -596,6 +604,10 @@ suite uses a real `pgserver` today, and stays that way.
   - export golden files
   - refs validation and `refs_all` view
   - CSP headers on page-HTML view
+
+- PR comment drafts left in `~/.assay/tmp/pr-check-<owner>-<name>-<n>-*` become `pr_check` artifacts
+  of their backfilled PR session, marked "draft (posting not recorded)"; files whose names don't
+  identify the pull request are listed for the user to assign or skip.
 
 **Phase 4: Knowledge evolution.**
 - §5: basis, pending proposals that never displace confirmed rules, accept/reject, `kb check`
