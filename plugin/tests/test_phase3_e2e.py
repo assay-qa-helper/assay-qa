@@ -4,6 +4,7 @@ import http.client
 import json
 import re
 from pathlib import Path
+from urllib.parse import urlencode
 
 import pytest
 
@@ -66,15 +67,10 @@ def failed(svc, project, tmp_path):
     return {"test": t.key, "run": str(run.id), "shot": str(ev.id)}
 
 
-def _open_question(run_cli, failed):
+def _open_question(run_cli, failed, agent_run_id=None):
+    extra = ["--agent-run", agent_run_id] if agent_run_id else []
     return run_cli("question", "open", "Is zero a valid price?", "--project", "ACME",
-                   "--ref", f"test:{failed['test']}#2", "--ref", f"run:{failed['run']}#2:evidence")["question"]
-
-
-def _in_session(svc, session_id, question_id):
-    with svc.db.connect() as conn:
-        conn.execute("update questions set session_id = %s where id = %s", (session_id, question_id))
-
+                   "--ref", f"test:{failed['test']}#2", "--ref", f"run:{failed['run']}#2:evidence", *extra)["question"]
 
 def test_session_lists_artifacts_questions_proposals(run_cli, svc, ui, failed, tmp_path):
     s = run_cli("session", "init", "ACME-7", "--project", "ACME", "--flow", "A", "--mode", "analysis")["session"]
@@ -83,9 +79,8 @@ def test_session_lists_artifacts_questions_proposals(run_cli, svc, ui, failed, t
     art = run_cli("artifact", "save", "--project", "ACME", "--session", s["key"], "--kind", "analysis",
                   "--title", "Price analysis", "--file", body, "--data", '{"findings": []}',
                   "--ref", f"test:{failed['test']}@1")["artifact"]
-    q = _open_question(run_cli, failed)
-    _in_session(svc, s["id"], q["id"])
     ar = svc.start_agent_run("ACME", "feature-analyst", "ACME-7", None, s["key"], None)
+    q = _open_question(run_cli, failed, ar.id)
     kb_body = tmp_path / "kb.md"
     kb_body.write_text("A price is never zero.")
     rev = run_cli("kb", "propose", "--project", "ACME", "--type", "domain_rule", "--title", "No zero price",
@@ -98,16 +93,15 @@ def test_session_lists_artifacts_questions_proposals(run_cli, svc, ui, failed, t
 
 
 def test_question_from_failed_rule_step_previews_inline(run_cli, svc, ui, failed):
-    q = _open_question(run_cli, failed)
     sess = svc.open_session("ACME", "ACME-8", "A", "analysis")
-    _in_session(svc, sess.id, q["id"])
+    ar = svc.start_agent_run("ACME", "feature-analyst", "ACME-8", None, sess.key, None)
+    _open_question(run_cli, failed, ar.id)
     [question] = ui(f"/api/sessions/{sess.key}")["questions"]
     assert {(r["to_kind"], r["to_step"]) for r in question["refs"]} == {("test", 2), ("run", 2)}
     seen = {}
     for r in question["refs"]:
-        params = [f"v={r['to_version']}"] if r["to_version"] else []
-        params += [f"step={r['to_step']}"] if r["to_step"] else []
-        seen[r["to_kind"]] = ui(f"/api/refs/preview/{r['to_kind']}/{r['to_id']}?" + "&".join(params))["preview"]
+        params = {k: v for k, v in (("v", r["to_version"]), ("step", r["to_step"])) if v}
+        seen[r["to_kind"]] = ui(f"/api/refs/preview/{r['to_kind']}/{r['to_id']}?{urlencode(params)}")["preview"]
     assert seen["test"]["key"] == failed["test"] and seen["test"]["highlight"] == 2
     assert seen["test"]["steps"][1]["action"] == "Enter 0"
     run = seen["run"]
@@ -119,9 +113,11 @@ def test_other_user_answers_on_same_db(run_cli, svc, failed):
     q = _open_question(run_cli, failed)
     assert q["author"] == "tester"
     config.set_value("user.name", "second-tester")
-    out = run_cli("question", "resolve", q["id"], "--resolution", "Zero is not a price")["question"]
+    try:
+        out = run_cli("question", "resolve", q["id"], "--resolution", "Zero is not a price")["question"]
+    finally:
+        config.set_value("user.name", "tester")
     assert (out["status"], out["resolved_by"], out["author"]) == ("resolved", "second-tester", "tester")
-    config.set_value("user.name", "tester")
     assert run_cli("question", "list", "--project", "ACME")["questions"] == []
 
 
