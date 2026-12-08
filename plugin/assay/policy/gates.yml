@@ -2,9 +2,13 @@
 #
 # Profile = who makes the tool call:
 #   main             — the user's own session (no agent_id in the hook input)
-#   <registered>     — plugin subagents by agent_type (test-reviewer, explorer)
-#   <marker agent>   — the agent named in the active-agent marker written by `assay dispatch`
-#   subagent-unknown — any other subagent (never falls back to main)
+#   <bound agent>    — a subagent bound to its own agent run: its first command, `assay dispatch bind <id>`, is
+#                      bound by the hook before it runs (binding files under state/agents); the run's agent names
+#                      the profile and the run's item is the story key when a tool input has none
+#   unbound          — an assay:* subagent that has not bound yet: every tool is held until it does
+#   <marker agent>   — legacy: the old single active-agent marker, honoured only for an unbound subagent that is not
+#                      assay:* (an upgrade in the middle of a run); session start imports it as an agent run
+#   subagent-unknown — any other subagent, such as the user's own (never falls back to main)
 # `_subagent` is merged into every profile except main.
 #
 # Per profile: deny_tools (fnmatch globs; $group expands tool_groups), deny_bash (regexes on the
@@ -49,7 +53,7 @@ tool_groups:
     - mcp__*Claude_Browser__*
 
 bash_patterns:
-  approve: '\bassay["'']?\s+(gate\s+(approve|clear)|test\s+(approve|obsolete|restore|needs-change)|kb\s+(confirm|dispute)|bug\s+(create|link|dismiss|import)|explore\s+approve|area\s+(policy|confirm)|review\s+confirm|frontier\s+exclude|role\s+forget|project\s+reset)\b'
+  approve: '\bassay["'']?\s+(gate\s+(approve|clear)|session\s+(close|cancel)|test\s+(approve|obsolete|restore|needs-change)|kb\s+(confirm|dispute)|bug\s+(create|link|dismiss|import)|explore\s+approve|area\s+(policy|confirm)|review\s+confirm|frontier\s+exclude|role\s+forget|project\s+reset)\b'
   tracker_write: '\bassay["'']?\s+story\s+(comment|tag)\b'
   browser: '\bplaywright-cli\b'
   repo_write: '\bgit\b[^|;&]*?\s(commit|push|checkout|switch|reset|merge|rebase|clean|stash|apply|am|cherry-pick|revert|restore|rm|mv|add|tag|pull|init|clone|update-ref|config|gc|notes|worktree|submodule|replace|filter-branch|branch\s+-[dDmMcCf])\b'
@@ -71,7 +75,7 @@ profiles:
       - $tracker_write
       - '\bassay["'']?\s+area\s+(retire|merge|accept|dismiss|revise)\b'
       - '\bassay["'']?\s+test\s+area-(add|remove|move)\b'
-      - '\bassay["'']?\s+(dispatch|session\s+(init|set))\b'
+      - '\bassay["'']?\s+(dispatch\s+(?!bind\b)|session\s+(init|set|close|cancel))'
       - '\bassay["'']?\s+(set|plan)\s+(create|add|remove|archive|link|unlink|rename)\b'
       - '\bassay["'']?\s+execution\s+(start|rerun|finish)\b'
       - '\bassay["'']?\s+trial\s+(start|finish)\b'
@@ -80,6 +84,7 @@ profiles:
       - 'python[0-9.]*\s+(-c\b|-\s|-$|<<)'
       - '\bpsql\b'
       - 'active-agent\.json'
+      - 'state/agents\b'
       - 'secrets\.yml'
       - '\b(cat|cp|mv|base64|curl|head|tail|less|more|xxd|od|strings|scp|rsync|zip|tar)\b[^|;&]*state/browser'
       - '\bplaywright-cli\b[^|;&]*\s(cookie-(list|get)|(local|session)storage-(list|get)|state-save)\b'

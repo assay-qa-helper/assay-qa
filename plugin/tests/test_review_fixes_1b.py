@@ -5,7 +5,7 @@ from pathlib import Path
 import httpx
 import pytest
 
-from assay import hooks, route
+from assay import agent_bindings, hooks, route
 from assay.errors import Invalid, QAError
 from assay.models import Citation, Step
 
@@ -81,6 +81,8 @@ def test_review_confirm_cli_requires_the_review_time(run_cli):
 
 # Important 4 — saved sessions and secrets are unreadable through Grep, Glob, grep, jq, sed...
 def test_subagents_cannot_read_sessions_or_secrets_by_other_means(qa_home):
+    agent_bindings.write("e1", {"agent_run_id": "r-e1", "agent": "explorer", "item": "ACME-12", "mode": None,
+                               "project": "ACME"})  # bound, as after `assay dispatch bind`
     state = qa_home / "state" / "browser" / "ACME" / "staging" / "member.json"
     secrets = qa_home / "secrets.yml"
     for payload in ({"tool_name": "Grep", "tool_input": {"pattern": ".", "path": str(state)}},
@@ -96,6 +98,8 @@ def test_subagents_cannot_read_sessions_or_secrets_by_other_means(qa_home):
 
 # Important 5 — the tech analyst cannot change repositories by other means
 def test_tech_analyst_cannot_write_repositories(qa_home):
+    agent_bindings.write("t1", {"agent_run_id": "r-t1", "agent": "tech-analyst", "item": "ACME-12", "mode": None,
+                               "project": "ACME"})  # bound, as after `assay dispatch bind`
     for payload in ({"tool_name": "Edit", "tool_input": {"file_path": "/Users/x/src/web/app.ts", "old_string": "a",
                                                          "new_string": "b"}},
                     {"tool_name": "Write", "tool_input": {"file_path": "/Users/x/src/web/notes.md", "content": "x"}}):

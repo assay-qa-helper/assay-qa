@@ -1,11 +1,13 @@
+import re
 import shutil
 import subprocess
 import sys
+import uuid
 
-from assay import config, dispatch, paths, route as routing
+from assay import agent_bindings, config, dispatch, paths, route as routing
 from assay.cli import arg, command
 from assay.cli._common import PROJECT_ARG, backend, project_key
-from assay.errors import Invalid, QAError
+from assay.errors import Invalid, NotFound, QAError
 
 
 @command("route", "", help="Detect intent and story key from a user message", args=[arg("message")])
@@ -23,39 +25,133 @@ def _params(values):
     return out
 
 
-@command("dispatch", "start", help="Build a subagent prompt and mark the agent active",
+def _browser_driver(svc, project):
+    """The browser driver as `assay setup check` resolves it: personal config, then the project's setting."""
+    return config.load().get("browser_driver") or (svc.get_project(project).settings or {}).get("browser_driver")
+
+
+_PR_URL = re.compile(r"^https?://github\.com/([^/\s]+)/([^/\s]+)/pull/(\d+)(?:[/?#].*)?$")
+
+
+def pr_subject(change: str, repo: str | None) -> str:
+    """The pull request's subject as sessions know it: <owner>/<name>#<n>; a branch stays as given."""
+    change = change.strip()
+    m = _PR_URL.match(change)
+    if m:
+        return f"{m[1]}/{m[2]}#{m[3]}"
+    if repo and change.isdigit():
+        return f"{repo}#{change}"
+    return change
+
+
+def _dispatch_session(svc, args, project, params):
+    """The session key a dispatched run belongs to (None for a survey with nothing to hang a session on)."""
+    if args.mode == "pr":  # a pull-request check is about the pull request only: no story session needed
+        if not params.get("change"):
+            raise Invalid("a pr check needs --param change=<pull request URL, number or branch>")
+        return svc.open_session(project, pr_subject(params["change"], params.get("repo")), flow="pr", mode="pr", subject_kind="pr").key
+    try:
+        session = svc.get_session(args.key, project)
+        if session.lifecycle != "open":
+            raise Invalid(f"{args.key}'s newest session {session.key} is {session.lifecycle}; start a new one with: "
+                          f"assay session init {args.key} --new --flow <flow> --mode <mode>")
+        return session.key
+    except NotFound:
+        if not (args.agent == "explorer" and args.mode == "survey"):
+            raise
+        if not params.get("exploration_id"):
+            return None
+        return svc.open_session(project, params["exploration_id"], flow="exploration", mode="survey",
+                                subject_kind="exploration").key
+
+
+@command("dispatch", "start", help="Record a new agent run and build the subagent prompt for it",
          args=[arg("agent"), arg("key"), PROJECT_ARG, arg("--mode"), arg("--param", action="append", default=[])])
 def start(args):
     svc = backend()
     params = _params(args.param)
-    if args.mode == "pr":  # a pull-request check is about the pull request only: no story session needed
-        if not params.get("change"):
-            raise Invalid("a pr check needs --param change=<pull request URL, number or branch>")
-    else:
-        svc.get_session(args.key)
     project = project_key(args)
-    return dispatch.build(args.agent, args.key, project, args.mode, params,
-                          project_agents=(svc.get_project(project).settings or {}).get("agents"),
-                          personal_agents=config.load().get("agents"))
+    settings = dict(project_agents=(svc.get_project(project).settings or {}).get("agents"),
+                    personal_agents=config.load().get("agents"))
+    # Validate everything before a record exists: a refused dispatch leaves no run behind.
+    dispatch.build(args.agent, args.key, project, args.mode, params, agent_run_id="-", **settings)
+    session_key = _dispatch_session(svc, args, project, params)
+    run_id = str(uuid.uuid4())
+    browser = None
+    if args.agent in ("explorer", "test-executor"):
+        browser = "mcp" if _browser_driver(svc, project) == "mcp" else f"cli:assay-{run_id[:8]}"
+    run = svc.start_agent_run(project, args.agent, args.key, args.mode, session_key, browser, run_id=run_id)
+    session_name = browser.split(":", 1)[1] if browser and browser.startswith("cli:") else None
+    return dispatch.build(args.agent, args.key, project, args.mode, params, agent_run_id=str(run.id),
+                          browser_session=session_name, **settings)
 
 
-@command("dispatch", "done", help="Clear the active-agent marker after the subagent returned",
-         args=[arg("agent"), arg("key")])
+@command("dispatch", "bind", help="Show the agent run bound to this subagent (its first command)",
+         args=[arg("agent_run_id")])
+def bind(args):
+    run = backend().get_agent_run(args.agent_run_id)
+    if not run.claude_agent_id:
+        raise Invalid(f"agent run {run.id} is not bound yet: run this as the subagent's first command, "
+                      "from inside the subagent")
+    return {"agent_run": run.to_dict()}
+
+
+@command("dispatch", "done", help="Mark an agent run done after the subagent returned (id, or legacy: agent key)",
+         args=[arg("agent"), arg("key", nargs="?"), PROJECT_ARG])
 def done(args):
-    m = dispatch.read_marker(max_age_h=10 ** 6)
-    if m and (m.get("agent"), m.get("key")) != (args.agent, args.key):
-        raise Invalid(f"the active agent is {m.get('agent')} for {m.get('key')}")
-    return {"cleared": dispatch.clear_marker()}
+    svc = backend()
+    run_id = args.agent
+    if args.key:  # legacy form: dispatch done <agent> <key>
+        project = getattr(args, "project", None) or config.load().get("active_project")
+        matches = svc.find_running(args.agent, args.key, project)
+        if not matches:
+            raise NotFound(f"no running {args.agent} for {args.key}; list runs with: assay dispatch status")
+        if len(matches) > 1:
+            raise Invalid(f"{len(matches)} {args.agent} runs are running for {args.key}: "
+                          + ", ".join(str(m.id) for m in matches) + "; finish one with: assay dispatch done <id>")
+        run_id = matches[0].id
+    return _finish(svc, run_id, "done")
 
 
-@command("dispatch", "status", help="Show the active subagent, if any")
+def _finish(svc, run_id, status):
+    """Finish a run and drop its bindings and legacy marker. A run that is already finished still has its
+    bindings and marker removed, and is reported as already finished rather than refused."""
+    try:
+        run = svc.finish_agent_run(run_id, status)
+        already = None
+    except Invalid:
+        run = svc.get_agent_run(run_id)
+        if run.status == "running":
+            raise
+        already = run.status
+    agent_bindings.remove_for_run(str(run.id))
+    dispatch.clear_marker_for_run(str(run.id))
+    out = {"agent_run": run.to_dict()}
+    if already:
+        out["note"] = f"agent run {run.id} was already {already}; its agent bindings were removed"
+    return out
+
+
+@command("dispatch", "status", help="List the running agents of the project, with stale ones flagged",
+         args=[PROJECT_ARG])
 def status(args):
-    return {"active": dispatch.read_marker()}
+    return {"agent_runs": [r.to_dict() for r in backend().list_agent_runs(project_key(args))]}
 
 
-@command("dispatch", "abort", help="Clear a stale active-agent marker after a crash")
+@command("dispatch", "list", help="List the project's agent runs", args=[PROJECT_ARG, arg("--status", default="running")])
+def list_runs(args):
+    st = None if args.status == "all" else args.status
+    return {"agent_runs": [r.to_dict() for r in backend().list_agent_runs(project_key(args), st)]}
+
+
+@command("dispatch", "abort", help="Abort an agent run by id (with no id: only list the stale runs)",
+         args=[arg("agent_run_id", nargs="?"), PROJECT_ARG])
 def abort(args):
-    return {"cleared": dispatch.clear_marker()}
+    svc = backend()
+    if not args.agent_run_id:
+        stale = [r.to_dict() for r in svc.list_agent_runs(project_key(args)) if r.stale]
+        return {"aborted": [], "stale": stale, "hint": "abort one with: assay dispatch abort <agent_run_id>"}
+    return _finish(svc, args.agent_run_id, "aborted")
 
 
 def _driver_available(driver):

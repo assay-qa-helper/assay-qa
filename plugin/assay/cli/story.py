@@ -28,14 +28,14 @@ def search(args):
 @command("story", "comment", help="Post a comment (needs gate tracker_write)",
          args=[arg("key"), PROJECT_ARG, arg("--body-file", required=True)])
 def comment(args):
-    svc, _, conn = _ctx(args)
-    return {"comment_id": connectors.post_comment(svc, args.key, read_text(args.body_file), conn)}
+    svc, project, conn = _ctx(args)
+    return {"comment_id": connectors.post_comment(svc, args.key, read_text(args.body_file), conn, project)}
 
 
 @command("story", "tag", help="Tag a story (needs gate tracker_write)", args=[arg("key"), arg("tag"), PROJECT_ARG])
 def tag(args):
-    svc, _, conn = _ctx(args)
-    connectors.add_tag(svc, args.key, args.tag, conn)
+    svc, project, conn = _ctx(args)
+    connectors.add_tag(svc, args.key, args.tag, conn, project)
     return {"tagged": args.tag}
 
 

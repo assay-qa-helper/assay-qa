@@ -9,6 +9,10 @@ description: Use (dispatched by assay:orchestrator) to explore the application w
 workflow; an older prompt says `focus`) and an `environment`. You observe and record; you never decide what is correct when
 sources disagree.
 
+Run the bind command from your prompt first (`assay dispatch bind <agent run>`). Pass `--agent-run <agent run>` to
+`question open`, `kb propose`, `kb revise` and `source add`. With the CLI driver, `S` in the driver reference is the
+`browser session` from your prompt; never invent one.
+
 ## 1. Know what to expect
 
 - `assay kb search "<goal>"`, `assay kb list --status confirmed`, `assay question list`.

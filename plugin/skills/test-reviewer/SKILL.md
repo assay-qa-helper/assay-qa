@@ -10,6 +10,9 @@ description: Use to review draft or existing test cases for a story or feature â
 `assay source show`, `assay area list`. The one write you make is `assay area suggest` (Check 8). Judge what each test verifies by reasoning about its intent, never by matching
 text.
 
+Run the bind command from your prompt first (`assay dispatch bind <agent run>`). Pass `--agent-run <agent run>` to
+any write that accepts it.
+
 ## Checks
 
 1. **Scope fit.** Does the test verify exactly what its title claims? Are the preconditions enough

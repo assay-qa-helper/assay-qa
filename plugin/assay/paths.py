@@ -44,3 +44,8 @@ def browser_state_dir() -> Path:
 def ui_state_file() -> Path:
     """The running local UI's port, pid and instance id (mode 0600). Nothing secret: the login key is never stored."""
     return home() / "state" / "ui.json"
+
+
+def agent_bindings_dir() -> Path:
+    """One small file per bound subagent: its Claude id -> its agent run (mode 0600). Nothing secret."""
+    return home() / "state" / "agents"

@@ -19,16 +19,19 @@ def _source(r) -> Source:
 
 class SourcesMixin(ServiceBase):
     def add_source(self, project: str, kind: str, title: str, content: str, origin: str,
-                   metadata: dict | None = None) -> Source:
+                   metadata: dict | None = None, agent_run_id=None) -> Source:
         if kind not in SOURCE_KINDS:
             raise Invalid(f"source kind must be one of {list(SOURCE_KINDS)}")
         if not title or not origin:
             raise Invalid("a source needs a title and an origin")
         with self.db.connect() as conn:
             pid = self._project_row(conn, project)["id"]
-            sid = conn.execute("""insert into sources (project_id, kind, title, content, origin, metadata, author_id)
-                                  values (%s,%s,%s,%s,%s,%s,%s) returning id""",
-                               (pid, kind, title, content, origin, Jsonb(metadata or {}), self.actor.id)).fetchone()["id"]
+            run_id, session_id = self._provenance(conn, pid, agent_run_id)
+            sid = conn.execute("""insert into sources (project_id, kind, title, content, origin, metadata, author_id,
+                                                      session_id, agent_run_id)
+                                  values (%s,%s,%s,%s,%s,%s,%s,%s,%s) returning id""",
+                               (pid, kind, title, content, origin, Jsonb(metadata or {}), self.actor.id,
+                                session_id, run_id)).fetchone()["id"]
             return _source(conn.execute(SOURCE_SELECT + " where s.id = %s", (sid,)).fetchone())
 
     def get_source(self, id) -> Source:

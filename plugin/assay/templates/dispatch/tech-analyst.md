@@ -5,6 +5,8 @@ description: "Technical analysis for {key}"
 required_params: []
 next_line: "Show the analyst's summary, open questions and proposed knowledge to the user; the user decides what to confirm."
 ---
+Your first action, before anything else: run `assay dispatch bind {agent_run_id}` (Bash). Other tools are blocked until you do.
+
 Invoke the assay:tech-analyst skill with the Skill tool first, then follow it exactly.
 
 Establish code truth for {key}: how the affected area works today, and what the change under review does.

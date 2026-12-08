@@ -75,24 +75,24 @@ def fetch_articles(svc, project: str, article_id: str, connector, children: bool
     return {"ingested": ingested, "unchanged": unchanged, "truncated": bool(queue)}
 
 
-def _require_gate(svc, key: str) -> None:
+def _require_gate(svc, key: str, project: str | None = None) -> None:
     try:
-        gates = svc.gate_status(key)
+        gates = svc.gate_status(key, project)
     except NotFound:
         gates = {}
     if "tracker_write" not in gates:
         raise NotApproved(f"writing to {key} needs the user's approval first: assay gate approve {key} tracker_write")
 
 
-def post_comment(svc, key: str, text: str, connector: TrackerConnector) -> str:
+def post_comment(svc, key: str, text: str, connector: TrackerConnector, project: str | None = None) -> str:
     if not text.strip():
         raise Invalid("comment text is empty")
-    _require_gate(svc, key)
+    _require_gate(svc, key, project)
     return connector.add_comment(key, text)
 
 
-def add_tag(svc, key: str, tag: str, connector: TrackerConnector) -> None:
-    _require_gate(svc, key)
+def add_tag(svc, key: str, tag: str, connector: TrackerConnector, project: str | None = None) -> None:
+    _require_gate(svc, key, project)
     connector.add_tag(key, tag)
 
 

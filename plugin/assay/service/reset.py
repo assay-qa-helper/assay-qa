@@ -65,7 +65,7 @@ class ResetMixin(ServiceBase):
                                  and not exists (select 1 from execution_items i where i.execution_id = e.id)
                                  and not exists (select 1 from executions c where c.parent_execution_id = e.id)
                                  and e.standalone
-                                 and not exists (select 1 from sessions s where s.story_key = e.key)""")
+                                 and not exists (select 1 from sessions s where s.subject_ref = e.key)""")
             conn.execute("delete from test_set_members where test_id in (select id from r_tests)")
             # Areas go, so every membership in them goes too (story tests stay, without those areas).
             conn.execute("""delete from area_suggestions where project_id = %(p)s""", p)

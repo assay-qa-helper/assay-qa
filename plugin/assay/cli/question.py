@@ -4,9 +4,14 @@ from assay.cli._common import PROJECT_ARG, backend, project_key
 
 @command("question", "open", help="Open a question about a discrepancy or unknown",
          args=[arg("text"), PROJECT_ARG, arg("--source", action="append", default=[]),
-               arg("--knowledge", action="append", default=[])])
+               arg("--knowledge", action="append", default=[]),
+               arg("--ref", action="append", default=[], dest="refs",
+                   help="kind:id[@version][#step][:rel] (repeatable; rel defaults to about)"),
+               arg("--agent-run", help="the agent run this record comes from (subagents only)")])
 def open_(args):
-    q = backend().open_question(project_key(args), args.text, args.source, args.knowledge)
+    svc, project = backend(), project_key(args)
+    refs = [svc.parse_ref(project, r) for r in args.refs]
+    q = svc.open_question(project, args.text, args.source, args.knowledge, refs, agent_run_id=args.agent_run)
     return {"question": q.to_dict()}
 
 

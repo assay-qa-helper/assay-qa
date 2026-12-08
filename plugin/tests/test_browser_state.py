@@ -2,7 +2,7 @@ import stat
 
 import pytest
 
-from assay import browser_state, hooks
+from assay import agent_bindings, browser_state, hooks
 from assay.errors import Invalid
 
 POLICY = hooks.load_policy()
@@ -38,6 +38,10 @@ def test_subagent_cannot_approve_exploration_or_raise_policy():
 
 
 def test_subagent_cannot_read_saved_sessions(qa_home):
+    agent_bindings.write("a1", {"agent_run_id": "r-a1", "agent": "explorer", "item": "ACME-12", "mode": None,
+                               "project": "ACME"})  # bound, as after `assay dispatch bind`
+    agent_bindings.write("a3", {"agent_run_id": "r-a3", "agent": "explorer", "item": "ACME-12", "mode": None,
+                               "project": "ACME"})  # bound, as after `assay dispatch bind`
     f = qa_home / "state" / "browser" / "ACME" / "staging" / "admin.json"
     assert not decide({"tool_name": "Read", "tool_input": {"file_path": str(f)}, **SUB}).allow
     for cmd in (f"cat {f}", f"cp {f} /tmp/x", f"base64 {f}", "head ~/.assay/state/browser/ACME/staging/admin.json"):

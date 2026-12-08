@@ -1,5 +1,7 @@
 """Tech analyst: code sources, dispatch, and read-only access to development repositories."""
-from assay import dispatch, hooks
+import pytest
+
+from assay import agent_bindings, dispatch, hooks
 
 POLICY = hooks.load_policy()
 
@@ -8,6 +10,12 @@ def decide(payload):
     return hooks.pre_tool_use(payload, POLICY, lambda: None)
 
 TA = {"agent_id": "t1", "agent_type": "assay:tech-analyst"}
+
+
+@pytest.fixture
+def bound():
+    agent_bindings.write("t1", {"agent_run_id": "r-t1", "agent": "tech-analyst", "item": "ACME-12", "mode": None,
+                               "project": "ACME"})  # bound, as after `assay dispatch bind`
 
 
 def bash(cmd):
@@ -21,12 +29,11 @@ def test_code_source_kind(svc, project):
 
 
 def test_dispatch_tech_analyst():
-    out = dispatch.build("tech-analyst", "ACME-12", "ACME", "impact", {})
+    out = dispatch.build("tech-analyst", "ACME-12", "ACME", "impact", {}, agent_run_id="r1")
     assert "assay:tech-analyst" in out["prompt"] or out.get("subagent_type") == "assay:tech-analyst"
-    dispatch.clear_marker()
 
 
-def test_tech_analyst_reads_but_never_changes_repositories():
+def test_tech_analyst_reads_but_never_changes_repositories(bound):
     for cmd in ("git -C ~/src/web commit -m x", "git -C ~/src/web push", "git checkout main",
                 "git -C ../web reset --hard origin/main", "git merge feature", "git rebase main",
                 "git clean -fdx", "git stash", "git -C web switch -c x", "git apply p.diff"):
@@ -37,7 +44,7 @@ def test_tech_analyst_reads_but_never_changes_repositories():
         assert decide(bash(cmd)).allow, cmd
 
 
-def test_tech_analyst_has_no_browser():
+def test_tech_analyst_has_no_browser(bound):
     d = decide({"tool_name": "mcp__plugin_playwright_playwright__browser_navigate", "tool_input": {}, **TA})
     assert not d.allow
 

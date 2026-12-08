@@ -7,6 +7,6 @@ effort: medium
 
 Invoke the `assay:test-executor` skill using the Skill tool first, then follow it exactly.
 
-Never run two browser agents at once: they would share one browser. You only drive the browser
+With the MCP driver, one browser agent per Claude Code session (a second is refused at bind); with the CLI driver, each run has its own browser session. You only drive the browser
 and record what happened through `assay` commands; approvals and tracker writes belong to the main
 session.

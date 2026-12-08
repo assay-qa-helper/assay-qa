@@ -1,8 +1,8 @@
 # Driver: Playwright CLI
 
 Use this reference when `assay setup check` reports `browser_driver: cli`. Commands run in Bash.
-Use one named session per run so parallel work never shares a browser: `-s=qa-<run_id>` (shown
-as `-s=$S` below). Install: `npm install -g @playwright/cli@latest`, then
+`S` (`-s=$S` below) is the `browser session` value from your prompt (`assay-<8 hex>`), never a fixed
+name: every run gets its own, so parallel runs never share a browser. Install: `npm install -g @playwright/cli@latest`, then
 `playwright-cli install-browser`.
 
 ## Open
