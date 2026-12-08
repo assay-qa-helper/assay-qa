@@ -1478,3 +1478,32 @@ def test_run_page_marks_uncertain_request_step(seeded, svc, tmp_path):
     svc.finish_run(run.id, "bad", "fail", ["x"])
     result = _render({**seeded}, [{"hash": f"#/runs/{run.id}", "click": ["Requests (1)"]}])
     assert "step 1–2?" in result["steps"][0]["text"]
+
+
+def test_execution_page_strikes_void_run(seeded, svc):
+    t = svc.draft_test("ACME", "Strike", "", [Step("A", "ea")])
+    svc.approve_test(t.key, 1)
+    run = svc.start_run(t.key, 1, "staging")
+    pass_steps(svc, run.id)
+    svc.finish_run(run.id, "ok", "pass")
+    svc.void_run(run.id, "ran on the wrong account")
+    result = _render(seeded, [{"hash": f"#/p/ACME/executions/{svc.get_run(run.id).execution_key}",
+                               "click": ["Open run"]}])
+    text = result["steps"][0]["clicked"][0]
+    assert "void" in text and "ran on the wrong account" in text and "not run" in result["steps"][0]["text"]
+    page = _render(seeded, [{"hash": f"#/runs/{run.id}"}])["steps"][0]["text"]
+    assert "Void: ran on the wrong account" in page
+
+
+def test_data_issue_pill_and_note(seeded, svc):
+    t = svc.draft_test("ACME", "Data", "", [Step("A", "ea")])
+    svc.approve_test(t.key, 1)
+    run = svc.start_run(t.key, 1, "staging")
+    start_video(svc, run.id)
+    svc.record_step(run.id, 1, "data_issue", "", "no unlocked account found", data_note="used user B instead of A: A is locked")
+    svc.finish_run(run.id, "x", "data_issue")
+    ex = svc.get_run(run.id).execution_key
+    detail = _render(seeded, [{"hash": f"#/p/ACME/executions/{ex}", "click": ["Open run"]}])["steps"][0]
+    assert "Data issue" in detail["text"] and "Data issue" in detail["clicked"][0]
+    page = _render(seeded, [{"hash": f"#/runs/{run.id}"}])["steps"][0]["text"]
+    assert "Data issue" in page and "Data used: used user B instead of A: A is locked" in page

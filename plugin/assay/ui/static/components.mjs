@@ -437,9 +437,10 @@ export function verdictClass(verdict) {
 
 // "26 pass · 3 fail · 1 blocked · 2 not run" from a list of verdicts (null counts as not run).
 export function countLine(verdicts) {
-  const n = { pass: 0, fail: 0, blocked: 0, not_run: 0 };
+  const n = { pass: 0, fail: 0, blocked: 0, data_issue: 0, not_run: 0 };
   for (const v of verdicts) n[v && v in n ? v : "not_run"] += 1;
-  const parts = [["pass", "pass"], ["fail", "fail"], ["blocked", "blocked"], ["not_run", "not run"]]
+  const parts = [["pass", "pass"], ["fail", "fail"], ["blocked", "blocked"], ["data_issue", "Data issue"],
+                 ["not_run", "not run"]]
     .filter(([k]) => n[k]).map(([k, label]) => html`<span class=${verdictClass(k)}>${n[k]} ${label}</span>`);
   if (!parts.length) return html`<span class="muted">no tests</span>`;
   return parts.reduce((acc, p, i) => (i ? [...acc, " · ", p] : [p]), []);

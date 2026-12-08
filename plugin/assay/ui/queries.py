@@ -659,12 +659,12 @@ def _trial_runs(svc, project: str, test_key: str | None = None, limit: int = 200
                    (select count(*) from evidence e where e.run_id = r.id) as evidence
             from runs r join test_versions v on v.id = r.test_version_id join tests t on t.id = v.test_id
             join projects p on p.id = t.project_id join users u on u.id = r.author_id
-            where p.key = %s and r.kind = 'trial' and (%s::text is null or t.key = %s)
+            where p.key = %s and r.kind = 'trial' and r.voided_at is null and (%s::text is null or t.key = %s)
             order by r.created_at desc, r.id limit %s""", (project, test_key, test_key, limit)).fetchall()
         total = conn.execute("""
             select count(*) as n from runs r join test_versions v on v.id = r.test_version_id
             join tests t on t.id = v.test_id join projects p on p.id = t.project_id
-            where p.key = %s and r.kind = 'trial' and (%s::text is null or t.key = %s)""",
+            where p.key = %s and r.kind = 'trial' and r.voided_at is null and (%s::text is null or t.key = %s)""",
             (project, test_key, test_key)).fetchone()["n"]
         bugs = _bugs_by_run(conn, [r["id"] for r in rows])
     return {"runs": [_plain({**dict(r), "bugs": bugs.get(str(r["id"]), [])}) for r in rows], "total": total}
@@ -683,7 +683,8 @@ def run_summaries(svc, conn, run_ids) -> dict[str, dict]:
         for st in r.steps:
             counts[st.status] = counts.get(st.status, 0) + 1
         out[str(r.id)] = {"verdict": r.verdict, "status": r.status, "failure_summary": r.failure_summary,
-                          "step_counts": counts}
+                          "step_counts": counts, "voided": r.voided_at is not None,
+                          "void_reason": r.void_reason if r.voided_at else None}
     return out
 
 
@@ -710,7 +711,7 @@ def trial_round(svc, project: str, round_id: str) -> dict:
 # Trial runs carry no round of their own: a round is the project's trial runs on one environment with no gap above
 # this between one run and the next (an "explore and test" pass tries its drafts one after another).
 TRIAL_ROUND_GAP_S = 30 * 60
-TRIAL_VERDICTS = ("runnable", "mismatch", "not_runnable")
+TRIAL_VERDICTS = ("runnable", "mismatch", "not_runnable", "data_issue")
 # Older trial runs (from before trial rounds existed) have no round: they are grouped by environment and time.
 
 
@@ -721,7 +722,7 @@ def _trial_rows(conn, project):
                (select count(*) from evidence e where e.run_id = r.id) as evidence
         from runs r join test_versions v on v.id = r.test_version_id join tests t on t.id = v.test_id
         join projects p on p.id = t.project_id join users u on u.id = r.author_id
-        where p.key = %s and r.kind = 'trial' and r.trial_round_id is null order by r.created_at, r.id""",
+        where p.key = %s and r.kind = 'trial' and r.voided_at is null and r.trial_round_id is null order by r.created_at, r.id""",
         (project,)).fetchall()
 
 
@@ -778,7 +779,7 @@ _ROUND_ITEMS = """
              u.name as author, (select count(*) from evidence e where e.run_id = r.id) as evidence,
              count(*) over () as tries
       from runs r join test_versions v on v.id = r.test_version_id join users u on u.id = r.author_id
-      where r.trial_round_id = rt.round_id and v.test_id = t.id order by r.created_at desc limit 1) run on true
+      where r.trial_round_id = rt.round_id and r.voided_at is null and v.test_id = t.id order by r.created_at desc limit 1) run on true
     where rt.round_id = %s order by rt.position"""
 
 

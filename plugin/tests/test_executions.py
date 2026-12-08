@@ -654,3 +654,14 @@ def test_data_issue_not_a_failure_in_execution_and_coverage(svc, acme):
     assert queries.search_tests(svc, "ACME")["items"][0]["last"]["verdict"] == "pass"
     svc.void_run(voided.id, "wrong data")
     assert queries.search_tests(svc, "ACME")["items"][0]["last"] is None
+
+
+def test_rerun_default_includes_data_issue_items(svc, three):
+    e1 = started(svc, ["ACME-T1", "ACME-T2", "ACME-T3"])
+    record(svc, e1.key, "ACME-T3", "pass")
+    run = svc.start_run("ACME-T1", 1, "staging", execution=e1.key)
+    start_video(svc, run.id)
+    svc.record_step(run.id, 1, "data_issue", "", "no suitable account")
+    svc.finish_run(run.id, "x", "data_issue")
+    e2 = svc.rerun_execution(e1.key)["execution"]
+    assert [i.test_key for i in e2.items] == ["ACME-T1"]

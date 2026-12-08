@@ -495,7 +495,8 @@ def test_trial_rounds_group_runs_by_environment_and_time(svc, project):
                                                                          ("staging", 2, 3)]
     first = rounds[-1]
     assert first["id"] == str(runs[0].id)
-    assert first["verdicts"] == {"runnable": 2, "mismatch": 0, "not_runnable": 0, "unfinished": 0}  # latest per test
+    assert first["verdicts"] == {"runnable": 2, "mismatch": 0, "not_runnable": 0, "data_issue": 0,
+                               "unfinished": 0}  # latest per test
     assert rounds[0]["verdicts"]["unfinished"] == 1
     d = q.trial_round(svc, "ACME", first["id"])
     assert [(r["test_key"], r["verdict"], r["tries"]) for r in d["runs"]] == [(a.key, "runnable", 2),
@@ -535,8 +536,8 @@ def test_real_rounds_keep_their_author_and_drafts_while_older_runs_are_grouped(s
     rounds = {r["id"]: r for r in q.trial_rounds(svc, "ACME")["rounds"]}
     assert (rounds["ACME-R1"]["kind"], rounds["ACME-R1"]["author"], rounds["ACME-R1"]["goal"]) == (
         "round", "tester", "cart")
-    assert rounds["ACME-R1"]["verdicts"] == {"runnable": 0, "mismatch": 1, "not_runnable": 0, "unfinished": 0,
-                                             "not_run": 1}
+    assert rounds["ACME-R1"]["verdicts"] == {"runnable": 0, "mismatch": 1, "not_runnable": 0, "data_issue": 0,
+                                             "unfinished": 0, "not_run": 1}
     assert (rounds["ACME-R2"]["author"], rounds["ACME-R2"]["tests"]) == ("second-tester", 1)
     grouped = [r for r in rounds.values() if r["kind"] == "grouped"]
     assert len(grouped) == 1 and grouped[0]["runs"] == 1  # only the old run is grouped by time
@@ -705,3 +706,43 @@ def test_session_page_lists_artifacts_questions_proposals(svc, project, db):
     assert [e["at"] for e in page["timeline"]] == sorted((e["at"] for e in page["timeline"]), reverse=True)
     svc.revise_knowledge(str(kb.item_id), 1, status="confirmed")
     assert q.session_page(svc, s.key)["proposals"] == []
+
+
+def test_trial_round_ignores_void_runs_and_counts_data_issue(svc, project):
+    a = svc.draft_test("ACME", "A", "", [Step("a", "b")]).key
+    b = svc.draft_test("ACME", "B", "", [Step("a", "b")]).key
+    c = svc.draft_test("ACME", "C", "", [Step("a", "b")]).key
+    rnd = svc.start_trial_round("ACME", "staging", [a, b, c], goal="cart")
+    ra = svc.start_run(a, 1, "staging", kind="trial", trial_round=rnd["key"])
+    pass_steps(svc, ra.id)
+    svc.finish_run(ra.id, "ok", "runnable")
+    rb = svc.start_run(b, 1, "staging", kind="trial", trial_round=rnd["key"])
+    start_video(svc, rb.id)
+    svc.record_step(rb.id, 1, "data_issue", "", "no account with a coupon; searched all users")
+    svc.finish_run(rb.id, "x", "data_issue")
+    rc = svc.start_run(c, 1, "staging", kind="trial", trial_round=rnd["key"])
+    svc.finish_run(rc.id, "bad", "mismatch")
+    svc.void_run(rc.id, "wrong account")
+    d = q.trial_round(svc, "ACME", rnd["key"])
+    assert d["round"]["verdicts"] == {"runnable": 1, "mismatch": 0, "not_runnable": 0, "data_issue": 1,
+                                      "unfinished": 0, "not_run": 1}
+    assert [(r["test_key"], r["verdict"]) for r in d["runs"]] == [(a, "runnable"), (b, "data_issue"), (c, None)]
+    assert q.trial_runs(svc, "ACME")["total"] == 2  # a voided trial run is not listed
+
+
+def test_run_page_void_banner(svc, project):
+    t = mk(svc)
+    first = svc.start_run(t.key, 1, "staging")
+    pass_steps(svc, first.id)
+    svc.finish_run(first.id, "ok", "pass")
+    second = svc.start_run(t.key, 1, "staging")
+    pass_steps(svc, second.id)
+    svc.finish_run(second.id, "ok", "pass")
+    svc.void_run(first.id, "wrong account", replaced_by=second.id)
+    run = q.run_page(svc, first.id)["run"]
+    assert (run["void_reason"], run["replaced_by"]) == ("wrong account", str(second.id)) and run["voided_at"]
+    assert q.run_page(svc, second.id)["run"]["voided_at"] is None
+    with svc.db.connect() as conn:
+        sums = q.run_summaries(svc, conn, [first.id, second.id])
+    assert (sums[str(first.id)]["voided"], sums[str(first.id)]["void_reason"]) == (True, "wrong account")
+    assert sums[str(second.id)]["voided"] is False

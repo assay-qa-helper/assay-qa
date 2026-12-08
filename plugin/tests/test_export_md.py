@@ -256,3 +256,21 @@ def test_export_masks_url_secret_parameters(svc, world):
         assert "abc123" not in text and "zzz9" not in text
     assert "page=2" in run.path.read_text() and "token=%5Bredacted%5D" in run.path.read_text()
     assert any("token pattern" in m for m in art.masked + run.masked)
+
+
+def test_export_run_void_and_data_note(svc, project):
+    t = svc.approve_test(svc.draft_test("ACME", "Data", "", [Step("A", "ea")]).key, 1)
+    run = svc.start_run(t.key, 1, "staging")
+    svc.set_run_video(run.id, "unavailable", "no recorder")
+    svc.record_step(run.id, 1, "data_issue", "", "no account", data_note="used user B instead of A: A is locked")
+    svc.finish_run(run.id, "x", "data_issue")
+    [(_, text)] = export_md.render(svc, "run", str(run.id), now=NOW).items()
+    assert "- Verdict: Data issue" in text and "- Data used: used user B instead of A: A is locked" in text
+    assert "- Video unavailable: no recorder" in text and "- Void:" not in text
+    other = svc.start_run(t.key, 1, "staging")
+    svc.set_run_video(other.id, "unavailable", "no recorder")
+    svc.record_step(other.id, 1, "data_issue", "", "still none")
+    svc.finish_run(other.id, "x", "data_issue")
+    svc.void_run(run.id, "wrong data", replaced_by=other.id)
+    [(_, text)] = export_md.render(svc, "run", str(run.id), now=NOW).items()
+    assert "- Void: wrong data (replaced by " in text and str(other.id)[:8] in text

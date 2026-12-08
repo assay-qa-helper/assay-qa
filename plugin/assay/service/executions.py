@@ -29,7 +29,7 @@ FINAL_VERDICT = f"""coalesce((select r.verdict from execution_items si
                               where se.parent_execution_id = i.execution_id and si.test_id = i.test_id
                               order by se.created_at desc, se.seq desc, r.finished_at desc, r.created_at desc
                               limit 1), {ITEM_VERDICT})"""
-RERUN_DEFAULT = ("fail", "blocked")
+RERUN_DEFAULT = ("fail", "blocked", "data_issue")  # a data issue reruns: the data may have been fixed
 ITEM_RUN_IDS = """coalesce((select array_agg(r.id::text order by r.created_at, r.id) from runs r
                              where r.execution_item_id = i.id), '{}')"""
 EXEC_STATUSES = ("open", "finished")

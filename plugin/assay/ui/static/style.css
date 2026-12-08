@@ -176,6 +176,9 @@ white-space:pre-wrap;word-break:break-word;font-size:12px}
 .linked-bugs{margin-top:18px}
 ul.plain{list-style:none;padding:0}ul.plain li{margin:4px 0}
 .runsum{margin:4px 0}
+.runsum.void b{text-decoration:line-through}
+.void-banner{border-left:4px solid var(--muted);background:var(--card);padding:6px 12px;margin:8px 0;border-radius:4px}
+.data-note{color:var(--muted)}
 .shot-btn{display:block;background:none;border:0;padding:0;cursor:zoom-in;text-align:left;color:inherit;font:inherit}
 .shot-btn:focus-visible{outline:2px solid var(--accent)}
 .carousel{position:fixed;inset:0;z-index:50;background:var(--bg);color:var(--fg);display:flex;flex-direction:column;gap:8px;padding:10px 14px;overflow:auto}

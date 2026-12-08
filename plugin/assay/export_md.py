@@ -232,11 +232,16 @@ def _run_doc(svc, run_id, now, assets: dict | None) -> tuple[str, str]:
     out = [_front(project, f"run-{run['id'][:8]}", None, row["key"] if row else None, run["author"], now),
            f"# Run of {run['test_key']}: {d['test_title']}", ""]
     test = refs.ref("test", run["test_key"], key=run["test_key"], version=run["test_version"], title=d["test_title"])
-    out += [f"- Test: {test}", f"- Verdict: {run['verdict'] or run['status']}",
+    out += [f"- Test: {test}", f"- Verdict: {'Data issue' if run['verdict'] == 'data_issue' else run['verdict'] or run['status']}",
             f"- Environment: {run['environment']}", f"- Method: {run['method']}" + (f", {run['driver']}" if run["driver"] else ""),
             f"- Started: {run['created_at']}", f"- Finished: {run['finished_at'] or 'not finished'}"]
     if run.get("execution_key"):
         out.append(f"- Execution: {refs.ref('execution', run['execution_key'], key=run['execution_key'])}")
+    if run.get("voided_at"):
+        out.append(f"- Void: {run['void_reason']}"
+                   + (f" (replaced by {refs.ref('run', run['replaced_by'])})" if run.get("replaced_by") else ""))
+    if run.get("video") == "unavailable":
+        out.append(f"- Video unavailable: {run['video_reason']}")
     out += ["", "## Result", "", run["actual"] or "No result text.", ""]
     if run.get("failure_summary"):
         out += [f"Failure summary: {run['failure_summary']}", ""]
@@ -253,6 +258,8 @@ def _run_doc(svc, run_id, now, assets: dict | None) -> tuple[str, str]:
             out.append(f"- Actual: {rec['actual'] or ''}")
             if rec.get("reason"):
                 out.append(f"- Reason: {rec['reason']}")
+            if rec.get("data_note"):
+                out.append(f"- Data used: {rec['data_note']}")
             rule = rec.get("rule") or {}
             for item in rule.get("items") or []:
                 out.append(f"- Rule: {refs.ref('knowledge', item['item_id'], version=item['version'])}")

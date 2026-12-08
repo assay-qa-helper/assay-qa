@@ -15,6 +15,7 @@ const TEXT_LIMIT = 2 * 1024 * 1024; // larger text evidence downloads instead of
 const FAILING = ["assertion_failed", "mismatch", "error", "blocked", "missing_prerequisite"];
 
 export function words(s) {
+  if (s === "data_issue") return "Data issue";
   return String(s || "").replace(/_/g, " ");
 }
 
@@ -237,7 +238,7 @@ function StepRequests({ step, captures }) {
 export function StepRow({ project, vstep, recorded, evidence, requests, captures, focus, onShot }) {
   const status = recorded ? recorded.status : null;
   const failed = FAILING.includes(status);
-  const [open, setOpen] = useState(failed || focus);
+  const [open, setOpen] = useState(failed || status === "data_issue" || focus);
   const [showRequests, setShowRequests] = useState(false);
   const ref = useRef(null);
   useEffect(() => {
@@ -263,6 +264,7 @@ export function StepRow({ project, vstep, recorded, evidence, requests, captures
       ${status === "missing_prerequisite" && recorded.credential_alias
         ? html`<p class="warn">missing credential <code>${recorded.credential_alias}</code> — set it, then run again.</p>` : null}
       ${recorded && recorded.reason ? html`<p><b>Reason:</b> ${recorded.reason}</p>` : null}
+      ${recorded && recorded.data_note ? html`<p class="data-note"><b>Data used:</b> ${recorded.data_note}</p>` : null}
       ${rule ? html`<div class="small muted">${rule.basis === "rule"
         ? html`Rule: ${rule.citation || "cited knowledge"} ${(rule.items || []).map((it) => html`<${RefChip} key=${it.item_id}
             project=${project} r=${{ kind: "knowledge", id: it.item_id, version: it.version, title: "Rule" }} />`)}`
@@ -360,6 +362,9 @@ function Header({ d, onView }) {
     <div class="muted">v${run.test_version} · ${run.environment} · ${run.author} · ${when(run.finished_at || run.created_at)}
       ${run.execution_key ? html` · <a href=${`#/p/${enc(d.project)}/executions/${enc(run.execution_key)}`}>${run.execution_key}</a>`
         : ""}${run.kind === "trial" ? " · trial run" : ""}</div>
+    ${run.voided_at ? html`<div class="void-banner" role="note"><b>Void:</b> ${run.void_reason}${run.replaced_by
+      ? html` · replaced by <a href=${`#/runs/${enc(run.replaced_by)}`} target="_blank" rel="noopener">another run ↗</a>` : null}</div>` : null}
+    ${run.video === "unavailable" ? html`<div class="muted small">Video unavailable: ${run.video_reason}</div>` : null}
     <div class="actions">
       <${ExportButton} kind="run" id=${run.id} />
       ${onView ? html`<button type="button" class="btn" onClick=${onView}>View screenshots</button>` : null}
@@ -417,8 +422,8 @@ export function RunPage({ runId, step }) {
 
 // ---- the summary row of a run, used by the executions list ----
 
-const COUNT_ORDER = ["passed", "assertion_failed", "mismatch", "error", "blocked", "missing_prerequisite", "skipped",
-                     "not_run"];
+const COUNT_ORDER = ["passed", "assertion_failed", "mismatch", "error", "blocked", "missing_prerequisite", "data_issue",
+                     "skipped", "not_run"];
 
 // Verdict, the failure summary, the step-status counts and a link to the run page (a new tab). `summary` is the
 // list payload's {verdict, status, failure_summary, step_counts}; step_counts is {} for a run with no recorded steps.
@@ -426,8 +431,9 @@ export function RunSummary({ runId, summary, label }) {
   const run = summary || null;
   const n = (run && run.step_counts) || {};
   const parts = COUNT_ORDER.filter((k) => n[k]).map((k) => html`<span class=${stepClass(k)}>${n[k]} ${words(k)}</span>`);
-  return html`<div class="runsum">
+  return html`<div class=${"runsum" + (run && run.voided ? " void" : "")}>
     ${label ? html`<b>${label}</b> ` : null}
+    ${run && run.voided ? html`<span class="pill grey">void</span> <span class="muted small">${run.void_reason}</span> ` : null}
     ${run ? html`<b class=${verdictClass(run.verdict)}>${words(run.verdict || run.status)}</b>` : null}
     ${run && run.failure_summary ? html` <span class="bad">${run.failure_summary}</span>` : null}
     <div class="muted small">${parts.length ? parts.reduce((acc, p, i) => (i ? [...acc, " · ", p] : [p]), [])

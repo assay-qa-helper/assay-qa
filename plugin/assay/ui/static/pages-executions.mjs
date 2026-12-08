@@ -8,10 +8,10 @@ import {
   verdictClass, openDialog, copyText, ExportButton,
 } from "./components.mjs";
 import { BugChips } from "./pages-bugs.mjs";
-import { kindOf, RunSummary } from "./pages-run.mjs";
+import { kindOf, RunSummary, words } from "./pages-run.mjs";
 
 function VerdictText({ verdict, from }) {
-  const label = !verdict || verdict === "not_run" ? "not run" : verdict.replace(/_/g, " ");
+  const label = !verdict || verdict === "not_run" ? "not run" : words(verdict);
   return html`<span class=${verdictClass(verdict)}>${label}</span>${from ? html` <span class="muted">· ${from}</span>` : null}`;
 }
 
