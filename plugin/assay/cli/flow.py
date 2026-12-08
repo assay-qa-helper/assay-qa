@@ -1,3 +1,4 @@
+import re
 import shutil
 import subprocess
 import sys
@@ -29,12 +30,26 @@ def _browser_driver(svc, project):
     return config.load().get("browser_driver") or (svc.get_project(project).settings or {}).get("browser_driver")
 
 
+_PR_URL = re.compile(r"^https?://github\.com/([^/\s]+)/([^/\s]+)/pull/(\d+)(?:[/?#].*)?$")
+
+
+def pr_subject(change: str, repo: str | None) -> str:
+    """The pull request's subject as sessions know it: <owner>/<name>#<n>; a branch stays as given."""
+    change = change.strip()
+    m = _PR_URL.match(change)
+    if m:
+        return f"{m[1]}/{m[2]}#{m[3]}"
+    if repo and change.isdigit():
+        return f"{repo}#{change}"
+    return change
+
+
 def _dispatch_session(svc, args, project, params):
     """The session key a dispatched run belongs to (None for a survey with nothing to hang a session on)."""
     if args.mode == "pr":  # a pull-request check is about the pull request only: no story session needed
         if not params.get("change"):
             raise Invalid("a pr check needs --param change=<pull request URL, number or branch>")
-        return svc.open_session(project, params["change"], flow="pr", mode="pr", subject_kind="pr").key
+        return svc.open_session(project, pr_subject(params["change"], params.get("repo")), flow="pr", mode="pr", subject_kind="pr").key
     try:
         return svc.get_session(args.key, project).key
     except NotFound:
