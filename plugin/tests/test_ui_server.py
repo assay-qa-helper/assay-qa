@@ -812,3 +812,35 @@ def test_server_start_skips_slow_hostname_lookup(monkeypatch):
         assert srv.start() > 0
     finally:
         srv.stop()
+
+
+def test_ui_bug_link_routes(ui, svc, project):
+    srv, port = ui
+    cookie = login(srv, port)
+    t = mk(svc)
+    run = svc.start_run(t.key, 1, "local")
+    svc.record_step(run.id, 1, "passed", "Shared")
+    svc.finish_run(run.id, "Shared", "pass")
+    path = f"/api/runs/{run.id}/bugs"
+    resp, payload = post(port, path, {"add": ["WEB-1", "https://x.atlassian.net/browse/WEB-2"], "step": 1,
+                                      "note": "after login"}, cookie)
+    body = js(payload)
+    assert resp.status == 200 and [r["created"] for r in body["results"]] == [True, True]
+    assert [(b["tracker_key"], b["step"], b["note"]) for b in body["linked_bugs"]] == [
+        ("WEB-1", 1, "after login"), ("WEB-2", 1, "after login")]
+    resp, payload = post(port, path, {"add": ["WEB-1", "nonsense"]}, cookie)
+    assert resp.status == 400 and "nonsense" in js(payload)["error"]["message"]
+    resp, _ = post(port, path, {"add": ["WEB-9"], "step": 9}, cookie)
+    assert resp.status == 400
+    resp, _ = post(port, path, {"add": []}, cookie)
+    assert resp.status == 400
+    resp, _ = call(port, "POST", path, {"add": ["WEB-3"]}, cookie=cookie)  # no X-Assay: refused
+    assert resp.status in (400, 403)
+    page = js(get(port, f"/api/runs/{run.id}", cookie)[1])
+    assert [b["tracker_key"] for b in page["linked_bugs"]] == ["WEB-1", "WEB-2"]
+    assert page["run"]["verdict"] == "pass"
+    resp, payload = post(port, path + "/remove", {"bug": "WEB-1"}, cookie)
+    assert resp.status == 200 and js(payload)["removed"] is True
+    assert [b["tracker_key"] for b in js(payload)["linked_bugs"]] == ["WEB-2"]
+    resp, _ = post(port, path + "/remove", {}, cookie)
+    assert resp.status == 400

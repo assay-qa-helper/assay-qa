@@ -30,7 +30,7 @@ METHODS = ("agent_browser", "manual")
 EVIDENCE_KINDS = ("screenshot", "page_html", "a11y", "network", "video", "console")
 
 RUN_SELECT = """select r.*, t.key as test_key, v.version as test_version, u.name as author, p.key as project_key,
-                       ex.key as execution_key
+                       t.project_id, v.title as test_title, v.steps as test_steps, ex.key as execution_key
                 from runs r join test_versions v on v.id = r.test_version_id join tests t on t.id = v.test_id
                 join projects p on p.id = t.project_id join users u on u.id = r.author_id
                 left join execution_items ei on ei.id = r.execution_item_id

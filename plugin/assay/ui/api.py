@@ -319,6 +319,29 @@ def _link_bug(svc, b, k):
     return {"bug": svc.mark_bug_filed(k, tracker_key, url, note=UI_APPROVAL_NOTE).to_dict()}
 
 
+def _run_bugs_add(svc, b, run_id):
+    """Link bugs to a run by pasted link or key (any verdict; the verdict never changes). The tracker summary is read
+    for an issue Assay does not know yet; if it cannot be read, the key stands in."""
+    from assay import connectors
+
+    add, step, note = b.get("add"), b.get("step"), b.get("note")
+    if not isinstance(add, list) or not add or not all(isinstance(x, str) for x in add):
+        raise Invalid("add must be a list of bug links or keys")
+    if step is not None and (isinstance(step, bool) or not isinstance(step, int)):
+        raise Invalid("step must be a whole number or null")
+    if note is not None and not isinstance(note, str):
+        raise Invalid("note must be text or null")
+    run = svc.get_run(run_id)
+    project = svc.get_project(svc.get_test(run.test_key).project_key)
+    results = svc.link_run_bugs(run_id, add, step, note or None, connectors.summary_lookup(project))
+    return {"results": results, "linked_bugs": svc.run_bugs(run_id)}
+
+
+def _run_bugs_remove(svc, b, run_id):
+    removed = svc.unlink_run_bug(run_id, _text(b, "bug").strip())
+    return {"removed": removed, "linked_bugs": svc.run_bugs(run_id)}
+
+
 def _knowledge_area(svc, b, i):
     """Put a knowledge item in an area (an area key) or in none (null or ""). A new revision records the change; what
     the item says is unchanged, so it keeps its status."""
@@ -404,6 +427,8 @@ POST_ROUTES: list[tuple[str, Callable[..., Any]]] = [
     (rf"/api/bugs/{KEY}/dismiss", lambda svc, b, k: {"bug": svc.dismiss_bug(
         k, _text(b, "note", required=False) or UI_APPROVAL_NOTE).to_dict()}),
     (rf"/api/bugs/{KEY}/link", _link_bug),
+    (rf"/api/runs/{ID}/bugs", _run_bugs_add),
+    (rf"/api/runs/{ID}/bugs/remove", _run_bugs_remove),
     (rf"/api/questions/{ID}/answer", lambda svc, b, i: {"question": svc.resolve_question(
         i, _text(b, "resolution"), note=UI_APPROVAL_NOTE).to_dict()}),
     *AREA_POSTS,

@@ -313,3 +313,22 @@ def test_0021_kind_and_status_checked(db):
         with pytest.raises(psycopg.errors.CheckViolation):
             conn.execute("insert into artifact_versions (artifact_id, version, title, body_md, status, author_id) "
                          "values (%s, 1, 't', 'b', 'final', %s)", (aid, uid))
+
+
+def test_0022_refs_all_carries_step(db):
+    from assay.models import Step
+    from assay.service import Service
+
+    svc = Service.for_local_user(db, "tester")
+    svc.create_project("ACME", "Acme", {"environments": {"staging": "https://s.example.test"}})
+    t = svc.draft_test("ACME", "Login", "", [Step("Log in", "Home")])
+    run = svc.start_run(t.key, 1, "staging", kind="trial")
+    svc.link_run_bugs(str(run.id), ["WEB-1"], step=1, note="n")
+    svc.link_run_bugs(str(run.id), ["WEB-2"])
+    with db.connect() as conn:
+        rows = conn.execute("""select to_step from refs_all where origin = 'bug_runs' and to_id = %s
+                               order by to_step nulls last""", (run.id,)).fetchall()
+        cols = {r["column_name"] for r in conn.execute(
+            "select column_name from information_schema.columns where table_name = 'bug_runs'")}
+    assert [r["to_step"] for r in rows] == [1, None]
+    assert {"step", "note", "manual", "linked_by", "linked_at"} <= cols

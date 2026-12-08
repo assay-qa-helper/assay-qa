@@ -812,10 +812,11 @@ def trial_round(svc, project: str, round_id: str) -> dict:
 def _bugs_by_run(conn, run_ids) -> dict[str, list[dict]]:
     """The bugs (not dismissed) found by each run: key, status and the tracker issue."""
     out: dict[str, list[dict]] = {}
-    for r in conn.execute("""select br.run_id, b.key, b.status, b.tracker_key, b.tracker_url from bug_runs br
-                             join bugs b on b.id = br.bug_id where br.run_id = any(%s::uuid[]) and b.status <> 'dismissed'
+    for r in conn.execute("""select br.run_id, b.key, b.status, b.tracker_key, b.tracker_url, br.step, br.note
+                             from bug_runs br join bugs b on b.id = br.bug_id where br.run_id = any(%s::uuid[]) and b.status <> 'dismissed'
                              order by b.seq""", ([str(x) for x in run_ids],)):
-        out.setdefault(str(r["run_id"]), []).append({k: r[k] for k in ("key", "status", "tracker_key", "tracker_url")})
+        out.setdefault(str(r["run_id"]), []).append(
+            {k: r[k] for k in ("key", "status", "tracker_key", "tracker_url", "step", "note")})
     return out
 
 
@@ -858,11 +859,9 @@ def _network_counts(svc, evidence) -> dict[str, int]:
 def run_page(svc, run_id) -> dict:
     """Everything the run page shows: the run (evidence without local paths), its version's steps, evidence grouped by
     step ("none" for evidence of no step), request counts per step, and the bugs found by the run."""
-    run = svc.get_run(run_id)
     with svc.db.connect() as conn:
-        row = conn.execute("""select v.title, v.steps, p.key as project_key
-                              from test_versions v join tests t on t.id = v.test_id join projects p on p.id = t.project_id
-                              where t.key = %s and v.version = %s""", (run.test_key, run.test_version)).fetchone()
+        row = svc._run_row(conn, run_id)  # carries the version's title and steps: no second lookup of the version
+        run = svc._runs(conn, [row])[0]
     data = run.to_dict()
     for ev in data.get("evidence") or []:
         ev.pop("path", None)  # the page fetches evidence by id; local paths never leave the server
@@ -872,6 +871,7 @@ def run_page(svc, run_id) -> dict:
             "id": ev.id, "label": ev.label, "kind": ev.kind, "media_type": ev.media_type, "size_bytes": ev.size_bytes,
             "attached_after_run": ev.attached_after_run}))
     steps = [{"step": n, "action": s["action"], "expected": s["expected"], "basis": s.get("basis", "rule")}
-             for n, s in enumerate(row["steps"], 1)]
-    return {"run": data, "project": row["project_key"], "test_title": row["title"], "version_steps": steps,
-            "evidence_by_step": groups, "requests_by_step": _network_counts(svc, run.evidence), "linked_bugs": []}
+             for n, s in enumerate(row["test_steps"], 1)]
+    return {"run": data, "project": row["project_key"], "test_title": row["test_title"], "version_steps": steps,
+            "evidence_by_step": groups, "requests_by_step": _network_counts(svc, run.evidence),
+            "linked_bugs": svc.run_bugs(run.id)}

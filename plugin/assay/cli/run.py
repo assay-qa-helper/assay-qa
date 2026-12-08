@@ -88,3 +88,25 @@ def network_(args):
     if not args.keep_raw:
         shutil.rmtree(folder, ignore_errors=True)
     return {"evidence": ev.to_dict(), "requests": data["count"], "failed": data["failed"]}
+
+
+@command("run", "bugs", help="Link bugs to a run by hand: add <link-or-key>… [--step n] [--note …] | remove <key> | list "
+                             "(the run's verdict never changes; main session only for add and remove)",
+         args=[arg("run_id"), arg("action", choices=["add", "remove", "list"]), arg("values", nargs="*"),
+               arg("--step", type=int), arg("--note")])
+def bugs_(args):
+    from assay import connectors
+    from assay.errors import Invalid
+
+    svc = backend()
+    if args.action == "add":
+        if not args.values:
+            raise Invalid("give one or more bug links or keys")
+        project = svc.get_project(svc.get_test(svc.get_run(args.run_id).test_key).project_key)
+        results = svc.link_run_bugs(args.run_id, args.values, args.step, args.note, connectors.summary_lookup(project))
+        return {"results": results, "bugs": svc.run_bugs(args.run_id)}
+    if args.action == "remove":
+        if len(args.values) != 1:
+            raise Invalid("give the one bug key to unlink")
+        return {"removed": svc.unlink_run_bug(args.run_id, args.values[0]), "bugs": svc.run_bugs(args.run_id)}
+    return {"bugs": svc.run_bugs(args.run_id)}
