@@ -1,7 +1,7 @@
 """Tracker connectors and the story operations built on them."""
 from __future__ import annotations
 
-from assay import config
+from assay import config, secrets
 from assay.connectors.base import Issue, TrackerConnector
 from assay.errors import Invalid, NotApproved, NotFound
 from assay.models import Project, Source
@@ -22,7 +22,7 @@ def for_project(project: Project) -> TrackerConnector:
     if not tracker.get("base_url"):
         raise Invalid(f"project {project.key}: set tracker.base_url")
     alias = tracker.get("token_alias") or kind
-    token = config.secret(alias)
+    token = secrets.provider().get(alias)
     label = "YouTrack" if kind == "youtrack" else "Jira"
     if not token:
         raise Invalid(f"no {label} token stored; set the token with: assay secret set {alias}")

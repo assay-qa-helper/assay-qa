@@ -16,6 +16,7 @@ def test_defaults_when_missing():
         "active_project": None,
         "browser_driver": None,
         "database_url": None,
+        "secrets": {"provider": "file"},
     }
 
 

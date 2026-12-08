@@ -18,6 +18,7 @@ DEFAULTS: dict[str, Any] = {
     "active_project": None,
     "browser_driver": None,
     "database_url": None,
+    "secrets": {"provider": "file"},
 }
 ALLOWED: dict[str, tuple | None] = {
     "mode": ("solo",),
@@ -26,6 +27,7 @@ ALLOWED: dict[str, tuple | None] = {
     "active_project": None,
     "browser_driver": ("mcp", "cli", None),
     "database_url": None,
+    "secrets.provider": ("file",),
 }
 for _agent in ("tech-analyst", "explorer", "test-reviewer", "test-executor"):
     ALLOWED[f"agents.{_agent}.model"] = ("sonnet", "opus", "haiku", "fable", None)
