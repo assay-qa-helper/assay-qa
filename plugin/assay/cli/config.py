@@ -1,3 +1,4 @@
+import argparse
 import sys
 
 from assay import config, secrets
@@ -51,3 +52,18 @@ def secret_forget(args):
     existed = args.alias in prov.aliases()
     prov.delete(args.alias)
     return {"alias": args.alias, "forgotten": existed}
+
+
+@command("secret", "fill", help="Fill a browser field with a stored secret (the value is never printed)",
+         args=[arg("alias"), arg("--target", required=True), arg("--session", required=True), arg("--field")])
+def secret_fill(args):
+    from assay import secret_inject
+    return secret_inject.fill(args.alias, args.field, args.target, args.session)
+
+
+@command("secret", "env", help="Run a command with a stored secret in its environment; output is scrubbed",
+         args=[arg("alias"), arg("cmd", nargs=argparse.REMAINDER)])
+def secret_env(args):
+    from assay import secret_inject
+    cmd = args.cmd[1:] if args.cmd[:1] == ["--"] else args.cmd
+    return secret_inject.run_with_env(args.alias, cmd)
