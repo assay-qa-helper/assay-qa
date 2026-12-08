@@ -27,11 +27,11 @@ class Database:
     def open(cls, cfg: dict) -> "Database":
         url = cfg.get("database_url")
         if url:
-            from assay import config
+            from assay import config, secrets
 
             # The password lives in secrets.yml, never in config.yml; without one, libpq falls back
             # to PGPASSWORD or ~/.pgpass.
-            db = cls(url, config.secret(config.DB_PASSWORD_ALIAS))
+            db = cls(url, secrets.provider().get(config.DB_PASSWORD_ALIAS))
         else:
             try:
                 import pgserver

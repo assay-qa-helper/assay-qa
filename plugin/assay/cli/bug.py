@@ -1,6 +1,8 @@
 import json
+import os
+from pathlib import Path
 
-from assay import connectors
+from assay import connectors, paths
 from assay.cli import arg, command
 from assay.cli._common import PROJECT_ARG, backend, project_key, read_text
 from assay.errors import Invalid, PartiallyCreated
@@ -36,11 +38,27 @@ def _check_draft(draft: dict) -> None:
         raise Invalid("fields must be an object")
 
 
-def _payload(draft: dict, current: dict | None = None) -> dict:
+def _guard_attachments(svc, attachments) -> None:
+    """Page HTML stays in Assay: refuse its stored copy, and any .html/.htm file under Assay's tmp folder."""
+    stored = None
+    tmp = Path(os.path.realpath(paths.tmp_dir()))
+    for item in attachments or []:
+        raw = item.get("path") if isinstance(item, dict) else item
+        if not isinstance(raw, str):
+            continue
+        real = Path(os.path.realpath(os.path.expanduser(raw)))
+        if stored is None:
+            stored = {os.path.realpath(p) for p in svc.page_html_paths()}
+        if str(real) in stored or (real.suffix.lower() in (".html", ".htm") and tmp in real.parents):
+            raise Invalid("page HTML stays in Assay; attach a screenshot instead")
+
+
+def _payload(svc, draft: dict, current: dict | None = None) -> dict:
     """What a draft keeps for filing it later: the tracker project, fields, links and attachments. For an update
     (`current` given) every key the file names is applied — an empty list, object or null clears it — and only
     keys it leaves out keep their value."""
     _check_draft(draft)
+    _guard_attachments(svc, draft.get("attachments"))
     merged = dict(current or {})
     merged.update({k: draft[k] for k in TRACKER_KEYS if k in draft})
     return {k: v for k, v in merged.items() if k in TRACKER_KEYS and v not in (None, "", [], {})}
@@ -52,6 +70,7 @@ def _file(svc, project, draft: dict) -> tuple[str, list[str]]:
     for field in ("summary", "description"):
         if not str(draft.get(field) or "").strip():
             raise Invalid(f"the bug draft needs a {field}")
+    _guard_attachments(svc, draft.get("attachments"))
     conn = connectors.for_project(project)
     tracker_project = draft.get("project") or _bug_project(project)
     links = [(l["type"], l["key"]) for l in draft.get("links") or []]
@@ -73,7 +92,7 @@ def draft(args):
     data = json.loads(read_text(args.file))
     if not isinstance(data, dict):
         raise Invalid("a bug draft is a JSON object")
-    payload = _payload(data)
+    payload = _payload(backend(), data)
     bug = backend().draft_bug(project_key(args), str(data.get("summary") or ""), str(data.get("description") or ""),
                               payload, data.get("runs") or [], data.get("tests") or [],
                               agent_run_id=args.agent_run)
@@ -88,7 +107,7 @@ def update(args):
         raise Invalid("a bug draft is a JSON object")
     svc = backend()
     current = svc.get_bug(args.key)
-    payload = _payload(data, current.fields)
+    payload = _payload(svc, data, current.fields)
     bug = svc.update_bug(args.key, data.get("summary"), data.get("description"), payload,
                          data.get("runs") or [], data.get("tests") or [])
     return {"bug": bug.to_dict()}

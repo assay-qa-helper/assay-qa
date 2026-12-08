@@ -104,6 +104,11 @@ questions posted to the story, show the full comment text first and wait for an 
 - Test approval, knowledge confirmation and gate approval each need the user's explicit answer in
   this conversation. Never infer it.
 - Store application credentials only with `assay secret set` typed by the user, never in chat,
-  knowledge or session state.
+  knowledge or session state. When `assay session show` lists `needs_credentials`, run
+  `assay credential list` and tell the user the exact `! assay secret set <alias>.<field>` commands (the
+  row's `set_commands`) to type themselves; then offer a rerun of the blocked tests.
+- Late evidence: after `assay evidence sweep` lists files that were never attached, attaching them with
+  `assay evidence attach <run_id> <file> [--step N --kind K --label "…"]` (or `--network` for a run's raw
+  network files) is a main-session action; subagents cannot do it.
 - Not available yet: bug triage, technical (code) analysis, story challenge, automation hand-off.
   Say so plainly if asked.

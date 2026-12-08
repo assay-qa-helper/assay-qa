@@ -47,11 +47,11 @@ def _saved_file() -> Path:
 
 
 def save_options(opts: dict) -> None:
-    from assay import config
+    from assay import config, secrets
 
     tracker = (opts.get("tracker") or "youtrack").lower()
     if opts.get("tracker_token") and tracker in SUPPORTED_TRACKERS:
-        config.set_secret(tracker, opts["tracker_token"])
+        secrets.provider().set(tracker, opts["tracker_token"])
     keep = {k: v for k, v in opts.items() if k not in SECRET_OPTIONS}
     f = _saved_file()
     f.parent.mkdir(parents=True, exist_ok=True)
@@ -140,7 +140,7 @@ def _fingerprint_file() -> Path:
 
 def apply(opts: dict, backend_factory) -> dict:
     """Copy install-form settings into Assay. Returns {"applied": [...], "missing": [...]} (never values)."""
-    from assay import config
+    from assay import config, secrets
 
     tracker = (opts.get("tracker") or "youtrack").lower()
     if tracker not in SUPPORTED_TRACKERS:
@@ -160,15 +160,15 @@ def apply(opts: dict, backend_factory) -> dict:
         config.set_value("browser_driver", opts["browser_driver"].lower())
         applied.append("browser_driver")
     alias = tracker
-    if access == "api" and not opts.get("tracker_token") and not config.secret(alias) \
+    if access == "api" and not opts.get("tracker_token") and not secrets.provider().get(alias) \
             and tracker_mcp_available(tracker):
         # No token, but Claude Code already reaches the tracker through its MCP server: use that, ask for nothing.
         access = "mcp"
         applied.append("tracker_access=mcp")
     if opts.get("tracker_token"):
-        config.set_secret(alias, opts["tracker_token"])
+        secrets.provider().set(alias, opts["tracker_token"])
         applied.append("tracker_token")
-    elif access == "api" and not config.secret(alias):
+    elif access == "api" and not secrets.provider().get(alias):
         missing.append("tracker_token")
     key = (opts.get("project_key") or "").upper()
     if not key:

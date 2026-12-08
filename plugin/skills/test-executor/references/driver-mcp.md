@@ -8,9 +8,14 @@ If binding was refused for that reason, tell the main session to use the CLI dri
 
 ## Open
 
-`browser_navigate` with `url`. If a login page appears and the test needs an account, use the
-credentials the user stored with `assay secret set <alias>`: ask the user to run the login step, or
-type the alias's value only if they told you to. Never print a secret.
+`browser_navigate` with `url`. If a login page appears and the test needs an account: this driver has
+no `secret fill`, so ask the user to log in in the MCP browser window, then save the role state (see
+**Saved sessions**). Never type a secret yourself and never print one. A credential that is not stored on
+this machine is a `missing_prerequisite` step (see the skill). API tools that need a stored secret
+(`assay secret env <alias> -- <command>`, registered credentials only) are for the main session only: a
+subagent is refused, so record the step as `blocked` and say in the observation that the main session
+has to make that call. Once the user has logged in, a username can show in the snapshots you read; a
+password field's value does not. Do not copy a username into an actual result, reason or label by hand.
 
 ## Resize
 
@@ -32,8 +37,14 @@ latest snapshot only; take a new snapshot after every interaction.
 `browser_take_screenshot` with `filename` set to an absolute path under
 `~/.assay/tmp/<run_id>/`, e.g. `~/.assay/tmp/<run_id>/step-3-share-dialog.png`. If the tool
 reports a different saved path, use that one. Then attach it:
-`assay run evidence <run_id> <path> --label "step 3: share dialog"`. Save a snapshot as evidence
+`assay run evidence <run_id> <path> --label "step 3: share dialog" --step 3 --kind screenshot`. Save a snapshot as evidence
 the same way when text matters more than pixels (write the snapshot text to a `.md` file first).
+
+**Page HTML**, after each step: `browser_evaluate` with `function: "() => document.documentElement.outerHTML"`
+and `filename: ~/.assay/tmp/<run_id>/step-NN.html` (NN = 01, 02, …). The result is saved as a JSON string;
+Assay unquotes it on attach. Attach it with
+`assay run evidence <run_id> ~/.assay/tmp/<run_id>/step-NN.html --label "step 3: page HTML" --step 3 --kind page_html`.
+Never open or print that file: Assay redacts secrets on attach, and page HTML is never sent outside Assay.
 
 ## Video and failure evidence
 

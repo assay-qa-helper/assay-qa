@@ -139,6 +139,34 @@ class Evidence(Record):
     size_bytes: int
     media_type: str
     path: str
+    step: int | None = None
+    kind: str | None = None
+    attached_after_run: bool = False
+
+
+@dataclass(frozen=True)
+class RunStep(Record):
+    step: int
+    status: str
+    action: str
+    expected: str
+    actual: str
+    reason: str
+    credential_alias: str | None
+    rule: dict
+
+
+@dataclass(frozen=True)
+class Credential(Record):
+    project_key: str
+    alias: str
+    type: str
+    description: str
+    purpose: str
+    fields: list
+    created_by: str
+    created_at: datetime
+    set_here: dict
 
 
 @dataclass(frozen=True)
@@ -159,6 +187,8 @@ class Run(Record):
     finished_at: datetime | None
     kind: str = "official"
     execution_key: str | None = None
+    steps: list[RunStep] = field(default_factory=list)
+    failure_summary: str | None = None
 
 
 @dataclass(frozen=True)

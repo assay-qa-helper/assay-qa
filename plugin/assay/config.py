@@ -18,6 +18,7 @@ DEFAULTS: dict[str, Any] = {
     "active_project": None,
     "browser_driver": None,
     "database_url": None,
+    "secrets": {"provider": "file"},
 }
 ALLOWED: dict[str, tuple | None] = {
     "mode": ("solo",),
@@ -26,6 +27,7 @@ ALLOWED: dict[str, tuple | None] = {
     "active_project": None,
     "browser_driver": ("mcp", "cli", None),
     "database_url": None,
+    "secrets.provider": ("file",),
 }
 for _agent in ("tech-analyst", "explorer", "test-reviewer", "test-executor"):
     ALLOWED[f"agents.{_agent}.model"] = ("sonnet", "opus", "haiku", "fable", None)
@@ -148,6 +150,12 @@ def secret(alias: str) -> str | None:
     env = os.environ.get(_env_name(alias))
     if env:
         return env
+    value = _read_yaml(paths.secrets_file()).get(alias)
+    return None if value is None else str(value)
+
+
+def stored_secret(alias: str) -> str | None:
+    """The value in secrets.yml, ignoring any ASSAY_SECRET_* override."""
     value = _read_yaml(paths.secrets_file()).get(alias)
     return None if value is None else str(value)
 

@@ -612,3 +612,31 @@ def test_dispatch_done_on_imported_run_clears_the_marker(svc, project, run_cli):
     assert paths.marker_file().is_file()
     assert run_cli("dispatch", "done", "test-executor", "ACME-12")["agent_run"]["status"] == "done"
     assert not paths.marker_file().exists()
+
+
+def test_subagent_denied_secret_forget_credential_add_evidence_attach():
+    for cmd in ["assay secret forget acme.password", "assay secret set acme.password",
+                "assay credential add acme --type login", "assay credential remove acme",
+                "assay evidence attach run1 ~/.assay/tmp/run1/step-01.png"]:
+        assert not decide(bash(cmd, **SUB)).allow, cmd
+        assert decide(bash(cmd)).allow, cmd
+
+
+FILL = "assay secret fill acme --field password --target e5 --session assay-1a2b3c4d"
+ENV = "assay secret env acme-api -- curl -s https://example.test/health"
+
+
+def test_secret_fill_only_for_browser_profiles_and_env_main_only():
+    for cmd in ["assay secret status acme", "assay credential list", "assay evidence sweep"]:
+        assert decide(bash(cmd, **SUB)).allow, cmd
+    assert decide(bash(FILL)).allow and decide(bash(ENV)).allow  # the main session may use both
+    for i, (agent, atype, fill_ok) in enumerate([
+            ("test-executor", "assay:test-executor", True), ("explorer", "assay:explorer", True),
+            ("tech-analyst", "assay:tech-analyst", False), ("test-reviewer", "assay:test-reviewer", False),
+            ("analyst", "assay:feature-analyst", False), ("designer", "assay:test-designer", False)]):
+        who = {"agent_id": f"s{i}", "agent_type": atype}
+        _bound(who["agent_id"], agent)
+        assert decide(bash(FILL, **who)).allow is fill_ok, agent
+        assert not decide(bash(ENV, **who)).allow, agent
+        assert not decide(bash('assay secret env acme -- sh -c "echo hi"', **who)).allow, agent
+    assert not decide(bash(FILL, **SUB)).allow and not decide(bash(ENV, **SUB)).allow  # unbound / unknown agents

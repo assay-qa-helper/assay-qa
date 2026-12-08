@@ -1,5 +1,6 @@
 import pytest
 
+from conftest import pass_steps
 from assay import hooks
 from assay.models import Citation, Step
 
@@ -12,7 +13,9 @@ def explored(svc):
     story_rule = svc.propose_knowledge("DEMO", "domain_rule", "Owner pays", "b", [Citation(story_src.id, "Only the owner")])
     story_test = svc.draft_test("DEMO", "Owner pays", "", [Step("Pay", "Paid")], story_ref="DEMO-1")
     svc.approve_test(story_test.key, 1)
-    svc.finish_run(svc.start_run(story_test.key, 1, "staging").id, "ok", "pass")
+    _run = svc.start_run(story_test.key, 1, "staging")
+    pass_steps(svc, _run.id)
+    svc.finish_run(_run.id, "ok", "pass")
 
     area = svc.propose_area("DEMO", "Checkout")
     e = svc.approve_exploration(svc.start_exploration("DEMO", "staging", ["member"], [area.key]).id)
@@ -24,7 +27,9 @@ def explored(svc):
                                  structured={"controls": [{"name": "Delivery", "kind": "choice", "options": ["Standard"]}]})
     svc.open_question("DEMO", "Docs say three options?", source_ids=[obs.id], knowledge_item_ids=[page.item_id])
     t = svc.draft_test("DEMO", "Standard delivery", "", [Step("Choose Standard", "Fee shows", "observed")], area_ref=area.key)
-    svc.finish_run(svc.start_run(t.key, 1, "staging", kind="trial").id, "ok", "runnable")
+    _run = svc.start_run(t.key, 1, "staging", kind="trial")
+    pass_steps(svc, _run.id)
+    svc.finish_run(_run.id, "ok", "runnable")
     svc.confirm_area_review(area.key, 1)
     return {"story_test": story_test.key, "story_rule": story_rule.item_id, "area_test": t.key}
 

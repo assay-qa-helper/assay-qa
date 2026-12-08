@@ -5,6 +5,7 @@ import textwrap
 
 import pytest
 
+from conftest import pass_steps
 from assay.errors import QAError
 from assay.storage import migrate
 from assay.storage.db import Database
@@ -108,6 +109,7 @@ def test_migration_0004_wraps_existing_official_runs(svc, project):
     t1 = svc.draft_test("ACME", "One", "", [Step("a", "b")]); svc.approve_test(t1.key, 1)
     t2 = svc.draft_test("ACME", "Two", "", [Step("a", "b")]); svc.approve_test(t2.key, 1)
     r1 = svc.start_run(t1.key, 1, "local")
+    pass_steps(svc, r1.id)
     svc.finish_run(r1.id, "ok", "pass", [])
     r2 = svc.start_run(t2.key, 1, "local")
     # Put the database back in its pre-0004 state, then replay the wrapping part of the migration.
@@ -190,3 +192,67 @@ def test_0015_refs_rel_checked(db):
         conn.execute("insert into refs (project_id, from_kind, from_id, rel, to_kind, to_id, created_by) "
                      "values (%s, 'session', gen_random_uuid(), 'likes', 'bug', gen_random_uuid(), %s)",
                      (pids["ACME"], uid))
+
+
+def test_0018_backfills_evidence_step_and_kind(db):
+    _fresh_schema(db, 17)
+    uid, pids = _seed_pre_0015(db)
+    rows = [("step 3: share dialog", "image/png"), ("Step 12 failure", "text/plain"),
+            ("network: 4 requests, 0 failed", "application/json"), ("run video", "video/webm"), ("step 0 overview", "text/plain")]
+    with db.connect() as conn:
+        tid = conn.execute("insert into tests (project_id, key, seq) values (%s, 'ACME-T1', 1) returning id",
+                           (pids["ACME"],)).fetchone()["id"]
+        vid = conn.execute("insert into test_versions (test_id, version, title, steps, status, author_id) "
+                           "values (%s, 1, 't', '[]', 'draft', %s) returning id", (tid, uid)).fetchone()["id"]
+        rid = conn.execute("insert into runs (test_version_id, environment, method, author_id) "
+                           "values (%s, 'qa', 'manual', %s) returning id", (vid, uid)).fetchone()["id"]
+        for label, media in rows:
+            conn.execute("insert into evidence (run_id, label, sha256, path, size_bytes, media_type) "
+                         "values (%s, %s, 'x', 'p', 1, %s)", (rid, label, media))
+    migrate.apply(db)
+    with db.connect() as conn:
+        got = {r["label"]: r for r in conn.execute("select * from evidence")}
+    assert (got["step 3: share dialog"]["step"], got["step 3: share dialog"]["kind"]) == (3, "screenshot")
+    assert (got["Step 12 failure"]["step"], got["Step 12 failure"]["kind"]) == (12, None)
+    assert (got["network: 4 requests, 0 failed"]["step"], got["network: 4 requests, 0 failed"]["kind"]) == (None, "network")
+    assert (got["run video"]["step"], got["run video"]["kind"]) == (None, "video")
+    assert got["step 0 overview"]["step"] is None
+    assert all(r["attached_after_run"] is False for r in got.values())
+
+
+def test_0018_run_steps_status_checked(db):
+    import psycopg
+    _fresh_schema(db, 17)
+    uid, pids = _seed_pre_0015(db)
+    with db.connect() as conn:
+        tid = conn.execute("insert into tests (project_id, key, seq) values (%s, 'ACME-T1', 1) returning id",
+                           (pids["ACME"],)).fetchone()["id"]
+        vid = conn.execute("insert into test_versions (test_id, version, title, steps, status, author_id) "
+                           "values (%s, 1, 't', '[]', 'draft', %s) returning id", (tid, uid)).fetchone()["id"]
+        rid = conn.execute("insert into runs (test_version_id, environment, method, author_id) "
+                           "values (%s, 'qa', 'manual', %s) returning id", (vid, uid)).fetchone()["id"]
+    migrate.apply(db)
+    with db.connect() as conn:
+        conn.execute("insert into run_steps (run_id, step, status, action) values (%s, 1, 'passed', 'a')", (rid,))
+    with db.connect() as conn, pytest.raises(psycopg.errors.CheckViolation):
+        conn.execute("insert into run_steps (run_id, step, status, action) values (%s, 2, 'flaky', 'a')", (rid,))
+
+
+def test_0020_backfills_page_html_kind_for_old_html_evidence(db):
+    _fresh_schema(db, 19)
+    uid, pids = _seed_pre_0015(db)
+    with db.connect() as conn:
+        tid = conn.execute("insert into tests (project_id, key, seq) values (%s, 'ACME-T1', 1) returning id",
+                           (pids["ACME"],)).fetchone()["id"]
+        vid = conn.execute("insert into test_versions (test_id, version, title, steps, status, author_id) "
+                           "values (%s, 1, 't', '[]', 'draft', %s) returning id", (tid, uid)).fetchone()["id"]
+        rid = conn.execute("insert into runs (test_version_id, environment, method, author_id) "
+                           "values (%s, 'qa', 'manual', %s) returning id", (vid, uid)).fetchone()["id"]
+        for label, media, kind in [("old page", "text/html", None), ("old shot", "image/png", "screenshot"),
+                                   ("old text", "text/plain", None), ("kept kind", "text/html", "console")]:
+            conn.execute("insert into evidence (run_id, label, sha256, path, size_bytes, media_type, kind) "
+                         "values (%s, %s, 'x', 'p', 1, %s, %s)", (rid, label, media, kind))
+    migrate.apply(db)
+    with db.connect() as conn:
+        got = {r["label"]: r["kind"] for r in conn.execute("select label, kind from evidence")}
+    assert got == {"old page": "page_html", "old shot": "screenshot", "old text": None, "kept kind": "console"}

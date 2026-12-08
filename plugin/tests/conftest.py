@@ -72,3 +72,10 @@ def run_cli(db, capsys):
         return out
 
     return _run
+
+
+def pass_steps(svc, run_id):
+    """Record every step of the run's pinned version as passed (a pass or runnable verdict needs that)."""
+    run = svc.get_run(run_id)
+    for n in range(1, len(svc.get_test(run.test_key, run.test_version).steps) + 1):
+        svc.record_step(run_id, n, "passed", "as expected")

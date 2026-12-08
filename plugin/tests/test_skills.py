@@ -120,3 +120,30 @@ def test_every_template_starts_with_bind(path):
     text = path.read_text(encoding="utf-8")
     body = text.split("---", 2)[2].strip()
     assert "assay dispatch bind {agent_run_id}" in body.splitlines()[0]
+
+
+EXECUTOR = PLUGIN / "skills" / "test-executor"
+
+
+def test_executor_skill_records_steps():
+    text = (EXECUTOR / "SKILL.md").read_text(encoding="utf-8")
+    assert "assay run step" in text and "--kind page_html" in text
+    assert "missing_prerequisite" in text and "--credential" in text
+
+
+def test_driver_cli_uses_secret_fill():
+    text = (EXECUTOR / "references" / "driver-cli.md").read_text(encoding="utf-8")
+    assert "assay secret fill" in text and "assay secret env" in text and "outerHTML" in text
+
+
+def test_driver_mcp_page_html_and_no_secret_fill():
+    text = (EXECUTOR / "references" / "driver-mcp.md").read_text(encoding="utf-8")
+    assert "outerHTML" in text and "filename" in text
+    assert "no `secret fill`" in text and "ask the user to log in" in text
+
+
+def test_no_skill_types_secret_values():
+    for doc in DOCS:
+        text = doc.read_text(encoding="utf-8")
+        assert "type the alias's value" not in text, doc.name
+        assert not re.search(r"\b(fill|type)\b[^\n]*\"<(password|secret|token)", text, re.I), doc.name

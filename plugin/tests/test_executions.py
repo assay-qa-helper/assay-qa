@@ -1,5 +1,6 @@
 import pytest
 
+from conftest import pass_steps
 from assay.errors import Invalid, NotApproved, NotFound
 from assay.models import Step
 
@@ -165,6 +166,7 @@ def test_item_verdict_is_latest_finished_run(svc, three):
     r1 = svc.start_run("ACME-T1", 1, "staging", execution=e.key)
     svc.finish_run(r1.id, "broken", "fail", ["Toast missing"])
     r2 = svc.start_run("ACME-T1", 1, "staging", execution=e.key)
+    pass_steps(svc, r2.id)
     svc.finish_run(r2.id, "ok", "pass")
     got = svc.get_execution(e.key)
     assert [(i.test_key, i.verdict) for i in got.items] == [("ACME-T1", "pass"), ("ACME-T2", "not_run")]
@@ -188,6 +190,7 @@ def test_plain_official_run_creates_one_item_execution(svc, three):
     e = svc.get_execution("ACME-E1")
     assert (e.title, e.status, e.environment) == ("Run of ACME-T1", "open", "local")
     assert [(i.test_key, i.version, i.run_ids) for i in e.items] == [("ACME-T1", 1, [str(run.id)])]
+    pass_steps(svc, run.id)
     svc.finish_run(run.id, "ok", "pass")
     e = svc.get_execution("ACME-E1")
     assert (e.status, e.items[0].verdict) == ("finished", "pass")
@@ -198,6 +201,7 @@ def test_finishing_run_in_started_execution_leaves_it_open(svc, three):
     e = svc.start_execution("ACME", ["ACME-T1"], "staging")["execution"]
     svc.approve_gate(e.key, "execution")
     run = svc.start_run("ACME-T1", 1, "staging", execution=e.key)
+    pass_steps(svc, run.id)
     svc.finish_run(run.id, "ok", "pass")
     assert svc.get_execution(e.key).status == "open"
 
@@ -209,8 +213,10 @@ def test_finish_run_closes_only_standalone_execution(svc, three):
     assert e.standalone is False
     svc.approve_gate(e.key, "execution")
     run = svc.start_run("ACME-T1", 1, "staging", execution=e.key)
+    pass_steps(svc, run.id)
     svc.finish_run(run.id, "ok", "pass")
     assert svc.get_execution(e.key).status == "open"
+    pass_steps(svc, plain.id)
     svc.finish_run(plain.id, "ok", "pass")
     assert svc.get_execution(plain.execution_key).status == "finished"
 
@@ -352,6 +358,7 @@ def test_cli_execution_flow(run_cli, tmp_path):
     assert run["execution_key"] == exec_key
     actual = tmp_path / "actual.md"
     actual.write_text("Shared")
+    run_cli("run", "step", run["id"], 1, "--status", "passed")
     run_cli("run", "finish", run["id"], "--verdict", "pass", "--actual-file", actual)
     shown = run_cli("execution", "show", exec_key)["execution"]
     assert [(i["test_key"], i["verdict"]) for i in shown["items"]] == [(key, "pass")]
@@ -370,7 +377,9 @@ def test_reset_forgets_area_tests_with_their_execution_items(svc, acme):
     svc.add_to_set(s.key, [story.key, t.key])
     p = svc.create_plan("ACME", "Release")
     svc.add_to_plan(p.key, [t.key, story.key])
-    svc.finish_run(svc.start_run(t.key, 1, "staging").id, "ok", "pass")
+    _run = svc.start_run(t.key, 1, "staging")
+    pass_steps(svc, _run.id)
+    svc.finish_run(_run.id, "ok", "pass")
     mixed = svc.start_execution("ACME", [s.key], "staging")["execution"]
     svc.reset_project_exploration("ACME", confirm=True)
     assert [i.test_key for i in svc.get_execution(mixed.key).items] == [story.key]
@@ -384,6 +393,7 @@ def test_reset_forgets_area_tests_with_their_execution_items(svc, acme):
 def record(svc, execution, test_key, verdict, version=1, environment="staging"):
     """Run test_key inside execution and finish it with verdict."""
     run = svc.start_run(test_key, version, environment, execution=execution)
+    pass_steps(svc, run.id)
     svc.finish_run(run.id, "seen", verdict, [] if verdict == "pass" else ["Not as expected"])
     return run
 

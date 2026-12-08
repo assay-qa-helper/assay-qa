@@ -8,9 +8,21 @@ name: every run gets its own, so parallel runs never share a browser. Install: `
 ## Open
 
 `playwright-cli -s=$S open <url>` (add `--headed` when the user wants to watch). Later navigation:
-`playwright-cli -s=$S goto <url>`. If a login page appears, use the credentials the user stored with
-`assay secret set <alias>`: ask the user to run the login step, or type the alias's value only if they
-told you to. Never print a secret.
+`playwright-cli -s=$S goto <url>`. If a login page appears and the test needs an account, log in with the
+credential the user stored (`assay credential list` shows the aliases and their fields): for each field,
+`assay secret fill <alias> --field username|password --target <ref> --session $S` (`<ref>` is the field's
+element ref from the latest snapshot). Assay types the value itself and prints nothing; never type a
+secret with `fill` or `type`, and never print one. Only credentials registered with `assay credential add`
+can be filled; any other stored secret is refused. A credential that is not stored on this machine is a
+`missing_prerequisite` step (see the skill).
+- After `secret fill` the **username** can show in the snapshots you read (a textbox's current value is part
+  of the snapshot), so it can reach the transcript. A password field's value is not shown. Do not copy a
+  username into an actual result, reason or label by hand.
+- **API tools** (curl, a test script) that need a stored secret: `assay secret env` is for the main session
+  only, and a subagent is refused. Record the step as `blocked` and say in the observation that the main
+  session has to make that call.
+- The value is passed to `playwright-cli` as a command argument, so it is visible in the process list on
+  this machine while the fill runs (fine on a single-user machine).
 
 ## Resize
 
@@ -35,7 +47,12 @@ snapshot and confirm the expected change.
 `~/.assay/tmp/<run_id>/`, e.g. `~/.assay/tmp/<run_id>/step-3-share-dialog.png`. Check the
 file exists (`ls`); if the CLI saved it under `.playwright-cli/` instead, use that path. For text
 evidence: `playwright-cli -s=$S snapshot --filename=<absolute path>.yml`. Then attach it:
-`assay run evidence <run_id> <path> --label "step 3: share dialog"`.
+`assay run evidence <run_id> <path> --label "step 3: share dialog" --step 3 --kind screenshot`.
+
+**Page HTML**, after each step: `playwright-cli -s=$S eval "() => document.documentElement.outerHTML" --filename ~/.assay/tmp/<run_id>/step-NN.html`
+(NN = 01, 02, …; `eval --filename` saves the result to a file instead of printing it). Attach it with
+`assay run evidence <run_id> ~/.assay/tmp/<run_id>/step-NN.html --label "step 3: page HTML" --step 3 --kind page_html`.
+Never open or print that file: Assay redacts secrets on attach, and page HTML is never sent outside Assay.
 
 ## Video and failure evidence
 
