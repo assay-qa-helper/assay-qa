@@ -189,7 +189,7 @@ function ExecutionsTab({ project, executions }) {
         ${e.parent ? html` <span class="muted">rerun of ${e.parent}</span>` : null}</td>
       <td>v${e.version}</td>
       <td><${DiffersMarker} verdict=${e.verdict} /><span class=${cls[e.verdict] || "muted"}>${e.verdict ? e.verdict.replace("_", " ") : "not run"}</span></td>
-      <td>${e.run_ids.length}${e.run_ids.length ? html` <a href=${`#/runs/${enc(e.run_ids[e.run_ids.length - 1])}`} target="_blank"
+      <td>${e.run_ids.length}${e.run_ids.length ? html` <a class="runlink" href=${`#/runs/${enc(e.run_ids[e.run_ids.length - 1])}`} target="_blank"
         rel="noopener">Open run ↗</a>` : null}</td>
       <td class="muted">${when(e.created_at)}</td></tr>`)}</tbody>
   </table>`;

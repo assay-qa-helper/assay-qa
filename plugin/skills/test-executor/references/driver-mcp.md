@@ -56,7 +56,9 @@ the rest. Files go to `~/.assay/tmp/<run_id>/`.
 
 - **Video** (project setting `evidence.video`: `failures` by default, `always` or `off`), when available:
   start it before step 1 with the action labels on, add a chapter "Step <n>: <action>" before each step,
-  stop it after the last step.
+  stop it after the last step. Right after starting it, tell Assay: `assay run video <run_id> started`;
+  when it cannot start, `assay run video <run_id> unavailable --reason "<why>"`. Step records are refused
+  until one of the two is set (unless `evidence.video` is `off`).
 - **Network, every run** (project setting `evidence.network`: `full` by default, or `off`). Always pass
   `filename` so the content goes to a file, never into the conversation; never read those files — they
   hold secrets until Assay redacts them. `N` = `~/.assay/tmp/<run_id>/net` (files must be under the MCP's

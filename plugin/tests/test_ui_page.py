@@ -1647,3 +1647,38 @@ def test_execution_page_filter_passed_and_approve_selected(seeded, svc):
     assert result["posts"][0]["path"] == "/api/p/ACME/approve-from-runs"
     assert result["posts"][0]["body"] == {"source": e.key, "tests": [keys[0], keys[2]]}
     assert result["posts"][1]["body"] == {"source": rnd, "tests": [drafty]}
+
+
+HINT = "Executions run approved versions; drafts are approved from trial rounds."
+
+
+def test_execution_page_hints_where_drafts_are_approved_not_trial_page(seeded, svc):
+    key = svc.draft_test("ACME", "Alpha", "", [Step("Do", "Done")]).key
+    svc.approve_test(key, 1)
+    e = svc.start_execution("ACME", [key], "staging")["execution"]
+    drafty = svc.draft_test("ACME", "Delta", "", [Step("Do", "Done")]).key
+    rnd = svc.start_trial_round("ACME", "staging", [drafty])["key"]
+    result = _render(seeded, [{"hash": f"#/p/ACME/executions/{e.key}"}, {"hash": f"#/p/ACME/executions/trial/{rnd}"}])
+    execution, trial = result["steps"]
+    assert HINT in execution["text"] and HINT not in trial["text"]
+
+
+def test_execution_row_opens_latest_non_void_run(seeded, svc):
+    key = svc.draft_test("ACME", "Alpha", "", [Step("Do", "Done")]).key
+    svc.approve_test(key, 1)
+    e = svc.start_execution("ACME", [key], "staging")["execution"]
+    svc.approve_gate(e.key, "execution")
+    first = svc.start_run(key, 1, "staging", execution=e.key, method="manual")
+    svc.finish_run(first.id, "bad", "fail", ["x"])
+    second = svc.start_run(key, 1, "staging", execution=e.key, method="manual")
+    svc.finish_run(second.id, "bad", "fail", ["y"])
+    svc.void_run(second.id, "wrong account")
+    page = _render(seeded, [{"hash": f"#/p/ACME/executions/{e.key}"}])["steps"][0]
+    links = [a for a in page["anchors"] if a["text"] == "Open run ↗" and a["class"] == "runlink"]
+    assert [a["href"] for a in links] == [f"#/runs/{first.id}"]
+
+
+def test_test_page_executions_tab_run_link_has_runlink_class(full):
+    page = _render(full, [{"hash": f"#/p/ACME/tests/{full['t1']}", "click": ["Executions"]}])["steps"][0]
+    links = [a for a in page["anchors"] if a["text"] == "Open run ↗"]
+    assert links and all(a["class"] == "runlink" for a in links)

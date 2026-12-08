@@ -24,7 +24,7 @@ const RESULT_FILTERS = [["all", "All"], ["passed", "Passed"], ["failed", "Not pa
 // The server approves only the version that ran, only when it is a draft and still the latest; the rest comes back
 // skipped with a reason, and the result stays listed below the bar. The children are called with the selection:
 // `show(key)` for the filter and `box(key)` for a row's checkbox.
-export function ApproveRuns({ project, source, rows, children }) {
+export function ApproveRuns({ project, source, rows, hint, children }) {
   const [filter, setFilter] = useState("all");
   const [ticked, setTicked] = useState(new Set());
   const [result, setResult] = useState(null);
@@ -57,6 +57,7 @@ export function ApproveRuns({ project, source, rows, children }) {
         aria-pressed=${filter === id} onClick=${() => pick(id)}>${label}</button>`)}
       <button type="button" class="btn primary" disabled=${busy || !keys.length}
         onClick=${approve}>Approve selected${keys.length ? ` (${keys.length})` : ""}</button>
+      ${hint ? html`<span class="muted small">${hint}</span>` : null}
     </div>
     ${result ? html`<div class="card" role="status">
       <div><b>Approved ${result.approved.length}</b>${result.approved.length ? html`: ${result.approved.map((a, i) => html`${i ? ", " : ""}<a
@@ -332,6 +333,7 @@ export function ExecutionDetailPage({ project, execKey }) {
           href=${`#/p/${enc(project)}/executions/${enc(r.key)}`}>${r.key}</a> (${r.environment}, ${r.status})`) : "none"}</div>` : null}
     </div>
     <${ApproveRuns} project=${project} source=${e.key}
+      hint="Executions run approved versions; drafts are approved from trial rounds."
       rows=${e.items.map((i) => ({ key: i.test_key, passed: i.verdict === "pass" }))}>${(select) => html`
     <table class="tbl exec">
       <thead><tr><th></th><th>Test</th><th>Version</th>
@@ -351,8 +353,11 @@ export function ExecutionDetailPage({ project, execKey }) {
             : html`<td><${DiffersMarker} verdict=${item.verdict} /><${VerdictText} verdict=${item.verdict} /></td>`}
           <td><${EvidenceCounts} evidence=${evidenceOf(runs.map((r) => r.id))} /></td>
           <td><${BugChips} project=${project} bugs=${bugsOf(runs.map((r) => r.id))} /></td>
-          <td>${runs.length ? html`<a class="runlink" href=${`#/runs/${enc(runs[runs.length - 1].id)}`} target="_blank"
-              rel="noopener">Open run ↗</a> ` : null}<button type="button" class="btn small" aria-expanded=${open === item.test_key}
+          <td>${(() => {
+            const live = runs.filter((r) => !((d.run_summaries || {})[r.id] || {}).voided);
+            return live.length ? html`<a class="runlink" href=${`#/runs/${enc(live[live.length - 1].id)}`} target="_blank"
+              rel="noopener">Open run ↗</a> ` : null;
+          })()}<button type="button" class="btn small" aria-expanded=${open === item.test_key}
               onClick=${() => toggle(item.test_key)}>${open === item.test_key ? "Hide details" : "Details"}</button></td>
         </tr>
         ${open === item.test_key ? html`<tr class="runrow"><td colspan=${cols}><${RunsOfTest} runs=${runs} summaries=${d.run_summaries || {}} /></td></tr>` : null}`)}
