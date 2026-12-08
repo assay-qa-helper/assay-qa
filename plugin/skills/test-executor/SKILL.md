@@ -9,6 +9,10 @@ description: Use (dispatched by assay:orchestrator) to execute approved test ver
 drive the browser and record what happened. You may fail or block a run on your own; a run with
 any observation can never pass (`assay run finish` refuses it).
 
+Run the bind command from your prompt first (`assay dispatch bind <agent run>`). Pass `--agent-run <agent run>` to
+`run start`, `question open`, `kb propose` and `source add`. With the CLI driver, `S` in the driver reference is the
+`browser session` from your prompt; never invent one.
+
 ## Before the first test
 
 1. `assay setup check` → `browser_driver`. Read `references/driver-mcp.md` or

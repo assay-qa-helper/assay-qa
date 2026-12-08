@@ -94,6 +94,8 @@ Exploration is safe by default: it stays on the app's own address, looks but nev
 sends or invites, refuses production unless you open it, and stops after 20 minutes or 40 pages. Each
 role logs in once; Assay reuses the saved browser session and never sees the password.
 
+Helper agents can run in parallel, each recorded as its own agent run (`assay dispatch status`); work on a story, bug or exploration is grouped in a session with a key such as `ACME-W1` (`assay session list`).
+
 ## Status
 
 Stages 1 and 1b (solo, end to end, plus self-exploration), with pull-request checks and bugs — see the [roadmap](ROADMAP.md). Trackers: YouTrack and Jira, each by API token or MCP.

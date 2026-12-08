@@ -64,22 +64,27 @@ questions posted to the story, show the full comment text first and wait for an 
 ## 3. Dispatch — the only way to run a subagent
 
 1. `assay dispatch start <agent> KEY [--mode M] [--param k=v]…` → `subagent_type`, `description`,
-   `prompt`, `next_line`, `attempts`. Agents: `test-reviewer`, `explorer`, `test-executor`,
-   `tech-analyst`.
+   `prompt`, `next_line`, `attempts`, `agent_run_id`. Agents: `test-reviewer`, `explorer`,
+   `test-executor`, `tech-analyst`. Keep each run's `agent_run_id`.
 2. Print `next_line` exactly. Call the Agent tool with `description`, `prompt`, and the first
-   attempt's `subagent_type`, `model` and `effort` (leave out any that are null). One subagent at a
-   time; browser agents share one browser.
+   attempt's `subagent_type`, `model` and `effort` (leave out any that are null). Several subagents
+   may run at once: start each with its own `dispatch start`. The subagent's first action is
+   `assay dispatch bind <agent_run_id>`; the prompt says so.
 3. If the Agent tool refuses to start the subagent because the model is not available or not
    allowed for this account (the subagent did no work), call it again with the next attempt: same
-   prompt, no new `dispatch start` (the marker stays). Any other failure, including a model error
+   prompt, same `agent_run_id`, no new `dispatch start`. Any other failure, including a model error
    after the subagent started working, is not retried: it may already have recorded runs or
-   observations. Run `assay dispatch abort` and tell the user what happened. Once a later attempt ran, tell the user once which model ran;
+   observations. Run `assay dispatch abort <agent_run_id>` and tell the user what happened. Once a later attempt ran, tell the user once which model ran;
    for a named model suggest `assay config set agents.<agent>.model <model>`, for the last attempt
    say it used the conversation's own model.
-4. When it returns, run `assay dispatch done <agent> KEY` immediately, then do what `next_line` says.
+4. When it returns, run `assay dispatch done <agent_run_id>` immediately, then do what `next_line` says.
    Show everything a subagent hands back in full: never summarise or paraphrase it.
-5. After a crash, a stale marker blocks the next dispatch: `assay dispatch status`, then
-   `assay dispatch abort`.
+5. After a crash, runs are left over: `assay dispatch status` lists the running ones and marks
+   the `stale` ones. Offer to abort the stale ones (`assay dispatch abort <agent_run_id>`); never
+   abort a run that is not stale without the user's say-so.
+6. Explorer and test-executor runs with the MCP browser driver: one per Claude Code window (the MCP
+   browser is shared; a second one is refused). Otherwise use the CLI driver, where each run gets
+   its own browser session.
 
 ## 4. Gates
 

@@ -9,6 +9,9 @@ description: Use to establish code truth for a story or feature area — how it 
 says, cited, as distinct from what the story claims, what the UI suggests, or what the docs
 describe.
 
+When dispatched, run the bind command from your prompt first (`assay dispatch bind <agent run>`). Pass `--agent-run <agent run>` to
+`source add`, `kb propose`, `kb revise` and `question open`.
+
 You answer two questions, in this order:
 
 1. **How does this area work today?** Always answerable.

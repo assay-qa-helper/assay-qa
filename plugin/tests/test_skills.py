@@ -86,3 +86,35 @@ def test_driver_refs_cover_saved_sessions():
         text = (refs / name).read_text(encoding="utf-8")
         assert "## Saved sessions" in text, name
         assert "state-path" in text or "one role per exploration" in text, name
+
+
+def test_no_skill_mentions_single_agent_limit():
+    banned = ["One subagent at a time", "Only one browser agent", "the marker stays", "stale marker"]
+    files = [*PLUGIN.glob("skills/**/*.md"), *PLUGIN.glob("assay/templates/**/*.md")]
+    hits = [f"{p.relative_to(PLUGIN)}: {b}" for p in files
+            for b in banned if b.lower() in p.read_text(encoding="utf-8").lower()]
+    assert not hits, hits
+
+
+def test_orchestrator_uses_agent_run_id():
+    text = (PLUGIN / "skills/orchestrator/SKILL.md").read_text(encoding="utf-8")
+    assert "dispatch done <agent_run_id>" in text
+    assert "dispatch abort <agent_run_id>" in text
+
+
+@pytest.mark.parametrize("name", ["explorer", "test-executor", "tech-analyst", "test-reviewer"])
+def test_agent_skill_binds_first_and_passes_agent_run(name):
+    text = (PLUGIN / f"skills/{name}/SKILL.md").read_text(encoding="utf-8")
+    assert "dispatch bind" in text and "--agent-run" in text
+
+
+def test_cli_driver_session_comes_from_prompt():
+    text = (PLUGIN / "skills/test-executor/references/driver-cli.md").read_text(encoding="utf-8")
+    assert "browser session" in text and "qa-<run_id>" not in text
+
+
+@pytest.mark.parametrize("path", sorted((PLUGIN / "assay/templates/dispatch").glob("*.md")), ids=lambda p: p.name)
+def test_every_template_starts_with_bind(path):
+    text = path.read_text(encoding="utf-8")
+    body = text.split("---", 2)[2].strip()
+    assert "assay dispatch bind {agent_run_id}" in body.splitlines()[0]
