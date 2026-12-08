@@ -119,6 +119,16 @@ def test_only_the_main_session_creates_bugs():
     assert decide(bash("assay bug create --file bug.json")).allow
 
 
+def test_subagent_cannot_approve_or_post_artifacts_or_link_bugs():
+    for cmd in ("assay artifact approve ACME-D1 --version 1",
+                "assay artifact posted ACME-D1 --version 1 --file f.md --target o/r#1",
+                "assay artifact import-drafts --dry-run",
+                "assay run bugs r-1 add X-1"):
+        assert not decide(bash(cmd, **SUB)).allow, cmd
+        assert decide(bash(cmd)).allow, cmd
+    assert decide(bash("assay artifact save --session ACME-W1 --kind note --title T --file f.md", **SUB)).allow
+
+
 @pytest.mark.parametrize("tool", ["mcp__plugin_atlassian_atlassian__createConfluenceContent",
                                   "mcp__atlassian__updateConfluenceContent"])
 def test_confluence_writes_denied_to_subagents_not_main(tool):

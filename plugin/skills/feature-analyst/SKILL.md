@@ -69,10 +69,10 @@ matters for testing.
 ## 6. Save the analysis
 
 Write the analysis with the template in `references/templates.md` (analysis or grooming) to a file
-in `~/.assay/tmp/`, then `assay source add --kind document --title "Analysis KEY vN" --origin
-"assay:analysis/KEY" --content-file <file>`, where N is one more than the last analysis
-(`assay kb search "Analysis KEY"`). Record it in the session:
-`assay session set KEY --base-version V artifacts.analysis=<source id> agents.analyst=done`.
+in `~/.assay/tmp/`, then save it: `assay artifact save --session <W> --kind analysis --title
+"Analysis KEY" --file <md> [--data <json>]`. A re-analysis of the same story saves a new version of
+the same artifact. Mark yourself done in the session:
+`assay session set KEY --base-version V agents.analyst=done`.
 
 ## 7. Return
 

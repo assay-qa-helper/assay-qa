@@ -95,7 +95,7 @@ the automation side cannot re-derive. The Given/When/Then is the cheap part and 
 ## 4. Save and hand off
 
 1. Write the spec to `~/.assay/tmp/specs/KEY-vN.md`.
-2. `assay source add --kind document --title "Scenario spec KEY v{N}" --origin scenario-spec:KEY@vN --content-file <file>`
+2. `assay artifact save --session <W> --kind handoff_spec --title "Scenario spec KEY" --file <file>`
    so every teammate finds it instead of regenerating it.
 3. Tell the user where the file is, that the automation side takes it from here, and that the
    manual test KEY stays as it is (the automated test links to it rather than replacing it). Do not
