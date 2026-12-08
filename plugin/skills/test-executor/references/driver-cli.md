@@ -8,9 +8,15 @@ name: every run gets its own, so parallel runs never share a browser. Install: `
 ## Open
 
 `playwright-cli -s=$S open <url>` (add `--headed` when the user wants to watch). Later navigation:
-`playwright-cli -s=$S goto <url>`. If a login page appears, use the credentials the user stored with
-`assay secret set <alias>`: ask the user to run the login step, or type the alias's value only if they
-told you to. Never print a secret.
+`playwright-cli -s=$S goto <url>`. If a login page appears and the test needs an account, log in with the
+credential the user stored (`assay credential list` shows the aliases and their fields): for each field,
+`assay secret fill <alias> --field username|password --target <ref> --session $S` (`<ref>` is the field's
+element ref from the latest snapshot). Assay types the value itself and prints nothing; never type a
+secret with `fill` or `type`, and never print one. A credential that is not stored on this machine is a
+`missing_prerequisite` step (see the skill).
+- **API tools** (curl, a test script) that need a stored secret run through
+  `assay secret env <alias> -- <command>`: the value reaches the command as an environment variable named
+  from the key (`alias.password` becomes `ALIAS_PASSWORD`), and the output is scrubbed.
 
 ## Resize
 
@@ -35,7 +41,12 @@ snapshot and confirm the expected change.
 `~/.assay/tmp/<run_id>/`, e.g. `~/.assay/tmp/<run_id>/step-3-share-dialog.png`. Check the
 file exists (`ls`); if the CLI saved it under `.playwright-cli/` instead, use that path. For text
 evidence: `playwright-cli -s=$S snapshot --filename=<absolute path>.yml`. Then attach it:
-`assay run evidence <run_id> <path> --label "step 3: share dialog"`.
+`assay run evidence <run_id> <path> --label "step 3: share dialog" --step 3 --kind screenshot`.
+
+**Page HTML**, after each step: `playwright-cli -s=$S eval "() => document.documentElement.outerHTML" --filename ~/.assay/tmp/<run_id>/step-NN.html`
+(NN = 01, 02, …; `eval --filename` saves the result to a file instead of printing it). Attach it with
+`assay run evidence <run_id> ~/.assay/tmp/<run_id>/step-NN.html --label "step 3: page HTML" --step 3 --kind page_html`.
+Never open or print that file: Assay redacts secrets on attach, and page HTML is never sent outside Assay.
 
 ## Video and failure evidence
 

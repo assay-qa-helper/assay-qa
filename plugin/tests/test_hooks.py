@@ -612,3 +612,18 @@ def test_dispatch_done_on_imported_run_clears_the_marker(svc, project, run_cli):
     assert paths.marker_file().is_file()
     assert run_cli("dispatch", "done", "test-executor", "ACME-12")["agent_run"]["status"] == "done"
     assert not paths.marker_file().exists()
+
+
+def test_subagent_denied_secret_forget_credential_add_evidence_attach():
+    for cmd in ["assay secret forget acme.password", "assay secret set acme.password",
+                "assay credential add acme --type login", "assay credential remove acme",
+                "assay evidence attach run1 ~/.assay/tmp/run1/step-01.png"]:
+        assert not decide(bash(cmd, **SUB)).allow, cmd
+        assert decide(bash(cmd)).allow, cmd
+
+
+def test_executor_allowed_secret_fill_and_env():
+    for cmd in ["assay secret fill acme --field password --target e5 --session assay-1a2b3c4d",
+                "assay secret env acme-api -- curl -s https://example.test/health",
+                "assay secret status acme", "assay credential list", "assay evidence sweep"]:
+        assert decide(bash(cmd, **SUB)).allow, cmd

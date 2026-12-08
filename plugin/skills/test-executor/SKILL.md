@@ -41,6 +41,18 @@ main session does that.
    fails, mismatches or blocks, attach the failure evidence before anything else** (final screenshot,
    page snapshot, console errors). Write down every
    difference, retry, skipped step or locator drift as an observation, in words a tester can check.
+   - **Record the step right after verifying it, before the next one:**
+     `assay run step <run_id> <n> --status passed|assertion_failed|mismatch|error|blocked|skipped [--expected "…"] [--actual "…" | --actual-file <file>] [--reason "…"]`.
+     `assertion_failed` and `mismatch` need `--actual`; every failing status needs `--reason`.
+   - **Attach evidence to its step:** `assay run evidence <run_id> <file> --label "…" --step <n> --kind screenshot|a11y|console|video|page_html`.
+   - **Page HTML after each step** (driver reference, **Page HTML**): save it under `~/.assay/tmp/<run_id>/step-NN.html`
+     and attach it with `--step <n> --kind page_html`. Never read that file; Assay redacts it on attach, and it
+     never leaves Assay.
+   - **A login needs a stored credential.** Check `assay secret status <alias>` (or `assay credential list`).
+     When it is missing, record the step with
+     `assay run step <run_id> <n> --status missing_prerequisite --credential <alias>` and carry on as
+     `blocked`: do not run the steps that need the login, and finish `blocked`. Never ask for the value in
+     chat; the main session tells the user which command to run.
 6. Capture the network details and run `assay run network <run_id> --dir <folder>` (driver
    reference). Never read the raw network files. Stop the video. Attach it when the verdict is not `pass`/`runnable`, or when `evidence.video` is
    `always`. A failed run without evidence is not finished.
@@ -50,6 +62,10 @@ main session does that.
    - the test could not be carried out (environment down, precondition missing, step blocked)
      → `blocked`;
    - anything observed but not clearly a failure → `fail` with the observation; the user decides.
+
+   The verdict follows the step results: `pass` (and `runnable` in trial mode) needs every step recorded
+   as `passed`, and `assay run finish` refuses it otherwise. With any other verdict, steps you did not
+   record are stored as `not_run`.
 
    Write what actually happened to a file and run
    `assay run finish <run_id> --verdict pass|fail|blocked --actual-file <file> [--observation "…"]…`.
