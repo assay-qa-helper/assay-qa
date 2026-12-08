@@ -164,3 +164,8 @@ def test_evidence_label_is_scrubbed(svc, run, tmp_path):
     ev = svc.add_evidence(run.id, f, "step 2: logged in as Hunter2-Secret")
     assert ev.label == "step 2: logged in as [redacted secret]"
     assert svc.get_run(run.id).evidence[0].label == ev.label
+
+
+def test_run_step_refuses_bool(svc, run):
+    with pytest.raises(Invalid, match="step must be between"):
+        svc.record_step(run.id, True, "passed", "ok")

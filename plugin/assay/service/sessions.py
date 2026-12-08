@@ -15,7 +15,7 @@ KEY_RE = re.compile(r"^[A-Z][A-Z0-9_]*-W\d+$")
 STATUSES = ("Running", "Waiting", "Ongoing", "Done", "Cancelled")
 S_SELECT = """select s.*, p.key as project_key, u.name as updated_by_name, cu.name as created_by_name,
                      coalesce(q.n, 0) as open_questions, coalesce(k.n, 0) as proposed_knowledge,
-                     coalesce(a.runs, '[]'::jsonb) as running_agents,
+                     coalesce(a.runs, '[]'::jsonb) as running_agents, ar.by_kind as artifact_view,
                      case when s.lifecycle = 'cancelled' then 'Cancelled'
                           when s.lifecycle = 'closed' then 'Done'
                           when jsonb_array_length(coalesce(a.runs, '[]'::jsonb)) > 0 then 'Running'
@@ -31,7 +31,10 @@ S_SELECT = """select s.*, p.key as project_key, u.name as updated_by_name, cu.na
                                                      where item_id = kr.item_id)) k on true
               left join lateral (select jsonb_agg(jsonb_build_object('agent', agent, 'item', item, 'id', id)
                                                   order by started_at) as runs
-                                 from agent_runs where session_id = s.id and status = 'running') a on true"""
+                                 from agent_runs where session_id = s.id and status = 'running') a on true
+              left join lateral (select jsonb_object_agg(kind, key) as by_kind
+                                 from (select distinct on (kind) kind, key from artifacts
+                                       where session_id = s.id order by kind, seq desc) newest) ar on true"""
 
 
 def deep_merge(base: dict, changes: dict) -> dict:
@@ -47,7 +50,11 @@ def deep_merge(base: dict, changes: dict) -> dict:
 
 
 def _session(r) -> Session:
-    return Session(r["id"], r["project_key"], r["subject_ref"], r["version"], r["state"], r["updated_by_name"],
+    state = r["state"]
+    if r["artifact_view"]:
+        # read view: the newest artifact per kind overrides the legacy value; it is never stored
+        state = {**state, "artifacts": {**(state.get("artifacts") or {}), **r["artifact_view"]}}
+    return Session(r["id"], r["project_key"], r["subject_ref"], r["version"], state, r["updated_by_name"],
                    r["updated_at"], r["key"], r["subject_kind"], r["subject_ref"], r["title"], r["lifecycle"],
                    r["created_by_name"], r["created_at"], r["display_status"],
                    {"open_questions": r["open_questions"], "proposed_knowledge": r["proposed_knowledge"]},
@@ -142,17 +149,23 @@ class SessionsMixin(ServiceBase):
             return _session(conn.execute(S_SELECT + " where s.id = %s", (row["id"],)).fetchone())
 
     def list_sessions(self, project: str, days: int = 14, status: str | None = None,
-                      subject_kind: str | None = None) -> list[Session]:
+                      subject_kind: str | None = None, statuses: list[str] | None = None,
+                      person: str | None = None) -> list[Session]:
+        """Sessions updated in the last `days`, newest activity first. `status` is one displayed status, `statuses` any
+        of several (both case-insensitive); `person` is the user who started the session."""
         since = datetime.now(timezone.utc) - timedelta(days=days)
         with self.db.connect() as conn:
             self._project_row(conn, project)
             rows = conn.execute(S_SELECT + " where p.key = %s and s.updated_at >= %s order by s.updated_at desc",
                                 (project, since)).fetchall()
         out = [_session(r) for r in rows]
-        if status:
-            out = [s for s in out if s.display_status.lower() == status.lower()]
+        wanted = {x.lower() for x in ([status] if status else []) + list(statuses or [])}
+        if wanted:
+            out = [s for s in out if s.display_status.lower() in wanted]
         if subject_kind:
             out = [s for s in out if s.subject_kind == subject_kind]
+        if person:
+            out = [s for s in out if s.created_by == person]
         return out
 
     def approve_gate(self, ref: str, gate: str, note: str | None = None, project: str | None = None) -> GateApproval:

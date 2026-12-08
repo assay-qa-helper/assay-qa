@@ -7,6 +7,7 @@ import {
 import { TestList, EMPTY_FILTER, bulk, pickCollection, pickArea, needsChangeNote } from "./testlist.mjs";
 import { TrialRunList } from "./pages-executions.mjs";
 import { BugTable } from "./pages-bugs.mjs";
+import { EvidenceBlock, useRefs } from "./refs.mjs";
 
 // ---- #/ home ----
 
@@ -263,6 +264,7 @@ export function TestDetailPage({ project, testKey }) {
   const execs = useFetch(`/api/tests/${enc(testKey)}/executions`);
   const trials = useFetch(`/api/tests/${enc(testKey)}/trial-runs`);
   const bugsOf = useFetch(`/api/p/${enc(project)}/bugs?test=${enc(testKey)}`);
+  const refs = useRefs("test", state.data && state.data.test_id);
   const sets = useFetch(`/api/p/${enc(project)}/sets`);
   const plans = useFetch(`/api/p/${enc(project)}/plans`);
   const [tab, setTab] = useState("steps");
@@ -415,5 +417,6 @@ export function TestDetailPage({ project, testKey }) {
     ${tab === "bugs" ? (bugs.length ? html`<${BugTable} project=${project} bugs=${bugs} />`
       : html`<p class="muted">No bugs found by this test.</p>`) : null}
     ${tab === "knowledge" ? html`<${KnowledgeTab} knowledge=${d.knowledge} />` : null}
+    <${EvidenceBlock} project=${project} refs=${refs.data && refs.data.from} />
   </div>`;
 }

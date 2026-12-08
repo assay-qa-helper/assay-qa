@@ -178,3 +178,44 @@ def test_cli_session_new_close_cancel(run_cli):
     assert run_cli("session", "close", "ACME-W1")["session"]["display_status"] == "Done"
     assert run_cli("session", "cancel", "ACME-12", "--project", "ACME")["session"]["display_status"] == "Cancelled"
     assert [s["key"] for s in run_cli("session", "list", "--status", "Done")["sessions"]] == ["ACME-W1"]
+
+
+def test_state_artifacts_read_view_and_write_refused(svc, project, run_cli, db):
+    svc.open_session("ACME", "ACME-12", "A", "analysis")
+    svc.update_session("ACME-12", 1, {"artifacts": {"analysis": "legacy-src", "design": "legacy-design"}})
+    svc.save_artifact("ACME", session="ACME-12", kind="analysis", title="a", body_md="1")
+    svc.save_artifact("ACME", session="ACME-12", kind="analysis", title="b", body_md="2")
+    svc.save_artifact("ACME", session="ACME-12", kind="review", title="r", body_md="3")
+    want = {"analysis": "ACME-D2", "design": "legacy-design", "review": "ACME-D3"}
+    assert svc.get_session("ACME-12").state["artifacts"] == want
+    assert svc.list_sessions("ACME")[0].state["artifacts"] == want
+    with db.connect() as conn:  # the stored column holds none of the view's keys
+        stored = conn.execute("select state from sessions where subject_ref = 'ACME-12'").fetchone()["state"]
+    assert stored["artifacts"] == {"analysis": "legacy-src", "design": "legacy-design"}
+    # the view is never stored: a later write merges into the stored value only
+    s = svc.update_session("ACME-12", 2, {"agents": {"a": "done"}})
+    assert s.state["artifacts"] == want
+    s = svc.update_session("ACME-12", 3, {"artifacts": {"analysis": None, "design": None}})
+    assert s.state["artifacts"] == {"analysis": "ACME-D2", "review": "ACME-D3"}
+    err = run_cli("session", "set", "ACME-12", "--project", "ACME", "--base-version", 4,
+                  "artifacts.analysis=src-9", ok=False)
+    assert "assay artifact save" in err["error"]["message"]
+    run_cli("session", "set", "ACME-12", "--project", "ACME", "--base-version", 4, "artifacts=null", ok=False)
+
+
+def test_sessions_list_default_and_filters(svc, project, db):
+    from assay.service import Service
+
+    open_s = svc.open_session("ACME", "ACME-1", "A", "analysis")
+    done = svc.open_session("ACME", "ACME-2", "A", "analysis")
+    gone = svc.open_session("ACME", "ACME-3", "A", "analysis")
+    pr = svc.open_session("ACME", "pr-9", "A", "analysis", subject_kind="pr")
+    other = Service.for_local_user(db, "other").open_session("ACME", "ACME-4", "A", "analysis")
+    svc.close_session(done.key)
+    svc.close_session(gone.key, cancel=True)
+    live = ["Ongoing", "Waiting", "Running"]
+    assert {s.key for s in svc.list_sessions("ACME", statuses=live)} == {open_s.key, pr.key, other.key}
+    assert {s.key for s in svc.list_sessions("ACME", statuses=["done", "Cancelled"])} == {done.key, gone.key}
+    assert [s.key for s in svc.list_sessions("ACME", statuses=live, subject_kind="pr")] == [pr.key]
+    assert [s.key for s in svc.list_sessions("ACME", statuses=live, person="other")] == [other.key]
+    assert svc.list_sessions("ACME", statuses=live, person="nobody") == []

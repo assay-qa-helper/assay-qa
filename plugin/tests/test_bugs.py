@@ -203,3 +203,108 @@ def test_bug_create_refuses_kind_null_html_evidence(run_cli, svc, acme, tmp_path
     f.write_text(json.dumps({"summary": "S", "description": "D", "attachments": [ev.path]}))
     out = run_cli("bug", "create", "--file", str(f), ok=False)
     assert out["error"]["code"] == "invalid" and "page HTML stays in Assay" in out["error"]["message"]
+
+
+# ---- bugs linked to a run by hand ----
+
+@pytest.fixture
+def passed(svc, acme):
+    svc.approve_test(acme["other"], 1)
+    run = svc.start_run(acme["other"], 1, "staging")
+    svc.record_step(run.id, 1, "passed", "Home shown")
+    svc.finish_run(run.id, "Home shown", "pass")
+    return str(run.id)
+
+
+def test_link_two_bugs_to_passed_run_keeps_verdict(svc, acme, passed):
+    first = svc.link_run_bugs(passed, ["https://yt.example.test/issue/WEB-7/some-title", "WEB-8"], step=1,
+                              note="seen after login", lookup=lambda k: f"Summary of {k}")
+    assert [(r["bug"], r["created"], r["already_linked"]) for r in first] == [
+        ("ACME-B1", True, False), ("ACME-B2", True, False)]
+    run = svc.get_run(passed)
+    assert (run.verdict, run.status, run.kind) == ("pass", "finished", "official")
+    got = svc.run_bugs(passed)
+    assert [(b["tracker_key"], b["summary"], b["status"], b["step"], b["note"], b["manual"]) for b in got] == [
+        ("WEB-7", "Summary of WEB-7", "filed", 1, "seen after login", True),
+        ("WEB-8", "Summary of WEB-8", "filed", 1, "seen after login", True)]
+    assert got[0]["tracker_url"] == "https://yt.example.test/issue/WEB-7"
+    assert [b.key for b in svc.list_bugs("ACME", run_id=passed)] == ["ACME-B2", "ACME-B1"]
+    assert svc.get_bug("ACME-B1").test_keys == [acme["other"]]
+    again = svc.link_run_bugs(passed, ["WEB-7"], lookup=lambda k: "unused")
+    assert [(r["bug"], r["created"], r["already_linked"]) for r in again] == [("ACME-B1", False, True)]
+    assert len(svc.list_bugs("ACME")) == 2 and len(svc.run_bugs(passed)) == 2
+    assert svc.get_run(passed).verdict == "pass"
+
+
+def test_link_by_assay_key_and_existing_tracker_key(svc, acme, passed):
+    draft = svc.draft_bug("ACME", "A draft")
+    filed = svc.record_filed_bug("ACME", "WEB-9", "Already kept")
+    got = svc.link_run_bugs(passed, [draft.key, "WEB-9"])
+    assert [(r["bug"], r["created"]) for r in got] == [(draft.key, False), (filed.key, False)]
+    with pytest.raises(NotFound):
+        svc.link_run_bugs(passed, ["ACME-B99"])
+
+
+def test_one_bad_link_refuses_the_whole_call(svc, acme, passed):
+    with pytest.raises(Invalid, match="not a tracker link or key: 'hello'"):
+        svc.link_run_bugs(passed, ["WEB-1", "hello", "WEB-2"], lookup=lambda k: k)
+    assert svc.list_bugs("ACME") == [] and svc.run_bugs(passed) == []
+    with pytest.raises(Invalid, match="step must be between 1 and 1"):
+        svc.link_run_bugs(passed, ["WEB-1"], step=2)
+    assert svc.list_bugs("ACME") == []
+
+
+def test_duplicate_in_one_call_links_once(svc, acme, passed):
+    got = svc.link_run_bugs(passed, ["WEB-5", "https://x.atlassian.net/browse/WEB-5", "WEB-5"], lookup=lambda k: k)
+    assert [(r["bug"], r["created"]) for r in got] == [("ACME-B1", True)]
+    assert len(svc.list_bugs("ACME")) == 1 and len(svc.run_bugs(passed)) == 1
+
+
+@pytest.mark.parametrize("text,expected", [
+    ("https://x.atlassian.net/browse/WEB-12", ("tracker", "WEB-12")),
+    ("https://yt.example/issue/WEB-7/some-title", ("tracker", "WEB-7")),
+    ("  WEB-3 ", ("tracker", "WEB-3")),
+    ("ACME-B3", ("assay", "ACME-B3")),
+])
+def test_link_parsing(text, expected):
+    from assay.service.bugs import parse_bug_link
+
+    assert parse_bug_link(text) == expected
+
+
+@pytest.mark.parametrize("text", ["hello", "", "https://x.example/other/WEB-1", "web-1"])
+def test_link_parsing_refuses(text):
+    from assay.service.bugs import parse_bug_link
+
+    with pytest.raises(Invalid, match="not a tracker link or key"):
+        parse_bug_link(text)
+
+
+def test_lookup_failure_falls_back_to_key(svc, acme, passed):
+    def boom(key):
+        raise RuntimeError("tracker down")
+
+    svc.link_run_bugs(passed, ["WEB-1"], lookup=boom)
+    svc.link_run_bugs(passed, ["WEB-2"], lookup=lambda k: None)
+    svc.link_run_bugs(passed, ["WEB-3"])
+    assert [b["summary"] for b in svc.run_bugs(passed)] == ["WEB-1", "WEB-2", "WEB-3"]
+
+
+def test_remove_keeps_bug_tests(svc, acme, passed):
+    svc.link_run_bugs(passed, ["WEB-1", "WEB-2"])
+    assert svc.unlink_run_bug(passed, "WEB-1") is True
+    assert svc.unlink_run_bug(passed, "ACME-B2") is True
+    assert svc.unlink_run_bug(passed, "WEB-1") is False
+    assert svc.run_bugs(passed) == []
+    assert svc.get_bug("ACME-B1").test_keys == [acme["other"]] and svc.get_bug("ACME-B1").run_ids == []
+
+
+def test_run_bugs_cli(run_cli, svc, acme, passed):
+    out = run_cli("run", "bugs", passed, "add", "WEB-1", "https://x.atlassian.net/browse/WEB-2", "--step", "1",
+                  "--note", "n")
+    assert [r["created"] for r in out["results"]] == [True, True]
+    assert [(b["tracker_key"], b["step"], b["note"]) for b in run_cli("run", "bugs", passed, "list")["bugs"]] == [
+        ("WEB-1", 1, "n"), ("WEB-2", 1, "n")]
+    assert run_cli("run", "bugs", passed, "remove", "WEB-1")["removed"] is True
+    run_cli("run", "bugs", passed, "add", "nonsense", ok=False)
+    assert [b["tracker_key"] for b in run_cli("run", "bugs", passed, "list")["bugs"]] == ["WEB-2"]

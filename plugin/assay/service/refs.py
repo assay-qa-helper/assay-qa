@@ -17,8 +17,10 @@ _PROJECT_OF = {
     "execution": "select project_id from executions where id = %s",
     "bug": "select project_id from bugs where id = %s",
     "area": "select project_id from areas where id = %s",
+    "artifact": "select project_id from artifacts where id = %s",
 }
-_KEY_TABLE = {"test": "tests", "execution": "executions", "bug": "bugs", "area": "areas", "session": "sessions"}
+_KEY_TABLE = {"test": "tests", "execution": "executions", "bug": "bugs", "area": "areas", "session": "sessions",
+              "artifact": "artifacts"}
 
 
 class RefsMixin(ServiceBase):
@@ -52,11 +54,13 @@ class RefsMixin(ServiceBase):
     def _check_target(self, conn, project_id, t: RefTarget) -> None:
         if t.kind not in REF_KINDS:
             raise Invalid(f"ref kind must be one of {list(REF_KINDS)}")
-        if t.kind == "artifact":
-            raise Invalid("artifact refs arrive in a later phase")
         row = conn.execute(_PROJECT_OF[t.kind], (self._uuid(t.id),)).fetchone()
         if not row or row["project_id"] != project_id:
             raise NotFound(f"{t.kind} {t.id} does not exist in this project")
+        if t.kind == "artifact" and t.version is not None and not conn.execute(
+                "select 1 from artifact_versions where artifact_id = %s and version = %s",
+                (self._uuid(t.id), t.version)).fetchone():
+            raise NotFound(f"artifact {t.id} has no version {t.version}")
 
     def _insert_ref(self, conn, project_id, from_: RefTarget, rel: str, to: RefTarget, note=None) -> dict:
         if rel not in REF_RELS:

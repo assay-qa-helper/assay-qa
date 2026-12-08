@@ -422,3 +422,30 @@ def parse_ref(text: str, resolve=None) -> tuple[RefTarget, str]:
             raise Invalid(f"'{ident}' is not an id") from None
         rid = resolve(kind, ident)
     return RefTarget(kind, rid, int(version) if version else None, int(step) if step else None), rel or "about"
+
+
+@dataclass(frozen=True)
+class ArtifactVersion(Record):
+    artifact_key: str
+    kind: str
+    version: int
+    title: str
+    body_md: str
+    data: dict
+    status: str
+    author: str
+    agent_run_id: UUID | None
+    created_at: datetime
+    posts: list = field(default_factory=list)  # target, url, posted_by, posted_at
+
+
+@dataclass(frozen=True)
+class Artifact(Record):
+    id: UUID
+    key: str
+    project_key: str
+    session_key: str | None
+    kind: str
+    created_at: datetime
+    latest: ArtifactVersion
+    approved_version: int | None

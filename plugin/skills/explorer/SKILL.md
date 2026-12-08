@@ -16,8 +16,7 @@ Run the bind command from your prompt first (`assay dispatch bind <agent run>`).
 ## 1. Know what to expect
 
 - `assay kb search "<goal>"`, `assay kb list --status confirmed`, `assay question list`.
-- If the story has an analysis: `assay session show KEY` → `artifacts.analysis` →
-  `assay source show <id>`.
+- If the story has an analysis: `assay artifact list --session <W> --kind analysis`, then `assay artifact show <KEY>`.
 - The team's user documentation and checklists for the goal: `assay kb list --type help_doc`,
   `--type flow`, `--type check` (and `--area <key>`). What the docs say a page does or offers is
   something to look for; a documented option or step the app does not show, or the app showing

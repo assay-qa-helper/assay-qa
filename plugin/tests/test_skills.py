@@ -142,6 +142,34 @@ def test_driver_mcp_page_html_and_no_secret_fill():
     assert "no `secret fill`" in text and "ask the user to log in" in text
 
 
+def test_no_skill_writes_or_reads_state_artifacts():
+    for doc in [*DOCS, *PLUGIN.glob("assay/templates/**/*.md")]:
+        text = doc.read_text(encoding="utf-8")
+        assert "artifacts.analysis" not in text, doc.name
+        assert not re.search(r"session set[^\n]*artifacts\.", text), doc.name
+
+
+def _skill(name):
+    return (PLUGIN / "skills" / name / "SKILL.md").read_text(encoding="utf-8")
+
+
+def test_analyst_saves_artifact():
+    text = _skill("feature-analyst")
+    assert "assay artifact save --session <W> --kind analysis" in text
+    assert "agents.analyst=done" in text
+    assert "source add --kind document" not in text
+
+
+def test_pr_check_records_post():
+    tech = _skill("tech-analyst")
+    assert "assay artifact save --session <W> --kind pr_check" in tech
+    orch = _skill("orchestrator")
+    assert "assay artifact posted <KEY> --version <v> --file" in orch
+    assert "assay artifact save --artifact <KEY> --file <new>" in orch
+    assert "assay artifact approve <KEY> --version <v>" in orch
+    assert "--kind handoff_spec" in _skill("automation-handoff")
+
+
 def test_no_skill_types_secret_values():
     for doc in DOCS:
         text = doc.read_text(encoding="utf-8")

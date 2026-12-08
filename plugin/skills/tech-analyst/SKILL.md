@@ -10,7 +10,7 @@ says, cited, as distinct from what the story claims, what the UI suggests, or wh
 describe.
 
 When dispatched, run the bind command from your prompt first (`assay dispatch bind <agent run>`). Pass `--agent-run <agent run>` to
-`source add`, `kb propose`, `kb revise` and `question open`.
+`source add`, `artifact save`, `kb propose`, `kb revise` and `question open`.
 
 You answer two questions, in this order:
 
@@ -216,8 +216,8 @@ analysis, Assay question, proposed knowledge or test design comes out of this ch
    `assay story fetch KEY` (access `mcp`: the newest snapshot via `assay kb search "KEY"`). Decide
    whether it is a **bug** or a **feature/change**. Then gather what Assay already knows, each only if
    it exists:
-   - the story's session and **approved analysis** (`assay session show KEY` → `artifacts.analysis`,
-     `assay source show <id>`; `assay gate status KEY` says whether the analysis was approved);
+   - the story's session and **approved analysis** (`assay artifact list --session <W> --kind analysis`, then `assay artifact show <KEY>`;
+     `assay gate status KEY` says whether the analysis was approved);
    - **questions** about it (`assay question list --all`, those citing its snapshot or
      analysis): resolved ones are answers, open ones stay open;
    - an earlier **code analysis** (`assay source find --origin code-analysis:KEY`) — carry its findings
@@ -286,7 +286,9 @@ analysis, Assay question, proposed knowledge or test design comes out of this ch
    <owner/name>#<n>" --origin pr-check:<owner/name>#<n> --content-file <file>`. Then write the
    **comment draft** to a file of its own for this run — never reuse a name, so two checks (another repo's
    PR with the same number, or a re-run) can never overwrite each other:
-   `F=$(mktemp ~/.assay/tmp/pr-check-<owner>-<name>-<n>-XXXXXX)` — and return its path, then its text in
+   `F=$(mktemp ~/.assay/tmp/pr-check-<owner>-<name>-<n>-XXXXXX)`. Save that file as an artifact:
+   `assay artifact save --session <W> --kind pr_check --title "PR check <owner/name>#<n>" --file "$F"
+   --data '{"verdict": "<verdict>"}'`. Return the path, the artifact key and the version, then the text in
    full. The main session shows that file and posts that same file only on the user's yes.
 
 ```

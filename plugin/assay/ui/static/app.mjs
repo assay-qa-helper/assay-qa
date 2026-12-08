@@ -1,6 +1,6 @@
 // The page's entry: a hash router over the shell. Routes: #/ home, #/p/KEY/tests[/T], #/p/KEY/areas[/A],
 // #/p/KEY/knowledge[/ITEM | /in/AREA], #/p/KEY/sets[/S], #/p/KEY/plans[/P], #/p/KEY/executions[/E | /trial/R] and
-// #/p/KEY/bugs[/B] and #/p/KEY/approvals.
+// #/p/KEY/bugs[/B], #/p/KEY/sessions[/W], #/p/KEY/artifacts/D, #/p/KEY/approvals and #/runs/ID[/step/N] (the run page, which opens in a tab of its own).
 import { render, useEffect, useState } from "./vendor/htm-preact-standalone.mjs";
 import { html, Shell } from "./components.mjs";
 import { HomePage, TestsPage, TestDetailPage } from "./pages-tests.mjs";
@@ -11,6 +11,9 @@ import { ExecutionsPage, ExecutionDetailPage, TrialRoundPage } from "./pages-exe
 import { ApprovalsPage } from "./pages-approvals.mjs";
 import { KnowledgePage } from "./pages-knowledge.mjs";
 import { BugsPage } from "./pages-bugs.mjs";
+import { RunPage } from "./pages-run.mjs";
+import { SessionsPage, SessionPage } from "./pages-sessions.mjs";
+import { ArtifactPage } from "./pages-artifacts.mjs";
 
 const KEY = "([A-Za-z0-9][A-Za-z0-9_-]*)";
 
@@ -51,6 +54,15 @@ const ROUTES = [
   [new RegExp(`^/p/${KEY}/bugs$`), (p) => html`<${Shell} project=${p} tab="bugs"><${BugsPage} key=${p} project=${p} /><//>`],
   [new RegExp(`^/p/${KEY}/bugs/${KEY}$`),
    (p, b) => html`<${Shell} project=${p} tab="bugs"><${BugsPage} key=${b} project=${p} bugKey=${b} /><//>`],
+  [new RegExp(`^/p/${KEY}/sessions$`),
+   (p) => html`<${Shell} project=${p} tab="sessions"><${SessionsPage} key=${p} project=${p} /><//>`],
+  [new RegExp(`^/p/${KEY}/sessions/${KEY}$`),
+   (p, s) => html`<${Shell} project=${p} tab="sessions"><${SessionPage} key=${s} project=${p} sessionKey=${s} /><//>`],
+  [new RegExp(`^/p/${KEY}/artifacts/${KEY}$`),
+   (p, a) => html`<${Shell} project=${p} tab="sessions"><${ArtifactPage} key=${a} project=${p} artifactKey=${a} /><//>`],
+  // The run page brings its own Shell: its project is only known once the run has loaded.
+  [new RegExp(`^/runs/${KEY}$`), (r) => html`<${RunPage} key=${r} runId=${r} />`],
+  [new RegExp(`^/runs/${KEY}/step/(\\d+)$`), (r, n) => html`<${RunPage} key=${r} runId=${r} step=${n} />`],
   [new RegExp(`^/p/${KEY}/approvals$`),
    (p) => html`<${Shell} project=${p} tab="approvals"><${ApprovalsPage} key=${p} project=${p} /><//>`],
 ];

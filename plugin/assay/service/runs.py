@@ -30,7 +30,7 @@ METHODS = ("agent_browser", "manual")
 EVIDENCE_KINDS = ("screenshot", "page_html", "a11y", "network", "video", "console")
 
 RUN_SELECT = """select r.*, t.key as test_key, v.version as test_version, u.name as author, p.key as project_key,
-                       ex.key as execution_key
+                       t.project_id, v.title as test_title, v.steps as test_steps, ex.key as execution_key
                 from runs r join test_versions v on v.id = r.test_version_id join tests t on t.id = v.test_id
                 join projects p on p.id = t.project_id join users u on u.id = r.author_id
                 left join execution_items ei on ei.id = r.execution_item_id
@@ -67,45 +67,59 @@ def page_html_paths(conn) -> set[str]:
 
 class RunsMixin(ServiceBase):
     def _run(self, conn, r) -> Run:
-        ev = [Evidence(e["id"], e["run_id"], e["label"], e["sha256"], e["size_bytes"], e["media_type"], e["path"],
-                          e["step"], e["kind"], e["attached_after_run"])
-              for e in conn.execute("select * from evidence where run_id = %s order by created_at, ctid", (r["id"],))]
-        steps = self._run_steps(conn, r)
-        failing = [x for x in steps if x.status in FAILING]
-        summary = None
-        if failing:
-            parts = [f"step {x.step} " + (f"missing credential `{x.credential_alias}`"
-                                          if x.status == "missing_prerequisite" and x.credential_alias
-                                          else x.status.replace("_", " ")) for x in failing]
-            summary = f"{len(failing)} of {len(self._version_steps(conn, r))} steps failed: " + ", ".join(parts)
-        elif r["verdict"] in ("fail", "blocked") and r["observations"]:
-            obs = list(r["observations"])
-            word = "failed" if r["verdict"] == "fail" else "blocked"
-            summary = f"{word} with {len(obs)} observation(s): " + "; ".join(obs)
-        return Run(r["id"], r["test_key"], r["test_version"], r["environment"], r["method"], r["driver"], r["status"],
-                   r["actual"], r["verdict"], list(r["observations"]), ev, r["author"], r["created_at"], r["finished_at"],
-                   r["kind"], r["execution_key"], steps, summary)
+        return self._runs(conn, [r])[0]
+
+    def _runs(self, conn, rows) -> list[Run]:
+        """Runs for `rows` in a fixed number of queries: evidence, run steps, version steps, version knowledge."""
+        if not rows:
+            return []
+        run_ids = [r["id"] for r in rows]
+        vids = list({r["test_version_id"] for r in rows})
+        evidence: dict = {}
+        for e in conn.execute("select * from evidence where run_id = any(%s) order by created_at, ctid", (run_ids,)):
+            evidence.setdefault(e["run_id"], []).append(
+                Evidence(e["id"], e["run_id"], e["label"], e["sha256"], e["size_bytes"], e["media_type"], e["path"],
+                         e["step"], e["kind"], e["attached_after_run"]))
+        step_rows: dict = {}
+        for x in conn.execute("select * from run_steps where run_id = any(%s) order by step", (run_ids,)):
+            step_rows.setdefault(x["run_id"], []).append(x)
+        vsteps = {v["id"]: list(v["steps"]) for v in
+                  conn.execute("select id, steps from test_versions where id = any(%s)", (vids,))}
+        kids: dict = {}
+        for k in conn.execute("""select test_version_id, knowledge_revision_id from test_version_knowledge
+                                 where test_version_id = any(%s) order by ctid""", (vids,)):
+            kids.setdefault(k["test_version_id"], []).append(str(k["knowledge_revision_id"]))
+        out = []
+        for r in rows:
+            vs_all = vsteps.get(r["test_version_id"], [])
+            steps = []
+            for x in step_rows.get(r["id"], []):
+                vs = vs_all[x["step"] - 1] if x["step"] <= len(vs_all) else {}
+                rule = ({"basis": "rule", "citation": vs.get("citation"),
+                         "knowledge_revision_ids": list(kids.get(r["test_version_id"], []))}
+                        if vs.get("basis", "rule") == "rule" else {"basis": "observed"})
+                steps.append(RunStep(x["step"], x["status"], x["action"], x["expected"], x["actual"], x["reason"],
+                                     x["credential_alias"], rule))
+            failing = [x for x in steps if x.status in FAILING]
+            summary = None
+            if failing:
+                parts = [f"step {x.step} " + (f"missing credential `{x.credential_alias}`"
+                                              if x.status == "missing_prerequisite" and x.credential_alias
+                                              else x.status.replace("_", " ")) for x in failing]
+                summary = f"{len(failing)} of {len(vs_all)} steps failed: " + ", ".join(parts)
+            elif r["verdict"] in ("fail", "blocked") and r["observations"]:
+                obs = list(r["observations"])
+                word = "failed" if r["verdict"] == "fail" else "blocked"
+                summary = f"{word} with {len(obs)} observation(s): " + "; ".join(obs)
+            out.append(Run(r["id"], r["test_key"], r["test_version"], r["environment"], r["method"], r["driver"],
+                           r["status"], r["actual"], r["verdict"], list(r["observations"]), evidence.get(r["id"], []),
+                           r["author"], r["created_at"], r["finished_at"], r["kind"], r["execution_key"], steps,
+                           summary))
+        return out
 
     def _version_steps(self, conn, r) -> list[dict]:
         row = conn.execute("select steps from test_versions where id = %s", (r["test_version_id"],)).fetchone()
         return list(row["steps"])
-
-    def _run_steps(self, conn, r) -> list[RunStep]:
-        rows = conn.execute("select * from run_steps where run_id = %s order by step", (r["id"],)).fetchall()
-        if not rows:
-            return []
-        vsteps = self._version_steps(conn, r)
-        kids = [str(x["knowledge_revision_id"]) for x in conn.execute(
-            "select knowledge_revision_id from test_version_knowledge where test_version_id = %s order by ctid",
-            (r["test_version_id"],))]
-        out = []
-        for x in rows:
-            vs = vsteps[x["step"] - 1] if x["step"] <= len(vsteps) else {}
-            rule = ({"basis": "rule", "citation": vs.get("citation"), "knowledge_revision_ids": kids}
-                    if vs.get("basis", "rule") == "rule" else {"basis": "observed"})
-            out.append(RunStep(x["step"], x["status"], x["action"], x["expected"], x["actual"], x["reason"],
-                               x["credential_alias"], rule))
-        return out
 
     def record_step(self, run_id, step: int, status: str, actual: str = "", reason: str = "",
                     expected: str | None = None, credential_alias: str | None = None) -> RunStep:
@@ -130,7 +144,7 @@ class RunsMixin(ServiceBase):
             if run["status"] != "running":
                 raise Invalid(f"run {run['id']} is finished; steps can only be recorded while it runs")
             vsteps = self._version_steps(conn, run)
-            if not isinstance(step, int) or not 1 <= step <= len(vsteps):
+            if isinstance(step, bool) or not isinstance(step, int) or not 1 <= step <= len(vsteps):
                 raise Invalid(f"step must be between 1 and {len(vsteps)}")
             vs = vsteps[step - 1]
             conn.execute("""insert into run_steps (run_id, step, status, action, expected, actual, reason, credential_alias)
@@ -140,7 +154,7 @@ class RunsMixin(ServiceBase):
                               credential_alias = excluded.credential_alias, recorded_at = now()""",
                          (run["id"], step, status, vs["action"], vs["expected"] if expected is None else expected,
                           actual or "", reason, credential_alias))
-            return next(x for x in self._run_steps(conn, run) if x.step == step)
+            return next(x for x in self._run(conn, run).steps if x.step == step)
 
     def _run_row(self, conn, run_id, lock=False):
         rid = self._uuid(run_id, "run id")
@@ -354,4 +368,4 @@ class RunsMixin(ServiceBase):
             rows = conn.execute(RUN_SELECT + """ where (%s::text is null or t.key = %s) and (%s::text is null or p.key = %s)
                                 and (%s::text is null or r.kind = %s)
                                 order by r.created_at desc""", (test_key, test_key, project, project, kind, kind)).fetchall()
-            return [self._run(conn, r) for r in rows]
+            return self._runs(conn, rows)

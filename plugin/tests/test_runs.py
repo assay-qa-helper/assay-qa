@@ -222,3 +222,50 @@ def test_prepare_scrubs_a11y_console_network_whatever_media(tmp_path):
     img.write_bytes(b"\x89PNG s3cret-Value-42")
     assert _prepare_evidence_bytes(img, "screenshot", "image/png") is None
     assert _prepare_evidence_bytes(img, "video", "video/webm") is None
+
+
+def test_list_runs_query_count_is_constant(svc, two_step, tmp_path):
+    from contextlib import contextmanager
+
+    class Counting:
+        def __init__(self, conn, counter):
+            self._conn, self._counter = conn, counter
+
+        def execute(self, *a, **kw):
+            self._counter[0] += 1
+            return self._conn.execute(*a, **kw)
+
+        def __getattr__(self, name):
+            return getattr(self._conn, name)
+
+    def count_list():
+        counter = [0]
+        real = svc.db.connect
+
+        @contextmanager
+        def counting():
+            with real() as conn:
+                yield Counting(conn, counter)
+
+        svc.db.connect = counting
+        try:
+            svc.list_runs(test_key=two_step.key)
+        finally:
+            del svc.db.connect
+        return counter[0]
+
+    def make_run():
+        run = svc.start_run(two_step.key, 1, "local")
+        f = tmp_path / f"{run.id}.png"
+        f.write_bytes(PNG + str(run.id).encode())
+        svc.add_evidence(run.id, f, "shot", step=1)
+        svc.record_step(run.id, 1, "passed", "ok")
+        svc.record_step(run.id, 2, "assertion_failed", "bad", "why")
+        svc.finish_run(run.id, "x", "fail")
+
+    make_run()
+    one = count_list()
+    for _ in range(5):
+        make_run()
+    assert len(svc.list_runs(test_key=two_step.key)) == 6
+    assert count_list() == one

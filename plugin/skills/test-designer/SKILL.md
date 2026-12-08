@@ -10,7 +10,7 @@ approves. Nothing you create can run until it is approved.
 
 ## 1. Inputs
 
-- The approved analysis: `assay session show KEY` → `artifacts.analysis` → `assay source show <id>`.
+- The approved analysis: `assay artifact list --session <W> --kind analysis`, then `assay artifact show <KEY>`.
 - Knowledge for the feature: `assay kb search "<feature>"`, `assay kb list --status confirmed`; flows
   and locators help write precise steps. The team's checklists (`assay kb list --type check`, also
   `--area <key>`) and user documentation (`--type help_doc`, `--type flow`) come before your own

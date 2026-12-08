@@ -8,6 +8,9 @@ import { pathToFileURL } from "node:url";
 const [staticDir, fixturesPath] = process.argv.slice(2);
 const fixtures = JSON.parse(readFileSync(fixturesPath, "utf8"));
 
+const scrolled = [];  // the ids of the elements scrolled into view
+const downloads = [];  // anchors a script clicked: {href, download}
+
 class Node {
   constructor(nodeType, name) {
     this.nodeType = nodeType;
@@ -48,6 +51,10 @@ class Node {
   contains(n) { for (let x = n; x; x = x.parentNode) if (x === this) return true; return false; }
   querySelector() { return null; }
   focus() {}
+  click() {  // a script clicking an anchor (a download): recorded, never followed
+    if (this.localName === "a") downloads.push({ href: this.attributes.href, download: "download" in this.attributes ? this.attributes.download : null });
+  }
+  scrollIntoView() { scrolled.push(this.attributes.id || this.nodeName); }
   select() {}
   get textContent() {
     if (this.nodeType === 3) return this.data;
@@ -61,13 +68,15 @@ class Node {
 }
 
 // Preact lowercases an event name only when the element has the on<name> property, as real elements do.
-for (const ev of ["click", "change", "input", "submit", "focus", "keydown"]) Node.prototype["on" + ev] = null;
+for (const ev of ["click", "change", "input", "submit", "focus", "keydown", "touchstart", "touchend"]) Node.prototype["on" + ev] = null;
 
 const doc = {
   createElement: (t) => new Node(1, t.toUpperCase()),
   createElementNS: (ns, t) => new Node(1, t.toUpperCase()),
   createTextNode: (d) => { const n = new Node(3, "#text"); n.data = String(d); return n; },
-  addEventListener() {}, removeEventListener() {},
+  listeners: {},
+  addEventListener(t, fn) { (doc.listeners[t] = doc.listeners[t] || []).push(fn); },
+  removeEventListener(t, fn) { doc.listeners[t] = (doc.listeners[t] || []).filter((f) => f !== fn); },
   execCommand: () => true,
 };
 doc.body = doc.createElement("body");
@@ -148,6 +157,60 @@ function disabledButtons() {
   return out;
 }
 
+function anchors() {
+  const out = [];
+  const walk = (n) => {
+    if (n.localName === "a") {
+      out.push({ href: n.attributes.href, target: n.attributes.target, rel: n.attributes.rel,
+                 text: n.textContent.replace(/\s+/g, " ").trim() });
+    }
+    n.childNodes.forEach(walk);
+  };
+  walk(doc.body);
+  return out;
+}
+
+function buttonLabels() {
+  const out = [];
+  const walk = (n) => {
+    if (n.localName === "button") out.push(n.textContent.replace(/\s+/g, " ").trim());
+    n.childNodes.forEach(walk);
+  };
+  walk(doc.body);
+  return out;
+}
+
+function imageSources() {
+  const out = [];
+  const walk = (n) => {
+    if (n.localName === "img") out.push(n.attributes.src);
+    n.childNodes.forEach(walk);
+  };
+  walk(doc.body);
+  return out;
+}
+
+function tagCounts() {  // how many elements of each tag the page has (what was rendered as elements, not as text)
+  const out = {};
+  const walk = (n) => {
+    if (n.nodeType === 1) out[n.localName] = (out[n.localName] || 0) + 1;
+    n.childNodes.forEach(walk);
+  };
+  walk(doc.body);
+  return out;
+}
+
+function classesOf(token) {
+  const out = [];
+  const walk = (n) => {
+    const c = n.attributes && n.attributes.class;
+    if (c && c.split(/\s+/).includes(token)) out.push(c);
+    n.childNodes.forEach(walk);
+  };
+  walk(doc.body);
+  return out;
+}
+
 const visible = () => doc.body.textContent.replace(/\s+/g, " ").trim();
 
 if (fixtures.steps.length && fixtures.steps[0].hash !== undefined) loc.hash = fixtures.steps[0].hash;
@@ -170,19 +233,34 @@ for (const step of fixtures.steps) {
     }
   }
   // actions: [{"type": [aria-label, text]}, {"choose": [label text, value]}, {"check": checkbox aria-label},
-  //           {"click": text}, {"wait": ms}],
+  //           {"click": text}, {"wait": ms}, {"key": "ArrowRight"} (a keydown on the document),
+  //           {"swipe": dx} (a touch move of dx px on the dialog)],
   // run without settling between them (so a debounce can still be pending), each result recorded.
   const acted = [];
+  const dots = [];  // after each action, the class attribute of every element with the class "dot"
   for (const a of step.actions || []) {
     try {
       if (a.wait) await new Promise((r) => setTimeout(r, a.wait));
       if (a.click) click(a.click);
+      if (a.key) {
+        for (const fn of [...(doc.listeners.keydown || [])]) fn({ type: "keydown", key: a.key, preventDefault() {} });
+        await settle();
+      }
+      if (a.swipe !== undefined) {
+        const dlg = find(doc.body, (n) => n.attributes.role === "dialog");
+        if (!dlg) throw new Error(`no dialog in: ${visible()}`);
+        const touch = (x) => ({ touches: [{ clientX: x }], changedTouches: [{ clientX: x }] });
+        for (const fn of dlg.listeners.touchstart || []) fn.call(dlg, { type: "touchstart", ...touch(200) });
+        for (const fn of dlg.listeners.touchend || []) fn.call(dlg, { type: "touchend", ...touch(200 + a.swipe) });
+        await settle();
+      }
       if (a.type) fireValue(find(doc.body, (n) => (n.localName === "input" || n.localName === "textarea")
                                              && n.attributes["aria-label"] === a.type[0]),
                             "input", a.type[1]);
       if (a.check) {
         const box = find(doc.body, (n) => n.localName === "input" && n.attributes["aria-label"] === a.check);
         if (!box) throw new Error(`no checkbox "${a.check}" in: ${visible()}`);
+        if (box.checked === undefined) box.checked = "checked" in box.attributes; // a checked prop is set as an attribute here
         box.checked = !box.checked;
         for (const fn of box.listeners.change || []) fn.call(box, { type: "change", target: box, currentTarget: box });
       }
@@ -191,10 +269,12 @@ for (const step of fixtures.steps) {
         fireValue(lab && find(lab, (n) => n.localName === "select"), "change", a.choose[1]);
       }
       acted.push(visible());
+      dots.push(classesOf("dot"));
     } catch (e) {
       acted.push(`ACTION FAILED: ${e.message}`);
     }
   }
-  out.push({ hash: loc.hash, text, clicked, acted, after: visible(), disabled: disabledButtons() });
+  out.push({ hash: loc.hash, text, clicked, acted, dots, after: visible(), disabled: disabledButtons(), anchors: anchors(),
+             buttons: buttonLabels(), images: imageSources(), tags: tagCounts() });
 }
-console.log(JSON.stringify({ steps: out, calls, posts }));
+console.log(JSON.stringify({ steps: out, calls, posts, scrolled, downloads }));

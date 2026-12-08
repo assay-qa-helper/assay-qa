@@ -104,3 +104,9 @@ def issue_url(project: Project, key: str) -> str | None:
     if not base or not key:
         return None
     return f"{base}/browse/{key}" if tracker.get("type") == "jira" else f"{base}/issue/{key}"
+
+
+def summary_lookup(project: Project):
+    """`key -> issue summary` for linking a tracker issue by hand. Any failure (no tracker, no token, no network, no
+    such issue) raises, and the caller falls back to the key."""
+    return lambda key: for_project(project).fetch_issue(key).summary

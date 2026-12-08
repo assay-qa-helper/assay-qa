@@ -5,8 +5,11 @@ Sets show no results anywhere, so group counts carry no verdicts.
 """
 from __future__ import annotations
 
+import json
+
 from assay.errors import Invalid, NotFound
-from assay.models import _plain
+from assay.models import REF_KINDS, _plain
+from assay.service.runs import RUN_SELECT
 
 PAGE_SIZES = (50, 100, 200)
 GROUPS = ("area", "set", "plan", "none")
@@ -344,6 +347,8 @@ def project_summary(svc, project: str) -> dict:
                 """select count(*) as n from trial_rounds r join projects p on p.id = r.project_id where p.key = %s"""),
             "bugs": c("""select count(*) as n from bugs b join projects p on p.id = b.project_id
                          where p.key = %s and b.status <> 'dismissed'"""),
+            "sessions": c("""select count(*) as n from sessions s join projects p on p.id = s.project_id
+                             where p.key = %s and s.lifecycle = 'open'"""),
         }
 
 
@@ -642,7 +647,7 @@ def knowledge_detail(svc, item_id: str) -> dict:
 
 # ---- trial runs ----
 
-def trial_runs(svc, project: str, test_key: str | None = None, limit: int = 200) -> dict:
+def _trial_runs(svc, project: str, test_key: str | None = None, limit: int = 200) -> dict:
     """Trial runs (draft tests tried before approval; they stay outside executions), newest first: one test's, or
     the project's latest `limit`, each with the tried version's title and its number of evidence files."""
     with svc.db.connect() as conn:
@@ -662,6 +667,43 @@ def trial_runs(svc, project: str, test_key: str | None = None, limit: int = 200)
             (project, test_key, test_key)).fetchone()["n"]
         bugs = _bugs_by_run(conn, [r["id"] for r in rows])
     return {"runs": [_plain({**dict(r), "bugs": bugs.get(str(r["id"]), [])}) for r in rows], "total": total}
+
+
+def run_summaries(svc, conn, run_ids) -> dict[str, dict]:
+    """What a run's summary row shows, for many runs in one batch: verdict, status, the failure summary and the
+    step-status counts ({} when no step was recorded)."""
+    ids = [str(i) for i in run_ids if i]
+    if not ids:
+        return {}
+    runs = svc._runs(conn, conn.execute(RUN_SELECT + " where r.id = any(%s::uuid[])", (ids,)).fetchall())
+    out = {}
+    for r in runs:
+        counts: dict[str, int] = {}
+        for st in r.steps:
+            counts[st.status] = counts.get(st.status, 0) + 1
+        out[str(r.id)] = {"verdict": r.verdict, "status": r.status, "failure_summary": r.failure_summary,
+                          "step_counts": counts}
+    return out
+
+
+def _with_summaries(svc, out: dict) -> dict:
+    """Each run of a trial list gets its `summary` (one batched read)."""
+    with svc.db.connect() as conn:
+        sums = run_summaries(svc, conn, [r.get("id") for r in out["runs"]])
+    for r in out["runs"]:
+        if r.get("id"):
+            r["summary"] = sums.get(str(r["id"]))
+    return out
+
+
+def trial_runs(svc, project: str, test_key: str | None = None, limit: int = 200) -> dict:
+    """Trial runs, newest first, each with its summary-row data."""
+    return _with_summaries(svc, _trial_runs(svc, project, test_key, limit))
+
+
+def trial_round(svc, project: str, round_id: str) -> dict:
+    """One trial round: its runs carry their summary-row data."""
+    return _with_summaries(svc, _trial_round(svc, project, round_id))
 
 
 # Trial runs carry no round of their own: a round is the project's trial runs on one environment with no gap above
@@ -770,7 +812,7 @@ def trial_rounds(svc, project: str) -> dict:
     return {"rounds": sorted(explicit + grouped, key=lambda r: r["started_at"], reverse=True)}
 
 
-def trial_round(svc, project: str, round_id: str) -> dict:
+def _trial_round(svc, project: str, round_id: str) -> dict:
     """One trial round: its summary and each draft with its latest trial run in it (drafts not tried yet too), with
     how many times it was tried. `round_id` is a round's key, or for older runs the first run's id."""
     with svc.db.connect() as conn:
@@ -810,10 +852,11 @@ def trial_round(svc, project: str, round_id: str) -> dict:
 def _bugs_by_run(conn, run_ids) -> dict[str, list[dict]]:
     """The bugs (not dismissed) found by each run: key, status and the tracker issue."""
     out: dict[str, list[dict]] = {}
-    for r in conn.execute("""select br.run_id, b.key, b.status, b.tracker_key, b.tracker_url from bug_runs br
-                             join bugs b on b.id = br.bug_id where br.run_id = any(%s::uuid[]) and b.status <> 'dismissed'
+    for r in conn.execute("""select br.run_id, b.key, b.status, b.tracker_key, b.tracker_url, br.step, br.note
+                             from bug_runs br join bugs b on b.id = br.bug_id where br.run_id = any(%s::uuid[]) and b.status <> 'dismissed'
                              order by b.seq""", ([str(x) for x in run_ids],)):
-        out.setdefault(str(r["run_id"]), []).append({k: r[k] for k in ("key", "status", "tracker_key", "tracker_url")})
+        out.setdefault(str(r["run_id"]), []).append(
+            {k: r[k] for k in ("key", "status", "tracker_key", "tracker_url", "step", "note")})
     return out
 
 
@@ -829,3 +872,280 @@ def bug_detail(svc, key: str) -> dict:
             from runs r join test_versions v on v.id = r.test_version_id join tests t on t.id = v.test_id
             where r.id = any(%s::uuid[]) order by r.created_at""", (bug.run_ids,)).fetchall()
     return {"bug": bug.to_dict(), "tests": [_plain(dict(t)) for t in tests], "runs": [_plain(dict(r)) for r in runs]}
+
+
+# ---- run page ----
+
+def _network_counts(svc, evidence) -> dict[str, int]:
+    """Requests per step, counted from the run's network evidence (files that are not Assay network JSON are skipped)."""
+    counts: dict[str, int] = {}
+    for ev in evidence:
+        if ev.kind != "network":
+            continue
+        try:
+            path, _ = svc.evidence_file(ev.id)
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (NotFound, OSError, ValueError):
+            continue
+        if not isinstance(data, dict) or data.get("assay_network") != 1 or not isinstance(data.get("requests"), list):
+            continue
+        for req in data["requests"]:
+            step = req.get("step") if isinstance(req, dict) else None
+            if isinstance(step, int) and not isinstance(step, bool):
+                counts[str(step)] = counts.get(str(step), 0) + 1
+    return counts
+
+
+def run_page(svc, run_id) -> dict:
+    """Everything the run page shows: the run (evidence without local paths), its version's steps, evidence grouped by
+    step ("none" for evidence of no step), request counts per step, and the bugs found by the run."""
+    with svc.db.connect() as conn:
+        row = svc._run_row(conn, run_id)  # carries the version's title and steps: no second lookup of the version
+        run = svc._runs(conn, [row])[0]
+    data = run.to_dict()
+    revs = {rid for st in data.get("steps") or [] for rid in (st.get("rule") or {}).get("knowledge_revision_ids", [])}
+    items: dict[str, dict] = {}
+    if revs:
+        with svc.db.connect() as conn:
+            for r in conn.execute("select id, item_id, version from knowledge_revisions where id = any(%s::uuid[])",
+                                  (list(revs),)):
+                items[str(r["id"])] = {"item_id": str(r["item_id"]), "version": r["version"]}
+    for st in data.get("steps") or []:  # the rule's knowledge, as items pinned to the revision the test cites
+        rule = st.get("rule") or {}
+        if rule.get("basis") == "rule":
+            rule["items"] = [items[r] for r in rule.get("knowledge_revision_ids", []) if r in items]
+    for ev in data.get("evidence") or []:
+        ev.pop("path", None)  # the page fetches evidence by id; local paths never leave the server
+    groups: dict[str, list[dict]] = {}
+    for ev in run.evidence:
+        groups.setdefault("none" if ev.step is None else str(ev.step), []).append(_plain({
+            "id": ev.id, "label": ev.label, "kind": ev.kind, "media_type": ev.media_type, "size_bytes": ev.size_bytes,
+            "attached_after_run": ev.attached_after_run}))
+    steps = [{"step": n, "action": s["action"], "expected": s["expected"], "basis": s.get("basis", "rule")}
+             for n, s in enumerate(row["test_steps"], 1)]
+    return {"run": data, "project": row["project_key"], "test_title": row["test_title"], "version_steps": steps,
+            "evidence_by_step": groups, "requests_by_step": _network_counts(svc, run.evidence),
+            "linked_bugs": svc.run_bugs(run.id)}
+
+
+# ---- references: previews and the refs of one record ----
+
+_EXCERPT_MAX = 1200
+
+
+def _excerpt(body: str) -> str:
+    """The body up to its second `## ` heading, at most 1200 characters."""
+    seen, out = 0, []
+    for line in (body or "").splitlines():
+        if line.startswith("## "):
+            seen += 1
+            if seen == 2:
+                break
+        out.append(line)
+    return "\n".join(out).strip()[:_EXCERPT_MAX]
+
+
+def _need(row, what, id):
+    if not row:
+        raise NotFound(f"{what} {id} does not exist")
+    return row
+
+
+def ref_preview(svc, kind: str, id, version: int | None = None, step: int | None = None) -> dict:
+    """What a reference chip shows when expanded, read from the original row at the pinned version."""
+    rid = svc._uuid(id, f"{kind} id")
+    with svc.db.connect() as conn:
+        if kind == "knowledge":
+            revs = conn.execute("select version, title, body, status from knowledge_revisions where item_id = %s "
+                                "order by version", (rid,)).fetchall()
+            _need(revs, kind, id)
+            current = revs[-1]["version"]
+            row = next((r for r in revs if r["version"] == (version or current)), None)
+            _need(row, "knowledge revision", f"{id} v{version}")
+            return {"kind": kind, "id": str(rid), "key": None, "title": row["title"], "status": row["status"],
+                    "version": row["version"], "current_version": current, "newer_exists": row["version"] < current,
+                    "body": row["body"]}
+        if kind == "test":
+            t = _need(conn.execute("select key from tests where id = %s", (rid,)).fetchone(), kind, id)
+            row = conn.execute("""select version, title, steps, status from test_versions where test_id = %s
+                                  and (%s::int is null or version = %s) order by version desc limit 1""",
+                               (rid, version, version)).fetchone()
+            _need(row, "test version", f"{id} v{version}")
+            return {"kind": kind, "id": str(rid), "key": t["key"], "title": row["title"], "status": row["status"],
+                    "version": row["version"], "steps": row["steps"], "highlight": step}
+        if kind == "run":
+            run = _need(conn.execute("""select r.verdict, r.actual, t.key, v.steps from runs r
+                join test_versions v on v.id = r.test_version_id join tests t on t.id = v.test_id
+                where r.id = %s""", (rid,)).fetchone(), kind, id)
+            out = {"kind": kind, "id": str(rid), "test_key": run["key"], "step": step, "status": run["verdict"],
+                   "expected": None, "actual": run["actual"], "screenshot": None, "href": f"#/runs/{rid}"}
+            if step is not None:
+                rs = conn.execute("select status, expected, actual from run_steps where run_id = %s and step = %s",
+                                  (rid, step)).fetchone()
+                steps = run["steps"] or []
+                planned = steps[step - 1] if 0 < step <= len(steps) else {}
+                out.update(status=rs["status"] if rs else "not_run",
+                           expected=(rs["expected"] if rs and rs["expected"] else planned.get("expected")),
+                           actual=rs["actual"] if rs else None, href=f"#/runs/{rid}/step/{step}")
+                shot = conn.execute("""select id from evidence where run_id = %s and step = %s and kind = 'screenshot'
+                                       order by created_at, id limit 1""", (rid, step)).fetchone()
+                out["screenshot"] = str(shot["id"]) if shot else None
+            return out
+        if kind == "artifact":
+            a = _need(conn.execute("select key from artifacts where id = %s", (rid,)).fetchone(), kind, id)
+            row = conn.execute("""select version, title, status, body_md from artifact_versions where artifact_id = %s
+                                  and (%s::int is null or version = %s) order by version desc limit 1""",
+                               (rid, version, version)).fetchone()
+            _need(row, "artifact version", f"{id} v{version}")
+            return {"kind": kind, "key": a["key"], "title": row["title"], "version": row["version"],
+                    "status": row["status"], "excerpt": _excerpt(row["body_md"])}
+        labels = _labels(conn, kind, [rid])
+        if not labels:
+            raise NotFound(f"{kind} {id} does not exist")
+        lab = labels[rid]
+        out = {"kind": kind, "title": lab["title"], "status": lab["status"]}
+        out.update({"key": lab["key"]} if lab["key"] else {"id": str(rid)})
+        return out
+
+
+_SIMPLE_LABELS = {  # kind -> sql giving (id, key, title, status) for ids
+    "session": "select id, key, coalesce(title, subject_ref) as title, lifecycle as status from sessions "
+               "where id = any(%s)",
+    "question": "select id, null::text as key, text as title, status from questions where id = any(%s)",
+    "source": "select id, null::text as key, title, kind as status from sources where id = any(%s)",
+    "bug": "select id, key, summary as title, status from bugs where id = any(%s)",
+    "execution": "select id, key, title, status from executions where id = any(%s)",
+    "area": """select distinct on (a.id) a.id, a.key, r.name as title, r.status from areas a
+               join area_revisions r on r.area_id = a.id where a.id = any(%s) order by a.id, r.version desc""",
+    "knowledge": """select distinct on (r.item_id) r.item_id as id, null::text as key, r.title, r.status
+                    from knowledge_revisions r where r.item_id = any(%s) order by r.item_id, r.version desc""",
+    "test": """select distinct on (t.id) t.id, t.key, v.title, v.status from tests t
+               join test_versions v on v.test_id = t.id where t.id = any(%s) order by t.id, v.version desc""",
+    "artifact": """select distinct on (a.id) a.id, a.key, v.title, v.status from artifacts a
+                   join artifact_versions v on v.artifact_id = a.id where a.id = any(%s) order by a.id, v.version desc""",
+    "run": """select r.id, null::text as key, t.key || ' · ' || v.title as title, coalesce(r.verdict, r.status) as status
+              from runs r join test_versions v on v.id = r.test_version_id join tests t on t.id = v.test_id
+              where r.id = any(%s)""",
+}
+
+
+def _labels(conn, kind: str, ids) -> dict:
+    """{id: {key, title, status}} for many ids of one kind in one query."""
+    sql = _SIMPLE_LABELS.get(kind)
+    if not sql or not ids:
+        return {}
+    return {r["id"]: {"key": r["key"], "title": r["title"], "status": r["status"]}
+            for r in conn.execute(sql, (list(ids),))}
+
+
+def refs_of_many(svc, kind: str, ids) -> dict:
+    """{id: {"from": [...], "to": [...]}} for many records of one kind: the refs from and to each, with the other end's
+    key, title and status. Two queries for the refs and one per kind of other end, however many ids."""
+    if kind not in REF_KINDS:
+        raise Invalid(f"ref kind must be one of {list(REF_KINDS)}")
+    uuids = [svc._uuid(i) for i in ids]
+    out = {u: {"from": [], "to": []} for u in uuids}
+    if not uuids:
+        return out
+    with svc.db.connect() as conn:
+        for side, other in (("from", "to"), ("to", "from")):
+            rows = [dict(r) for r in conn.execute(
+                f"select * from refs_all where {side}_kind = %s and {side}_id = any(%s::uuid[]) "
+                "order by origin, rel, to_kind", (kind, uuids))]
+            labels = {k: _labels(conn, k, {r[f"{other}_id"] for r in rows if r[f"{other}_kind"] == k})
+                      for k in {r[f"{other}_kind"] for r in rows}}
+            for r in rows:
+                lab = labels[r[f"{other}_kind"]].get(r[f"{other}_id"]) or {"key": None, "title": None, "status": None}
+                r[f"{other}_key"] = lab["key"]
+                r["title"] = lab["title"]
+                r["status"] = lab["status"]
+                out[r[f"{side}_id"]][side].append(r)
+    return {u: {"from": _plain(v["from"]), "to": _plain(v["to"])} for u, v in out.items()}
+
+
+def refs_of(svc, kind: str, id) -> dict:
+    """The refs from and to one record, each with the other end's key, title and status (one query per kind)."""
+    return next(iter(refs_of_many(svc, kind, [id]).values()))
+
+
+# ---- sessions ----
+
+KNOWN_GATES = ["analysis", "exploration", "execution", "tracker_write"]
+
+
+def _timeline(conn, sid) -> list[dict]:
+    """What happened in a session, newest first: one query per kind of entity."""
+    out = []
+    for r in conn.execute("""select a.key, v.version, v.title, v.created_at from artifact_versions v
+                             join artifacts a on a.id = v.artifact_id where a.session_id = %s""", (sid,)):
+        out.append({"at": r["created_at"], "kind": "artifact", "label": r["title"], "key": r["key"],
+                    "version": r["version"]})
+    for r in conn.execute("""select id, agent, item, status, started_at from agent_runs where session_id = %s""", (sid,)):
+        out.append({"at": r["started_at"], "kind": "agent_run", "label": f"{r['agent']} on {r['item']} ({r['status']})",
+                    "id": r["id"]})
+    for r in conn.execute("select gate, created_at, cleared_at from gate_approvals where session_id = %s", (sid,)):
+        out.append({"at": r["created_at"], "kind": "gate",
+                    "label": f"{r['gate']} approved" + (" (cleared)" if r["cleared_at"] else ""), "key": r["gate"]})
+    for r in conn.execute("""select r.id, r.created_at, r.verdict, r.status, t.key from runs r
+                             join test_versions v on v.id = r.test_version_id join tests t on t.id = v.test_id
+                             where r.session_id = %s""", (sid,)):
+        out.append({"at": r["created_at"], "kind": "run", "label": f"{r['key']}: {r['verdict'] or r['status']}",
+                    "id": r["id"]})
+    for r in conn.execute("""select e.key, e.title, min(r.created_at) as at from runs r
+                             join execution_items ei on ei.id = r.execution_item_id
+                             join executions e on e.id = ei.execution_id where r.session_id = %s
+                             group by e.id""", (sid,)):
+        out.append({"at": r["at"], "kind": "execution", "label": r["title"] or r["key"], "key": r["key"]})
+    out.sort(key=lambda e: e["at"], reverse=True)
+    return out
+
+
+def _proposals(conn, sid) -> list[dict]:
+    """Knowledge items with a revision from this session whose latest revision is still proposed."""
+    return conn.execute("""select r.item_id, r.title, r.version, r.body, r.version as base_version, r.status
+                           from knowledge_revisions r
+                           where r.item_id in (select item_id from knowledge_revisions where session_id = %s)
+                             and r.version = (select max(version) from knowledge_revisions where item_id = r.item_id)
+                             and r.status = 'proposed' order by r.created_at""", (sid,)).fetchall()
+
+
+def session_page(svc, key: str) -> dict:
+    session = svc.get_session(key)
+    project = session.project_key
+    gates = svc.gate_status(session.key, project)
+    artifacts = [{"key": a.key, "kind": a.kind, "title": a.latest.title, "latest_version": a.latest.version,
+                  "status": a.latest.status, "approved_version": a.approved_version}
+                 for a in svc.list_artifacts(project, session=session.key)]
+    with svc.db.connect() as conn:
+        qrows = conn.execute("""select id, text, status, resolution from questions where session_id = %s
+                                order by created_at""", (session.id,)).fetchall()
+        proposals = _proposals(conn, session.id)
+        timeline = _timeline(conn, session.id)
+    questions = []
+    all_refs = refs_of_many(svc, "question", [q["id"] for q in qrows])  # one batch, not one lookup per question
+    for q in qrows:
+        refs = all_refs[q["id"]]
+        questions.append({"id": q["id"], "text": q["text"], "status": q["status"], "resolution": q["resolution"],
+                          "refs": refs["from"] + refs["to"]})
+    return _plain({"session": session.to_dict(), "gates": {g: a.to_dict() for g, a in gates.items()},
+                   "known_gates": KNOWN_GATES, "artifacts": artifacts, "questions": questions,
+                   "proposals": [dict(p) for p in proposals], "timeline": timeline})
+
+
+def artifact_page(svc, key: str, version: int | None = None) -> dict:
+    """An artifact at one version (the latest by default): its text and posts, every version, and its refs. Only the
+    refs written for that version are returned, so a finding shows the evidence its own version cited."""
+    art, v = svc.get_artifact(key, version)
+    refs = refs_of(svc, "artifact", art.id)
+    with svc.db.connect() as conn:  # the view has no note; a finding's refs are the ones noted "finding:<id>"
+        notes = {(r["rel"], r["to_kind"], str(r["to_id"]), r["to_version"], r["to_step"]): r["note"] for r in conn.execute(
+            """select rel, to_kind, to_id, to_version, to_step, note from refs
+               where from_kind = 'artifact' and from_id = %s and from_version = %s""", (art.id, v.version))}
+    own = [{**r, "note": notes.get((r["rel"], r["to_kind"], str(r["to_id"]), r["to_version"], r["to_step"]))}
+           for r in refs["from"] if r.get("from_version") == v.version]
+    history = [{"version": h.version, "status": h.status, "title": h.title, "author": h.author,
+                "created_at": h.created_at} for h in svc.artifact_history(key)]
+    return _plain({"artifact": {"key": art.key, "kind": art.kind, "project": art.project_key,
+                                "session": art.session_key, "approved_version": art.approved_version,
+                                "latest_version": art.latest.version},
+                   "version": v.to_dict(), "history": history, "refs": {"from": own, "to": refs["to"]}})

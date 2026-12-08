@@ -224,6 +224,69 @@ def test_evidence_served_by_id_only(ui, svc, project, tmp_path):
     assert resp.status == 200 and js(payload)["run"]["evidence"][0]["label"] == "after share"
 
 
+def _page_html_evidence(svc, tmp_path):
+    t = mk(svc)
+    run = svc.start_run(t.key, 1, "local")
+    f = tmp_path / "page.html"
+    f.write_text("<html><body><h1>Saved</h1><script>alert(1)</script></body></html>")
+    return run, svc.add_evidence(run.id, f, "saved page")
+
+
+def test_page_html_view_headers(ui, svc, project, tmp_path):
+    srv, port = ui
+    cookie = login(srv, port)
+    _, ev = _page_html_evidence(svc, tmp_path)
+    resp, payload = get(port, f"/api/evidence/{ev.id}/view", cookie)
+    assert resp.status == 200
+    assert resp.getheader("Content-Security-Policy") == (
+        "sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'")
+    assert resp.getheader("Content-Type") == "text/html; charset=utf-8"
+    assert resp.getheader("X-Content-Type-Options") == "nosniff"
+    assert resp.getheader("Content-Disposition") is None and resp.getheader("Accept-Ranges") is None
+    text = payload.decode()
+    assert text.startswith("<p style=") and "Saved page HTML, redacted by Assay." in text.split("</p>")[0]
+    assert "<h1>Saved</h1>" in text.split("</p>", 1)[1] and "alert(1)" not in text  # stored redacted
+    resp, _ = get(port, f"/api/evidence/{ev.id}/view", None)
+    assert resp.status == 401
+
+
+def test_view_refuses_non_page_html(ui, svc, project, tmp_path):
+    srv, port = ui
+    cookie = login(srv, port)
+    t = mk(svc)
+    run = svc.start_run(t.key, 1, "local")
+    shot = tmp_path / "shot.png"
+    shot.write_bytes(PNG)
+    log = tmp_path / "console.txt"
+    log.write_text("log line")
+    s = svc.add_evidence(run.id, shot, "shot")
+    c = svc.add_evidence(run.id, log, "console", kind="console")
+    for ev in (s, c):
+        resp, payload = get(port, f"/api/evidence/{ev.id}/view", cookie)
+        assert resp.status == 404 and b"not page HTML" in payload
+    resp, _ = get(port, "/api/evidence/00000000-0000-0000-0000-000000000000/view", cookie)
+    assert resp.status == 404
+
+
+def test_legacy_null_kind_html_counts_as_page_html(ui, svc, project, tmp_path):
+    srv, port = ui
+    cookie = login(srv, port)
+    _, ev = _page_html_evidence(svc, tmp_path)
+    with svc.db.connect() as conn:
+        conn.execute("update evidence set kind = null where id = %s", (ev.id,))
+    resp, _ = get(port, f"/api/evidence/{ev.id}/view", cookie)
+    assert resp.status == 200
+
+
+def test_plain_route_still_downloads_page_html(ui, svc, project, tmp_path):
+    srv, port = ui
+    cookie = login(srv, port)
+    _, ev = _page_html_evidence(svc, tmp_path)
+    resp, _ = get(port, f"/api/evidence/{ev.id}", cookie)
+    assert resp.status == 200 and resp.getheader("Content-Disposition") == "attachment"
+    assert resp.getheader("Content-Security-Policy").startswith("sandbox")
+
+
 def _evidence(svc, tmp_path, data=b"0123456789"):
     t = mk(svc)
     run = svc.start_run(t.key, 1, "local")
@@ -812,3 +875,162 @@ def test_server_start_skips_slow_hostname_lookup(monkeypatch):
         assert srv.start() > 0
     finally:
         srv.stop()
+
+
+def test_ui_bug_link_routes(ui, svc, project):
+    srv, port = ui
+    cookie = login(srv, port)
+    t = mk(svc)
+    run = svc.start_run(t.key, 1, "local")
+    svc.record_step(run.id, 1, "passed", "Shared")
+    svc.finish_run(run.id, "Shared", "pass")
+    path = f"/api/runs/{run.id}/bugs"
+    resp, payload = post(port, path, {"add": ["WEB-1", "https://x.atlassian.net/browse/WEB-2"], "step": 1,
+                                      "note": "after login"}, cookie)
+    body = js(payload)
+    assert resp.status == 200 and [r["created"] for r in body["results"]] == [True, True]
+    assert [(b["tracker_key"], b["step"], b["note"]) for b in body["linked_bugs"]] == [
+        ("WEB-1", 1, "after login"), ("WEB-2", 1, "after login")]
+    resp, payload = post(port, path, {"add": ["WEB-1", "nonsense"]}, cookie)
+    assert resp.status == 400 and "nonsense" in js(payload)["error"]["message"]
+    resp, _ = post(port, path, {"add": ["WEB-9"], "step": 9}, cookie)
+    assert resp.status == 400
+    resp, _ = post(port, path, {"add": []}, cookie)
+    assert resp.status == 400
+    resp, _ = call(port, "POST", path, {"add": ["WEB-3"]}, cookie=cookie)  # no X-Assay: refused
+    assert resp.status in (400, 403)
+    page = js(get(port, f"/api/runs/{run.id}", cookie)[1])
+    assert [b["tracker_key"] for b in page["linked_bugs"]] == ["WEB-1", "WEB-2"]
+    assert page["run"]["verdict"] == "pass"
+    resp, payload = post(port, path + "/remove", {"bug": "WEB-1"}, cookie)
+    assert resp.status == 200 and js(payload)["removed"] is True
+    assert [b["tracker_key"] for b in js(payload)["linked_bugs"]] == ["WEB-2"]
+    resp, _ = post(port, path + "/remove", {}, cookie)
+    assert resp.status == 400
+
+
+def _question_in_session(svc, db, text="Is zero allowed?"):
+    s = svc.open_session("ACME", "ACME-7", "A", "analysis")
+    qn = svc.open_question("ACME", text)
+    with db.connect() as conn:
+        conn.execute("update questions set session_id = %s where id = %s", (s.id, qn.id))
+    return s, qn
+
+
+def _sources(db):
+    with db.connect() as conn:
+        return conn.execute("select * from sources where kind = 'interview_answer'").fetchall()
+
+
+def test_sessions_api_list_and_page(ui, svc, project, db):
+    srv, port = ui
+    cookie = login(srv, port)
+    s, qn = _question_in_session(svc, db)
+    done = svc.open_session("ACME", "ACME-8", "A", "analysis")
+    svc.close_session(done.key)
+    rows = js(get(port, "/api/p/ACME/sessions", cookie)[1])["sessions"]
+    assert [r["key"] for r in rows] == [s.key]
+    assert rows[0]["display_status"] == "Waiting" and rows[0]["waiting"]["open_questions"] == 1
+    assert rows[0]["created_by"] == "tester" and rows[0]["last_activity"]
+    assert {r["key"] for r in js(get(port, "/api/p/ACME/sessions?status=Done", cookie)[1])["sessions"]} == {done.key}
+    assert get(port, "/api/p/ACME/sessions?status=Bogus", cookie)[0].status == 400
+    page = js(get(port, f"/api/sessions/{s.key}", cookie)[1])
+    assert [x["id"] for x in page["questions"]] == [str(qn.id)]
+
+
+def test_answer_records_source_and_resolves(ui, svc, project, db):
+    srv, port = ui
+    cookie = login(srv, port)
+    s, qn = _question_in_session(svc, db)
+    resp, payload = post(port, f"/api/questions/{qn.id}/answer", {"resolution": "Zero is refused"}, cookie)
+    assert resp.status == 200
+    got = js(payload)["question"]
+    assert got["status"] == "resolved" and got["resolution"] == "Zero is refused" and got["resolved_by"] == "tester"
+    [src] = _sources(db)
+    assert src["title"] == "Is zero allowed?" and src["content"] == "Q: Is zero allowed?\n\nA: Zero is refused"
+    assert src["origin"].startswith("ui: tester, ") and src["session_id"] == s.id
+    refs = js(get(port, f"/api/refs/question/{qn.id}", cookie)[1])
+    assert [(r["rel"], r["to_kind"], r["to_id"]) for r in refs["from"]] == [("evidence", "source", str(src["id"]))]
+    q2 = svc.open_question("ACME", "Another?")
+    resp, _ = post(port, f"/api/questions/{q2.id}/answer", {"resolution": "No", "record": False}, cookie)
+    assert resp.status == 200 and len(_sources(db)) == 1
+
+
+def test_second_answer_conflicts_without_side_effects(ui, svc, project, db):
+    srv, port = ui
+    cookie = login(srv, port)
+    _, qn = _question_in_session(svc, db)
+    assert post(port, f"/api/questions/{qn.id}/answer", {"resolution": "First"}, cookie)[0].status == 200
+    resp, payload = post(port, f"/api/questions/{qn.id}/answer", {"resolution": "Second"}, cookie)
+    assert resp.status == 409 and "already resolved" in js(payload)["error"]["message"]
+    assert len(_sources(db)) == 1
+    assert svc.list_questions("ACME", "all")[0].resolution == "First"
+
+
+def test_another_user_answers_from_ui(svc, project, db):
+    from assay.service import Service
+
+    _, qn = _question_in_session(svc, db)
+    svc2 = Service.for_local_user(db, "other")
+    srv = UIServer(lambda: svc2)
+    port = srv.start()
+    try:
+        cookie = login(srv, port)
+        resp, payload = post(port, f"/api/questions/{qn.id}/answer", {"resolution": "Yes"}, cookie)
+        assert resp.status == 200 and js(payload)["question"]["resolved_by"] == "other"
+        assert _sources(db)[0]["origin"].startswith("ui: other, ")
+    finally:
+        srv.stop()
+
+
+def test_session_gate_artifact_close_cancel_writes(ui, svc, project):
+    srv, port = ui
+    cookie = login(srv, port)
+    s = svc.open_session("ACME", "ACME-7", "A", "analysis")
+    art, _ = svc.save_artifact("ACME", session=s.key, kind="analysis", title="Analysis", body_md="Body")
+    resp, payload = post(port, f"/api/sessions/{s.key}/gates/analysis/approve", {"note": "looks right"}, cookie)
+    assert resp.status == 200 and js(payload)["gate"]["note"] == "looks right"
+    resp, _ = post(port, f"/api/sessions/{s.key}/gates/analysis/approve", {}, cookie)
+    assert resp.status == 200 and svc.gate_status(s.key)["analysis"].note == "via: ui"
+    resp, payload = post(port, f"/api/artifacts/{art.key}/approve", {"version": 1}, cookie)
+    assert resp.status == 200 and js(payload)["artifact"]["approved_version"] == 1
+    assert post(port, f"/api/artifacts/{art.key}/approve", {"version": 5}, cookie)[0].status == 404
+    resp, payload = post(port, f"/api/sessions/{s.key}/close", {}, cookie)
+    assert resp.status == 200 and js(payload)["session"]["display_status"] == "Done"
+    assert post(port, f"/api/sessions/{s.key}/close", {}, cookie)[0].status == 400
+    s2 = svc.open_session("ACME", "ACME-9", "A", "analysis")
+    resp, payload = post(port, f"/api/sessions/{s2.key}/cancel", {}, cookie)
+    assert resp.status == 200 and js(payload)["session"]["display_status"] == "Cancelled"
+
+
+def test_session_writes_need_x_assay(ui, svc, project, db):
+    srv, port = ui
+    cookie = login(srv, port)
+    s, qn = _question_in_session(svc, db)
+    art, _ = svc.save_artifact("ACME", session=s.key, kind="analysis", title="Analysis", body_md="Body")
+    for path, body in ((f"/api/sessions/{s.key}/close", {}), (f"/api/sessions/{s.key}/cancel", {}),
+                       (f"/api/sessions/{s.key}/gates/analysis/approve", {}),
+                       (f"/api/artifacts/{art.key}/approve", {"version": 1}),
+                       (f"/api/questions/{qn.id}/answer", {"resolution": "x"})):
+        resp, _ = call(port, "POST", path, body, cookie=cookie, origin=f"http://127.0.0.1:{port}")
+        assert resp.status == 403, path
+    assert svc.get_session(s.key).lifecycle == "open" and svc.gate_status(s.key) == {}
+    assert svc.list_questions("ACME")[0].status == "open" and _sources(db) == []
+
+
+def test_artifact_page_api_versions_and_summary_count(ui, svc, project):
+    srv, port = ui
+    cookie = login(srv, port)
+    s = svc.open_session("ACME", "ACME-7", "A", "analysis")
+    art, _ = svc.save_artifact("ACME", session=s.key, kind="review", title="Review", body_md="One",
+                               data={"findings": [{"id": "F1", "text": "x"}]})
+    svc.save_artifact("ACME", artifact=art.key, title="Review", body_md="Two")
+    page = js(get(port, f"/api/artifacts/{art.key}", cookie)[1])
+    assert page["version"]["version"] == 2 and page["version"]["body_md"] == "Two"
+    assert [(h["version"], h["status"]) for h in page["history"]] == [(1, "draft"), (2, "draft")]
+    assert page["artifact"]["session"] == s.key and page["refs"] == {"from": [], "to": []}
+    assert js(get(port, f"/api/artifacts/{art.key}?v=1", cookie)[1])["version"]["body_md"] == "One"
+    assert get(port, f"/api/artifacts/{art.key}?v=9", cookie)[0].status == 404
+    assert js(get(port, "/api/p/ACME/summary", cookie)[1])["summary"]["sessions"] == 1
+    svc.close_session(s.key)
+    assert js(get(port, "/api/p/ACME/summary", cookie)[1])["summary"]["sessions"] == 0

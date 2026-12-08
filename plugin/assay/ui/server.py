@@ -43,7 +43,7 @@ from assay.ui import api
 BIND = "127.0.0.1"
 KEY_TTL_SECONDS = 600
 SESSION_IDLE_SECONDS = 8 * 3600  # a session unused this long is forgotten; the person runs assay ui again
-MEDIA_TYPE = re.compile(r"[\w.+-]+/[\w.+-]+", re.ASCII)
+MEDIA_TYPE = re.compile(r"[\w.+-]+/[\w.+-]+(; charset=utf-8)?", re.ASCII)
 _now = time.monotonic
 MAX_BODY = 1 << 20
 _SEGMENT_OK = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*\Z")
@@ -55,6 +55,10 @@ PAGE_CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inl
             "media-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
 # Evidence is written by agents, so it is shown sandboxed (no scripts, an opaque origin) and only harmless types
 # are shown inline; anything else downloads.
+PAGE_HTML_CSP = "sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'"
+PAGE_HTML_BANNER = (b'<p style="margin:0;padding:8px 12px;background:#fff8e1;color:#333;border-bottom:1px solid #e0c97a;'
+                    b'font:13px sans-serif">Saved page HTML, redacted by Assay. Scripts are off; external styles and '
+                    b'images do not load.</p>')
 EVIDENCE_CSP = "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'"
 INLINE_EVIDENCE = ("image/png", "image/jpeg", "image/gif", "image/webp", "video/", "audio/", "text/plain",
                    "application/json")
@@ -354,12 +358,19 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _api(self, method: str, path: str, query: str, body: dict | None):
         result = api.handle(self.server_ui.service, method, path, query, body)
+        if isinstance(result, api.File) and result.page_html:
+            self._send(200, PAGE_HTML_BANNER + result.path.read_bytes(), "text/html; charset=utf-8",
+                       {"Content-Security-Policy": PAGE_HTML_CSP})
+            return
         if isinstance(result, api.File):
             media = result.media_type if MEDIA_TYPE.fullmatch(result.media_type or "") else "application/octet-stream"
             extra = {"Content-Security-Policy": EVIDENCE_CSP}
-            if not media.startswith(INLINE_EVIDENCE):
+            if result.filename:
+                name = re.sub(r"[^A-Za-z0-9._-]", "_", result.filename)
+                extra["Content-Disposition"] = f'attachment; filename="{name}"'
+            elif not media.startswith(INLINE_EVIDENCE):
                 extra["Content-Disposition"] = "attachment"
-            data = result.path.read_bytes()
+            data = result.body if result.body is not None else result.path.read_bytes()
             extra["Accept-Ranges"] = "bytes"
             status, window = 200, _byte_range(self.headers.get("Range"), len(data))
             if window == "unsatisfiable":

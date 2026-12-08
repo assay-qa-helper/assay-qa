@@ -6,14 +6,18 @@ Origin, X-Assay) is the server's job and happens before any route here is reache
 """
 from __future__ import annotations
 
+import io
 import re
+import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import parse_qs
 
+from assay import export_md
 from assay.errors import Invalid, NotApproved, NotFound, QAError
 from assay.models import _plain
+from assay.service.sessions import STATUSES
 from assay.ui import queries
 
 STATUS_BY_CODE = {"invalid": 400, "not_found": 404, "conflict": 409, "not_approved": 403, "unavailable": 503}
@@ -27,8 +31,11 @@ ID = r"([0-9A-Fa-f-]{32,36})"
 @dataclass
 class File:
     """A file response (evidence), sent as bytes with its stored media type."""
-    path: Path
+    path: Path | None
     media_type: str
+    page_html: bool = False
+    body: bytes | None = None      # a generated file (an export): sent instead of reading `path`
+    filename: str | None = None    # the name a download is saved as
 
 
 def http_status(exc: QAError) -> int:
@@ -42,6 +49,15 @@ def _one(query: dict, name: str) -> str | None:
     if not vals:
         return None
     return vals[0] if vals[0] != "" else None
+
+
+def _opt_int(query: dict, name: str) -> int | None:
+    raw = _one(query, name)
+    if raw is None:
+        return None
+    if not raw.isdigit():
+        raise Invalid(f"{name} must be a whole number")
+    return int(raw)
 
 
 def _int_param(query: dict, name: str, default: int) -> int:
@@ -69,8 +85,8 @@ def _int(body: dict, name: str) -> int:
     return v
 
 
-def _bool(body: dict, name: str) -> bool:
-    v = body.get(name, False)
+def _bool(body: dict, name: str, default: bool = False) -> bool:
+    v = body.get(name, default)
     if not isinstance(v, bool):
         raise Invalid(f"{name} must be true or false")
     return v
@@ -105,7 +121,8 @@ def _test_detail(svc, key: str) -> dict:
                                     where r.id = any(%s) order by r.title""",
                                  (list(latest.knowledge_revision_ids),)).fetchall()
     test = latest.to_dict()
-    return {"test": test, "versions": sorted(versions, key=lambda v: v["version"]), "sets": sets, "plans": plans,
+    return {"test": test, "test_id": str(tid), "versions": sorted(versions, key=lambda v: v["version"]),
+            "sets": sets, "plans": plans,
             "marks": test.get("marks"), "areas": areas, "area_changes": area_changes,
             "knowledge": [_plain(dict(k)) for k in knowledge]}
 
@@ -116,13 +133,6 @@ def _summary(svc, key: str) -> dict:
     envs = (project.settings or {}).get("environments") or {}
     return {"summary": summary, "project": {"key": project.key, "name": project.name},
             "environments": sorted(envs) if isinstance(envs, dict) else []}
-
-
-def _run(svc, run_id: str) -> dict:
-    run = svc.get_run(run_id).to_dict()
-    for ev in run.get("evidence") or []:
-        ev.pop("path", None)  # the page fetches evidence by id; local paths never leave the server
-    return {"run": run}
 
 
 def _plan(svc, key: str) -> dict:
@@ -160,18 +170,57 @@ def _execution(svc, key: str) -> dict:
                where t.key = any(%s) order by v.test_id, v.version desc""",
             (list({i.test_key for i in execution.items}),))}
         bugs = queries._bugs_by_run(conn, run_ids)
+        summaries = queries.run_summaries(svc, conn, run_ids)
     evidence: dict[str, list[dict]] = {}
     for r in rows:
         evidence.setdefault(str(r["run_id"]), []).append(_plain({k: r[k] for k in ("id", "label", "media_type",
                                                                                    "size_bytes")}))
     return {"execution": execution.to_dict(), "reruns": [e.to_dict() for e in reruns], "titles": titles,
-            "evidence": evidence, "bugs": bugs}
+            "evidence": evidence, "bugs": bugs, "run_summaries": summaries}
 
 
 def _search(svc, project, q):
     return queries.search_tests(svc, project, group=_one(q, "group") or "area", group_key=_one(q, "group_key"),
                                 page=_int_param(q, "page", 1), size=_int_param(q, "size", 50),
                                 include_sub_areas=_flag(q, "include_sub_areas"), **_filters(q))
+
+
+def _page_html_view(svc, evidence_id: str) -> File:
+    """Saved page HTML for the sandboxed view. Any other evidence is refused: it is never served as HTML."""
+    path, media = svc.evidence_file(evidence_id)
+    with svc.db.connect() as conn:
+        row = conn.execute("select kind, media_type from evidence where id = %s", (evidence_id,)).fetchone()
+    if not row or not (row["kind"] == "page_html" or (row["kind"] is None and row["media_type"] == "text/html")):
+        raise NotFound("not page HTML")
+    return File(path, media, page_html=True)
+
+
+def _export(svc, kind: str, ref: str, version: int | None) -> File:
+    """A Markdown export as a download: one file, or a session as a zip. Secrets are masked before it leaves."""
+    files, _ = export_md.render_masked(svc, kind, ref, version)
+    if len(files) == 1:
+        [(name, text)] = files.items()
+        return File(None, "text/markdown; charset=utf-8", body=text.encode("utf-8"), filename=name)
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        for name, text in files.items():
+            zf.writestr(name, text)
+    return File(None, "application/zip", body=buf.getvalue(), filename=f"{ref}.zip")
+
+
+DEFAULT_SESSION_STATUSES = "Ongoing,Waiting,Running"
+
+
+def _sessions(svc, project: str, q: dict) -> dict:
+    statuses = [s.strip() for s in (_one(q, "status") or DEFAULT_SESSION_STATUSES).split(",") if s.strip()]
+    bad = [s for s in statuses if s.lower() not in {x.lower() for x in STATUSES}]
+    if bad:
+        raise Invalid(f"status must be some of {list(STATUSES)}")
+    rows = svc.list_sessions(project, days=_int_param(q, "days", 90), statuses=statuses,
+                             subject_kind=_one(q, "kind"), person=_one(q, "person"))
+    return {"sessions": [{"key": s.key, "subject_kind": s.subject_kind, "subject_ref": s.subject_ref, "title": s.title,
+                          "display_status": s.display_status, "waiting": s.waiting, "running_agents": s.running_agents,
+                          "created_by": s.created_by, "last_activity": _plain(s.updated_at)} for s in rows]}
 
 
 GET_ROUTES: list[tuple[str, Callable[..., Any]]] = [
@@ -194,8 +243,9 @@ GET_ROUTES: list[tuple[str, Callable[..., Any]]] = [
     (rf"/api/p/{KEY}/executions", lambda svc, q, p: {"executions": [e.to_dict() for e in svc.list_executions(
         p, _one(q, "plan"), _one(q, "status"))]}),
     (rf"/api/executions/{KEY}", lambda svc, q, e: _execution(svc, e)),
-    (rf"/api/runs/{ID}", lambda svc, q, r: _run(svc, r)),
+    (rf"/api/runs/{ID}", lambda svc, q, r: queries.run_page(svc, r)),
     (rf"/api/evidence/{ID}", lambda svc, q, e: File(*svc.evidence_file(e))),
+    (rf"/api/evidence/{ID}/view", lambda svc, q, e: _page_html_view(svc, e)),
     (rf"/api/p/{KEY}/approvals", lambda svc, q, p: queries.approvals(svc, p)),
     (rf"/api/p/{KEY}/areas", lambda svc, q, p: queries.area_overview(svc, p, _flag(q, "include_retired"))),
     (rf"/api/areas/{KEY}", lambda svc, q, a: queries.area_detail(svc, a)),
@@ -208,6 +258,13 @@ GET_ROUTES: list[tuple[str, Callable[..., Any]]] = [
     (rf"/api/p/{KEY}/bugs", lambda svc, q, p: {"bugs": [b.to_dict() for b in svc.list_bugs(
         p, _one(q, "status") or None, _one(q, "test") or None, _one(q, "run") or None)]}),
     (rf"/api/bugs/{KEY}", lambda svc, q, b: queries.bug_detail(svc, b)),
+    (rf"/api/p/{KEY}/sessions", lambda svc, q, p: _sessions(svc, p, q)),
+    (rf"/api/sessions/{KEY}", lambda svc, q, k: queries.session_page(svc, k)),
+    (rf"/api/artifacts/{KEY}", lambda svc, q, k: queries.artifact_page(svc, k, _opt_int(q, "v"))),
+    (rf"/api/export/{KEY}/{KEY}", lambda svc, q, k, r: _export(svc, k, r, _opt_int(q, "v"))),
+    (rf"/api/refs/preview/{KEY}/{ID}", lambda svc, q, k, i: {"preview": queries.ref_preview(
+        svc, k, i, _opt_int(q, "v"), _opt_int(q, "step"))}),
+    (rf"/api/refs/{KEY}/{ID}", lambda svc, q, k, i: queries.refs_of(svc, k, i)),
 ]
 
 
@@ -322,6 +379,29 @@ def _link_bug(svc, b, k):
     return {"bug": svc.mark_bug_filed(k, tracker_key, url, note=UI_APPROVAL_NOTE).to_dict()}
 
 
+def _run_bugs_add(svc, b, run_id):
+    """Link bugs to a run by pasted link or key (any verdict; the verdict never changes). The tracker summary is read
+    for an issue Assay does not know yet; if it cannot be read, the key stands in."""
+    from assay import connectors
+
+    add, step, note = b.get("add"), b.get("step"), b.get("note")
+    if not isinstance(add, list) or not add or not all(isinstance(x, str) for x in add):
+        raise Invalid("add must be a list of bug links or keys")
+    if step is not None and (isinstance(step, bool) or not isinstance(step, int)):
+        raise Invalid("step must be a whole number or null")
+    if note is not None and not isinstance(note, str):
+        raise Invalid("note must be text or null")
+    run = svc.get_run(run_id)
+    project = svc.get_project(svc.get_test(run.test_key).project_key)
+    results = svc.link_run_bugs(run_id, add, step, note or None, connectors.summary_lookup(project))
+    return {"results": results, "linked_bugs": svc.run_bugs(run_id)}
+
+
+def _run_bugs_remove(svc, b, run_id):
+    removed = svc.unlink_run_bug(run_id, _text(b, "bug").strip())
+    return {"removed": removed, "linked_bugs": svc.run_bugs(run_id)}
+
+
 def _knowledge_area(svc, b, i):
     """Put a knowledge item in an area (an area key) or in none (null or ""). A new revision records the change; what
     the item says is unchanged, so it keeps its status."""
@@ -407,8 +487,16 @@ POST_ROUTES: list[tuple[str, Callable[..., Any]]] = [
     (rf"/api/bugs/{KEY}/dismiss", lambda svc, b, k: {"bug": svc.dismiss_bug(
         k, _text(b, "note", required=False) or UI_APPROVAL_NOTE).to_dict()}),
     (rf"/api/bugs/{KEY}/link", _link_bug),
-    (rf"/api/questions/{ID}/answer", lambda svc, b, i: {"question": svc.resolve_question(
-        i, _text(b, "resolution"), note=UI_APPROVAL_NOTE).to_dict()}),
+    (rf"/api/runs/{ID}/bugs", _run_bugs_add),
+    (rf"/api/runs/{ID}/bugs/remove", _run_bugs_remove),
+    (rf"/api/questions/{ID}/answer", lambda svc, b, i: {"question": svc.answer_question(
+        i, _text(b, "resolution"), record_source=_bool(b, "record", True), note=UI_APPROVAL_NOTE).to_dict()}),
+    (rf"/api/sessions/{KEY}/close", lambda svc, b, k: {"session": svc.close_session(k).to_dict()}),
+    (rf"/api/sessions/{KEY}/cancel", lambda svc, b, k: {"session": svc.close_session(k, cancel=True).to_dict()}),
+    (rf"/api/sessions/{KEY}/gates/([a-z][a-z0-9_]*)/approve", lambda svc, b, k, g: {
+        "gate": svc.approve_gate(k, g, _text(b, "note", required=False) or UI_APPROVAL_NOTE).to_dict()}),
+    (rf"/api/artifacts/{KEY}/approve", lambda svc, b, k: {"artifact": svc.approve_artifact(
+        k, _int(b, "version"), UI_APPROVAL_NOTE).to_dict()}),
     *AREA_POSTS,
 ]
 

@@ -3,11 +3,34 @@
 runs and tests it came from."""
 from __future__ import annotations
 
+import re
+from urllib.parse import urlparse
+
 from psycopg.types.json import Jsonb
 
 from assay.errors import Conflict, Invalid, NotFound
 from assay.models import Bug
 from assay.service.base import ServiceBase
+
+_TRACKER_KEY = re.compile(r"[A-Z][A-Z0-9_]*-\d+")
+_ASSAY_KEY = re.compile(r"[A-Z][A-Z0-9_]*-B\d+")
+_ISSUE_PATH = re.compile(r"/(?:browse|issue)/([A-Z][A-Z0-9_]*-\d+)(?:/|$)")
+
+
+def parse_bug_link(text: str) -> tuple[str, str]:
+    """A pasted bug link or key -> ("tracker", key) or ("assay", key). A tracker URL ends /browse/KEY (Jira) or
+    /issue/KEY[/title] (YouTrack); a bare KEY-12 is a tracker key; PROJECT-B3 is an Assay bug."""
+    s = text.strip() if isinstance(text, str) else ""
+    if _ASSAY_KEY.fullmatch(s):
+        return "assay", s
+    if _TRACKER_KEY.fullmatch(s):
+        return "tracker", s
+    if re.match(r"https?://", s):
+        m = _ISSUE_PATH.search(urlparse(s).path)
+        if m:
+            return "tracker", m.group(1)
+    raise Invalid(f"not a tracker link or key: {text!r}")
+
 
 BUG_STATUSES = ("draft", "filed", "dismissed")
 BUG_SELECT = """select b.*, p.key as project_key, u.name as created_by_name, d.name as decided_by_name
@@ -140,6 +163,92 @@ class BugsMixin(ServiceBase):
             conn.execute("""update bugs set status = 'dismissed', note = %s, decided_by = %s, decided_at = now()
                             where id = %s""", (note, self.actor.id, row["id"]))
             return self._bug(conn, self._bug_row(conn, key))
+
+    def link_run_bugs(self, run_id, inputs: list[str], step: int | None = None, note: str | None = None,
+                      lookup=None) -> list[dict]:
+        """Link bugs to a run by hand, at any verdict (the run is never touched). Each input is a tracker link or key
+        (a bug with that tracker key in the run's project, else a filed bug made now, summarised by `lookup(key)` or by
+        the key) or an Assay bug key. Every input is checked before anything is written; duplicates link once."""
+        if not isinstance(inputs, list) or not inputs or not all(isinstance(i, str) for i in inputs):
+            raise Invalid("give one or more bug links or keys")
+        parsed: dict[tuple[str, str], str] = {}
+        for text in inputs:  # all of them first: one bad input refuses the call
+            parsed.setdefault(parse_bug_link(text), text)
+        with self.db.connect() as conn:
+            run = self._run_row(conn, run_id)
+            if step is not None:
+                count = len(self._version_steps(conn, run))
+                if isinstance(step, bool) or not isinstance(step, int) or not 1 <= step <= count:
+                    raise Invalid(f"step must be between 1 and {count}")
+            known: dict[tuple[str, str], str] = {}  # (kind, key) -> Assay bug key
+            for (kind, key) in parsed:
+                if kind == "assay":
+                    row = self._bug_row(conn, key)
+                    if row["project_id"] != run["project_id"]:
+                        raise Invalid(f"bug {key} belongs to another project")
+                    known[(kind, key)] = key
+                else:
+                    row = conn.execute("select key from bugs where project_id = %s and tracker_key = %s order by seq",
+                                       (run["project_id"], key)).fetchone()
+                    if row:
+                        known[(kind, key)] = row["key"]
+            project = self.get_project(run["project_key"])
+        summaries: dict[str, str] = {}
+        for (kind, key) in parsed:  # the tracker is read outside any transaction
+            if (kind, key) not in known:
+                found = None
+                try:
+                    found = lookup(key) if lookup else None
+                except Exception:
+                    found = None
+                summaries[key] = found.strip() if isinstance(found, str) and found.strip() else key
+        from assay import connectors
+
+        results = []
+        with self.db.connect() as conn:
+            for (kind, key), text in parsed.items():
+                created = (kind, key) not in known
+                if created:
+                    bug = self._new_bug(conn, run["project_key"], summaries[key], "", None, (), [run["test_key"]],
+                                        status="filed", tracker_key=key, tracker_url=connectors.issue_url(project, key))
+                    bug_key = bug.key
+                else:
+                    bug_key = known[(kind, key)]
+                bug_id = self._bug_row(conn, bug_key)["id"]
+                inserted = conn.execute(
+                    """insert into bug_runs (bug_id, run_id, step, note, manual, linked_by)
+                       values (%s,%s,%s,%s,true,%s) on conflict do nothing returning bug_id""",
+                    (bug_id, run["id"], step, note, self.actor.id)).fetchone()
+                conn.execute("""insert into bug_tests (bug_id, test_id)
+                                select %s, v.test_id from test_versions v where v.id = %s on conflict do nothing""",
+                             (bug_id, run["test_version_id"]))
+                results.append({"input": text, "bug": bug_key, "created": created, "already_linked": not inserted})
+        return results
+
+    def unlink_run_bug(self, run_id, bug: str) -> bool:
+        """Remove a bug's link to a run (an Assay key or a tracker key). The bug and its test link stay."""
+        with self.db.connect() as conn:
+            run = self._run_row(conn, run_id)
+            if _ASSAY_KEY.fullmatch((bug or "").strip()):
+                row = conn.execute("select id from bugs where key = %s and project_id = %s",
+                                   (bug.strip(), run["project_id"])).fetchone()
+                ids = [row["id"]] if row else []
+            else:
+                ids = [r["id"] for r in conn.execute(
+                    "select id from bugs where tracker_key = %s and project_id = %s", ((bug or "").strip(),
+                                                                                      run["project_id"]))]
+            done = conn.execute("delete from bug_runs where run_id = %s and bug_id = any(%s) returning bug_id",
+                                (run["id"], ids)).fetchall()
+            return bool(done)
+
+    def run_bugs(self, run_id) -> list[dict]:
+        """The bugs linked to a run, with the step and note of each link."""
+        with self.db.connect() as conn:
+            run = self._run_row(conn, run_id)
+            return [dict(r) for r in conn.execute(
+                """select b.key, b.tracker_key, b.tracker_url, b.summary, b.status, br.step, br.note, br.manual
+                   from bug_runs br join bugs b on b.id = br.bug_id where br.run_id = %s order by b.seq""",
+                (run["id"],))]
 
     def get_bug(self, key: str) -> Bug:
         with self.db.connect() as conn:

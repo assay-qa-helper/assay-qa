@@ -169,7 +169,7 @@ def test_project_summary_and_approvals(svc, world):
     s = q.project_summary(svc, "ACME")
     # a draft test, a proposed knowledge item, an open question, and the two proposed areas
     assert s == {"tests": 5, "sets": 1, "plans": 1, "executions": 1, "open_executions": 1, "approvals": 5,
-                 "knowledge": 1, "trial_rounds": 0, "bugs": 0}
+                 "knowledge": 1, "trial_rounds": 0, "bugs": 0, "sessions": 1}
     a = q.approvals(svc, "ACME")
     assert [t["key"] for t in a["tests"]] == ["ACME-T5"] and a["tests"][0]["version"] == 1
     assert [k["title"] for k in a["knowledge"]] == ["Euros"] and a["knowledge"][0]["status"] == "proposed"
@@ -544,3 +544,163 @@ def test_real_rounds_keep_their_author_and_drafts_while_older_runs_are_grouped(s
     assert [(r["test_key"], r["verdict"], r["status"], r["tries"]) for r in d["runs"]] == [
         (a, "mismatch", "finished", 1), (b, None, "not_run", 0)]
     assert q.project_summary(svc, "ACME")["trial_rounds"] == 3
+
+
+def test_run_page_payload(svc, project, tmp_path):
+    import json
+
+    png = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
+    t = svc.draft_test("ACME", "Two steps", "", [Step("a", "b"), Step("c", "d")])
+    svc.approve_test(t.key, 1)
+    run = svc.start_run(t.key, 1, "local")
+
+    def add(name, data, label, **kw):
+        f = tmp_path / name
+        f.write_bytes(data)
+        return svc.add_evidence(run.id, f, label, **kw)
+
+    add("a.png", png, "first", step=1, kind="screenshot")
+    add("b.png", png + b"2", "second", step=2, kind="screenshot")
+    reqs = [{"step": 1, "url": "/a"}, {"step": 1, "url": "/b"}, {"step": 2, "url": "/c"}]
+    add("net.json", json.dumps({"assay_network": 1, "count": 3, "requests": reqs}).encode(), "net", kind="network")
+    add("junk.json", b"not json", "junk", kind="network")
+    add("page.html", b"<html><body>hi</body></html>", "page", kind="page_html")
+
+    page = q.run_page(svc, run.id)
+    assert page["project"] == "ACME" and page["test_title"] == "Two steps"
+    assert page["version_steps"] == [{"step": 1, "action": "a", "expected": "b", "basis": "rule"},
+                                     {"step": 2, "action": "c", "expected": "d", "basis": "rule"}]
+    by = page["evidence_by_step"]
+    assert sorted(by) == ["1", "2", "none"]
+    assert [e["label"] for e in by["1"]] == ["first"]
+    assert [e["label"] for e in by["2"]] == ["second"]
+    assert sorted(e["label"] for e in by["none"]) == ["junk", "net", "page"]
+    assert set(by["1"][0]) == {"id", "label", "kind", "media_type", "size_bytes", "attached_after_run"}
+    assert page["requests_by_step"] == {"1": 2, "2": 1}
+    assert page["linked_bugs"] == []
+
+    def no_path(x):
+        if isinstance(x, dict):
+            assert "path" not in x
+            [no_path(v) for v in x.values()]
+        elif isinstance(x, list):
+            [no_path(v) for v in x]
+    no_path(page)
+    assert len(page["run"]["evidence"]) == 5
+
+
+def test_execution_step_counts(svc, project):
+    from assay.ui import api
+
+    t = svc.draft_test("ACME", "Two steps", "", [Step("a", "b"), Step("c", "d")])
+    svc.approve_test(t.key, 1)
+    run = svc.start_run(t.key, 1, "local")
+    svc.record_step(run.id, 1, "passed", "ok")
+    svc.record_step(run.id, 2, "assertion_failed", "bad", "why")
+    out = api._execution(svc, run.execution_key)
+    summary = out["run_summaries"][str(run.id)]
+    assert summary["step_counts"] == {"passed": 1, "assertion_failed": 1}
+    assert summary["failure_summary"] == "1 of 2 steps failed: step 2 assertion failed"
+
+
+def _id(svc, table, key):
+    with svc.db.connect() as conn:
+        return conn.execute(f"select id from {table} where key = %s", (key,)).fetchone()["id"]
+
+
+def test_ref_preview_kinds(svc, project, tmp_path):
+    kb = svc.propose_knowledge("ACME", "domain_rule", "Prices", "A price is positive", [])
+    svc.revise_knowledge(kb.item_id, 1, body="A price is positive and under 1000")
+    p = q.ref_preview(svc, "knowledge", kb.item_id, 1)
+    assert (p["body"], p["version"], p["current_version"], p["newer_exists"]) == (
+        "A price is positive", 1, 2, True)
+    assert q.ref_preview(svc, "knowledge", kb.item_id)["newer_exists"] is False
+
+    t = svc.draft_test("ACME", "Two steps", "", [Step("a", "b"), Step("c", "d")])
+    svc.approve_test(t.key, 1)
+    tid = _id(svc, "tests", t.key)
+    p = q.ref_preview(svc, "test", tid, 1, 2)
+    assert (p["key"], p["version"], p["highlight"], len(p["steps"])) == (t.key, 1, 2, 2)
+
+    run = svc.start_run(t.key, 1, "local")
+    svc.record_step(run.id, 1, "passed", "ok")
+    shot = tmp_path / "s.png"
+    shot.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 16)
+    ev = svc.add_evidence(run.id, shot, "shot", step=1, kind="screenshot")
+    p = q.ref_preview(svc, "run", run.id, step=1)
+    assert (p["test_key"], p["step"], p["status"], p["expected"], p["actual"], p["screenshot"], p["href"]) == (
+        t.key, 1, "passed", "b", "ok", str(ev.id), f"#/runs/{run.id}/step/1")
+    assert q.ref_preview(svc, "run", run.id, step=2)["screenshot"] is None
+
+    svc.open_session("ACME", "ACME-1", "A", "analysis")
+    a, _ = svc.save_artifact("ACME", session="ACME-1", kind="note", title="Doc",
+                             body_md="# Doc\nintro\n## One\nfirst\n## Two\nsecond")
+    p = q.ref_preview(svc, "artifact", a.id)
+    assert (p["key"], p["version"], p["status"]) == (a.key, 1, "draft")
+    assert "first" in p["excerpt"] and "second" not in p["excerpt"]
+
+    question = svc.open_question("ACME", "Is SSO in scope?")
+    p = q.ref_preview(svc, "question", question.id)
+    assert (p["title"], p["status"], p["id"]) == ("Is SSO in scope?", "open", str(question.id))
+    assert q.ref_preview(svc, "session", _id(svc, "sessions", "ACME-W1"))["key"] == "ACME-W1"
+
+    missing = "00000000-0000-0000-0000-000000000000"
+    for kind in ("knowledge", "test", "run", "artifact", "question", "bug", "nonsense"):
+        with pytest.raises(NotFound):
+            q.ref_preview(svc, kind, missing)
+    with pytest.raises(NotFound):
+        q.ref_preview(svc, "knowledge", kb.item_id, 9)
+
+
+def test_refs_of_resolves_keys_in_batch(svc, project):
+    from assay.models import RefTarget
+
+    t1, t2 = mk(svc), mk(svc, title="Other")
+    ids = {t1.key: _id(svc, "tests", t1.key), t2.key: _id(svc, "tests", t2.key)}
+    question = svc.open_question("ACME", "Why?", refs=[(RefTarget("test", ids[t1.key], 1, 1), "about"),
+                                                      (RefTarget("test", ids[t2.key]), "about")])
+    out = q.refs_of(svc, "question", question.id)
+    assert sorted((r["to_key"], r["title"]) for r in out["from"]) == [(t1.key, "Owner shares"), (t2.key, "Other")]
+    assert out["to"] == []  # "from" are the rows leaving the record, "to" the rows pointing at it
+    back = q.refs_of(svc, "test", ids[t1.key])
+    assert back["from"] == []
+    assert [(r["from_kind"], r["title"], r["from_key"]) for r in back["to"]] == [("question", "Why?", None)]
+
+
+def test_session_page_lists_artifacts_questions_proposals(svc, project, db):
+    s = svc.open_session("ACME", "ACME-7", "A", "analysis")
+    art, _ = svc.save_artifact("ACME", session=s.key, kind="analysis", title="Analysis", body_md="Body")
+    svc.approve_gate(s.key, "analysis", note="ok")
+    qn = svc.open_question("ACME", "Is zero allowed?")
+    src = svc.add_source("ACME", "document", "Spec", "text", "doc:1")
+    from assay.models import RefTarget
+
+    with db.connect() as conn:
+        conn.execute("update questions set session_id = %s where id = %s", (s.id, qn.id))
+        pid = conn.execute("select id from projects where key = 'ACME'").fetchone()["id"]
+        svc._insert_ref(conn, pid, RefTarget("question", qn.id), "about", RefTarget("source", src.id))
+        agent = conn.execute("select id from users limit 1").fetchone()["id"]
+        conn.execute("""insert into agent_runs (project_id, session_id, agent, item, host, started_by, status)
+                        values (%s,%s,'analyst','ACME-7','h',%s,'done')""", (pid, s.id, agent))
+    kb = svc.propose_knowledge("ACME", "domain_rule", "Prices", "A price is positive", [])
+    with db.connect() as conn:
+        conn.execute("update knowledge_revisions set session_id = %s where id = %s", (s.id, kb.id))
+    other = svc.propose_knowledge("ACME", "domain_rule", "Other", "Not from this session", [])
+    page = q.session_page(svc, s.key)
+    assert page["session"]["key"] == s.key and page["known_gates"] == ["analysis", "exploration", "execution",
+                                                                        "tracker_write"]
+    assert set(page["gates"]) == {"analysis"} and page["gates"]["analysis"]["approver"] == "tester"
+    assert [(a["key"], a["kind"], a["latest_version"], a["status"], a["approved_version"]) for a in page["artifacts"]] \
+        == [(art.key, "analysis", 1, "draft", None)]
+    [question] = page["questions"]
+    assert question["text"] == "Is zero allowed?" and question["status"] == "open"
+    assert [(r["to_kind"], r["to_key"] if "to_key" in r else None, r["title"]) for r in question["refs"]] \
+        == [("source", None, "Spec")]
+    assert [(p["item_id"], p["title"], p["base_version"], p["status"]) for p in page["proposals"]] \
+        == [(str(kb.item_id), "Prices", 1, "proposed")]
+    assert other.item_id not in [p["item_id"] for p in page["proposals"]]
+    kinds = [e["kind"] for e in page["timeline"]]
+    assert sorted(kinds) == ["agent_run", "artifact", "gate"]
+    assert [e["at"] for e in page["timeline"]] == sorted((e["at"] for e in page["timeline"]), reverse=True)
+    svc.revise_knowledge(str(kb.item_id), 1, status="confirmed")
+    assert q.session_page(svc, s.key)["proposals"] == []

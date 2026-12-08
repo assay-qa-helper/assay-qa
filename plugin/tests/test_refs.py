@@ -34,10 +34,18 @@ def test_ref_target_must_exist_in_project(svc, world):
         svc.add_ref("ACME", RefTarget("question", q.id), "about", RefTarget("source", q.id))
 
 
-def test_artifact_refs_wait_for_a_later_phase(svc, world):
-    from uuid import uuid4
-    with pytest.raises(Invalid, match="later phase"):
-        svc.add_ref("ACME", RefTarget("question", world["question"].id), "about", RefTarget("artifact", uuid4()))
+def test_artifact_ref_with_missing_version_refused(svc, world, project):
+    svc.open_session("ACME", "ACME-1", "A", "analysis")
+    a, _ = svc.save_artifact("ACME", session="ACME-1", kind="note", title="T", body_md="x")
+    q = RefTarget("question", world["question"].id)
+    svc.add_ref("ACME", q, "about", RefTarget("artifact", a.id))
+    svc.add_ref("ACME", q, "about", RefTarget("artifact", a.id, 1))
+    with pytest.raises(NotFound, match="version 2"):
+        svc.add_ref("ACME", q, "about", RefTarget("artifact", a.id, 2))
+    target, rel = svc.parse_ref("ACME", "artifact:ACME-D1@1:evidence")
+    assert (target.id, target.version, rel) == (a.id, 1, "evidence")
+    with pytest.raises(NotFound):
+        svc.add_ref("ACME", q, "about", RefTarget("artifact", world["question"].id))
 
 
 def test_bad_rel_invalid(svc, world):
