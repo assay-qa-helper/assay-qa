@@ -29,6 +29,7 @@ class File:
     """A file response (evidence), sent as bytes with its stored media type."""
     path: Path
     media_type: str
+    page_html: bool = False
 
 
 def http_status(exc: QAError) -> int:
@@ -171,6 +172,16 @@ def _search(svc, project, q):
                                 include_sub_areas=_flag(q, "include_sub_areas"), **_filters(q))
 
 
+def _page_html_view(svc, evidence_id: str) -> File:
+    """Saved page HTML for the sandboxed view. Any other evidence is refused: it is never served as HTML."""
+    path, media = svc.evidence_file(evidence_id)
+    with svc.db.connect() as conn:
+        row = conn.execute("select kind, media_type from evidence where id = %s", (evidence_id,)).fetchone()
+    if not row or not (row["kind"] == "page_html" or (row["kind"] is None and row["media_type"] == "text/html")):
+        raise NotFound("not page HTML")
+    return File(path, media, page_html=True)
+
+
 GET_ROUTES: list[tuple[str, Callable[..., Any]]] = [
     (r"/api/projects", lambda svc, q: {"projects": queries.projects_overview(svc), "user": svc.actor.name}),
     (rf"/api/p/{KEY}/summary", lambda svc, q, p: _summary(svc, p)),
@@ -193,6 +204,7 @@ GET_ROUTES: list[tuple[str, Callable[..., Any]]] = [
     (rf"/api/executions/{KEY}", lambda svc, q, e: _execution(svc, e)),
     (rf"/api/runs/{ID}", lambda svc, q, r: queries.run_page(svc, r)),
     (rf"/api/evidence/{ID}", lambda svc, q, e: File(*svc.evidence_file(e))),
+    (rf"/api/evidence/{ID}/view", lambda svc, q, e: _page_html_view(svc, e)),
     (rf"/api/p/{KEY}/approvals", lambda svc, q, p: queries.approvals(svc, p)),
     (rf"/api/p/{KEY}/areas", lambda svc, q, p: queries.area_overview(svc, p, _flag(q, "include_retired"))),
     (rf"/api/areas/{KEY}", lambda svc, q, a: queries.area_detail(svc, a)),

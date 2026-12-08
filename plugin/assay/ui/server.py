@@ -55,6 +55,10 @@ PAGE_CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inl
             "media-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
 # Evidence is written by agents, so it is shown sandboxed (no scripts, an opaque origin) and only harmless types
 # are shown inline; anything else downloads.
+PAGE_HTML_CSP = "sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'"
+PAGE_HTML_BANNER = (b'<p style="margin:0;padding:8px 12px;background:#fff8e1;color:#333;border-bottom:1px solid #e0c97a;'
+                    b'font:13px sans-serif">Saved page HTML, redacted by Assay. Scripts are off; external styles and '
+                    b'images do not load.</p>')
 EVIDENCE_CSP = "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'"
 INLINE_EVIDENCE = ("image/png", "image/jpeg", "image/gif", "image/webp", "video/", "audio/", "text/plain",
                    "application/json")
@@ -354,6 +358,10 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _api(self, method: str, path: str, query: str, body: dict | None):
         result = api.handle(self.server_ui.service, method, path, query, body)
+        if isinstance(result, api.File) and result.page_html:
+            self._send(200, PAGE_HTML_BANNER + result.path.read_bytes(), "text/html; charset=utf-8",
+                       {"Content-Security-Policy": PAGE_HTML_CSP})
+            return
         if isinstance(result, api.File):
             media = result.media_type if MEDIA_TYPE.fullmatch(result.media_type or "") else "application/octet-stream"
             extra = {"Content-Security-Policy": EVIDENCE_CSP}

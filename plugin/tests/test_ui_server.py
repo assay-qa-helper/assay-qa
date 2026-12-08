@@ -224,6 +224,69 @@ def test_evidence_served_by_id_only(ui, svc, project, tmp_path):
     assert resp.status == 200 and js(payload)["run"]["evidence"][0]["label"] == "after share"
 
 
+def _page_html_evidence(svc, tmp_path):
+    t = mk(svc)
+    run = svc.start_run(t.key, 1, "local")
+    f = tmp_path / "page.html"
+    f.write_text("<html><body><h1>Saved</h1><script>alert(1)</script></body></html>")
+    return run, svc.add_evidence(run.id, f, "saved page")
+
+
+def test_page_html_view_headers(ui, svc, project, tmp_path):
+    srv, port = ui
+    cookie = login(srv, port)
+    _, ev = _page_html_evidence(svc, tmp_path)
+    resp, payload = get(port, f"/api/evidence/{ev.id}/view", cookie)
+    assert resp.status == 200
+    assert resp.getheader("Content-Security-Policy") == (
+        "sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'")
+    assert resp.getheader("Content-Type") == "text/html; charset=utf-8"
+    assert resp.getheader("X-Content-Type-Options") == "nosniff"
+    assert resp.getheader("Content-Disposition") is None and resp.getheader("Accept-Ranges") is None
+    text = payload.decode()
+    assert text.startswith("<p style=") and "Saved page HTML, redacted by Assay." in text.split("</p>")[0]
+    assert "<h1>Saved</h1>" in text.split("</p>", 1)[1] and "alert(1)" not in text  # stored redacted
+    resp, _ = get(port, f"/api/evidence/{ev.id}/view", None)
+    assert resp.status == 401
+
+
+def test_view_refuses_non_page_html(ui, svc, project, tmp_path):
+    srv, port = ui
+    cookie = login(srv, port)
+    t = mk(svc)
+    run = svc.start_run(t.key, 1, "local")
+    shot = tmp_path / "shot.png"
+    shot.write_bytes(PNG)
+    log = tmp_path / "console.txt"
+    log.write_text("log line")
+    s = svc.add_evidence(run.id, shot, "shot")
+    c = svc.add_evidence(run.id, log, "console", kind="console")
+    for ev in (s, c):
+        resp, payload = get(port, f"/api/evidence/{ev.id}/view", cookie)
+        assert resp.status == 404 and b"not page HTML" in payload
+    resp, _ = get(port, "/api/evidence/00000000-0000-0000-0000-000000000000/view", cookie)
+    assert resp.status == 404
+
+
+def test_legacy_null_kind_html_counts_as_page_html(ui, svc, project, tmp_path):
+    srv, port = ui
+    cookie = login(srv, port)
+    _, ev = _page_html_evidence(svc, tmp_path)
+    with svc.db.connect() as conn:
+        conn.execute("update evidence set kind = null where id = %s", (ev.id,))
+    resp, _ = get(port, f"/api/evidence/{ev.id}/view", cookie)
+    assert resp.status == 200
+
+
+def test_plain_route_still_downloads_page_html(ui, svc, project, tmp_path):
+    srv, port = ui
+    cookie = login(srv, port)
+    _, ev = _page_html_evidence(svc, tmp_path)
+    resp, _ = get(port, f"/api/evidence/{ev.id}", cookie)
+    assert resp.status == 200 and resp.getheader("Content-Disposition") == "attachment"
+    assert resp.getheader("Content-Security-Policy").startswith("sandbox")
+
+
 def _evidence(svc, tmp_path, data=b"0123456789"):
     t = mk(svc)
     run = svc.start_run(t.key, 1, "local")
