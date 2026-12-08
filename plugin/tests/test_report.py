@@ -2,6 +2,7 @@ import re
 
 import pytest
 
+from conftest import pass_steps
 from assay import report
 from assay.errors import Invalid
 from assay.models import Citation, Step
@@ -86,6 +87,7 @@ def test_report_summary_collapsible_carousel_and_network(svc, data, tmp_path):
     nf = tmp_path / "network.json"
     nf.write_text(_json.dumps(network.build(raw)))
     svc.add_evidence(r.id, nf, "network: 2 requests, 2 failed")
+    pass_steps(svc, r.id)
     svc.finish_run(r.id, "ok", "pass")
     html = report.build(svc, "area", data["area"]).read_text(encoding="utf-8")
     assert "1 passed" in html and "1 failed" in html

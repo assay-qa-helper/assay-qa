@@ -53,6 +53,7 @@ class ResetMixin(ServiceBase):
             conn.execute("delete from bug_tests where test_id in (select id from r_tests)")
             conn.execute("delete from trial_round_tests where test_id in (select id from r_tests)")
             run("evidence", "delete from evidence where run_id in (select id from r_runs)")
+            conn.execute("delete from run_steps where run_id in (select id from r_runs)")
             run("runs", "delete from runs where id in (select id from r_runs)")
             run("approvals", """delete from approvals where subject_id in (select id from r_versions)
                                 or subject_id in (select id from areas where project_id = %(p)s)""")

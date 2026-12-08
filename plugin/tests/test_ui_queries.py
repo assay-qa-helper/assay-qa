@@ -1,5 +1,6 @@
 import pytest
 
+from conftest import pass_steps
 from assay.errors import Invalid, NotFound
 from assay.models import Citation, Step
 from assay.ui import queries as q
@@ -82,6 +83,7 @@ def test_filters_status_marks_last(svc, world):
     e = svc.start_execution("ACME", ["ACME-T1", "ACME-T3"], "staging")["execution"]
     svc.approve_gate(e.key, "execution")
     r = svc.start_run("ACME-T1", 1, "staging", execution=e.key)
+    pass_steps(svc, r.id)
     svc.finish_run(r.id, "ok", "pass")
     r = svc.start_run("ACME-T3", 1, "staging", execution=e.key)
     svc.finish_run(r.id, "bad", "fail", ["x"])
@@ -458,6 +460,7 @@ def test_trial_runs_list_drafts_tried_outside_executions(svc, project):
     draft = svc.draft_test("ACME", "Coupon applies", "", [Step("Apply SAVE10", "10% off")])
     other = svc.draft_test("ACME", "Coupon expires", "", [Step("Apply OLD", "Refused")])
     first = svc.start_run(draft.key, 1, "staging", kind="trial")
+    pass_steps(svc, first.id)
     svc.finish_run(first.id, "As expected", "runnable")
     second = svc.start_run(other.key, 1, "staging", kind="trial")
     svc.finish_run(second.id, "Accepted", "mismatch")
@@ -479,6 +482,7 @@ def test_trial_rounds_group_runs_by_environment_and_time(svc, project):
     runs = []
     for key, verdict in ((a.key, "mismatch"), (b.key, "runnable"), (a.key, "runnable")):  # A tried twice
         r = svc.start_run(key, 1, "staging", kind="trial")
+        pass_steps(svc, r.id)
         runs.append(svc.finish_run(r.id, "seen", verdict))
     late = svc.start_run(b.key, 1, "staging", kind="trial")  # two hours later: a new round
     other = svc.start_run(a.key, 1, "staging", kind="trial")
@@ -518,13 +522,16 @@ def test_real_rounds_keep_their_author_and_drafts_while_older_runs_are_grouped(s
     a = svc.draft_test("ACME", "A", "", [Step("a", "b")]).key
     b = svc.draft_test("ACME", "B", "", [Step("a", "b")]).key
     old = svc.start_run(a, 1, "staging", kind="trial")  # from before rounds: no round
+    pass_steps(svc, old.id)
     svc.finish_run(old.id, "ok", "runnable")
     mine = svc.start_trial_round("ACME", "staging", [a, b], goal="cart")
     r1 = svc.start_run(a, 1, "staging", kind="trial", trial_round=mine["key"])
     svc.finish_run(r1.id, "seen", "mismatch")
     other = Service.for_local_user(db, "second-tester")
     theirs = other.start_trial_round("ACME", "staging", [b], goal="sharing")
-    other.finish_run(other.start_run(b, 1, "staging", kind="trial", trial_round=theirs["key"]).id, "ok", "runnable")
+    _run = other.start_run(b, 1, "staging", kind="trial", trial_round=theirs["key"])
+    pass_steps(other, _run.id)
+    other.finish_run(_run.id, "ok", "runnable")
     rounds = {r["id"]: r for r in q.trial_rounds(svc, "ACME")["rounds"]}
     assert (rounds["ACME-R1"]["kind"], rounds["ACME-R1"]["author"], rounds["ACME-R1"]["goal"]) == (
         "round", "tester", "cart")

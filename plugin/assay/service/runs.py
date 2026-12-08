@@ -10,7 +10,7 @@ from psycopg.types.json import Jsonb
 
 from assay import paths
 from assay.errors import Invalid, NotApproved, NotFound
-from assay.models import Evidence, Run
+from assay.models import Evidence, Run, RunStep
 from assay.service.base import ServiceBase
 
 MAX_EVIDENCE_BYTES = 200 * 1024 * 1024  # room for a video of a long run
@@ -18,6 +18,9 @@ mimetypes.add_type("video/webm", ".webm")
 mimetypes.add_type("application/zip", ".zip")
 VERDICTS = ("pass", "fail", "blocked")
 TRIAL_VERDICTS = ("runnable", "mismatch", "not_runnable")
+STEP_STATUSES = ("passed", "assertion_failed", "mismatch", "error", "blocked", "skipped", "not_run",
+                 "missing_prerequisite")
+FAILING = ("assertion_failed", "mismatch", "error", "blocked", "missing_prerequisite")
 RUN_KINDS = ("official", "trial")
 METHODS = ("agent_browser", "manual")
 
@@ -33,9 +36,68 @@ class RunsMixin(ServiceBase):
     def _run(self, conn, r) -> Run:
         ev = [Evidence(e["id"], e["run_id"], e["label"], e["sha256"], e["size_bytes"], e["media_type"], e["path"])
               for e in conn.execute("select * from evidence where run_id = %s order by created_at, ctid", (r["id"],))]
+        steps = self._run_steps(conn, r)
+        failing = [x for x in steps if x.status in FAILING]
+        summary = None
+        if failing:
+            parts = [f"step {x.step} " + (f"missing credential `{x.credential_alias}`"
+                                          if x.status == "missing_prerequisite" and x.credential_alias
+                                          else x.status.replace("_", " ")) for x in failing]
+            summary = f"{len(failing)} of {len(self._version_steps(conn, r))} steps failed: " + ", ".join(parts)
         return Run(r["id"], r["test_key"], r["test_version"], r["environment"], r["method"], r["driver"], r["status"],
                    r["actual"], r["verdict"], list(r["observations"]), ev, r["author"], r["created_at"], r["finished_at"],
-                   r["kind"], r["execution_key"])
+                   r["kind"], r["execution_key"], steps, summary)
+
+    def _version_steps(self, conn, r) -> list[dict]:
+        row = conn.execute("select steps from test_versions where id = %s", (r["test_version_id"],)).fetchone()
+        return list(row["steps"])
+
+    def _run_steps(self, conn, r) -> list[RunStep]:
+        rows = conn.execute("select * from run_steps where run_id = %s order by step", (r["id"],)).fetchall()
+        if not rows:
+            return []
+        vsteps = self._version_steps(conn, r)
+        kids = [str(x["knowledge_revision_id"]) for x in conn.execute(
+            "select knowledge_revision_id from test_version_knowledge where test_version_id = %s order by ctid",
+            (r["test_version_id"],))]
+        out = []
+        for x in rows:
+            vs = vsteps[x["step"] - 1] if x["step"] <= len(vsteps) else {}
+            rule = ({"basis": "rule", "citation": vs.get("citation"), "knowledge_revision_ids": kids}
+                    if vs.get("basis", "rule") == "rule" else {"basis": "observed"})
+            out.append(RunStep(x["step"], x["status"], x["action"], x["expected"], x["actual"], x["reason"],
+                               x["credential_alias"], rule))
+        return out
+
+    def record_step(self, run_id, step: int, status: str, actual: str = "", reason: str = "",
+                    expected: str | None = None, credential_alias: str | None = None) -> RunStep:
+        if status not in STEP_STATUSES:
+            raise Invalid(f"step status must be one of {list(STEP_STATUSES)}")
+        if credential_alias and status != "missing_prerequisite":
+            raise Invalid("a credential belongs only to a missing_prerequisite step")
+        reason = (reason or "").strip()
+        if status == "missing_prerequisite" and credential_alias and not reason:
+            reason = f"needs credential `{credential_alias}` on this machine"
+        if status in FAILING and not reason:
+            raise Invalid(f"a {status} step needs a reason")
+        if status in ("assertion_failed", "mismatch") and not (actual or "").strip():
+            raise Invalid(f"a {status} step needs the actual result")
+        with self.db.connect() as conn:
+            run = self._run_row(conn, run_id, lock=True)
+            if run["status"] != "running":
+                raise Invalid(f"run {run['id']} is finished; steps can only be recorded while it runs")
+            vsteps = self._version_steps(conn, run)
+            if not isinstance(step, int) or not 1 <= step <= len(vsteps):
+                raise Invalid(f"step must be between 1 and {len(vsteps)}")
+            vs = vsteps[step - 1]
+            conn.execute("""insert into run_steps (run_id, step, status, action, expected, actual, reason, credential_alias)
+                            values (%s,%s,%s,%s,%s,%s,%s,%s)
+                            on conflict (run_id, step) do update set status = excluded.status, action = excluded.action,
+                              expected = excluded.expected, actual = excluded.actual, reason = excluded.reason,
+                              credential_alias = excluded.credential_alias, recorded_at = now()""",
+                         (run["id"], step, status, vs["action"], vs["expected"] if expected is None else expected,
+                          actual or "", reason, credential_alias))
+            return next(x for x in self._run_steps(conn, run) if x.step == step)
 
     def _run_row(self, conn, run_id, lock=False):
         rid = self._uuid(run_id, "run id")
@@ -170,6 +232,21 @@ class RunsMixin(ServiceBase):
             allowed = TRIAL_VERDICTS if run["kind"] == "trial" else VERDICTS
             if verdict not in allowed:
                 raise Invalid(f"a {run['kind']} run's verdict is one of {list(allowed)}")
+            vsteps = self._version_steps(conn, run)
+            recorded = {x["step"]: x["status"] for x in
+                        conn.execute("select step, status from run_steps where run_id = %s", (run["id"],))}
+            if verdict in ("pass", "runnable"):
+                for i in range(1, len(vsteps) + 1):
+                    if i not in recorded:
+                        raise Invalid(f"cannot {verdict}: step {i} has no result")
+                    if recorded[i] != "passed":
+                        raise Invalid(f"cannot {verdict}: step {i} is {recorded[i]}")
+            else:
+                for i, vs in enumerate(vsteps, 1):
+                    if i not in recorded:
+                        conn.execute("""insert into run_steps (run_id, step, status, action, expected, actual, reason)
+                                        values (%s,%s,'not_run',%s,%s,'','')""",
+                                     (run["id"], i, vs["action"], vs["expected"]))
             conn.execute("""update runs set status='finished', actual=%s, verdict=%s, observations=%s, finished_at=now()
                             where id=%s""", (actual, verdict, Jsonb(observations), run["id"]))
             # A run started without an execution got a standalone one-item execution; finishing the run finishes it.

@@ -5,6 +5,7 @@ import textwrap
 
 import pytest
 
+from conftest import pass_steps
 from assay.errors import QAError
 from assay.storage import migrate
 from assay.storage.db import Database
@@ -108,6 +109,7 @@ def test_migration_0004_wraps_existing_official_runs(svc, project):
     t1 = svc.draft_test("ACME", "One", "", [Step("a", "b")]); svc.approve_test(t1.key, 1)
     t2 = svc.draft_test("ACME", "Two", "", [Step("a", "b")]); svc.approve_test(t2.key, 1)
     r1 = svc.start_run(t1.key, 1, "local")
+    pass_steps(svc, r1.id)
     svc.finish_run(r1.id, "ok", "pass", [])
     r2 = svc.start_run(t2.key, 1, "local")
     # Put the database back in its pre-0004 state, then replay the wrapping part of the migration.

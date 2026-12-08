@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+from conftest import pass_steps
 from assay.models import Step
 from assay.ui import api
 from assay.ui.server import UIServer
@@ -392,12 +393,14 @@ def full(seeded, svc):
     svc.add_evidence(run.id, tmp / "network.json", "network")
     svc.finish_run(run.id, "Price 0 was saved", "fail", ["price 0 saved without a message"])
     ok = svc.start_run(t3.key, 1, "staging", execution=e1.key)
+    pass_steps(svc, ok.id)
     svc.finish_run(ok.id, "Home shown", "pass")
     svc.finish_execution(e1.key)
     svc.approve_test(t1, 2, accept_observed=True)
     e2 = svc.rerun_execution(e1.key)["execution"]
     svc.approve_gate(e2.key, "execution")
     rerun = svc.start_run(t1, 2, "staging", execution=e2.key)
+    pass_steps(svc, rerun.id)
     svc.finish_run(rerun.id, "Refused", "pass")
     svc.finish_execution(e2.key)
     return {**seeded, "t3": t3.key, "question": str(question.id), "e1": e1.key, "e2": e2.key, "run": str(run.id),
@@ -1126,7 +1129,9 @@ def test_a_real_trial_round_shows_its_author_and_untried_drafts(seeded, svc):
     t2 = seeded["t2"]
     t3 = svc.draft_test("ACME", "Checkout total", "", [Step("Pay", "Total shown")]).key
     rnd = svc.start_trial_round("ACME", "staging", [t2, t3], goal="test the cart")
-    svc.finish_run(svc.start_run(t2, 1, "staging", kind="trial", trial_round=rnd["key"]).id, "fine", "runnable")
+    _run = svc.start_run(t2, 1, "staging", kind="trial", trial_round=rnd["key"])
+    pass_steps(svc, _run.id)
+    svc.finish_run(_run.id, "fine", "runnable")
     result = _render(seeded, [
         {"hash": "#/p/ACME/executions"},
         {"hash": f"#/p/ACME/executions/trial/{rnd['key']}"},

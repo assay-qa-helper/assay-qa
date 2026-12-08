@@ -2,6 +2,7 @@ import hashlib
 
 import pytest
 
+from conftest import pass_steps
 from assay import paths
 from assay.errors import Invalid, NotApproved
 from assay.models import Step
@@ -51,6 +52,7 @@ def test_missing_evidence_file_invalid(svc, approved, tmp_path):
 def test_pass_with_observations_invalid(svc, approved):
     run = svc.start_run(approved.key, 1, "local")
     with pytest.raises(Invalid, match="cannot pass"):
+        pass_steps(svc, run.id)
         svc.finish_run(run.id, "Shared", "pass", ["Toast text differs from spec"])
     done = svc.finish_run(run.id, "Shared, toast differs", "fail", ["Toast text differs from spec"])
     assert (done.status, done.verdict, done.observations) == ("finished", "fail", ["Toast text differs from spec"])
@@ -58,13 +60,16 @@ def test_pass_with_observations_invalid(svc, approved):
 
 def test_finish_twice_invalid(svc, approved):
     run = svc.start_run(approved.key, 1, "local")
+    pass_steps(svc, run.id)
     svc.finish_run(run.id, "ok", "pass")
     with pytest.raises(Invalid):
+        pass_steps(svc, run.id)
         svc.finish_run(run.id, "ok", "pass")
 
 
 def test_evidence_after_finish_invalid(svc, approved, tmp_path):
     run = svc.start_run(approved.key, 1, "local")
+    pass_steps(svc, run.id)
     svc.finish_run(run.id, "ok", "pass")
     f = tmp_path / "late.png"
     f.write_bytes(PNG)
@@ -88,6 +93,7 @@ def test_cli_run_flow(run_cli, svc, tmp_path):
     run_cli("run", "evidence", run["id"], f, "--label", "after")
     actual = tmp_path / "actual.md"
     actual.write_text("Shared as expected", encoding="utf-8")
+    run_cli("run", "step", run["id"], 1, "--status", "passed")
     done = run_cli("run", "finish", run["id"], "--verdict", "pass", "--actual-file", actual)["run"]
     assert done["verdict"] == "pass" and done["evidence"][0]["label"] == "after"
     assert run_cli("run", "show", run["id"])["run"]["test_version"] == 1

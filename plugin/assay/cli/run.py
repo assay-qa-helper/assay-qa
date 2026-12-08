@@ -27,6 +27,17 @@ def evidence(args):
     return {"evidence": backend().add_evidence(args.run_id, args.file, args.label).to_dict()}
 
 
+@command("run", "step", help="Record one step's result: status, expected/actual, reason, credential",
+         args=[arg("run_id"), arg("n", type=int), arg("--status", required=True), arg("--expected"),
+               arg("--actual-file"), arg("--actual", default=""), arg("--reason", default=""),
+               arg("--credential")])
+def step_(args):
+    actual = read_text(args.actual_file) if args.actual_file else args.actual
+    st = backend().record_step(args.run_id, args.n, args.status, actual, args.reason, args.expected,
+                               args.credential)
+    return {"step": st.to_dict()}
+
+
 @command("run", "finish", help="Finish a run: pass|fail|blocked (official) or runnable|mismatch|not_runnable (trial)",
          args=[arg("run_id"), arg("--verdict", required=True), arg("--actual-file", required=True),
                arg("--observation", action="append", default=[])])

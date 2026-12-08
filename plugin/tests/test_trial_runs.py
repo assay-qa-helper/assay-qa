@@ -1,5 +1,6 @@
 import pytest
 
+from conftest import pass_steps
 from assay.errors import Invalid, NotApproved
 from assay.models import Step
 
@@ -18,6 +19,7 @@ def test_trial_run_of_draft(svc, proj):
     t = draft(svc)
     r = svc.start_run(t.key, 1, "staging", kind="trial")
     assert r.kind == "trial"
+    pass_steps(svc, r.id)
     done = svc.finish_run(r.id, "Shows 1 person", "runnable")
     assert done.verdict == "runnable"
 
@@ -39,18 +41,24 @@ def test_trial_verdicts_only(svc, proj):
     t = draft(svc)
     r = svc.start_run(t.key, 1, "staging", kind="trial")
     with pytest.raises(Invalid):
+        pass_steps(svc, r.id)
         svc.finish_run(r.id, "x", "pass")
     svc.approve_test(t.key, 1, accept_observed=True)
     o = svc.start_run(t.key, 1, "staging")
     with pytest.raises(Invalid):
+        pass_steps(svc, o.id)
         svc.finish_run(o.id, "x", "runnable")
 
 
 def test_official_results_hide_trials(svc, proj):
     t = draft(svc)
-    svc.finish_run(svc.start_run(t.key, 1, "staging", kind="trial").id, "x", "runnable")
+    _run = svc.start_run(t.key, 1, "staging", kind="trial")
+    pass_steps(svc, _run.id)
+    svc.finish_run(_run.id, "x", "runnable")
     svc.approve_test(t.key, 1, accept_observed=True)
-    svc.finish_run(svc.start_run(t.key, 1, "staging").id, "x", "pass")
+    _run = svc.start_run(t.key, 1, "staging")
+    pass_steps(svc, _run.id)
+    svc.finish_run(_run.id, "x", "pass")
     assert [r.kind for r in svc.list_runs(t.key)] == ["official"]
     assert sorted(r.kind for r in svc.list_runs(t.key, kind=None)) == ["official", "trial"]
 

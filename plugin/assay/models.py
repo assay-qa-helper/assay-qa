@@ -142,6 +142,18 @@ class Evidence(Record):
 
 
 @dataclass(frozen=True)
+class RunStep(Record):
+    step: int
+    status: str
+    action: str
+    expected: str
+    actual: str
+    reason: str
+    credential_alias: str | None
+    rule: dict
+
+
+@dataclass(frozen=True)
 class Run(Record):
     id: UUID
     test_key: str
@@ -159,6 +171,8 @@ class Run(Record):
     finished_at: datetime | None
     kind: str = "official"
     execution_key: str | None = None
+    steps: list[RunStep] = field(default_factory=list)
+    failure_summary: str | None = None
 
 
 @dataclass(frozen=True)
