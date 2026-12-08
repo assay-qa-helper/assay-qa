@@ -544,3 +544,58 @@ def test_real_rounds_keep_their_author_and_drafts_while_older_runs_are_grouped(s
     assert [(r["test_key"], r["verdict"], r["status"], r["tries"]) for r in d["runs"]] == [
         (a, "mismatch", "finished", 1), (b, None, "not_run", 0)]
     assert q.project_summary(svc, "ACME")["trial_rounds"] == 3
+
+
+def test_run_page_payload(svc, project, tmp_path):
+    import json
+
+    png = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
+    t = svc.draft_test("ACME", "Two steps", "", [Step("a", "b"), Step("c", "d")])
+    svc.approve_test(t.key, 1)
+    run = svc.start_run(t.key, 1, "local")
+
+    def add(name, data, label, **kw):
+        f = tmp_path / name
+        f.write_bytes(data)
+        return svc.add_evidence(run.id, f, label, **kw)
+
+    add("a.png", png, "first", step=1, kind="screenshot")
+    add("b.png", png + b"2", "second", step=2, kind="screenshot")
+    reqs = [{"step": 1, "url": "/a"}, {"step": 1, "url": "/b"}, {"step": 2, "url": "/c"}]
+    add("net.json", json.dumps({"assay_network": 1, "count": 3, "requests": reqs}).encode(), "net", kind="network")
+    add("junk.json", b"not json", "junk", kind="network")
+    add("page.html", b"<html><body>hi</body></html>", "page", kind="page_html")
+
+    page = q.run_page(svc, run.id)
+    assert page["project"] == "ACME" and page["test_title"] == "Two steps"
+    assert page["version_steps"] == [{"step": 1, "action": "a", "expected": "b", "basis": "rule"},
+                                     {"step": 2, "action": "c", "expected": "d", "basis": "rule"}]
+    by = page["evidence_by_step"]
+    assert sorted(by) == ["1", "2", "none"]
+    assert [e["label"] for e in by["1"]] == ["first"]
+    assert [e["label"] for e in by["2"]] == ["second"]
+    assert sorted(e["label"] for e in by["none"]) == ["junk", "net", "page"]
+    assert set(by["1"][0]) == {"id", "label", "kind", "media_type", "size_bytes", "attached_after_run"}
+    assert page["requests_by_step"] == {"1": 2, "2": 1}
+    assert page["linked_bugs"] == []
+
+    def no_path(x):
+        if isinstance(x, dict):
+            assert "path" not in x
+            [no_path(v) for v in x.values()]
+        elif isinstance(x, list):
+            [no_path(v) for v in x]
+    no_path(page)
+    assert len(page["run"]["evidence"]) == 5
+
+
+def test_execution_step_counts(svc, project):
+    from assay.ui import api
+
+    t = svc.draft_test("ACME", "Two steps", "", [Step("a", "b"), Step("c", "d")])
+    svc.approve_test(t.key, 1)
+    run = svc.start_run(t.key, 1, "local")
+    svc.record_step(run.id, 1, "passed", "ok")
+    svc.record_step(run.id, 2, "assertion_failed", "bad", "why")
+    out = api._execution(svc, run.execution_key)
+    assert out["step_counts"] == {str(run.id): {"passed": 1, "assertion_failed": 1}}

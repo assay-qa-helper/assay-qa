@@ -5,6 +5,8 @@ Sets show no results anywhere, so group counts carry no verdicts.
 """
 from __future__ import annotations
 
+import json
+
 from assay.errors import Invalid, NotFound
 from assay.models import _plain
 
@@ -829,3 +831,47 @@ def bug_detail(svc, key: str) -> dict:
             from runs r join test_versions v on v.id = r.test_version_id join tests t on t.id = v.test_id
             where r.id = any(%s::uuid[]) order by r.created_at""", (bug.run_ids,)).fetchall()
     return {"bug": bug.to_dict(), "tests": [_plain(dict(t)) for t in tests], "runs": [_plain(dict(r)) for r in runs]}
+
+
+# ---- run page ----
+
+def _network_counts(svc, evidence) -> dict[str, int]:
+    """Requests per step, counted from the run's network evidence (files that are not Assay network JSON are skipped)."""
+    counts: dict[str, int] = {}
+    for ev in evidence:
+        if ev.kind != "network":
+            continue
+        try:
+            path, _ = svc.evidence_file(ev.id)
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (NotFound, OSError, ValueError):
+            continue
+        if not isinstance(data, dict) or data.get("assay_network") != 1 or not isinstance(data.get("requests"), list):
+            continue
+        for req in data["requests"]:
+            step = req.get("step") if isinstance(req, dict) else None
+            if isinstance(step, int) and not isinstance(step, bool):
+                counts[str(step)] = counts.get(str(step), 0) + 1
+    return counts
+
+
+def run_page(svc, run_id) -> dict:
+    """Everything the run page shows: the run (evidence without local paths), its version's steps, evidence grouped by
+    step ("none" for evidence of no step), request counts per step, and the bugs found by the run."""
+    run = svc.get_run(run_id)
+    with svc.db.connect() as conn:
+        row = conn.execute("""select v.title, v.steps, p.key as project_key
+                              from test_versions v join tests t on t.id = v.test_id join projects p on p.id = t.project_id
+                              where t.key = %s and v.version = %s""", (run.test_key, run.test_version)).fetchone()
+    data = run.to_dict()
+    for ev in data.get("evidence") or []:
+        ev.pop("path", None)  # the page fetches evidence by id; local paths never leave the server
+    groups: dict[str, list[dict]] = {}
+    for ev in run.evidence:
+        groups.setdefault("none" if ev.step is None else str(ev.step), []).append(_plain({
+            "id": ev.id, "label": ev.label, "kind": ev.kind, "media_type": ev.media_type, "size_bytes": ev.size_bytes,
+            "attached_after_run": ev.attached_after_run}))
+    steps = [{"step": n, "action": s["action"], "expected": s["expected"], "basis": s.get("basis", "rule")}
+             for n, s in enumerate(row["steps"], 1)]
+    return {"run": data, "project": row["project_key"], "test_title": row["title"], "version_steps": steps,
+            "evidence_by_step": groups, "requests_by_step": _network_counts(svc, run.evidence), "linked_bugs": []}

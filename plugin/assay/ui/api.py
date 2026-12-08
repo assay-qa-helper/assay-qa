@@ -118,13 +118,6 @@ def _summary(svc, key: str) -> dict:
             "environments": sorted(envs) if isinstance(envs, dict) else []}
 
 
-def _run(svc, run_id: str) -> dict:
-    run = svc.get_run(run_id).to_dict()
-    for ev in run.get("evidence") or []:
-        ev.pop("path", None)  # the page fetches evidence by id; local paths never leave the server
-    return {"run": run}
-
-
 def _plan(svc, key: str) -> dict:
     """The plan, its tests (with when each was added), where it stands, and its rounds; each round lists its reruns
     (sub-executions)."""
@@ -160,12 +153,16 @@ def _execution(svc, key: str) -> dict:
                where t.key = any(%s) order by v.test_id, v.version desc""",
             (list({i.test_key for i in execution.items}),))}
         bugs = queries._bugs_by_run(conn, run_ids)
+        step_counts: dict[str, dict[str, int]] = {}
+        for r in conn.execute("""select run_id, status, count(*) as n from run_steps where run_id = any(%s::uuid[])
+                                 group by run_id, status""", (run_ids,)):
+            step_counts.setdefault(str(r["run_id"]), {})[r["status"]] = r["n"]
     evidence: dict[str, list[dict]] = {}
     for r in rows:
         evidence.setdefault(str(r["run_id"]), []).append(_plain({k: r[k] for k in ("id", "label", "media_type",
                                                                                    "size_bytes")}))
     return {"execution": execution.to_dict(), "reruns": [e.to_dict() for e in reruns], "titles": titles,
-            "evidence": evidence, "bugs": bugs}
+            "evidence": evidence, "bugs": bugs, "step_counts": step_counts}
 
 
 def _search(svc, project, q):
@@ -194,7 +191,7 @@ GET_ROUTES: list[tuple[str, Callable[..., Any]]] = [
     (rf"/api/p/{KEY}/executions", lambda svc, q, p: {"executions": [e.to_dict() for e in svc.list_executions(
         p, _one(q, "plan"), _one(q, "status"))]}),
     (rf"/api/executions/{KEY}", lambda svc, q, e: _execution(svc, e)),
-    (rf"/api/runs/{ID}", lambda svc, q, r: _run(svc, r)),
+    (rf"/api/runs/{ID}", lambda svc, q, r: queries.run_page(svc, r)),
     (rf"/api/evidence/{ID}", lambda svc, q, e: File(*svc.evidence_file(e))),
     (rf"/api/p/{KEY}/approvals", lambda svc, q, p: queries.approvals(svc, p)),
     (rf"/api/p/{KEY}/areas", lambda svc, q, p: queries.area_overview(svc, p, _flag(q, "include_retired"))),
