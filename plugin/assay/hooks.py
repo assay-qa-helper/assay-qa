@@ -492,7 +492,12 @@ def session_start(env=None) -> str:
                              + " (run /assay:setup or /plugin configure assay@assay)")
         except Exception as exc:  # report, never block the session
             notes.append("could not apply install settings: " + (getattr(exc, "message", None) or str(exc)))
-    return _status_line() + "".join("; " + n for n in notes)
+    line = _status_line() + "".join("; " + n for n in notes)
+    try:
+        found = plugin_config.pending_message(_default_backend())
+    except Exception:  # never block the session over it
+        found = None
+    return line + ("\n" + found if found else "")
 
 
 def _status_line() -> str:

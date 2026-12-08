@@ -51,7 +51,11 @@ def save_options(opts: dict) -> None:
 
     tracker = (opts.get("tracker") or "youtrack").lower()
     if opts.get("tracker_token") and tracker in SUPPORTED_TRACKERS:
-        secrets.provider().set(tracker, opts["tracker_token"])
+        stored = secrets.provider().get(tracker)
+        if stored and stored != opts["tracker_token"]:
+            stash_token(tracker, opts["tracker_token"])  # a different token is never written over the saved one
+        else:
+            secrets.provider().set(tracker, opts["tracker_token"])
     keep = {k: v for k, v in opts.items() if k not in SECRET_OPTIONS}
     f = _saved_file()
     f.parent.mkdir(parents=True, exist_ok=True)
@@ -138,8 +142,91 @@ def _fingerprint_file() -> Path:
     return paths.home() / "state" / "plugin-config.sha256"
 
 
-def apply(opts: dict, backend_factory) -> dict:
-    """Copy install-form settings into Assay. Returns {"applied": [...], "missing": [...]} (never values)."""
+# --- reinstalling keeps existing data and asks before changing it ------------------------------------
+# Install answers that differ from settings already stored are not applied silently: `apply` records them as pending
+# changes (names only, never a secret value) and applies what is new or the same. `reuse` then keeps or replaces them.
+
+def _pending_file() -> Path:
+    return paths.home() / "state" / "pending-changes.json"
+
+
+def _stash_alias(tracker: str) -> str:
+    return f"pending-{tracker}-token"
+
+
+def stash_token(tracker: str, token: str) -> None:
+    """Hold a token that differs from the saved one in the secrets store (never in pending_changes) until the user
+    chooses keep or replace."""
+    from assay import secrets
+
+    secrets.provider().set(_stash_alias(tracker), token)
+
+
+def pending_changes() -> list[dict]:
+    try:
+        data = json.loads(_pending_file().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    changes = data.get("changes") if isinstance(data, dict) else None
+    return changes if isinstance(changes, list) else []
+
+
+def _write_pending(changes: list[dict]) -> None:
+    f = _pending_file()
+    if not changes:
+        f.unlink(missing_ok=True)
+        return
+    f.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(f, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        json.dump({"changes": changes}, fh, indent=2)
+    os.chmod(f, 0o600)
+
+
+def _clear_pending() -> None:
+    from assay import secrets
+
+    _pending_file().unlink(missing_ok=True)
+    prov = secrets.provider()
+    for tracker in SUPPORTED_TRACKERS:
+        prov.delete(_stash_alias(tracker))
+
+
+def existing_install(svc) -> dict | None:
+    """What a reinstall found: {projects: [{key, tests, runs}], config_from, database}, or None on a fresh install."""
+    from assay import config
+
+    projects = svc.list_projects()
+    if not projects:
+        return None
+    counts = {}
+    with svc.db.connect() as conn:
+        for p in projects:
+            tests = conn.execute("select count(*) as n from tests where project_id = %s", (p.id,)).fetchone()["n"]
+            runs = conn.execute("""select count(*) as n from runs r join test_versions v on v.id = r.test_version_id
+                                   join tests t on t.id = v.test_id where t.project_id = %s""", (p.id,)).fetchone()["n"]
+            counts[p.key] = (tests, runs)
+    url = config.load().get("database_url")
+    database = config.split_database_password(url)[0] if url else f"local database in {paths.pg_dir()}"
+    cfg_file = paths.config_file()
+    return {"projects": [{"key": p.key, "tests": counts[p.key][0], "runs": counts[p.key][1]} for p in projects],
+            "config_from": str(cfg_file) if cfg_file.exists() else None, "database": database}
+
+
+def pending_message(svc) -> str | None:
+    """The SessionStart sentence when install answers wait for a decision (exact wording)."""
+    if not pending_changes():
+        return None
+    projects = svc.list_projects()
+    keys = ", ".join(p.key for p in projects)
+    return (f"Assay found your existing data ({len(projects)} project(s): {keys}). Some install answers differ from "
+            "your saved settings; run /assay:setup to keep or replace them.")
+
+
+def apply(opts: dict, backend_factory, replace: bool = False) -> dict:
+    """Copy install-form settings into Assay. Returns {"applied": [...], "missing": [...]} (never values), plus
+    "pending" (field names) when answers differ from settings already stored: those wait for `setup reuse`
+    unless replace is true."""
     from assay import config, secrets
 
     tracker = (opts.get("tracker") or "youtrack").lower()
@@ -152,28 +239,59 @@ def apply(opts: dict, backend_factory) -> dict:
         raise Invalid(f"{tracker.capitalize()} works through its MCP server for now; set tracker access to mcp "
                       "and connect the tracker's MCP server in Claude Code")
     envs = parse_environments(opts["environments"]) if opts.get("environments") else {}
-    applied, missing = [], []
+    applied, missing, pending = [], [], []
+    cfg = config.load()
+
+    def conflict(field, saved, new, project=None, secret=False) -> bool:
+        """True (and recorded) when a saved value differs from the answer and must wait for the user's choice."""
+        if replace or saved in (None, "", {}) or saved == new:
+            return False
+        entry = {"field": field, "secret": secret}
+        if project:
+            entry["project"] = project
+        if not secret:
+            entry.update(saved=str(saved), new=str(new))
+        pending.append(entry)
+        return True
+
+    def done():
+        if not replace:
+            _write_pending(pending)
+        out = {"applied": applied, "missing": missing}
+        if pending:
+            out["pending"] = [p["field"] for p in pending]
+        return out
+
     if opts.get("database_url"):
-        config.set_value("database_url", opts["database_url"])
-        applied.append("database_url")
+        saved_url = cfg.get("database_url")
+        new_url = config.split_database_password(opts["database_url"])[0]
+        if not conflict("database_url", saved_url, new_url, secret=True):
+            config.set_value("database_url", opts["database_url"])
+            applied.append("database_url")
     if opts.get("browser_driver"):
-        config.set_value("browser_driver", opts["browser_driver"].lower())
-        applied.append("browser_driver")
+        if not conflict("browser_driver", cfg.get("browser_driver"), opts["browser_driver"].lower()):
+            config.set_value("browser_driver", opts["browser_driver"].lower())
+            applied.append("browser_driver")
     alias = tracker
-    if access == "api" and not opts.get("tracker_token") and not secrets.provider().get(alias) \
-            and tracker_mcp_available(tracker):
+    token = opts.get("tracker_token")
+    if replace and not token:
+        token = secrets.provider().get(_stash_alias(tracker))
+    if access == "api" and not token and not secrets.provider().get(alias) and tracker_mcp_available(tracker):
         # No token, but Claude Code already reaches the tracker through its MCP server: use that, ask for nothing.
         access = "mcp"
         applied.append("tracker_access=mcp")
-    if opts.get("tracker_token"):
-        secrets.provider().set(alias, opts["tracker_token"])
-        applied.append("tracker_token")
+    if token:
+        if not conflict("tracker_token", secrets.provider().get(alias), token, secret=True):
+            secrets.provider().set(alias, token)
+            applied.append("tracker_token")
+        else:
+            stash_token(tracker, token)
     elif access == "api" and not secrets.provider().get(alias):
         missing.append("tracker_token")
     key = (opts.get("project_key") or "").upper()
     if not key:
         missing.append("project_key")
-        return {"applied": applied, "missing": missing}
+        return done()
     tracker_settings = {"type": tracker, "access": access}
     if opts.get("tracker_url"):
         tracker_settings["base_url"] = opts["tracker_url"].rstrip("/")
@@ -194,9 +312,28 @@ def apply(opts: dict, backend_factory) -> dict:
         applied.append("project")
     else:
         settings = dict(project.settings or {})
-        settings["tracker"] = {**(settings.get("tracker") or {}), **tracker_settings}
+        saved_tracker = settings.get("tracker") or {}
+        merged = dict(saved_tracker)
+        type_differs = False
+        for name, field in (("type", "tracker"), ("base_url", "tracker_url"), ("email", "tracker_email")):
+            if name in tracker_settings:
+                if conflict(field, saved_tracker.get(name), tracker_settings[name], project=key):
+                    type_differs = type_differs or name == "type"
+                else:
+                    merged[name] = tracker_settings[name]
+        merged["access"] = tracker_settings["access"]
+        if "token_alias" in tracker_settings and not type_differs:
+            merged["token_alias"] = tracker_settings["token_alias"]
+        settings["tracker"] = merged
         if envs:
-            settings["environments"] = {**(settings.get("environments") or {}), **envs}
+            saved_envs = dict(settings.get("environments") or {})
+            for name, url in envs.items():
+                old = saved_envs.get(name)
+                old_url = old.get("url") if isinstance(old, dict) else old
+                if conflict(f"environments.{name}", old_url, url, project=key):
+                    continue
+                saved_envs[name] = {**old, "url": url} if isinstance(old, dict) else url
+            settings["environments"] = saved_envs
         svc.update_project_settings(key, project.settings_version, settings)
         applied.append("project")
     stored_tracker = (svc.get_project(key).settings or {}).get("tracker") or {}
@@ -205,8 +342,53 @@ def apply(opts: dict, backend_factory) -> dict:
     if (access == "api" and tracker == "jira" and not stored_tracker.get("email")
             and re.match(r"^https?://[^/]+\.atlassian\.net(/|$)", stored_tracker.get("base_url") or "")):
         missing.append("tracker_email")  # Jira Cloud API tokens go with the account's email
-    config.set_value("active_project", key)
-    return {"applied": applied, "missing": missing}
+    if not conflict("active_project", cfg.get("active_project"), key):
+        config.set_value("active_project", key)
+    return done()
+
+
+def backup_settings(svc) -> Path:
+    """Copy config.yml, secrets.yml and every project's settings to ~/.assay/backups/<timestamp>/ (mode 0700/0600)."""
+    import shutil
+
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    target = paths.home() / "backups" / stamp
+    n = 1
+    while target.exists():
+        n += 1
+        target = paths.home() / "backups" / f"{stamp}-{n}"
+    target.mkdir(parents=True, mode=0o700)
+    for src in (paths.config_file(), paths.secrets_file()):
+        if src.exists():
+            dest = target / src.name
+            shutil.copy2(src, dest)
+            os.chmod(dest, 0o600)
+    dest = target / "projects.json"
+    fd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        json.dump({p.key: {"name": p.name, "settings_version": p.settings_version, "settings": p.settings}
+                   for p in svc.list_projects()}, fh, indent=2, sort_keys=True)
+    return target
+
+
+def reuse(mode: str, env, backend_factory) -> dict:
+    """Decide the pending install answers: 'keep' drops them, 'replace' applies them after a backup."""
+    changes = pending_changes()
+    if not changes:
+        raise Invalid("there are no pending install changes")
+    opts = current_options(env)
+    if mode == "keep":
+        _clear_pending()
+        if opts:
+            remember_options(opts)
+        return {"kept": [c["field"] for c in changes]}
+    if not opts:
+        raise Invalid("the install answers are not available to apply; set them with /plugin configure assay@assay")
+    backup = backup_settings(backend_factory())
+    result = apply(opts, backend_factory, replace=True)
+    remember_options(opts)
+    _clear_pending()
+    return {"replaced": [c["field"] for c in changes], "backup": str(backup), **result}
 
 
 def options_changed(opts: dict) -> bool:

@@ -14,7 +14,18 @@ start Assay installs itself in the background and applies those answers. Assay k
 they still apply when the first install failed and is finished later. This skill finishes what is
 left: start with `assay setup check` and skip every step it already shows as done; never ask again for
 something the install form covered. Install answers can be changed with
-`/plugin configure assay@assay`; Assay applies them on the next start.
+`/plugin configure assay@assay`; Assay applies them on the next start, except answers that differ from
+settings already saved (see step 0).
+
+0. **Existing data.** Uninstalling the plugin never touches `~/.assay`: the database, config, secrets and
+   saved answers stay, and a reinstall finds them. When `assay setup check` shows `existing_install`
+   (projects with their test and run counts, where the config came from, the database), tell the user their
+   data was found and will be reused. When it also shows `pending_changes`, the install answers differ from
+   the saved settings and nothing was changed: show the user the fields (names; token and database URL
+   values are never shown), and ask which they want: **keep** the saved settings
+   (`assay setup reuse --keep`) or **replace** them with the install answers (`assay setup reuse --replace`,
+   which first copies the saved settings to `~/.assay/backups/<timestamp>/`). Never choose for them. Then
+   skip every step `assay setup check` shows as done.
 
 1. **Install.** If `assay setup check` fails or reports no venv, run `"${CLAUDE_PLUGIN_ROOT}/bin/assay-setup"`.
    It finds Python 3.11 or 3.12; if the machine only has another version, it installs uv and a Python

@@ -195,10 +195,26 @@ def finish(args):
     plugin_config.clear_failure()
     opts = plugin_config.current_options(os.environ)
     result = None
-    if opts:
+    # Answers already applied (or already decided with `setup reuse`) are not asked about again after an upgrade.
+    if opts and plugin_config.options_changed(opts):
         result = plugin_config.apply(opts, backend)
         plugin_config.remember_options(opts)
     return {"plugin_config": result}
+
+
+@command("setup", "reuse", help="Decide install answers that differ from your saved settings: keep or replace them",
+         args=[arg("--keep", action="store_true", help="Keep the saved settings and drop the install answers"),
+               arg("--replace", action="store_true",
+                   help="Apply the install answers (a copy of the saved settings goes to ~/.assay/backups first)")])
+def reuse(args):
+    import os
+
+    from assay import plugin_config
+    from assay.errors import Invalid
+
+    if args.keep == args.replace:
+        raise Invalid("choose exactly one of --keep or --replace")
+    return plugin_config.reuse("keep" if args.keep else "replace", os.environ, backend)
 
 
 @command("setup", "check", help="Report what is set up and what is missing")
@@ -214,6 +230,16 @@ def check(args):
         out["database"] = f"error: {exc.message}"
         hints.append("database: run /assay:setup")
         return out
+    from assay import plugin_config
+
+    existing = plugin_config.existing_install(svc)
+    if existing:
+        out["existing_install"] = existing
+    pending = plugin_config.pending_changes()
+    if pending:
+        out["pending_changes"] = pending
+        hints.append("install answers differ from your saved settings: ask the user, then "
+                     "assay setup reuse --keep or assay setup reuse --replace")
     if not out["project"]:
         hints.append("project: assay project create KEY --name NAME, then assay project use KEY")
     else:

@@ -45,6 +45,16 @@ enter the chat or the database. To use your own PostgreSQL, enter its URL in the
 (`postgresql://user:password@host:5432/db`); Assay keeps the password in `secrets.yml`, not in its
 settings file. A URL without a password uses `PGPASSWORD` or `~/.pgpass`.
 
+## Your data
+
+Everything Assay keeps lives in `~/.assay` (or the folder in `ASSAY_HOME`): the database (`data/pg`), `config.yml`,
+`secrets.yml`, your saved install answers and the evidence files. Uninstalling the plugin never touches it, so
+after a reinstall Assay finds your projects, tests and settings and keeps using them. If your new install answers
+differ from the saved settings (database, browser driver, tracker URL, type or email, environments, active
+project), Assay changes nothing silently: the next session says so, and `/assay:setup` asks whether to keep the
+saved settings (`assay setup reuse --keep`) or replace them (`assay setup reuse --replace`, after copying them
+to `~/.assay/backups/`). Deleting `~/.assay` deletes all of it; there is no other copy.
+
 ## Use
 
 Say what you want with a story key: "analyse ACME-12", "groom ACME-12", "create tests for ACME-12",
