@@ -74,6 +74,7 @@ tr.obsolete td,.detail.obsolete h1{color:var(--muted)}
 tr.added td{background:rgba(31,122,69,.12)}tr.removed td{background:rgba(179,38,30,.12);text-decoration:line-through}
 td.added{background:rgba(31,122,69,.12)}td.removed{background:rgba(179,38,30,.12)}
 .pill{display:inline-block;border-radius:999px;padding:0 8px;font-size:12px;background:var(--chip)}
+.pill.differs{color:var(--bad)}
 .pill.warn{color:var(--warn)}.pill.grey{color:var(--muted)}
 .note{font-size:12px}
 

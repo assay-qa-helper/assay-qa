@@ -810,3 +810,18 @@ def test_story_session_page_lists_pr_checks(svc, project):
 def test_key_number_beyond_integer_range_is_ignored():
     assert q._key_number("ACME", "T94") == 94
     assert q._key_number("ACME", "12345678901") is None
+
+
+def test_trial_round_marks_mismatch_item(svc, project):
+    a = svc.draft_test("ACME", "A", "", [Step("a", "b")]).key
+    b = svc.draft_test("ACME", "B", "", [Step("a", "b")]).key
+    rnd = svc.start_trial_round("ACME", "staging", [a, b], goal="marks")
+    ra = svc.start_run(a, 1, "staging", kind="trial", trial_round=rnd["key"])
+    svc.finish_run(ra.id, "button missing", "mismatch")
+    rb = svc.start_run(b, 1, "staging", kind="trial", trial_round=rnd["key"])
+    pass_steps(svc, rb.id)
+    svc.finish_run(rb.id, "ok", "runnable")
+    d = q.trial_round(svc, "ACME", rnd["key"])
+    by = {r["test_key"]: r["summary"] for r in d["runs"]}
+    assert by[a]["verdict"] == "mismatch" and by[a]["failure_summary"] == "mismatch: button missing"
+    assert by[b]["failure_summary"] is None

@@ -501,7 +501,7 @@ def test_task6_pages_render_in_node(full):
         {"hash": "#/p/ACME/plans"},
         {"hash": f"#/p/ACME/plans/{plan}", "click": ["Rounds 1"]},
         {"hash": "#/p/ACME/executions"},
-        {"hash": f"#/p/ACME/executions/{e1}", "click": ["Open run"]},
+        {"hash": f"#/p/ACME/executions/{e1}", "click": ["Details"]},
         {"hash": f"#/runs/{full['run']}", "actions": [{"wait": 300}]},
         {"hash": "#/p/ACME/approvals", "click": ["Questions 1"]},
     ])
@@ -972,16 +972,16 @@ def test_trial_rounds_on_executions_page_and_test_detail(seeded, svc):
     svc.finish_run(run.id, "The total ignores the coupon", "mismatch")
     result = _render(seeded, [
         {"hash": "#/p/ACME/executions"},
-        {"hash": f"#/p/ACME/executions/trial/{run.id}"},
+        {"hash": f"#/p/ACME/executions/trial/{run.id}", "click": ["Details"]},
         {"hash": f"#/p/ACME/tests/{t2}", "click": ["Trial runs 1"]},
     ])
     page, round_, detail = result["steps"]
     for want in ("Executions 0 · 1 trial", "No executions yet.", "Trial rounds", "Trial ·", "staging", "1 mismatch",
                  "runnable — the draft ran as written"):
         assert want in page["text"], want
-    for want in ("Trial round", "1 mismatch", "1 test", t2, "Cart total", "v1", "mismatch", "1 not run",
-                 "Open run ↗"):
+    for want in ("Trial round", "1 mismatch", "1 test", t2, "Cart total", "v1", "mismatch", "Open run ↗", "differs"):
         assert want in round_["text"], want
+    assert "1 not run" in round_["clicked"][0]
     assert "mismatch" in detail["clicked"][0] and "Open run ↗" in detail["clicked"][0]
     assert result["posts"] == []
 
@@ -1297,7 +1297,7 @@ def test_run_page_links_bugs_in_node(failed_run):
 
 
 def test_execution_rows_open_run_in_new_tab(full):
-    result = _render(full, [{"hash": f"#/p/ACME/executions/{full['e1']}", "click": ["Open run", "Open run"]}])
+    result = _render(full, [{"hash": f"#/p/ACME/executions/{full['e1']}", "click": ["Details", "Details"]}])
     step = result["steps"][0]
     assert "1 passed" in step["clicked"][1] and "Open run ↗" in step["clicked"][1]
     links = [a for a in step["anchors"] if a["text"] == "Open run ↗"]
@@ -1488,7 +1488,7 @@ def test_execution_page_strikes_void_run(seeded, svc):
     svc.finish_run(run.id, "ok", "pass")
     svc.void_run(run.id, "ran on the wrong account")
     result = _render(seeded, [{"hash": f"#/p/ACME/executions/{svc.get_run(run.id).execution_key}",
-                               "click": ["Open run"]}])
+                               "click": ["Details"]}])
     text = result["steps"][0]["clicked"][0]
     assert "void" in text and "ran on the wrong account" in text and "not run" in result["steps"][0]["text"]
     page = _render(seeded, [{"hash": f"#/runs/{run.id}"}])["steps"][0]["text"]
@@ -1503,7 +1503,7 @@ def test_data_issue_pill_and_note(seeded, svc):
     svc.record_step(run.id, 1, "data_issue", "", "no unlocked account found", data_note="used user B instead of A: A is locked")
     svc.finish_run(run.id, "x", "data_issue")
     ex = svc.get_run(run.id).execution_key
-    detail = _render(seeded, [{"hash": f"#/p/ACME/executions/{ex}", "click": ["Open run"]}])["steps"][0]
+    detail = _render(seeded, [{"hash": f"#/p/ACME/executions/{ex}", "click": ["Details"]}])["steps"][0]
     assert "Data issue" in detail["text"] and "Data issue" in detail["clicked"][0]
     page = _render(seeded, [{"hash": f"#/runs/{run.id}"}])["steps"][0]["text"]
     assert "Data issue" in page and "Data used: used user B instead of A: A is locked" in page
@@ -1599,3 +1599,10 @@ def test_story_session_page_renders_pr_checks_and_reopened(session_world, svc):
     for want in ("PR checks", pr.key, "PR check acme/web#7", "Ready with concerns", "reopened by"):
         assert want in page["text"], want
     assert f"#/p/ACME/sessions/{pr.key}" in [a["href"] for a in page["anchors"]]
+
+
+def test_execution_row_links_to_run_in_one_click(full):
+    result = _render(full, [{"hash": f"#/p/ACME/executions/{full['e1']}"}])
+    links = [a for a in result["steps"][0]["anchors"] if a["text"] == "Open run ↗"]
+    assert links and all((a["target"], a["rel"]) == ("_blank", "noopener") and a["href"].startswith("#/runs/")
+                         for a in links)

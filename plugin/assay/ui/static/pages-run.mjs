@@ -427,6 +427,13 @@ const COUNT_ORDER = ["passed", "assertion_failed", "mismatch", "error", "blocked
 
 // Verdict, the failure summary, the step-status counts and a link to the run page (a new tab). `summary` is the
 // list payload's {verdict, status, failure_summary, step_counts}; step_counts is {} for a run with no recorded steps.
+// Verdicts that differ from what the test expects; every one is marked wherever a run or its result is listed.
+export const DIFFERING = ["fail", "blocked", "mismatch", "not_runnable", "data_issue"];
+export const differs = (verdict) => DIFFERING.includes(verdict);
+export function DiffersMarker({ verdict }) {
+  return differs(verdict) ? html`<span class="pill differs" title="This run differs from the expected result">⚠ differs</span> ` : null;
+}
+
 export function RunSummary({ runId, summary, label }) {
   const run = summary || null;
   const n = (run && run.step_counts) || {};

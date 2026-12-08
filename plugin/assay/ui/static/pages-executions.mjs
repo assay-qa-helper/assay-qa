@@ -8,7 +8,7 @@ import {
   verdictClass, openDialog, copyText, ExportButton,
 } from "./components.mjs";
 import { BugChips } from "./pages-bugs.mjs";
-import { kindOf, RunSummary, words } from "./pages-run.mjs";
+import { kindOf, RunSummary, DiffersMarker, words } from "./pages-run.mjs";
 
 function VerdictText({ verdict, from }) {
   const label = !verdict || verdict === "not_run" ? "not run" : words(verdict);
@@ -51,22 +51,32 @@ export function ExecutionsPage({ project }) {
 
 // Trial runs: drafts tried before approval ("explore and test"). They are not executions and count for no result;
 // each has a summary row linking to its run page.
+function TrialRow({ project, r, showTest }) {
+  const [open, setOpen] = useState(false);
+  const verdict = r.verdict || r.status;
+  const line = r.summary && r.summary.failure_summary;
+  return html`
+      <tr class=${r.voided ? "void" : ""}>
+        ${showTest ? html`<td><a href=${`#/p/${enc(project)}/tests/${enc(r.test_key)}`}>${r.test_key}</a></td>
+          <td>${r.title}</td>` : null}
+        <td>v${r.test_version}</td><td>${r.voided ? html`<span class="pill grey">void</span> ` : null}<${DiffersMarker} verdict=${verdict} /><${VerdictText} verdict=${verdict} />${r.tries > 1
+          ? html` <span class="muted small">· tried ${r.tries}×</span>` : null}<${BugChips} project=${project}
+          bugs=${r.bugs} />${line ? html`<div class="bad small">${line}</div>` : null}</td>
+        <td>${r.environment}</td><td>${r.evidence || "—"}</td>
+        <td class="muted">${r.id ? when(r.finished_at || r.created_at) : "—"}
+          ${r.id ? html` <a class="runlink" href=${`#/runs/${enc(r.id)}`} target="_blank" rel="noopener">Open run ↗</a>
+          <button type="button" class="btn small" aria-expanded=${open}
+            onClick=${() => setOpen(!open)}>${open ? "Hide details" : "Details"}</button>` : null}</td>
+      </tr>
+      ${r.id && open ? html`<tr class="runrow"><td colspan=${showTest ? 7 : 5}>
+        <${RunSummary} runId=${r.id} summary=${r.summary} /></td></tr>` : null}`;
+}
+
 export function TrialRunList({ project, runs, showTest = true }) {
   return html`<table class="tbl">
     <thead><tr>${showTest ? html`<th>Test</th><th>Title</th>` : null}<th>Version</th><th>Verdict</th>
       <th>Environment</th><th>Evidence</th><th>When</th></tr></thead>
-    <tbody>${runs.map((r) => html`
-      <tr key=${r.id || r.test_key} class=${r.voided ? "void" : ""}>
-        ${showTest ? html`<td><a href=${`#/p/${enc(project)}/tests/${enc(r.test_key)}`}>${r.test_key}</a></td>
-          <td>${r.title}</td>` : null}
-        <td>v${r.test_version}</td><td>${r.voided ? html`<span class="pill grey">void</span> ` : null}<${VerdictText} verdict=${r.verdict || r.status} />${r.tries > 1
-          ? html` <span class="muted small">· tried ${r.tries}×</span>` : null}<${BugChips} project=${project}
-          bugs=${r.bugs} /></td>
-        <td>${r.environment}</td><td>${r.evidence || "—"}</td>
-        <td class="muted">${r.id ? when(r.finished_at || r.created_at) : "—"}</td>
-      </tr>
-      ${r.id ? html`<tr key=${r.id + "-run"} class="runrow"><td colspan=${showTest ? 7 : 5}>
-        <${RunSummary} runId=${r.id} summary=${r.summary} /></td></tr>` : null}`)}</tbody>
+    <tbody>${runs.map((r) => html`<${TrialRow} key=${r.id || r.test_key} project=${project} r=${r} showTest=${showTest} />`)}</tbody>
   </table>`;
 }
 
@@ -276,13 +286,14 @@ export function ExecutionDetailPage({ project, execKey }) {
             ${item.needs_change ? html`<div class="warn small">⚠ needs change: “${item.needs_change.note}”</div>` : null}</td>
           <td>v${change ? change.from : item.version}${change
             ? html` <span class="warn">→ v${change.to} in ${change.in}</span>` : null}</td>
-          ${top ? html`<td><${VerdictText} verdict=${item.first_verdict} /></td>
-            <td><${VerdictText} verdict=${item.final_verdict} from=${from} /></td>`
-            : html`<td><${VerdictText} verdict=${item.verdict} /></td>`}
+          ${top ? html`<td><${DiffersMarker} verdict=${item.first_verdict} /><${VerdictText} verdict=${item.first_verdict} /></td>
+            <td><${DiffersMarker} verdict=${item.final_verdict} /><${VerdictText} verdict=${item.final_verdict} from=${from} /></td>`
+            : html`<td><${DiffersMarker} verdict=${item.verdict} /><${VerdictText} verdict=${item.verdict} /></td>`}
           <td><${EvidenceCounts} evidence=${evidenceOf(runs.map((r) => r.id))} /></td>
           <td><${BugChips} project=${project} bugs=${bugsOf(runs.map((r) => r.id))} /></td>
-          <td><button type="button" class="btn small" aria-expanded=${open === item.test_key}
-              onClick=${() => toggle(item.test_key)}>${open === item.test_key ? "Hide run" : "Open run"}</button></td>
+          <td>${runs.length ? html`<a class="runlink" href=${`#/runs/${enc(runs[runs.length - 1].id)}`} target="_blank"
+              rel="noopener">Open run ↗</a> ` : null}<button type="button" class="btn small" aria-expanded=${open === item.test_key}
+              onClick=${() => toggle(item.test_key)}>${open === item.test_key ? "Hide details" : "Details"}</button></td>
         </tr>
         ${open === item.test_key ? html`<tr class="runrow"><td colspan=${cols}><${RunsOfTest} runs=${runs} summaries=${d.run_summaries || {}} /></td></tr>` : null}`)}
       </tbody>

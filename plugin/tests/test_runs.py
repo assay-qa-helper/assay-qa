@@ -588,3 +588,33 @@ def test_console_ignore_absent_keeps_all(svc, project, tmp_path):
     f.write_text("[ERROR] noise one\n[ERROR] two\n")
     svc.add_evidence(run.id, f, "console", 1, "console")
     assert _stored(svc, run.id) == "[ERROR] noise one\n[ERROR] two\n"
+
+
+# ---- every differing run has a summary ----
+
+@pytest.fixture
+def trial_project(svc):
+    return svc.create_project("ACME", "Acme Notes", {"environments": {"staging": "https://s.test"}})
+
+
+def _trial(svc, actual, verdict, observations=()):
+    t = svc.draft_test("ACME", "Trial me", "", [Step("Share", "Shared")]).key
+    run = svc.start_run(t, 1, "staging", kind="trial")
+    return svc.finish_run(run.id, actual, verdict, observations)
+
+
+def test_summary_for_mismatch_without_steps(svc, trial_project):
+    got = _trial(svc, "", "mismatch", ["the share button is missing"])
+    assert got.failure_summary == "mismatch with 1 observation(s): the share button is missing"
+    assert _trial(svc, "app was down", "not_runnable").failure_summary == "not runnable: app was down"
+
+
+def test_summary_for_old_run_from_observations(svc, trial_project):
+    got = _trial(svc, "x", "not_runnable", ["no unlocked account"])
+    assert got.failure_summary == "not runnable with 1 observation(s): no unlocked account"
+
+
+def test_summary_falls_back_to_actual(svc, trial_project):
+    long = "the page showed " + "x" * 200
+    got = _trial(svc, long, "mismatch")
+    assert got.failure_summary == "mismatch: " + long[:120]

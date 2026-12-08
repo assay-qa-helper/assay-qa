@@ -130,10 +130,17 @@ class RunsMixin(ServiceBase):
                                               if x.status == "missing_prerequisite" and x.credential_alias
                                               else x.status.replace("_", " ")) for x in failing]
                 summary = f"{len(failing)} of {len(vs_all)} steps failed: " + ", ".join(parts)
-            elif r["verdict"] in ("fail", "blocked") and r["observations"]:
-                obs = list(r["observations"])
-                word = "failed" if r["verdict"] == "fail" else "blocked"
-                summary = f"{word} with {len(obs)} observation(s): " + "; ".join(obs)
+            elif r["verdict"] not in (None, "pass", "runnable"):
+                word = {"fail": "failed", "blocked": "blocked", "mismatch": "mismatch",
+                        "not_runnable": "not runnable", "data_issue": "data issue"}.get(
+                            r["verdict"], str(r["verdict"]).replace("_", " "))
+                obs = list(r["observations"] or [])
+                if obs:
+                    summary = f"{word} with {len(obs)} observation(s): " + "; ".join(obs)
+                elif (r["actual"] or "").strip():
+                    summary = f"{word}: " + r["actual"].strip()[:120]
+                else:
+                    summary = word
             out.append(Run(r["id"], r["test_key"], r["test_version"], r["environment"], r["method"], r["driver"],
                            r["status"], r["actual"], r["verdict"], list(r["observations"]), evidence.get(r["id"], []),
                            r["author"], r["created_at"], r["finished_at"], r["kind"], r["execution_key"], steps,
