@@ -160,3 +160,33 @@ def test_update_clears_what_the_file_empties_and_keeps_what_it_leaves_out(run_cl
     assert fields == {"links": [{"type": "relates to", "key": "ACME-1"}]}  # cleared three, kept links
     upd.write_text(json.dumps({"summary": "S2"}))
     assert run_cli("bug", "update", "ACME-B1", "--file", str(upd))["bug"]["fields"] == fields
+
+
+def _page_html(svc, acme, tmp_path):
+    f = tmp_path / "page.html"
+    f.write_text("<p>hi</p>")
+    return svc.add_evidence(acme["run"], f, "page", kind="page_html", after_run=True)
+
+
+def test_bug_create_refuses_page_html_attachment(run_cli, svc, acme, tmp_path, monkeypatch):
+    ev = _page_html(svc, acme, tmp_path)
+    monkeypatch.setattr(connectors, "for_project", lambda project: pytest.fail("must not reach the tracker"))
+    run_cli("project", "use", "ACME")
+    f = tmp_path / "bug.json"
+    f.write_text(json.dumps({"summary": "S", "description": "D", "attachments": [ev.path]}))
+    out = run_cli("bug", "create", "--file", str(f), ok=False)
+    assert out["error"]["code"] == "invalid" and "page HTML stays in Assay" in out["error"]["message"]
+    assert run_cli("bug", "draft", "--file", str(f), ok=False)["error"]["code"] == "invalid"
+
+
+def test_bug_create_refuses_tmp_html_attachment(run_cli, svc, acme, tmp_path, monkeypatch):
+    from assay import paths
+    paths.tmp_dir().mkdir(parents=True, exist_ok=True)
+    page = paths.tmp_dir() / "dump.html"
+    page.write_text("<p>x</p>")
+    monkeypatch.setattr(connectors, "for_project", lambda project: pytest.fail("must not reach the tracker"))
+    run_cli("project", "use", "ACME")
+    f = tmp_path / "bug.json"
+    f.write_text(json.dumps({"summary": "S", "description": "D", "attachments": [str(page)]}))
+    out = run_cli("bug", "create", "--file", str(f), ok=False)
+    assert out["error"]["code"] == "invalid" and "page HTML stays in Assay" in out["error"]["message"]

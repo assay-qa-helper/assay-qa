@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import mimetypes
 import os
 import shutil
@@ -10,6 +11,7 @@ from psycopg.types.json import Jsonb
 
 from assay import paths
 from assay.errors import Invalid, NotApproved, NotFound
+from assay.html_redact import redact_html
 from assay.models import Evidence, Run, RunStep
 from assay.service.base import ServiceBase
 
@@ -35,7 +37,27 @@ RUN_SELECT = """select r.*, t.key as test_key, v.version as test_version, u.name
 
 def _prepare_evidence_bytes(path: Path, kind, media) -> bytes | None:
     """Content to store instead of the file (page HTML reduction, scrubbing), or None to copy the file as is."""
+    if kind == "page_html":
+        if path.suffix.lower() not in (".html", ".htm"):
+            raise Invalid("page HTML evidence must be a .html or .htm file")
+        try:
+            text = path.read_bytes().decode("utf-8")
+        except UnicodeDecodeError:
+            raise Invalid("page HTML is not UTF-8 text") from None
+        if text.lstrip().startswith('"'):  # the MCP browser_evaluate filename output: a JSON string
+            try:
+                decoded = json.loads(text.strip())
+            except ValueError:
+                raise Invalid("page HTML starts with a quote but is not a JSON string") from None
+            if isinstance(decoded, str):
+                text = decoded
+        return redact_html(text).encode("utf-8")
     return None
+
+
+def page_html_paths(conn) -> set[str]:
+    """Stored paths of page HTML evidence: Assay keeps these; they are never attached to tracker issues."""
+    return {r["path"] for r in conn.execute("select path from evidence where kind = 'page_html'")}
 
 
 class RunsMixin(ServiceBase):
@@ -197,6 +219,10 @@ class RunsMixin(ServiceBase):
         if item["version"] != version:
             raise Invalid(f"execution {execution} pinned {test_key} v{item['version']}; run that version, not v{version}")
         return item["id"]
+
+    def page_html_paths(self) -> set[str]:
+        with self.db.connect() as conn:
+            return page_html_paths(conn)
 
     def add_evidence(self, run_id, file: Path, label: str, step: int | None = None, kind: str | None = None,
                      *, after_run: bool = False) -> Evidence:

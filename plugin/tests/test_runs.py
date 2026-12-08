@@ -1,4 +1,6 @@
 import hashlib
+import json
+from pathlib import Path
 
 import pytest
 
@@ -165,3 +167,42 @@ def test_evidence_after_run_allowed_only_with_flag(svc, two_step, tmp_path):
         svc.add_evidence(run.id, f, "late")
     ev = svc.add_evidence(run.id, f, "late", after_run=True)
     assert ev.attached_after_run is True
+
+
+HTML = '<html><body><p>Hi</p><script>var token_leak = 1;</script></body></html>'
+
+
+def test_page_html_redacted_on_attach(svc, approved, tmp_path):
+    run = svc.start_run(approved.key, 1, "local")
+    f = tmp_path / "page.html"
+    f.write_text(HTML)
+    ev = svc.add_evidence(run.id, f, "page", kind="page_html")
+    stored = Path(ev.path).read_bytes()
+    assert b"<script" not in stored and b"token_leak" not in stored and b"Hi" in stored
+    assert ev.sha256 == hashlib.sha256(stored).hexdigest() and ev.size_bytes == len(stored)
+    assert ev.media_type == "text/html" and ev.kind == "page_html"
+
+
+def test_page_html_json_string_unquoted(svc, approved, tmp_path):
+    run = svc.start_run(approved.key, 1, "local")
+    f = tmp_path / "page.html"
+    f.write_text(json.dumps(HTML))
+    ev = svc.add_evidence(run.id, f, "page", kind="page_html")
+    stored = Path(ev.path).read_text()
+    assert stored.startswith("<html>") and "<script" not in stored and "Hi" in stored
+
+
+def test_page_html_non_utf8_refused(svc, approved, tmp_path):
+    run = svc.start_run(approved.key, 1, "local")
+    f = tmp_path / "page.html"
+    f.write_bytes(b"<p>\xff\xfe</p>")
+    with pytest.raises(Invalid, match="not UTF-8"):
+        svc.add_evidence(run.id, f, "page", kind="page_html")
+
+
+def test_page_html_needs_html_extension(svc, approved, tmp_path):
+    run = svc.start_run(approved.key, 1, "local")
+    f = tmp_path / "page.txt"
+    f.write_text(HTML)
+    with pytest.raises(Invalid, match=r"\.html"):
+        svc.add_evidence(run.id, f, "page", kind="page_html")
