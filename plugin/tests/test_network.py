@@ -59,6 +59,7 @@ def test_run_network_cli_attaches_and_deletes_raw(svc, run_cli, raw):
     [ev] = svc.get_run(run.id).evidence
     assert ev.label == "network: 2 requests, 2 failed" and ev.media_type == "application/json"
     assert json.loads(Path(ev.path).read_text())["assay_network"] == 1
+    assert ev.kind == "network"
 
 
 def test_subagents_cannot_read_raw_network_files(qa_home):

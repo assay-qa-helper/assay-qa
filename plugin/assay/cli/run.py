@@ -1,5 +1,6 @@
 from assay.cli import arg, command
 from assay.cli._common import PROJECT_ARG, backend, read_text
+from assay.service.runs import EVIDENCE_KINDS
 
 
 @command("run", "start", help="Start a run of an approved test version",
@@ -22,9 +23,10 @@ def start(args):
 
 
 @command("run", "evidence", help="Attach a file (screenshot, snapshot, log) to a running run",
-         args=[arg("run_id"), arg("file"), arg("--label", required=True)])
+         args=[arg("run_id"), arg("file"), arg("--label", required=True), arg("--step", type=int),
+               arg("--kind", choices=EVIDENCE_KINDS)])
 def evidence(args):
-    return {"evidence": backend().add_evidence(args.run_id, args.file, args.label).to_dict()}
+    return {"evidence": backend().add_evidence(args.run_id, args.file, args.label, args.step, args.kind).to_dict()}
 
 
 @command("run", "step", help="Record one step's result: status, expected/actual, reason, credential",
@@ -81,7 +83,8 @@ def network_(args):
     with tempfile.TemporaryDirectory() as tmp:
         out = Path(tmp) / "network.json"
         out.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
-        ev = backend().add_evidence(args.run_id, out, f"network: {data['count']} requests, {data['failed']} failed")
+        ev = backend().add_evidence(args.run_id, out, f"network: {data['count']} requests, {data['failed']} failed",
+                                  kind="network")
     if not args.keep_raw:
         shutil.rmtree(folder, ignore_errors=True)
     return {"evidence": ev.to_dict(), "requests": data["count"], "failed": data["failed"]}

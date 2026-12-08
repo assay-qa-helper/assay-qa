@@ -23,6 +23,7 @@ STEP_STATUSES = ("passed", "assertion_failed", "mismatch", "error", "blocked", "
 FAILING = ("assertion_failed", "mismatch", "error", "blocked", "missing_prerequisite")
 RUN_KINDS = ("official", "trial")
 METHODS = ("agent_browser", "manual")
+EVIDENCE_KINDS = ("screenshot", "page_html", "a11y", "network", "video", "console")
 
 RUN_SELECT = """select r.*, t.key as test_key, v.version as test_version, u.name as author, p.key as project_key,
                        ex.key as execution_key
@@ -32,9 +33,15 @@ RUN_SELECT = """select r.*, t.key as test_key, v.version as test_version, u.name
                 left join executions ex on ex.id = ei.execution_id"""
 
 
+def _prepare_evidence_bytes(path: Path, kind, media) -> bytes | None:
+    """Content to store instead of the file (page HTML reduction, scrubbing), or None to copy the file as is."""
+    return None
+
+
 class RunsMixin(ServiceBase):
     def _run(self, conn, r) -> Run:
-        ev = [Evidence(e["id"], e["run_id"], e["label"], e["sha256"], e["size_bytes"], e["media_type"], e["path"])
+        ev = [Evidence(e["id"], e["run_id"], e["label"], e["sha256"], e["size_bytes"], e["media_type"], e["path"],
+                          e["step"], e["kind"], e["attached_after_run"])
               for e in conn.execute("select * from evidence where run_id = %s order by created_at, ctid", (r["id"],))]
         steps = self._run_steps(conn, r)
         failing = [x for x in steps if x.status in FAILING]
@@ -191,33 +198,51 @@ class RunsMixin(ServiceBase):
             raise Invalid(f"execution {execution} pinned {test_key} v{item['version']}; run that version, not v{version}")
         return item["id"]
 
-    def add_evidence(self, run_id, file: Path, label: str) -> Evidence:
+    def add_evidence(self, run_id, file: Path, label: str, step: int | None = None, kind: str | None = None,
+                     *, after_run: bool = False) -> Evidence:
         file = Path(file)
         if not file.is_file():
             raise Invalid(f"evidence file not found: {file}")
+        if kind is not None and kind not in EVIDENCE_KINDS:
+            raise Invalid(f"evidence kind must be one of {list(EVIDENCE_KINDS)}, not `{kind}`")
+        media = mimetypes.guess_type(file.name)[0] or "application/octet-stream"
+        if kind is None:
+            kind = "screenshot" if media.startswith("image/") else "video" if media.startswith("video/") else None
         size = file.stat().st_size
         if size > MAX_EVIDENCE_BYTES:
             raise Invalid(f"evidence file is {size} bytes; the limit is {MAX_EVIDENCE_BYTES}")
         with self.db.connect() as conn:
             run = self._run_row(conn, run_id, lock=True)
-            if run["status"] != "running":
+            if run["status"] != "running" and not after_run:
                 raise Invalid(f"run {run['id']} is finished; evidence can only be added while it runs")
-            h = hashlib.sha256()
-            with file.open("rb") as fh:
-                for chunk in iter(lambda: fh.read(1 << 20), b""):
-                    h.update(chunk)
+            if step is not None:
+                count = len(self._version_steps(conn, run))
+                if not 1 <= step <= count:
+                    raise Invalid(f"step {step} does not exist; this run's version has {count} step(s)")
+            data = _prepare_evidence_bytes(file, kind, media)
+            if data is None:
+                h = hashlib.sha256()
+                with file.open("rb") as fh:
+                    for chunk in iter(lambda: fh.read(1 << 20), b""):
+                        h.update(chunk)
+            else:
+                h = hashlib.sha256(data)
+                size = len(data)
             sha = h.hexdigest()
             dest = paths.evidence_dir() / sha[:2] / sha
             if not dest.exists():
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 tmp = dest.with_suffix(f".tmp{os.getpid()}")
-                shutil.copyfile(file, tmp)
+                if data is None:
+                    shutil.copyfile(file, tmp)
+                else:
+                    tmp.write_bytes(data)
                 os.replace(tmp, dest)
-            media = mimetypes.guess_type(file.name)[0] or "application/octet-stream"
-            row = conn.execute("""insert into evidence (run_id, label, sha256, path, size_bytes, media_type)
-                                  values (%s,%s,%s,%s,%s,%s) returning *""",
-                               (run["id"], label, sha, str(dest), size, media)).fetchone()
-        return Evidence(row["id"], row["run_id"], row["label"], sha, size, media, str(dest))
+            row = conn.execute("""insert into evidence (run_id, label, sha256, path, size_bytes, media_type, step, kind,
+                                                        attached_after_run)
+                                  values (%s,%s,%s,%s,%s,%s,%s,%s,%s) returning *""",
+                               (run["id"], label, sha, str(dest), size, media, step, kind, after_run)).fetchone()
+        return Evidence(row["id"], row["run_id"], row["label"], sha, size, media, str(dest), step, kind, after_run)
 
     def finish_run(self, run_id, actual: str, verdict: str, observations=()) -> Run:
         if verdict not in VERDICTS + TRIAL_VERDICTS:

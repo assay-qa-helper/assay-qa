@@ -139,6 +139,9 @@ class Evidence(Record):
     size_bytes: int
     media_type: str
     path: str
+    step: int | None = None
+    kind: str | None = None
+    attached_after_run: bool = False
 
 
 @dataclass(frozen=True)

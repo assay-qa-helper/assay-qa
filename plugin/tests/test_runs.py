@@ -111,3 +111,57 @@ def test_video_and_trace_evidence(svc, project, tmp_path):
     assert svc.add_evidence(run.id, video, "video of the run").media_type == "video/webm"
     assert svc.add_evidence(run.id, trace, "playwright trace").media_type == "application/zip"
     assert runs_mod.MAX_EVIDENCE_BYTES >= 200 * 1024 * 1024
+
+
+@pytest.fixture
+def two_step(svc, project):
+    t = svc.draft_test("ACME", "Two steps", "", [Step("a", "b"), Step("c", "d")])
+    return svc.approve_test(t.key, 1)
+
+
+def test_evidence_step_and_kind_stored(svc, two_step, tmp_path):
+    run = svc.start_run(two_step.key, 1, "local")
+    f = tmp_path / "s.png"
+    f.write_bytes(PNG)
+    ev = svc.add_evidence(run.id, f, "shot", step=2, kind="screenshot")
+    assert (ev.step, ev.kind, ev.attached_after_run) == (2, "screenshot", False)
+    [got] = svc.get_run(run.id).evidence
+    assert (got.step, got.kind, got.attached_after_run) == (2, "screenshot", False)
+
+
+def test_evidence_kind_inferred_from_media(svc, two_step, tmp_path):
+    run = svc.start_run(two_step.key, 1, "local")
+    kinds = {}
+    for name in ("a.png", "a.webm", "a.txt"):
+        f = tmp_path / name
+        f.write_bytes(name.encode())
+        kinds[name] = svc.add_evidence(run.id, f, name).kind
+    assert kinds == {"a.png": "screenshot", "a.webm": "video", "a.txt": None}
+
+
+def test_evidence_unknown_kind_invalid(svc, two_step, tmp_path):
+    run = svc.start_run(two_step.key, 1, "local")
+    f = tmp_path / "s.png"
+    f.write_bytes(PNG)
+    with pytest.raises(Invalid):
+        svc.add_evidence(run.id, f, "x", kind="holo")
+
+
+@pytest.mark.parametrize("step", [0, 3, -1])
+def test_evidence_step_out_of_range_invalid(svc, two_step, tmp_path, step):
+    run = svc.start_run(two_step.key, 1, "local")
+    f = tmp_path / "s.png"
+    f.write_bytes(PNG)
+    with pytest.raises(Invalid):
+        svc.add_evidence(run.id, f, "x", step=step)
+
+
+def test_evidence_after_run_allowed_only_with_flag(svc, two_step, tmp_path):
+    run = svc.start_run(two_step.key, 1, "local")
+    svc.finish_run(run.id, "x", "blocked")
+    f = tmp_path / "s.png"
+    f.write_bytes(PNG)
+    with pytest.raises(Invalid):
+        svc.add_evidence(run.id, f, "late")
+    ev = svc.add_evidence(run.id, f, "late", after_run=True)
+    assert ev.attached_after_run is True
