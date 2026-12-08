@@ -22,7 +22,7 @@ MAX_BODY_BYTES = 1024 * 1024
 KEY_RE = re.compile(r"^(.+)-D(\d+)$")
 PR_REF_RE = re.compile(r"^[^/\s#]+/[^/\s#]+#\d+$")
 ITEM_LINE_RE = re.compile(r"\*\*Item:\*\*\s*([A-Z][A-Z0-9_]*-\d+)")
-A_SELECT ="""select a.*, p.key as project_key, s.key as session_key,
+A_SELECT = """select a.*, p.key as project_key, s.key as session_key,
                      v.version, v.title, v.body_md, v.data, v.status, v.agent_run_id, v.created_at as v_created_at,
                      u.name as author,
                      (select max(version) from artifact_versions where artifact_id = a.id and status = 'approved')

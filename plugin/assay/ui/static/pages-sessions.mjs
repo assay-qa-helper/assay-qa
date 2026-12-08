@@ -266,6 +266,9 @@ export function SessionPage({ project, sessionKey }) {
     else await post(`/api/sessions/${enc(s.key)}/close`, {});
     notify(`Session ${s.key} ${cancel ? "cancelled" : "closed"}`);
   });
+  // Whatever was made in this session (a story's session keeps its explorations, tests and knowledge too).
+  const made = s.subject_kind === "exploration" || (d.explorations || []).length || (d.tests_created || []).length
+    || (d.knowledge || []).length || (d.trial_rounds || []).length || (d.runs || []).length;
   return html`<div class="detail">
     <div class="muted crumbs"><a href=${`#/p/${enc(project)}/sessions`}>Sessions</a> › ${s.key}</div>
     <div class="headline"><h1>${s.title || s.subject_ref}</h1><${StatusPill} status=${s.display_status} /></div>
@@ -277,12 +280,12 @@ export function SessionPage({ project, sessionKey }) {
       ${open ? html`<button type="button" class="btn" disabled=${busy} onClick=${end("close")}>Close session</button>
         <button type="button" class="btn" disabled=${busy} onClick=${end("cancel")}>Cancel session</button>` : null}
     </div>
-    ${d.exploration ? html`<${ExplorationHeader} x=${d.exploration} />
+    ${made ? html`${(d.explorations || []).map((x) => html`<${ExplorationHeader} key=${x.id} x=${x} />`)}
       <${TestsCreated} project=${project} sessionKey=${s.key} tests=${d.tests_created} />
       <${ExplorationKnowledge} project=${project} items=${d.knowledge} />` : null}
     <${Timeline} project=${project} items=${d.timeline} />
     <${Questions} project=${project} questions=${d.questions} busy=${busy} guard=${guard} />
-    ${d.exploration ? html`<${TrialRounds} project=${project} rounds=${d.trial_rounds} />
+    ${made ? html`<${TrialRounds} project=${project} rounds=${d.trial_rounds} />
       <${Runs} runs=${d.runs} />` : null}
     <${Proposals} proposals=${d.proposals} busy=${busy} guard=${guard} />
     <${Gates} d=${d} sessionKey=${s.key} busy=${busy} guard=${guard} />

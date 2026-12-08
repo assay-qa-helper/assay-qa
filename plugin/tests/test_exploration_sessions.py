@@ -115,7 +115,7 @@ def test_exploration_session_page_lists_tests_knowledge_questions(svc, proj):
     assert [q["text"] for q in page["questions"]] == ["Who may share?"]
     assert [r["key"] for r in page["trial_rounds"]] == [rnd["key"]]
     other = queries.session_page(svc, svc.open_session("ACME", "ACME-1", "A", "analysis").key)
-    assert "tests_created" not in other
+    assert other["tests_created"] == [] and other["explorations"] == []  # nothing was made in it
 
 
 def test_backfill_session_shows_earlier_output(svc, db, proj):
@@ -332,3 +332,32 @@ def test_backfill_moves_story_exploration(svc, db, proj):
 def backfill_story(db):
     with db.connect() as conn:
         conn.execute(MERGE.read_text())
+
+
+def test_story_session_shows_every_exploration_and_what_they_made(svc, proj):
+    story = svc.open_session("ACME", "ACME-12", "A", "analysis")
+    ea = svc.start_exploration("ACME", "staging", ["member"], goal="First look", story="ACME-12")
+    eb = svc.start_exploration("ACME", "staging", ["member"], goal="Second look", story="ACME-12")
+    ta = mk(svc, "From first", agent_run_id=explorer_run(svc, ea).id)
+    tb = mk(svc, "From second", agent_run_id=explorer_run(svc, eb).id)
+    svc.propose_knowledge("ACME", "domain_rule", "Sharing", "Lists can be shared", [],
+                          agent_run_id=explorer_run(svc, eb).id)
+    rnd = svc.start_trial_round("ACME", "staging", [tb.key], exploration_id=str(eb.id))
+    page = queries.session_page(svc, story.key)
+    assert [x["goal"] for x in page["explorations"]] == ["First look", "Second look"]
+    assert all("entries_used" in x and x["status"] for x in page["explorations"])
+    assert {x["key"] for x in page["tests_created"]} == {ta.key, tb.key}
+    assert [x["title"] for x in page["knowledge"]] == ["Sharing"]
+    assert [r["key"] for r in page["trial_rounds"]] == [rnd["key"]]
+
+
+def test_backfilled_story_exploration_tests_show_on_story_page(svc, db, proj):
+    story = svc.open_session("ACME", "ACME-12", "A", "analysis")
+    e = explore(svc, "Explore ACME-12 sharing")
+    t = mk(svc, agent_run_id=explorer_run(svc, e).id)
+    old = e.session
+    backfill_story(db)
+    page = queries.session_page(svc, story.key)
+    assert [x["key"] for x in page["tests_created"]] == [t.key]
+    assert [x["goal"] for x in page["explorations"]] == ["Explore ACME-12 sharing"]
+    assert old not in [s.key for s in svc.list_sessions("ACME")]

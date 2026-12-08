@@ -805,3 +805,8 @@ def test_story_session_page_lists_pr_checks(svc, project):
         (pr.key, "PR check acme/web#7", "Needs QA or changes", "acme/web#7")]
     assert page["pr_checks"][0]["at"]
     assert "pr_checks" not in q.session_page(svc, pr.key)
+
+
+def test_key_number_beyond_integer_range_is_ignored():
+    assert q._key_number("ACME", "T94") == 94
+    assert q._key_number("ACME", "12345678901") is None

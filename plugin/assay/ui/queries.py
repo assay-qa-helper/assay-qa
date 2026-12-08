@@ -76,7 +76,8 @@ def _key_number(project: str, text: str) -> int | None:
     m = re.fullmatch(r"(?:(.+)-)?[Tt]?(\d+)", (text or "").strip())
     if not m or (m.group(1) is not None and m.group(1).lower() != project.lower()):
         return None
-    return int(m.group(2))
+    n = int(m.group(2))
+    return n if n <= 2**31 - 1 else None  # beyond a Postgres integer no test can have it
 
 
 def _project(conn, key):
@@ -1182,16 +1183,18 @@ def session_page(svc, key: str) -> dict:
             "proposals": [dict(p) for p in proposals], "timeline": timeline}
     if pr_checks is not None:
         page["pr_checks"] = pr_checks
-    if session.subject_kind == "exploration":
-        page.update(_exploration_session(svc, session))
+    page.update(_session_output(svc, session))
     return _plain(page)
 
 
-def _exploration_session(svc, session) -> dict:
-    """What an exploration session adds: the exploration itself with its budget used, the tests it made (at their
-    latest version), the knowledge it recorded, its trial rounds with their verdicts, and the runs of the session."""
+def _session_output(svc, session) -> dict:
+    """What any session made: its explorations (a story's session can hold several) with their budget used, the tests
+    created in it (at their latest version), the knowledge it recorded, the trial rounds of its explorations with
+    their verdicts, and the runs of the session."""
     with svc.db.connect() as conn:
-        e = conn.execute("select * from explorations where session_id = %s", (session.id,)).fetchone()
+        exps = conn.execute("select * from explorations where session_id = %s order by created_at, id",
+                            (session.id,)).fetchall()
+        ids = [e["id"] for e in exps]
         tests = conn.execute("""select t.key, lv.version, lv.title, lv.status, v.provenance
                                 from test_versions v join tests t on t.id = v.test_id
                                 join test_versions lv on lv.test_id = t.id
@@ -1208,24 +1211,26 @@ def _exploration_session(svc, session) -> dict:
                                         coalesce((select array_agg(x.verdict order by x.created_at) from runs x
                                                   where x.trial_round_id = r.id and x.voided_at is null), '{}')
                                           as verdicts
-                                 from trial_rounds r where r.exploration_id = %s order by r.seq""",
-                              (e["id"] if e else None,)).fetchall()
+                                 from trial_rounds r where r.exploration_id = any(%s) order by r.seq""",
+                              (ids,)).fetchall()
         runs = conn.execute("""select r.id, t.key as test_key, v.version, r.verdict, r.status, r.environment,
                                       r.created_at, tr.key as round_key
                                from runs r join test_versions v on v.id = r.test_version_id
                                join tests t on t.id = v.test_id left join trial_rounds tr on tr.id = r.trial_round_id
-                               where (r.session_id = %s or r.trial_round_id in (select id from trial_rounds where exploration_id = %s))
+                               where (r.session_id = %s or r.trial_round_id in
+                                      (select id from trial_rounds where exploration_id = any(%s)))
                                  and r.voided_at is null order by r.created_at""",
-                            (session.id, e["id"] if e else None)).fetchall()
-    exploration = None
-    if e:
+                            (session.id, ids)).fetchall()
+    explorations = []
+    for e in exps:
         left = svc.budget_left(e["id"])
-        exploration = {"id": e["id"], "goal": e["goal"], "environment": e["environment"], "roles": e["roles"],
-                       "counts": e["counts"], "status": e["status"], "created_at": e["created_at"],
-                       "finished_at": e["finished_at"], "budget_minutes": e["budget_minutes"],
-                       "budget_entries": e["budget_entries"], "entries_used": e["budget_entries"] - left["entries"],
-                       "minutes_left": left["minutes"]}
-    return {"exploration": exploration, "tests_created": [dict(t) for t in tests],
+        explorations.append({"id": e["id"], "goal": e["goal"], "environment": e["environment"], "roles": e["roles"],
+                             "counts": e["counts"], "status": e["status"], "created_at": e["created_at"],
+                             "finished_at": e["finished_at"], "budget_minutes": e["budget_minutes"],
+                             "budget_entries": e["budget_entries"], "entries_used": e["budget_entries"] - left["entries"],
+                             "minutes_left": left["minutes"]})
+    return {"explorations": explorations, "exploration": explorations[0] if explorations else None,
+            "tests_created": [dict(t) for t in tests],
             "knowledge": [dict(k) for k in knowledge], "trial_rounds": [dict(r) for r in rounds],
             "runs": [dict(r) for r in runs]}
 
