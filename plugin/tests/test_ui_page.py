@@ -526,7 +526,7 @@ def test_task6_pages_render_in_node(full):
                  "○ not run", e1, "Remove from plan"):
         assert want in p, want
     rounds = plan_page["clicked"][0]
-    assert "First pass" in rounds and "1 pass · 1 fail" in rounds and e2 in rounds
+    assert "First pass" in rounds and "1 runnable · 1 mismatch" in rounds and e2 in rounds
 
     x = execs["text"]
     assert e1 in x and e2 in x and f"rerun of {e1}" in x and "staging" in x and "finished" in x
@@ -1507,3 +1507,62 @@ def test_data_issue_pill_and_note(seeded, svc):
     assert "Data issue" in detail["text"] and "Data issue" in detail["clicked"][0]
     page = _render(seeded, [{"hash": f"#/runs/{run.id}"}])["steps"][0]["text"]
     assert "Data issue" in page and "Data used: used user B instead of A: A is locked" in page
+
+
+
+# ---- exploration sessions and where a test came from ----
+
+@pytest.fixture
+def explored_world(seeded, svc):
+    """The seeded project plus an exploration that made a test, two knowledge items and a question, with a trial round
+    holding one passed and one failed run. The seeded t1 reads as inferred from it; t2 keeps no origin."""
+    proj = svc.get_project("ACME")
+    svc.update_project_settings("ACME", proj.settings_version,
+                                {**proj.settings, "roles": {"member": {"description": "regular user"}}})
+    e = svc.start_exploration("ACME", "staging", ["member"], goal="Learn sharing")
+    agent = svc.start_agent_run("ACME", "explorer", str(e.id), "survey", e.session, None)
+    made = svc.draft_test("ACME", "Share a list", "", [Step("Open", "Shown", "observed")], agent_run_id=agent.id)
+    svc.propose_knowledge("ACME", "domain_rule", "Sharing rule", "A list can be shared", [], agent_run_id=agent.id)
+    svc.propose_knowledge("ACME", "flow", "Share flow", "Open, press share", [], agent_run_id=agent.id)
+    svc.open_question("ACME", "Who may share?", agent_run_id=agent.id)
+    rnd = svc.start_trial_round("ACME", "staging", [made.key], exploration_id=str(e.id))
+    for verdict in ("runnable", "mismatch"):
+        run = svc.start_run(made.key, 1, "staging", kind="trial", trial_round=rnd["key"])
+        pass_steps(svc, run.id)
+        svc.finish_run(run.id, "tried", verdict)
+    with svc.db.connect() as conn:
+        conn.execute("update test_versions set session_id = (select id from sessions where key = %s), "
+                     "provenance = 'inferred' where version = 1 and test_id = (select id from tests where key = %s)",
+                     (e.session, seeded["t1"]))
+    return {**seeded, "session": e.session, "made": made.key, "round": rnd["key"]}
+
+
+def test_exploration_session_page_render(explored_world):
+    w = explored_world
+    result = _render(w, [{"hash": f"#/p/ACME/sessions/{w['session']}"}])
+    page = result["steps"][0]
+    for want in ("Exploration", "Learn sharing", "staging", "member", "budget used", "Tests created", w["made"],
+                 "Share a list", "v1 · draft", "Knowledge", "Sharing rule", "domain rule", "Share flow", "flow",
+                 "Questions", "Who may share?", "Price must be above zero", "Trial rounds", w["round"], "1 runnable · 1 mismatch", "Runs"):
+        assert want in page["text"], want
+    assert page["buttons"].count("Export .md") == 2 and "Export tests .md" in page["buttons"]  # a row per test (made and inferred) and all
+    hrefs = [a["href"] for a in page["anchors"]]
+    assert f"#/p/ACME/tests/{w['made']}" in hrefs and f"#/p/ACME/executions/trial/{w['round']}" in hrefs
+    assert sum(h.startswith("#/runs/") for h in hrefs) == 2
+
+
+def test_exploration_session_knowledge_filtered_by_type(explored_world):
+    w = explored_world
+    result = _render(w, [{"hash": f"#/p/ACME/sessions/{w['session']}", "actions": [{"choose": ["Type", "flow"]}, {"wait": 100}]}])
+    after = result["steps"][0]["acted"][-1]
+    assert "Share flowflow" in after and "Sharing ruledomain rule" not in after  # the section; proposals list both
+
+
+def test_test_page_shows_origin(explored_world):
+    w = explored_world
+    result = _render(w, [{"hash": f"#/p/ACME/tests/{w['made']}"}, {"hash": f"#/p/ACME/tests/{w['t1']}"},
+                         {"hash": f"#/p/ACME/tests/{w['t2']}"}])
+    recorded, inferred, unknown = (s["text"] for s in result["steps"])
+    assert f"From {w['session']} (recorded)" in recorded
+    assert f"probably from {w['session']} (by time)" in inferred and "From " not in inferred
+    assert "origin not recorded" in unknown and "From " not in unknown and "probably" not in unknown

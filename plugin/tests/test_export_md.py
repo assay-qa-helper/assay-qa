@@ -274,3 +274,105 @@ def test_export_run_void_and_data_note(svc, project):
     svc.void_run(run.id, "wrong data", replaced_by=other.id)
     [(_, text)] = export_md.render(svc, "run", str(run.id), now=NOW).items()
     assert "- Void: wrong data (replaced by " in text and str(other.id)[:8] in text
+
+
+# ---- tests (Phase 3.1) ----
+
+@pytest.fixture
+def explored(svc):
+    """An exploration session that made two tests (one approved, then revised) and knowledge, and a test made outside
+    it (origin not recorded)."""
+    svc.create_project("ACME", "Acme Notes", {"environments": {"staging": "https://staging.app.local"},
+                                              "roles": {"member": {"description": "regular user"}}})
+    e = svc.start_exploration("ACME", "staging", ["member"], goal="Learn sharing")
+    run = svc.start_agent_run("ACME", "explorer", str(e.id), "survey", e.session, None)
+    kb = svc.propose_knowledge("ACME", "domain_rule", "Sharing", "A list can be shared", [], agent_run_id=run.id)
+    area = svc.propose_area("ACME", "Lists")
+    t1 = svc.draft_test("ACME", "Share a list", "A list exists",
+                        [Step("Open the list", "It shows", "rule"), Step("Press | share", "A link appears", "observed")],
+                        knowledge_revision_ids=[kb.id], area_ref=area.key, agent_run_id=run.id,
+                        story_ref="ACME-5")
+    svc.approve_test(t1.key, 1, accept_observed=True)
+    svc.revise_test(t1.key, 1, title="Share a list with a link", agent_run_id=run.id)
+    t2 = svc.draft_test("ACME", "Unshare a list", "", [Step("Press unshare", "Link is dead", "observed")], agent_run_id=run.id)
+    t3 = svc.draft_test("ACME", "Old test", "", [Step("Do it", "Done")])
+    return {"session": e.session, "t1": t1.key, "t2": t2.key, "t3": t3.key, "area": area.key, "kb": kb}
+
+
+def test_export_test_md(svc, explored):
+    """A test exports at one pinned version (default: the latest approved), with its steps and knowledge as [KEY vN]."""
+    [(name, text)] = export_md.render(svc, "test", explored["t1"], now=NOW).items()
+    assert name == f"{explored['t1']}-v1.md"
+    head = text.split("---")[1]
+    assert 'key: "%s"' % explored["t1"] in head and "version: 1\n" in head
+    assert 'session: "%s"' % explored["session"] in head and 'provenance: "recorded"' in head
+    assert "# Share a list\n" in text and "Share a list with a link" not in text  # v1 is the approved one
+    assert "| # | Action | Expected | Basis |" in text
+    assert "| 1 | Open the list | It shows | rule |" in text
+    assert "| 2 | Press \\| share | A link appears | observed |" in text
+    assert "A list exists" in text
+    assert re.search(r"Knowledge: \[knowledge-[0-9a-f]{8} v1\]", text)
+    assert re.search(r"\| knowledge \| knowledge-[0-9a-f]{8} \| 1 \| Sharing \|", text)
+    [(name, text)] = export_md.render(svc, "test", explored["t1"], 2, now=NOW).items()
+    assert name == f"{explored['t1']}-v2.md" and "version: 2\n" in text and "# Share a list with a link" in text
+    [(_, text)] = export_md.render(svc, "test", explored["t2"], now=NOW).items()
+    assert "version: 1\n" in text and "version 1, draft" in text  # no approved version: the latest
+    with pytest.raises(Exception):
+        export_md.render(svc, "test", explored["t1"], 9, now=NOW)
+
+
+def test_export_session_tests_md(svc, explored):
+    files = export_md.render(svc, "tests", explored["session"], now=NOW)
+    d = f"{explored['session']}/tests"
+    assert sorted(files) == sorted([f"{d}/{explored['t1']}.md", f"{d}/{explored['t2']}.md", f"{d}/index.md"])
+    index = files[f"{d}/index.md"]
+    assert explored["t3"] not in index  # made outside the session
+    assert f"[{explored['t1']} v1]" in index and f"[{explored['t2']} v1]" in index
+    assert f"| {explored['t1']}.md |" in index
+    assert 'session: "%s"' % explored["session"] in index.split("---")[1]
+
+
+def test_export_project_tests_writes_files_and_index(svc, explored, tmp_path):
+    res = export_md.export(svc, "tests", None, out_dir=tmp_path, project="ACME")
+    assert res.path == tmp_path / "ACME" / "tests"
+    assert sorted(p.name for p in res.files) == sorted(
+        ["index.md", f"{explored['t1']}.md", f"{explored['t2']}.md", f"{explored['t3']}.md"])
+    one = (res.path / f"{explored['t1']}.md").read_text()
+    head = one.split("---")[1]
+    assert 'origin_session: "%s"' % explored["session"] in head and 'provenance: "recorded"' in head
+    assert [line.split(":")[0] for line in head.strip().splitlines()] == [
+        "project", "key", "version", "session", "author", "exported_at", "assay_version", "origin_session",
+        "provenance"]
+    unknown = (res.path / f"{explored['t3']}.md").read_text().split("---")[1]
+    assert "origin_session: null" in unknown and 'provenance: "unknown"' in unknown
+    assert "origin not recorded" in (res.path / "index.md").read_text()
+    with pytest.raises(Exception):
+        export_md.export(svc, "tests", None, out_dir=tmp_path)  # no scope
+
+
+def test_export_tests_by_area_and_cli(svc, explored, run_cli, tmp_path):
+    files = export_md.render(svc, "tests", None, area=explored["area"], now=NOW)
+    assert sorted(f.rsplit("/", 1)[1] for f in files) == sorted(["index.md", f"{explored['t1']}.md"])
+    out = run_cli("export", "md", "tests", "--project", "ACME", "--out", tmp_path / "o")
+    assert out["path"] == str(tmp_path / "o" / "ACME" / "tests") and len(out["files"]) == 4
+    out = run_cli("export", "md", "tests", explored["session"], "--out", tmp_path / "s")
+    assert out["path"] == str(tmp_path / "s" / explored["session"] / "tests") and len(out["files"]) == 3
+    out = run_cli("export", "md", "test", explored["t1"], "--version", 2, "--out", tmp_path / "t")
+    assert out["path"].endswith(f"{explored['t1']}-v2.md")
+
+
+def test_export_route_new_kinds(ui, svc, explored):
+    srv, port = ui
+    cookie = login(srv, port)
+    resp, payload = get(port, f"/api/export/test/{explored['t1']}", cookie)
+    assert resp.status == 200 and resp.getheader("Content-Type") == "text/markdown; charset=utf-8"
+    assert resp.getheader("Content-Disposition") == f'attachment; filename="{explored["t1"]}-v1.md"'
+    resp, payload = get(port, f"/api/export/test/{explored['t1']}?v=2", cookie)
+    assert resp.getheader("Content-Disposition") == f'attachment; filename="{explored["t1"]}-v2.md"'
+    resp, payload = get(port, f"/api/export/tests/{explored['session']}", cookie)
+    assert resp.getheader("Content-Type") == "application/zip"
+    assert resp.getheader("Content-Disposition") == f'attachment; filename="{explored["session"]}.zip"'
+    names = sorted(zipfile.ZipFile(io.BytesIO(payload)).namelist())
+    assert names == sorted(f"{explored['session']}/tests/{n}" for n in
+                           ("index.md", f"{explored['t1']}.md", f"{explored['t2']}.md"))
+    assert get(port, "/api/export/test/ACME-T99", cookie)[0].status == 404

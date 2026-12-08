@@ -92,6 +92,14 @@ function VersionHeader({ test, versions }) {
     ${others.length ? html` <span class="muted">${others.map((v) => `v${v.version} ${v.status}`).join(" · ")}</span>` : null}`;
 }
 
+// Where the test came from: "From S (how it is known)", "probably from S (by time)" or "origin not recorded".
+function Origin({ project, test }) {
+  if (!test.origin_session || test.provenance === "unknown") return "origin not recorded";
+  const link = html`<a href=${`#/p/${enc(project)}/sessions/${enc(test.origin_session)}`}>${test.origin_session}</a>`;
+  if (test.provenance === "inferred") return html`probably from ${link} (by time)`;
+  return html`From ${link} (${test.provenance})`;
+}
+
 function Basis({ step }) {
   if (step.basis === "observed") {
     return html`<span class="pill warn" title="Describes what the app does today; it may include bugs">observed only</span>`;
@@ -366,6 +374,7 @@ export function TestDetailPage({ project, testKey }) {
       <h1>${t.title}</h1>
       <${VersionHeader} test=${t} versions=${d.versions} />
     </div>
+    <div class="row muted"><${Origin} project=${project} test=${t} /></div>
     <div class="actions">
       ${t.status !== "retired" ? html`<button type="button" class="btn" disabled=${busy} onClick=${edit}>Edit…</button>`
         : null}

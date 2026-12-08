@@ -19,7 +19,7 @@ from assay import __version__, config, network, paths, secrets
 from assay.errors import Invalid, NotFound
 from assay.ui import queries
 
-KINDS = ("artifact", "run", "execution", "questions", "session")
+KINDS = ("artifact", "run", "execution", "questions", "session", "test", "tests")
 EXCERPT_MAX = 200
 _KEYED = ("test", "artifact", "session", "bug", "execution", "area")  # kinds whose page is addressed by key
 
@@ -83,10 +83,10 @@ def _yaml(value) -> str:
     return json.dumps(_early(value), ensure_ascii=False)
 
 
-def _front(project, key, version, session, author, now: datetime) -> str:
+def _front(project, key, version, session, author, now: datetime, extra=()) -> str:
     stamp = (now if now.tzinfo else now.replace(tzinfo=timezone.utc)).astimezone(timezone.utc)
     rows = [("project", project), ("key", key), ("version", version), ("session", session), ("author", author),
-            ("exported_at", stamp.strftime("%Y-%m-%dT%H:%M:%SZ")), ("assay_version", __version__)]
+            ("exported_at", stamp.strftime("%Y-%m-%dT%H:%M:%SZ")), ("assay_version", __version__), *extra]
     return "---\n" + "".join(f"{k}: {_yaml(v)}\n" for k, v in rows) + "---\n"
 
 
@@ -371,6 +371,95 @@ def _session_docs(svc, key, now) -> dict[str, str]:
     return files
 
 
+# ---- tests ----
+
+def _pinned(svc, t):
+    """The version an export names: the latest approved one, else the latest."""
+    if t.status == "approved":
+        return t
+    history = svc.test_history(t.key)
+    return next((x for x in reversed(history) if x.status == "approved"), history[-1])
+
+
+def _origin_text(refs: _Refs, t) -> str:
+    """Where a test came from, worded as the test page words it."""
+    if not t.origin_session or t.provenance == "unknown":
+        return "origin not recorded"
+    session = refs.ref("session", t.origin_session, key=t.origin_session)
+    if t.provenance == "inferred":
+        return f"probably from {session} (by time)"
+    return f"From {session} ({t.provenance})"
+
+
+def _step_basis(s) -> str:
+    quote = s.citation.split("::", 1)[1] if s.citation and "::" in s.citation else None
+    return s.basis + (f", cites “{quote}”" if quote else "")
+
+
+def _test_text(svc, v, now) -> tuple[str, str]:
+    refs = _Refs(svc, v.project_key)
+    out = [_front(v.project_key, v.key, v.version, v.origin_session, v.author, now,
+                  [("origin_session", v.origin_session), ("provenance", v.provenance)]),
+           f"# {v.title}", "", f"_{v.key}, version {v.version}, {v.status}_", "", f"- Origin: {_origin_text(refs, v)}"]
+    if v.story_ref:
+        out.append(f"- Story: {v.story_ref}")
+    if v.areas:
+        out.append(f"- Areas: {', '.join(refs.ref('area', a, key=a) for a in v.areas)}")
+    if v.preconditions:
+        out += ["", "## Preconditions", "", v.preconditions.strip()]
+    out += ["", "## Steps", "", "| # | Action | Expected | Basis |", "| --- | --- | --- | --- |"]
+    out += [f"| {i} | {_cell(s.action)} | {_cell(s.expected)} | {_cell(_step_basis(s))} |"
+            for i, s in enumerate(v.steps, 1)]
+    if v.knowledge_revision_ids:
+        with svc.db.connect() as conn:
+            revs = conn.execute("select item_id, version, title from knowledge_revisions where id = any(%s::uuid[]) "
+                                "order by created_at", (list(v.knowledge_revision_ids),)).fetchall()
+        out += ["", "Knowledge: " + ", ".join(refs.ref("knowledge", r["item_id"], version=r["version"], title=r["title"])
+                                               for r in revs)]
+    refs.from_object("test", v.key, v.version)
+    out += ["", refs.table()]
+    return f"{v.key}-v{v.version}.md", "\n".join(out)
+
+
+def _test_doc(svc, key, version, now) -> tuple[str, str]:
+    t = svc.get_test(key, version) if version is not None else _pinned(svc, svc.get_test(key))
+    return _test_text(svc, t, now)
+
+
+def _tests_docs(svc, ref, project, area, now) -> dict[str, str]:
+    """One file per test and an index, for a session's tests (`ref`), every test of a project or one area's."""
+    if sum(x is not None for x in (ref, project, area)) != 1:
+        raise Invalid("export tests needs exactly one scope: a session key, --project or --area")
+    session = None
+    if ref:
+        session = svc.get_session(ref)
+        project, label, folder = session.project_key, session.key, f"{session.key}/tests"
+        tests = [t for t in svc.list_tests(project) if t.origin_session == session.key]
+    elif project:
+        label, folder = project, f"{project}/tests"
+        tests = svc.list_tests(project)
+    else:
+        a = svc.get_area(area)
+        project, label, folder = a.project_key, a.key, f"{a.project_key}/tests/{a.key}"
+        tests = svc.list_tests(project, area=a.key)
+    refs = _Refs(svc, project)
+    files: dict[str, str] = {}
+    out = [_front(project, label, None, session.key if session else None, None, now),
+           f"# Tests of {label}" + (f": {session.title}" if session and session.title else ""), "",
+           f"{len(tests)} test{'' if len(tests) == 1 else 's'}.", ""]
+    if tests:
+        out += ["| Test | Version | Status | Title | Origin | File |", "| --- | --- | --- | --- | --- | --- |"]
+    for t in tests:
+        v = _pinned(svc, t)
+        file = f"{v.key}.md"
+        files[f"{folder}/{file}"] = _test_text(svc, v, now)[1]
+        out.append(f"| {refs.ref('test', v.key, key=v.key, version=v.version, title=v.title)} | {v.version} | "
+                   f"{v.status} | {_cell(v.title)} | {_cell(_origin_text(refs, v))} | {file} |")
+    out += ["", refs.table()]
+    files[f"{folder}/index.md"] = "\n".join(out)
+    return files
+
+
 # ---- the secrets pass ----
 
 def _mask(name: str, text: str, values: list[str]) -> tuple[str, list[str]]:
@@ -384,13 +473,21 @@ def _mask(name: str, text: str, values: list[str]) -> tuple[str, list[str]]:
     return text, hits + [f"{name}: token pattern"] * tokens
 
 
-def _build(svc, kind, ref, version, now, assets=None) -> dict[str, str]:
+def _build(svc, kind, ref, version, now, assets=None, project=None, area=None) -> dict[str, str]:
     if kind not in KINDS:
         raise Invalid(f"export kind must be one of {list(KINDS)}")
-    if version is not None and kind != "artifact":
-        raise Invalid("--version applies to artifacts only")
+    if version is not None and kind not in ("artifact", "test"):
+        raise Invalid("--version applies to artifacts and tests only")
+    if (project or area) and kind != "tests":
+        raise Invalid("--project and --area apply to tests only")
+    if ref is None and kind != "tests":
+        raise Invalid(f"export {kind} needs a key")
     now = now or datetime.now(timezone.utc)
-    if kind == "artifact":
+    if kind == "tests":
+        return _tests_docs(svc, ref, project, area, now)
+    if kind == "test":
+        name, text = _test_doc(svc, ref, version, now)
+    elif kind == "artifact":
         name, text = _artifact_doc(svc, ref, version, now)
     elif kind == "run":
         name, text = _run_doc(svc, svc._uuid(ref, "run id"), now, assets)
@@ -403,11 +500,12 @@ def _build(svc, kind, ref, version, now, assets=None) -> dict[str, str]:
     return {name: text}
 
 
-def render_masked(svc, kind, ref, version=None, *, now=None, assets=None) -> tuple[dict[str, str], list[str]]:
+def render_masked(svc, kind, ref, version=None, *, now=None, assets=None, project=None,
+                  area=None) -> tuple[dict[str, str], list[str]]:
     values, masked, out = secrets.known_values(), [], {}
     token = _VALUES.set(values)
     try:
-        files = _build(svc, kind, ref, version, now, assets)
+        files = _build(svc, kind, ref, version, now, assets, project, area)
     finally:
         _VALUES.reset(token)
     for name, text in files.items():
@@ -416,14 +514,15 @@ def render_masked(svc, kind, ref, version=None, *, now=None, assets=None) -> tup
     return out, masked
 
 
-def render(svc, kind, ref, version=None, *, now=None) -> dict[str, str]:
+def render(svc, kind, ref, version=None, *, now=None, project=None, area=None) -> dict[str, str]:
     """Relative file name -> text, after the secrets pass."""
-    return render_masked(svc, kind, ref, version, now=now)[0]
+    return render_masked(svc, kind, ref, version, now=now, project=project, area=area)[0]
 
 
-def export(svc, kind, ref, version=None, out_dir=None, with_evidence=False) -> ExportResult:
+def export(svc, kind, ref, version=None, out_dir=None, with_evidence=False, project=None, area=None) -> ExportResult:
     """Write the export under `out_dir` (default `~/.assay/exports/`). With `with_evidence` a run's screenshots are
-    copied to `assets/` and linked; page HTML is never copied."""
+    copied to `assets/` and linked; page HTML is never copied. Tests take one scope: a session `ref`, `project` or
+    `area`, and are written to `<project>/tests/` (a session's under its key)."""
     root = Path(out_dir) if out_dir else paths.exports_dir()
     copies: dict[str, tuple[Path, str]] = {}
     links: dict[str, str] = {}
@@ -433,7 +532,7 @@ def export(svc, kind, ref, version=None, out_dir=None, with_evidence=False) -> E
                 src = svc.evidence_file(ev["id"])[0]
                 name = f"assets/{ev['id'][:8]}-{re.sub(r'[^A-Za-z0-9]+', '-', ev['label']).strip('-')[:40]}{src.suffix}"
                 copies[ev["id"]], links[ev["id"]] = (src, name), name
-    files, masked = render_masked(svc, kind, ref, version, assets=links)
+    files, masked = render_masked(svc, kind, ref, version, assets=links, project=project, area=area)
     written = []
     for name, text in files.items():
         target = root / name
@@ -445,5 +544,5 @@ def export(svc, kind, ref, version=None, out_dir=None, with_evidence=False) -> E
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(src, target)
         written.append(target)
-    path = root / ref if kind == "session" else written[0]
+    path = root / ref if kind == "session" else written[0].parent if kind == "tests" else written[0]
     return ExportResult(path, written, masked)

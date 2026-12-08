@@ -73,7 +73,7 @@ export function TrialRunList({ project, runs, showTest = true }) {
 const TRIAL_WORDS = [["runnable", "runnable"], ["mismatch", "mismatch"], ["not_runnable", "not runnable"], ["data_issue", "Data issue"],
                      ["unfinished", "unfinished"], ["not_run", "not run yet"]];
 
-function TrialCounts({ verdicts }) {
+export function TrialCounts({ verdicts }) {
   const parts = TRIAL_WORDS.filter(([k]) => verdicts[k]).map(([k, label]) => html`<span class=${verdictClass(k)}>
     ${verdicts[k]} ${label}</span>`);
   return parts.length ? parts.reduce((acc, x, i) => (i ? [...acc, " · ", x] : [x]), []) : html`<span class="muted">—</span>`;

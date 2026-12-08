@@ -1156,29 +1156,46 @@ def session_page(svc, key: str) -> dict:
 
 
 def _exploration_session(svc, session) -> dict:
-    """What an exploration session adds: the exploration itself, the tests it made, the knowledge it recorded and its
-    trial rounds."""
+    """What an exploration session adds: the exploration itself with its budget used, the tests it made (at their
+    latest version), the knowledge it recorded, its trial rounds with their verdicts, and the runs of the session."""
     with svc.db.connect() as conn:
         e = conn.execute("select * from explorations where session_id = %s", (session.id,)).fetchone()
-        tests = conn.execute("""select t.key, v.version, v.title, v.status, v.provenance
+        tests = conn.execute("""select t.key, lv.version, lv.title, lv.status, v.provenance
                                 from test_versions v join tests t on t.id = v.test_id
+                                join test_versions lv on lv.test_id = t.id
+                                 and lv.version = (select max(version) from test_versions where test_id = t.id)
                                 where v.session_id = %s and v.version = 1 order by t.seq""", (session.id,)).fetchall()
-        knowledge = conn.execute("""select r.item_id, r.title, r.version, r.status from knowledge_revisions r
+        knowledge = conn.execute("""select r.item_id, i.type, r.title, r.version, r.status
+                                    from knowledge_revisions r join knowledge_items i on i.id = r.item_id
                                     where r.item_id in (select item_id from knowledge_revisions where session_id = %s)
                                       and r.version = (select max(version) from knowledge_revisions
                                                        where item_id = r.item_id)
                                     order by r.created_at""", (session.id,)).fetchall()
         rounds = conn.execute("""select r.key, r.goal, r.environment, r.status, r.created_at,
-                                        (select count(*) from trial_round_tests m where m.round_id = r.id) as tests
+                                        (select count(*) from trial_round_tests m where m.round_id = r.id) as tests,
+                                        coalesce((select array_agg(x.verdict order by x.created_at) from runs x
+                                                  where x.trial_round_id = r.id and x.voided_at is null), '{}')
+                                          as verdicts
                                  from trial_rounds r where r.exploration_id = %s order by r.seq""",
                               (e["id"] if e else None,)).fetchall()
+        runs = conn.execute("""select r.id, t.key as test_key, v.version, r.verdict, r.status, r.environment,
+                                      r.created_at, tr.key as round_key
+                               from runs r join test_versions v on v.id = r.test_version_id
+                               join tests t on t.id = v.test_id left join trial_rounds tr on tr.id = r.trial_round_id
+                               where (r.session_id = %s or r.trial_round_id in (select id from trial_rounds where exploration_id = %s))
+                                 and r.voided_at is null order by r.created_at""",
+                            (session.id, e["id"] if e else None)).fetchall()
     exploration = None
     if e:
+        left = svc.budget_left(e["id"])
         exploration = {"id": e["id"], "goal": e["goal"], "environment": e["environment"], "roles": e["roles"],
                        "counts": e["counts"], "status": e["status"], "created_at": e["created_at"],
-                       "finished_at": e["finished_at"]}
+                       "finished_at": e["finished_at"], "budget_minutes": e["budget_minutes"],
+                       "budget_entries": e["budget_entries"], "entries_used": e["budget_entries"] - left["entries"],
+                       "minutes_left": left["minutes"]}
     return {"exploration": exploration, "tests_created": [dict(t) for t in tests],
-            "knowledge": [dict(k) for k in knowledge], "trial_rounds": [dict(r) for r in rounds]}
+            "knowledge": [dict(k) for k in knowledge], "trial_rounds": [dict(r) for r in rounds],
+            "runs": [dict(r) for r in runs]}
 
 
 def artifact_page(svc, key: str, version: int | None = None) -> dict:
