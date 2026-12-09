@@ -71,6 +71,13 @@ class ArtifactsMixin(ServiceBase):
             conn.execute("""select 1 from artifacts a join projects p on p.id = a.project_id
                             where p.key = %s and a.seq = %s for update of a""", (project, seq))
         row = conn.execute(A_SELECT + " where p.key = %s and a.seq = %s", (project, seq)).fetchone()
+        if not row:  # an old key (an import renumbered it) follows its alias, as every other kind does
+            try:
+                found = self._resolve_key(conn, "artifact", key, project_id)
+            except NotFound:
+                found = None
+            if found:
+                row = conn.execute(A_SELECT + " where a.id = %s", (found["id"],)).fetchone()
         if not row or (project_id is not None and row["project_id"] != project_id):
             raise NotFound(f"artifact {key} does not exist")
         return row

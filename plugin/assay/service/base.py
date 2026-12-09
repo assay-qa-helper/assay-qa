@@ -96,3 +96,13 @@ class ServiceBase:
         if via_alias and (key, row["key"]) not in self.alias_hits:
             self.alias_hits.append((key, row["key"]))
         return row
+
+    def _area_filter_key(self, conn, project_id: UUID, area: str | None) -> str | None:
+        """The key an area filter (`list_tests(area=)` and the like) compares with: an old area key (folded or
+        renumbered by an import) becomes the area's current key. `none`, an unknown key, or no filter stay as given."""
+        if not area or area == "none":
+            return area
+        try:
+            return self._resolve_key(conn, "area", area, project_id)["key"]
+        except NotFound:
+            return area

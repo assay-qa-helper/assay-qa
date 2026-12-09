@@ -2,7 +2,7 @@
 import { useState } from "./vendor/htm-preact-standalone.mjs";
 import { post } from "./api.mjs";
 import {
-  html, enc, plural, useFetch, useProject, useGuard, Loading, notify, confirmDialog, nameDialog, openDialog,
+  html, enc, plural, useFetch, useProject, useGuard, useAliasRedirect, Loading, notify, confirmDialog, nameDialog, openDialog,
   copyRunCommand,
 } from "./components.mjs";
 import { TestList, COLUMNS, bulk, pickCollection, addTestsDialog } from "./testlist.mjs";
@@ -86,7 +86,8 @@ export function SetDetailPage({ project, setKey }) {
   const state = useFetch(`/api/sets/${enc(setKey)}`);
   const [busy, guard] = useGuard();
   const d = state.data;
-  if (!d) return html`<${Loading} state=${state} />`;
+  const moving = useAliasRedirect(d, "sets");
+  if (!d || moving) return html`<${Loading} state=${state} />`;
   const s = d.set;
 
   const rename = guard(async () => {

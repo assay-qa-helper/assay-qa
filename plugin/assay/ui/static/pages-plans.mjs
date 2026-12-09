@@ -4,7 +4,7 @@
 import { useMemo, useState } from "./vendor/htm-preact-standalone.mjs";
 import { post } from "./api.mjs";
 import {
-  html, enc, when, plural, useFetch, useProject, useGuard, Loading, notify, nameDialog, openDialog, pickDialog,
+  html, enc, when, plural, useFetch, useProject, useGuard, useAliasRedirect, Loading, notify, nameDialog, openDialog, pickDialog,
   copyRunCommand, countLine, verdictClass,
 } from "./components.mjs";
 import { TestList, COLUMNS, bulk, addTestsDialog } from "./testlist.mjs";
@@ -106,7 +106,8 @@ export function PlanDetailPage({ project, planKey }) {
   const [tab, setTab] = useState("tests");
   const d = state.data;
   const byKey = useMemo(() => Object.fromEntries(((d && d.standing) || []).map((s) => [s.test_key, s])), [d]);
-  if (!d) return html`<${Loading} state=${state} />`;
+  const moving = useAliasRedirect(d, "plans");
+  if (!d || moving) return html`<${Loading} state=${state} />`;
   const p = d.plan;
   const latestStart = d.history.length ? Date.parse(d.history[0].created_at) : null; // rounds come newest first
 

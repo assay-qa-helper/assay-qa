@@ -214,13 +214,13 @@ def test_page_writes_answer(seeded):
     assert _call(port, "GET", "/api/projects")[0].status == 401  # no cookie: the page shows "Assay UI stopped or signed out"
 
 
-def _render(seeded, steps, canned=None, storage_throws=False):
+def _render(seeded, steps, canned=None, storage_throws=False, storage=None):
     """Render the page in node (fake DOM, no network); the canned API answers come from the real server here."""
     node = shutil.which("node")
     if not node:
         pytest.skip("node is not installed")
     port, cookie = seeded["port"], seeded["cookie"]
-    fixtures = {"responses": dict(canned or {}), "steps": steps, "storage_throws": storage_throws}
+    fixtures = {"responses": dict(canned or {}), "steps": steps, "storage_throws": storage_throws, "storage": storage or {}}
     harness = Path(__file__).parent / "ui_render" / "render.mjs"
     for _ in range(6):
         path = Path(seeded["tmp"]) / "fixtures.json"
@@ -2002,3 +2002,62 @@ def test_archived_project_is_read_only_and_picker_toggle(seeded, svc):
     assert "Show archived" in home["text"]
     assert "GET /api/projects?archived=1" in result["calls"]
     assert "archived" in old["text"].lower() and "shipped and done" in old["text"]
+
+
+def test_old_keys_redirect_to_the_project_the_record_lives_in(seeded, svc):
+    """An old key (renumbered or folded by an import) answers {redirect, project}; the pages of tests, areas, sets and
+    plans follow it, whatever project the old key's prefix names."""
+    from tests.test_registry import _row
+
+    svc.create_project("SHOP", "Shop", {})  # the project the old keys came from (its sibling calls still answer)
+    with svc.db.connect() as conn:
+        pid = conn.execute("select id from projects where key = 'ACME'").fetchone()["id"]
+        for kind, old, new in (("test", "SHOP-T9", seeded["t1"]), ("area", "SHOP-A9", seeded["area"]),
+                               ("test_set", "SHOP-S9", seeded["set"]), ("test_plan", "SHOP-P9", seeded["plan"])):
+            _row(conn, "key_aliases", project_id=pid, kind=kind, old_key=old, new_key=new)
+    for path, old, want in (("tests", "SHOP-T9", seeded["t1"]), ("areas", "SHOP-A9", seeded["area"]),
+                            ("sets", "SHOP-S9", seeded["set"]), ("plans", "SHOP-P9", seeded["plan"])):
+        result = _render(seeded, [{"hash": f"#/p/SHOP/{path}/{old}"}])
+        assert result["steps"][0]["hash"] == f"#/p/ACME/{path}/{want}"
+
+
+def test_db_switch_summary_shows_once_when_the_address_changed(seeded):
+    db = {"ok": True, "mode": "remote", "url": "assay@db.example.com:5432/assay", "server_version": "16.2",
+          "schema_version": 35, "latest_schema": 35, "projects": 1, "size_bytes": 1, "blob_bytes": 0, "imported": []}
+    report = {"ok": True, "active_project_missing": True, "suggestions": ["assay import --from previous --map ZED=new --dry-run"],
+              "projects": {"here": [{"key": "ACME", "name": "Acme", "tests": 2, "knowledge": 1, "archived": False,
+                                     "archive_note": None}],
+                           "left": [{"key": "ZED", "name": "Zed", "tests": 0, "knowledge": 3, "archived": False,
+                                     "archive_note": None}]}}
+    canned = {"GET /api/db": db, "GET /api/db/report": report}
+    steps = [{"hash": "#/"}]
+    changed = _render(seeded, steps, canned, storage={"assay.lastDb": "me@localhost:5432/old"})
+    text = changed["steps"][0]["text"]
+    for want in ("The database changed", "assay@db.example.com:5432/assay", "Projects here", "ACME · Acme",
+                 "Projects in the database you left", "ZED · Zed", "assay import --from previous --map ZED=new --dry-run",
+                 "assay project use KEY"):
+        assert want in text, want
+    same = _render(seeded, steps, canned, storage={"assay.lastDb": "assay@db.example.com:5432/assay"})
+    assert "The database changed" not in same["steps"][0]["text"]
+    first = _render(seeded, steps, canned)  # nothing remembered yet: remembered silently, nothing shown
+    assert "The database changed" not in first["steps"][0]["text"]
+    blocked = _render(seeded, steps, canned, storage_throws=True)  # storage blocked: no banner, no crash
+    assert "The database changed" not in blocked["steps"][0]["text"]
+
+
+def test_import_preview_artifact_shows_categories_as_tables(seeded):
+    data = {"tables": {"tests": {"create": 2, "already_present": 1}, "knowledge_items": {"create": 1, "mark": 2}},
+            "conflicts": [{"summary": "session ACME-1 changed on both sides", "decision": None}],
+            "renumbered": [{"kind": "test", "old_key": "ACME-T1", "new_key": "ACME-T7"}],
+            "omitted": [{"summary": "one revision left out"}]}
+    art = {"ok": True, "artifact": {"key": "ACME-D9", "kind": "import_preview", "project": "ACME", "session": None,
+                                    "approved_version": None, "latest_version": 1},
+           "version": {"version": 1, "title": "Import preview: ACME into ACME", "status": "draft", "author": "tester",
+                       "created_at": "2026-12-10T10:00:00+00:00", "posts": [], "body_md": "# Import preview", "data": data},
+           "history": [{"version": 1, "status": "draft", "title": "T", "author": "tester",
+                        "created_at": "2026-12-10T10:00:00+00:00"}],
+           "refs": {"from": [], "to": []}}
+    text = _render(seeded, [{"hash": "#/p/ACME/artifacts/ACME-D9"}], {"GET /api/artifacts/ACME-D9?": art})["steps"][0]["text"]
+    for want in ("Rows by table", "knowledge_items", "already present", "Renumbered keys", "ACME-T1 → ACME-T7",
+                 "session ACME-1 changed on both sides", "needs a decision", "one revision left out"):
+        assert want in text, want

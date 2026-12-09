@@ -277,6 +277,7 @@ class FrontierMixin(ServiceBase):
     def list_frontier(self, project: str, area: str | None = None, status: str | None = None) -> list[FrontierEntry]:
         stale_days = int(((self.get_project(project).settings or {}).get("exploration") or {}).get("stale_days", 30))
         with self.db.connect() as conn:
+            area = self._area_filter_key(conn, self._project_row(conn, project)["id"], area)
             rows = conn.execute(FRONTIER_SELECT + """
                 where p.key = %s and (%s::text is null or a.key = %s)
                 order by f.created_at, f.id""", (project, area, area)).fetchall()

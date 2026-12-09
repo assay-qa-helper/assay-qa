@@ -502,6 +502,7 @@ class KnowledgeMixin(ServiceBase):
         the current revision of its items (the story's own view of the product)."""
         with self.db.connect() as conn:
             pid = self._project_row(conn, project)["id"]
+            area = self._area_filter_key(conn, pid, area)
             if for_story:
                 rows = [r for r in self._current_for_story(conn, pid, for_story).values()
                         if (type is None or r["type"] == type) and (status is None or r["status"] == status)

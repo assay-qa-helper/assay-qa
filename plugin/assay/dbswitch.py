@@ -285,3 +285,17 @@ def _put_secret(alias: str, value: str | None) -> None:
         config.set_secret(alias, value)
     else:
         config.delete_secret(alias)
+
+
+def ui_report(cfg: dict, db: Database) -> dict:
+    """The same summary `db use` printed, for the UI after it sees the database change: this UI's own database, and the
+    one `database_previous` names (the one the switch left), when that is another database."""
+    previous = cfg.get("database_previous")
+    left = None
+    if previous and _identity(previous) != _identity(_current(cfg)):
+        try:
+            left = Database.open({**cfg, "database_url": None}) if previous == "local" else Database(
+                previous, config.stored_secret(PREVIOUS_PASSWORD_ALIAS), connect_timeout=CONNECT_TIMEOUT)
+        except Exception as exc:  # noqa: BLE001
+            return {**report(db, None, cfg.get("active_project")), "left_unreadable": str(exc)}
+    return report(db, left, cfg.get("active_project"))

@@ -236,6 +236,12 @@ def _sessions(svc, project: str, q: dict) -> dict:
                           "created_by": s.created_by, "last_activity": _plain(s.updated_at)} for s in rows]}
 
 
+def _db_report(svc) -> dict:
+    from assay import config, dbswitch
+
+    return dbswitch.ui_report(config.load(), svc.db)
+
+
 def _db_status(svc) -> dict:
     """The database this UI is reading: mode, URL (redacted) and figures all from its own connection."""
     from assay import config, dbswitch
@@ -249,6 +255,7 @@ GET_ROUTES: list[tuple[str, Callable[..., Any]]] = [
                                        "user": svc.actor.name}),
     (rf"/api/marks/{ID}", lambda svc, q, i: queries.pair_mark_view(svc, i)),
     (r"/api/db", lambda svc, q: _db_status(svc)),
+    (r"/api/db/report", lambda svc, q: _db_report(svc)),
     (rf"/api/p/{KEY}/summary", lambda svc, q, p: _summary(svc, p)),
     (rf"/api/p/{KEY}/tests", lambda svc, q, p: _search(svc, p, q)),
     (rf"/api/p/{KEY}/groups", lambda svc, q, p: {"groups": queries.group_counts(
@@ -261,9 +268,9 @@ GET_ROUTES: list[tuple[str, Callable[..., Any]]] = [
     (rf"/api/p/{KEY}/trial-rounds/{KEY}", lambda svc, q, p, r: queries.trial_round(svc, p, r)),
     (rf"/api/p/{KEY}/sets", lambda svc, q, p: {"sets": [s.to_dict() for s in svc.list_sets(p)]}),
     (rf"/api/p/{KEY}/sets/suggested", lambda svc, q, p: {"suggestions": svc.suggest_sets(p)}),
-    (rf"/api/sets/{KEY}", lambda svc, q, s: {"set": svc.get_set(s).to_dict()}),
+    (rf"/api/sets/{KEY}", queries.following_alias("test_set", lambda svc, s: {"set": svc.get_set(s).to_dict()})),
     (rf"/api/p/{KEY}/plans", lambda svc, q, p: {"plans": [x.to_dict() for x in svc.list_plans(p)]}),
-    (rf"/api/plans/{KEY}", lambda svc, q, p: _plan(svc, p)),
+    (rf"/api/plans/{KEY}", queries.following_alias("test_plan", _plan)),
     (rf"/api/p/{KEY}/executions", lambda svc, q, p: {"executions": [e.to_dict() for e in svc.list_executions(
         p, _one(q, "plan"), _one(q, "status"))]}),
     (rf"/api/executions/{KEY}", lambda svc, q, e: _execution(svc, e)),
@@ -272,7 +279,7 @@ GET_ROUTES: list[tuple[str, Callable[..., Any]]] = [
     (rf"/api/evidence/{ID}/view", lambda svc, q, e: _page_html_view(svc, e)),
     (rf"/api/p/{KEY}/approvals", lambda svc, q, p: queries.approvals(svc, p)),
     (rf"/api/p/{KEY}/areas", lambda svc, q, p: queries.area_overview(svc, p, _flag(q, "include_retired"))),
-    (rf"/api/areas/{KEY}", lambda svc, q, a: queries.area_detail(svc, a)),
+    (rf"/api/areas/{KEY}", queries.following_alias("area", queries.area_detail)),
     (rf"/api/p/{KEY}/area-suggestions", lambda svc, q, p: {"suggestions": queries.area_suggestions(
         svc, p, _one(q, "status") or "open")}),
     (rf"/api/p/{KEY}/knowledge", lambda svc, q, p: queries.knowledge_list(
@@ -282,7 +289,7 @@ GET_ROUTES: list[tuple[str, Callable[..., Any]]] = [
     (rf"/api/knowledge/{ID}", lambda svc, q, i: queries.knowledge_detail(svc, i)),
     (rf"/api/p/{KEY}/bugs", lambda svc, q, p: {"bugs": [b.to_dict() for b in svc.list_bugs(
         p, _one(q, "status") or None, _one(q, "test") or None, _one(q, "run") or None)]}),
-    (rf"/api/bugs/{KEY}", lambda svc, q, b: queries.bug_detail(svc, b)),
+    (rf"/api/bugs/{KEY}", queries.following_alias("bug", queries.bug_detail)),
     (rf"/api/p/{KEY}/sessions", lambda svc, q, p: _sessions(svc, p, q)),
     (rf"/api/sessions/{KEY}", lambda svc, q, k: queries.session_page(svc, k)),
     (rf"/api/artifacts/{KEY}", lambda svc, q, k: queries.artifact_page(svc, k, _opt_int(q, "v"))),

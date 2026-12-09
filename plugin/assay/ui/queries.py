@@ -88,9 +88,23 @@ def resolve_key(conn, kind: str, key: str, project_id=None, missing: str | None 
 
 
 def alias_redirect(conn, kind: str, key: str) -> dict | None:
-    """{"redirect": new_key} when `key` is an old key that now names another record, else None (the page loads it)."""
+    """{"redirect": new_key, "project": its project key} when `key` is an old key that now names another record,
+    else None (the page loads it). The page builds its address from `project`: the old key's prefix may name a
+    project the record no longer lives in."""
     row, via_alias = resolve_key_row(conn, kind, key)
-    return {"redirect": row["key"]} if via_alias else None
+    if not via_alias:
+        return None
+    project = conn.execute("select key from projects where id = %s", (row["project_id"],)).fetchone()["key"]
+    return {"redirect": row["key"], "project": project}
+
+
+def following_alias(kind: str, load):
+    """A route handler for a detail page of `kind`: an old key answers the redirect, any other key loads the page."""
+    def handler(svc, q, key):
+        with svc.db.connect() as conn:
+            redirect = alias_redirect(conn, kind, key)
+        return redirect or load(svc, key)
+    return handler
 
 
 def _project(conn, key):

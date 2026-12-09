@@ -1324,3 +1324,12 @@ def test_projects_archived_toggle_route(ui, svc):
     assert [p["key"] for p in shown] == ["ACME", "OLD"]
     summary = js(get(port, "/api/p/OLD/summary", cookie)[1])["project"]
     assert summary["archived_at"] and summary["archive_note"] == "done"
+
+
+def test_api_db_report(ui, project):
+    srv, port = ui
+    cookie = login(srv, port)
+    resp, payload = get(port, "/api/db/report", cookie)
+    body = js(payload)
+    assert resp.status == 200 and [p["key"] for p in body["projects"]["here"]] == ["ACME"]
+    assert body["projects"]["left"] == [] and body["suggestions"] == [] and body["active_project_missing"] is False

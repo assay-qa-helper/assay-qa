@@ -383,7 +383,7 @@ class TestsMixin(ServiceBase):
         if marks not in (None, "obsolete", "needs_change"):
             raise Invalid("marks must be obsolete or needs_change")
         with self.db.connect() as conn:
-            self._project_row(conn, project)
+            area = self._area_filter_key(conn, self._project_row(conn, project)["id"], area)
             rows = conn.execute(f"""select * from (select distinct on (x.test_id) x.* from ({TV_SELECT}) x
                                     where x.project_key = %s order by x.test_id, x.version desc) cur
                                     where (%s::text is null or status = %s)

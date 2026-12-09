@@ -5,7 +5,7 @@
 import { useState } from "./vendor/htm-preact-standalone.mjs";
 import { post } from "./api.mjs";
 import {
-  html, enc, when, useFetch, useGuard, Loading, notify, confirmDialog, textDialog, openDialog, copyLine,
+  html, enc, when, useFetch, useGuard, useAliasRedirect, Loading, notify, confirmDialog, textDialog, openDialog, copyLine,
 } from "./components.mjs";
 
 const STATUSES = [["", "Open (draft or filed)"], ["draft", "Drafts"], ["filed", "Filed"], ["dismissed", "Dismissed"]];
@@ -79,7 +79,8 @@ function BugDetail({ project, bugKey }) {
   const state = useFetch(`/api/bugs/${enc(bugKey)}`);
   const [busy, guard] = useGuard();
   const d = state.data;
-  if (!d) return html`<${Loading} state=${state} />`;
+  const moving = useAliasRedirect(d, "bugs");
+  if (!d || moving) return html`<${Loading} state=${state} />`;
   const b = d.bug;
   const draft = b.status === "draft";
   const edit = guard(async () => {

@@ -102,7 +102,7 @@ def test_ui_test_page_by_alias_redirects(svc, project, db):
     with db.connect() as conn:
         _alias(conn, _pid(conn, "ACME"), "OLD-T1", t.key)
         assert queries.resolve_key(conn, "test", "OLD-T1")["key"] == t.key
-    assert api._test_detail(svc, "OLD-T1") == {"redirect": t.key}
+    assert api._test_detail(svc, "OLD-T1") == {"redirect": t.key, "project": "ACME"}
     assert api._test_detail(svc, t.key)["test"]["key"] == t.key
 
 
@@ -148,7 +148,7 @@ def test_live_alias_beats_archived_exact(svc, project, db, run_cli):
     with db.connect() as conn:
         row, via_alias = resolve_key_row(conn, "test", old.key)
         assert via_alias and row["key"] == new.key
-        assert queries.alias_redirect(conn, "test", old.key) == {"redirect": new.key}
+        assert queries.alias_redirect(conn, "test", old.key) == {"redirect": new.key, "project": "ACME"}
     assert svc.get_test(old.key).key == new.key
     assert svc.alias_hits == [(old.key, new.key)]
     assert run_cli("test", "show", old.key)["notices"] == [f"{old.key} is now {new.key}"]
@@ -175,3 +175,63 @@ def test_two_live_exacts_ambiguous_even_with_archived_third(svc, project, db):
     with db.connect() as conn:
         with pytest.raises(Invalid, match="ambiguous"):
             resolve_key_row(conn, "test", "X-1")
+
+
+# ---- Phase 6.1: old keys in the UI, the area filters and artifacts ------------------------------------------------
+
+
+def _aliased(svc, db, kind, old, new):
+    with db.connect() as conn:
+        _alias(conn, _pid(conn, "ACME"), old, new, kind=kind)
+
+
+def _get(svc, path):
+    return api.handle(lambda: svc, "GET", path, "", None)
+
+
+def test_ui_pages_redirect_old_keys_with_their_project(svc, project, db):
+    svc.create_project("SHOP", "Shop", {})
+    t = svc.draft_test("ACME", "One", "", STEPS)
+    area = svc.propose_area("ACME", "Checkout")
+    s = svc.create_set("ACME", "Smoke")
+    p = svc.create_plan("ACME", "Release")
+    b = svc.draft_bug("ACME", "Broken", "d")
+    for kind, new, path in (("test", t.key, "tests"), ("area", area.key, "areas"), ("test_set", s.key, "sets"),
+                            ("test_plan", p.key, "plans"), ("bug", b.key, "bugs")):
+        old = f"SHOP-{kind[:3].upper()}9"
+        _aliased(svc, db, kind, old, new)
+        assert _get(svc, f"/api/{path}/{old}") == {"redirect": new, "project": "ACME"}, kind
+        assert "redirect" not in _get(svc, f"/api/{path}/{new}")
+
+
+def test_area_filters_follow_aliases(svc, project, db):
+    area = svc.propose_area("ACME", "Checkout")
+    t = svc.draft_test("ACME", "One", "", STEPS)
+    svc.add_test_areas(t.key, [area.key])
+    kb = svc.propose_knowledge("ACME", "domain_rule", "Rule", "Body", [], area=area.key)
+    _aliased(svc, db, "area", "SHOP-A7", area.key)
+    assert [x.key for x in svc.list_tests("ACME", area="SHOP-A7")] == [t.key]
+    assert [x.item_id for x in svc.list_knowledge("ACME", area="SHOP-A7")] == [kb.item_id]
+    assert svc.list_tests("ACME", area="SHOP-A8") == [] and svc.list_knowledge("ACME", area="SHOP-A8") == []
+    assert svc.list_frontier("ACME", area="SHOP-A7") == []  # no entries, but the old key is accepted
+
+
+def test_frontier_filter_follows_area_alias(svc, project, db):
+    svc.update_project_settings("ACME", 1, {"environments": {"staging": "https://app.example.test/"},
+                                            "roles": {"member": {}}})
+    area = svc.propose_area("ACME", "Checkout")
+    e = svc.approve_exploration(svc.start_exploration("ACME", "staging", ["member"]).id)
+    [f] = svc.add_frontier(e.id, "/checkout", "Checkout", area=area.key)
+    _aliased(svc, db, "area", "SHOP-A7", area.key)
+    assert [x.id for x in svc.list_frontier("ACME", area="SHOP-A7")] == [f.id]
+
+
+def test_get_artifact_follows_alias(svc, project, db):
+    svc.open_session("ACME", "ACME-1", "A", "analysis")
+    a, _ = svc.save_artifact("ACME", session="ACME-1", kind="analysis", title="T", body_md="# One")
+    _aliased(svc, db, "artifact", "SHOP-D4", a.key)
+    got, version = svc.get_artifact("SHOP-D4")
+    assert got.key == a.key and version.version == 1
+    assert svc.alias_hits == [("SHOP-D4", a.key)]
+    with pytest.raises(NotFound):
+        svc.get_artifact("SHOP-D5")

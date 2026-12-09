@@ -2,7 +2,7 @@
 import { useEffect, useState } from "./vendor/htm-preact-standalone.mjs";
 import { post } from "./api.mjs";
 import {
-  html, enc, when, useFetch, useProject, Loading, Marks, PairMarkBadges, attempt, notify, confirmDialog, copyRunCommand, openDialog,
+  html, enc, when, useFetch, useProject, useAliasRedirect, Loading, Marks, PairMarkBadges, attempt, notify, confirmDialog, copyRunCommand, openDialog,
 } from "./components.mjs";
 import { TestList, EMPTY_FILTER, bulk, pickCollection, pickArea, needsChangeNote } from "./testlist.mjs";
 import { TrialRunList } from "./pages-executions.mjs";
@@ -292,11 +292,8 @@ export function TestDetailPage({ project, testKey }) {
   const [busy, setBusy] = useState(false);
   const d = state.data;
   // An old key (merged away) answers {redirect: new_key}; follow it to the test's page, in whichever project it lives.
-  const redirect = d && d.redirect;
-  useEffect(() => {
-    if (redirect) location.replace(`#/p/${enc(redirect.replace(/-T\d+$/, ""))}/tests/${enc(redirect)}`);
-  }, [redirect]);
-  if (!d || redirect) return html`<${Loading} state=${state} />`;
+  const moving = useAliasRedirect(d, "tests");
+  if (!d || moving) return html`<${Loading} state=${state} />`;
   const t = d.test;
   const marks = d.marks || {};
   const executions = execs.data ? execs.data.executions : [];
