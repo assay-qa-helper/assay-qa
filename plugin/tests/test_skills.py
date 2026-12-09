@@ -467,3 +467,11 @@ def test_no_skill_asks_for_an_inline_interpreter():
         text = doc.read_text(encoding="utf-8")
         assert "python3 -c" not in text and "python -c" not in text, doc
     assert "--id-only" in _skill("explorer")
+
+
+def test_executor_precondition_is_data_issue():
+    text = _skill("test-executor")
+    assert "an unmet precondition is never `fail`" in text.lower()
+    line = " ".join(text.split("anything observed", 1)[1].split("\n\n")[0].split())
+    assert "step-level or run-level" in line and "not a precondition or data problem" in line
+    assert "`data_issue`" in text.split("anything observed", 1)[0]  # the data_issue verdict is listed before it

@@ -1134,7 +1134,12 @@ def run_page(svc, run_id) -> dict:
             "attached_after_run": ev.attached_after_run}))
     steps = [{"step": n, "action": s["action"], "expected": s["expected"], "basis": s.get("basis", "rule")}
              for n, s in enumerate(row["test_steps"], 1)]
+    # failed on observations alone: steps were recorded, every one passed, and the run still carries observations
+    statuses = [s.get("status") for s in data.get("steps") or []]
+    run_level_only = bool(data.get("verdict") == "fail" and statuses and all(s == "passed" for s in statuses)
+                          and data.get("observations"))
     return {"run": data, "project": row["project_key"], "test_title": row["test_title"], "version_steps": steps,
+            "run_level_only": run_level_only,
             "evidence_by_step": groups, "requests_by_step": _network_counts(svc, run.evidence),
             "linked_bugs": svc.run_bugs(run.id)}
 

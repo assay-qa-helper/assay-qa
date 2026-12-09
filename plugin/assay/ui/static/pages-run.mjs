@@ -351,6 +351,7 @@ function Header({ d, onView }) {
     <div class="muted">v${run.test_version} · ${run.environment} · ${run.author} · ${when(run.finished_at || run.created_at)}
       ${run.execution_key ? html` · <a href=${`#/p/${enc(d.project)}/executions/${enc(run.execution_key)}`}>${run.execution_key}</a>`
         : ""}${run.kind === "trial" ? " · trial run" : ""}</div>
+    ${d.run_level_only ? html`<div class="muted">No step failed: failed on run-level observations.</div>` : null}
     ${run.voided_at ? html`<div class="void-banner" role="note"><b>Void:</b> ${run.void_reason}${run.replaced_by
       ? html` · replaced by <a href=${`#/runs/${enc(run.replaced_by)}`} target="_blank" rel="noopener">run ${String(run.replaced_by).slice(0, 8)} ↗</a>` : null}</div>` : null}
     ${run.video === "unavailable" ? html`<div class="muted small">Video unavailable: ${run.video_reason}</div>` : null}
