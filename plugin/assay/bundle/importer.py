@@ -243,23 +243,24 @@ def import_from(svc, which: str, mapping: dict[str, str], dry_run: bool = False,
                               "it was imported already, or was retired")
         uids = {r["key"]: r["uid"] for r in conn.execute(
             "select key, uid from projects where key = any(%s)", (sorted(mapping),)).fetchall()}
-    # a source project this database already took in (an earlier run whose source archive failed): never imported
-    # twice as a new project; only its source is still to be archived
-    prior: dict[str, dict] = {}
+    # a source project this database already took in (by file, or by an earlier run) must not come in again as a new
+    # project; mapped onto an existing project the normal import brings in only what is new
     with svc.db.connect() as conn:
         for key, uid in uids.items():
-            r = conn.execute("""select p.key, i.applied_at from imports i join projects p on p.id = i.project_id
-                                where i.source_project_uid = %s::uuid and not i.carried
-                                order by i.applied_at limit 1""", (str(uid),)).fetchone()
-            if r and (mapping[key] == NEW or mapping[key] == r["key"]):
-                prior[key] = {"src": key, "dst": r["key"], "status": "already_imported",
-                              "already_imported_at": r["applied_at"].isoformat(),
-                              "detail": f"already imported into {r['key']} on {r['applied_at'].isoformat()}"}
-    todo = {k: v for k, v in mapping.items() if k not in prior}
+            if mapping[key] != NEW:
+                continue
+            earlier = conn.execute("""select p.key, i.applied_at from imports i join projects p on p.id = i.project_id
+                                      where i.source_project_uid = %s::uuid and not i.carried
+                                      order by i.applied_at, p.key""", (str(uid),)).fetchall()
+            if earlier:
+                seen = ", ".join(f"{r['key']} on {r['applied_at'].date().isoformat()}" for r in earlier)
+                first = earlier[0]["key"]
+                raise Invalid(f"{key} was already imported into {seen}; map it there to bring in newer work: "
+                              f"--map {key}={first}" + (f" (or any of: {', '.join(r['key'] for r in earlier)})"
+                                                        if len({r['key'] for r in earlier}) > 1 else ""))
     with tempfile.TemporaryDirectory(prefix="assay-import-") as tmp:
         file = Path(tmp) / "from.assay"
-        if todo:
-            backup(src, file, sorted(todo), False)
+        backup(src, file, sorted(mapping), False)
         target = dbswitch.redact(svc.db.uri)
         today = date.today().isoformat()
         failures: list[dict] = []
@@ -275,13 +276,8 @@ def import_from(svc, which: str, mapping: dict[str, str], dry_run: bool = False,
                                  "hint": f"assay db use previous && assay project archive {p['src']} --note \"{note}\""})
 
         hint = _file_route(mapping, "conflicts need decisions, which --from cannot carry")
-        result = import_bundle(svc, file, todo, dry_run, None, archive_merged=False,
-                               after_project=None if dry_run else archive_source, conflict_hint=hint) if todo \
-            else {"bundle_sha": None, "dry_run": dry_run, "projects": [], "preview_artifacts": []}
-        for p in prior.values():
-            result["projects"].append(p)
-            if not dry_run:
-                archive_source(p)  # its source is unarchived (checked above): a failed archive of the earlier run
+        result = import_bundle(svc, file, mapping, dry_run, None, archive_merged=False,
+                               after_project=None if dry_run else archive_source, conflict_hint=hint)
     result["from"] = which
     if not dry_run:
         result["source_archive"] = failures

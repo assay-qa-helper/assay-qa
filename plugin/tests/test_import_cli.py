@@ -310,11 +310,12 @@ def test_rerun_archives_the_source_of_an_already_imported_project(run_cli, db, d
     assert first["source_archive"][0]["project"] == "ACME"
     assert _archive(db_b, "ACME")["archived_at"] is None
     restore_archive()
-    again = run_cli("import", "--from", "previous", "--map", "ACME=new")
+    again = run_cli("import", "--from", "previous", "--map", "ACME=ACME")
     assert again["source_archive"] == []
     assert _archive(db_b, "ACME")["archived_at"] is not None
     with db.connect() as conn:
         assert conn.execute("select count(*) n from projects").fetchone()["n"] == 1
+        assert conn.execute("select count(*) n from tests").fetchone()["n"] == _tests(db_b)
 
 
 def test_rerun_archive_failure_is_reported(run_cli, db, db_b, svc_b, tmp_path, monkeypatch):
@@ -322,5 +323,39 @@ def test_rerun_archive_failure_is_reported(run_cli, db, db_b, svc_b, tmp_path, m
     config.set_value("database_previous", db_b.uri)
     _down(monkeypatch)
     run_cli("import", "--from", "previous", "--map", "ACME=new")
-    again = run_cli("import", "--from", "previous", "--map", "ACME=new")
+    again = run_cli("import", "--from", "previous", "--map", "ACME=ACME")
     assert [f["project"] for f in again["source_archive"]] == ["ACME"] and "hint" in again["source_archive"][0]
+
+
+def _tests(database) -> int:
+    with database.connect() as conn:
+        return conn.execute("select count(*) n from tests").fetchone()["n"]
+
+
+def _earlier_file_import(run_cli, db, svc, svc_b, tmp_path):
+    """ACME (source) imported by file into X, which leaves the source live; the source then gains a test."""
+    from tests.test_merge_plan import _insert
+
+    file = make_bundle(svc_b, tmp_path)
+    _mk(svc, "XPROJ")
+    run_cli("import", str(file), "--map", "ACME=XPROJ")
+    before = _tests(db)
+    _insert(svc_b, "tests", project_id=_pid(svc_b.db, "ACME"), key="ACME-T900", seq=900, origin="story")
+    config.set_value("database_previous", svc_b.db.uri)
+    return before
+
+
+def test_from_after_a_file_import_brings_in_the_newer_work(run_cli, db, svc, svc_b, tmp_path):
+    before = _earlier_file_import(run_cli, db, svc, svc_b, tmp_path)
+    out = run_cli("import", "--from", "previous", "--map", "ACME=XPROJ")
+    assert out["projects"][0]["status"] == "applied" and out["source_archive"] == []
+    assert _tests(db) == before + 1
+    assert _archive(svc_b.db, "ACME")["archived_at"] is not None
+
+
+def test_from_new_after_an_earlier_import_refused_naming_the_targets(run_cli, db, svc, svc_b, tmp_path):
+    before = _earlier_file_import(run_cli, db, svc, svc_b, tmp_path)
+    out = run_cli("import", "--from", "previous", "--map", "ACME=new", ok=False)
+    msg = out["error"]["message"]
+    assert "ACME was already imported into XPROJ on" in msg and "--map ACME=XPROJ" in msg
+    assert _tests(db) == before and _archive(svc_b.db, "ACME")["archived_at"] is None
