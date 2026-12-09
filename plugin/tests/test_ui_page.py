@@ -929,7 +929,7 @@ def test_knowledge_page_list_detail_and_decisions(mapped):
                f"POST /api/knowledge/{item}/area": {"ok": True, "knowledge": {}}})
     listing, none, detail, area_set, area = result["steps"]
     for want in ("Knowledge", "1 item · 0 confirmed · 1 proposed · 0 disputed · 1 in no area", "Prices",
-                 "domain rule", "no area", "proposed v1", "Type", "Status", "Area"):
+                 "domain rule", "no area", "Assumption v1", "Type", "Status", "Area"):
         assert want in listing["text"], want
     assert "Prices" in none["text"]
     assert "GET /api/p/ACME/knowledge?area=none" in result["calls"]
@@ -1699,3 +1699,125 @@ def test_test_page_executions_tab_run_link_has_runlink_class(full):
     page = _render(full, [{"hash": f"#/p/ACME/tests/{full['t1']}", "click": ["Executions"]}])["steps"][0]
     links = [a for a in page["anchors"] if a["text"] == "Open run ↗"]
     assert links and all(a["class"] == "runlink" for a in links)
+
+
+# ---- knowledge evolution: proposals waiting beside a confirmed rule ----
+
+@pytest.fixture
+def evolving(seeded, svc):
+    """"Prices" confirmed at v2, with v3 waiting beside it: a proposal from an analysis session (changed body)."""
+    kb = seeded["kb"]
+    svc.revise_knowledge(kb.item_id, 1, status="confirmed")
+    sess = svc.open_session("ACME", "ACME-7", "A", "analysis")
+    svc.revise_knowledge(kb.item_id, 2, body="A price is positive and below 10000", session=sess.key)
+    return {**seeded, "item": str(kb.item_id), "session": sess.key}
+
+
+def _get(world, path):
+    resp, payload = _call(world["port"], "GET", path, cookie=world["cookie"])
+    assert resp.status == 200, (path, payload)
+    return json.loads(payload)
+
+
+def test_knowledge_evolution_accept_from_page(evolving, svc):
+    w = evolving
+    item, path = w["item"], f"/api/knowledge/{w['item']}"
+    before = _get(w, path)
+    svc.accept_proposal(item, 3, note="looks right")  # what the canned POST stands for
+    after = _get(w, path)
+    result = _render(w, [
+        {"hash": f"#/p/ACME/knowledge/{item}"},
+        {"actions": [{"type": ["Note for accepting v3", "looks right"]}, {"wait": 100}, {"click": "Accept"}, {"wait": 200}]},
+    ], canned={f"GET {path}": {"__before": before, "__after": after},
+               f"POST {path}/proposals/3/accept": {"ok": True, "knowledge": {}}})
+    shown, accepted = result["steps"]
+    for want in (f"Proposed change from {w['session']}", "A price is positive and below 10000", "A price is positive",
+                 "Accept", "Reject", "Assumption"):
+        assert want in shown["text"], want
+    assert "wait for a decision" not in shown["text"]
+    assert result["posts"] == [{"path": f"{path}/proposals/3/accept", "body": {"note": "looks right"},
+                                "headers": HEADERS}]
+    text = accepted["after"]
+    assert "Proposed change from" not in text
+    assert "A price is positive and below 10000" in text
+    assert "accepted by" in text and "looks right" in text
+    assert "Where did this come from" in text
+
+
+def test_knowledge_evolution_reject_needs_reason(evolving):
+    w = evolving
+    item, path = w["item"], f"/api/knowledge/{w['item']}"
+    result = _render(w, [
+        {"hash": f"#/p/ACME/knowledge/{item}"},
+        {"actions": [{"type": ["Reason for rejecting v3", "not what the spec says"]}, {"wait": 100}]},
+        {"actions": [{"click": "Reject"}, {"wait": 200}]},
+    ], canned={f"POST {path}/proposals/3/reject": {"ok": True, "knowledge": {}}})
+    empty, typed, rejected = result["steps"]
+    assert "Reject" in empty["disabled"]
+    assert "Reject" not in typed["disabled"]
+    assert result["posts"] == [{"path": f"{path}/proposals/3/reject", "body": {"reason": "not what the spec says"},
+                                "headers": HEADERS}]
+
+
+def test_knowledge_evolution_from_sessions_batch(evolving, svc):
+    w = evolving
+    item = w["item"]
+    other = svc.propose_knowledge("ACME", "domain_rule", "Delivery fee", "Fee is 5", [])
+    svc.revise_knowledge(other.item_id, 1, status="confirmed")
+    svc.revise_knowledge(other.item_id, 2, body="Fee is 7 after the flag", session=w["session"],
+                         planned_for="ACME-12", planned_when="flag new_fees")
+    result = _render(w, [
+        {"hash": "#/p/ACME/knowledge/from-sessions"},
+        {"actions": [{"check": "Select Prices v3"}, {"wait": 100}, {"click": "Confirm selected"}, {"wait": 200}]},
+    ], canned={"POST /api/p/ACME/knowledge/confirm-many": {"ok": True, "confirmed": []}})
+    listing, batch = result["steps"]
+    for want in (w["session"], "Prices", "Delivery fee", "Planned for ACME-12", "Confirm selected"):
+        assert want in listing["text"], want
+    assert "Confirm selected" in listing["disabled"]  # nothing ticked yet
+    assert any(a["href"] == f"#/p/ACME/knowledge/{other.item_id}" for a in listing["anchors"])
+    assert result["calls"].count("GET /api/p/ACME/knowledge/from-sessions") >= 1
+    assert result["posts"] == [{"path": "/api/p/ACME/knowledge/confirm-many",
+                                "body": {"items": [{"item_id": item, "version": 3}]}, "headers": HEADERS}]
+
+
+def test_knowledge_evolution_note_dismissed_once(evolving):
+    w = evolving
+    result = _render(w, [
+        {"hash": "#/p/ACME/knowledge"},
+        {"actions": [{"click": "Got it"}, {"wait": 100}]},
+        {"hash": "#/p/ACME/tests"},
+        {"hash": "#/p/ACME/knowledge"},
+    ])
+    first, dismissed, away, again = result["steps"]
+    note = ("Current now means the latest confirmed revision. Changes proposed to a confirmed rule wait beside it "
+            "until accepted.")
+    assert note in first["text"]
+    assert note not in dismissed["after"]
+    assert note not in again["text"] and "Prices" in again["text"]
+
+
+def test_knowledge_evolution_planned_approve_then_activate(evolving, svc):
+    w = evolving
+    item, path = w["item"], f"/api/knowledge/{w['item']}"
+    svc.reject_proposal(item, 3, "superseded by the planned change")
+    planned = svc.revise_knowledge(item, 2, body="A price is positive, free items allowed", planned_for="ACME-12",
+                                   planned_when="flag free_items", session=w["session"])
+    before = _get(w, path)
+    svc.accept_proposal(item, planned.version, planned=True)
+    after = _get(w, path)
+    result = _render(w, [
+        {"hash": f"#/p/ACME/knowledge/{item}"},
+        {"actions": [{"click": "Approve as planned"}, {"wait": 200}]},
+        {"actions": [{"click": "Activate (shipped)"}, {"wait": 200}]},
+    ], canned={f"GET {path}": {"__before": before, "__after": after},
+               f"POST {path}/proposals/{planned.version}/accept": {"ok": True, "knowledge": {}},
+               f"POST {path}/proposals/{planned.version}/activate": {"ok": True, "knowledge": {}}})
+    shown, approved, activated = result["steps"]
+    assert "Planned for ACME-12 (flag free_items)" in shown["text"]
+    assert "Approve as planned" in shown["buttons"] and "Reject" in shown["buttons"]
+    assert "Activate (shipped)" not in shown["buttons"] and "Accept" not in shown["buttons"]
+    assert "Activate (shipped)" in approved["after"] or "Activate (shipped)" in approved["buttons"]
+    assert "Approved, planned for ACME-12" in approved["after"]
+    n = planned.version
+    assert [p["path"] for p in result["posts"]] == [f"{path}/proposals/{n}/accept", f"{path}/proposals/{n}/activate"]
+    assert result["posts"][0]["body"] == {"planned": True}

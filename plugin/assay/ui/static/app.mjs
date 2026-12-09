@@ -1,5 +1,5 @@
 // The page's entry: a hash router over the shell. Routes: #/ home, #/p/KEY/tests[/T], #/p/KEY/areas[/A],
-// #/p/KEY/knowledge[/ITEM | /in/AREA], #/p/KEY/sets[/S], #/p/KEY/plans[/P], #/p/KEY/executions[/E | /trial/R] and
+// #/p/KEY/knowledge[/ITEM | /in/AREA | /from-sessions], #/p/KEY/sets[/S], #/p/KEY/plans[/P], #/p/KEY/executions[/E | /trial/R] and
 // #/p/KEY/bugs[/B], #/p/KEY/sessions[/W], #/p/KEY/artifacts/D, #/p/KEY/approvals and #/runs/ID[/step/N] (the run page, which opens in a tab of its own).
 import { render, useEffect, useState } from "./vendor/htm-preact-standalone.mjs";
 import { html, Shell } from "./components.mjs";
@@ -37,6 +37,8 @@ const ROUTES = [
   // The list filtered to one area ("none": the items in no area); before the item route, which would take "in".
   [new RegExp(`^/p/${KEY}/knowledge/in/${KEY}$`),
    (p, a) => html`<${Shell} project=${p} tab="knowledge"><${KnowledgePage} key=${p + "/" + a} project=${p} area=${a} /><//>`],
+  [new RegExp(`^/p/${KEY}/knowledge/from-sessions$`),
+   (p) => html`<${Shell} project=${p} tab="knowledge"><${KnowledgePage} key=${p + "/from-sessions"} project=${p} view="sessions" /><//>`],
   [new RegExp(`^/p/${KEY}/knowledge/${KEY}$`),
    (p, i) => html`<${Shell} project=${p} tab="knowledge"><${KnowledgePage} key=${i} project=${p} itemId=${i} /><//>`],
   [new RegExp(`^/p/${KEY}/sets$`), (p) => html`<${Shell} project=${p} tab="sets"><${SetsPage} key=${p} project=${p} /><//>`],

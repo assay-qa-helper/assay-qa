@@ -203,3 +203,10 @@ ul.plain{list-style:none;padding:0}ul.plain li{margin:4px 0}
 .md{max-width:80ch;line-height:1.5}.md-code{background:var(--code);padding:8px 12px;border-radius:6px;overflow:auto}
 .md-code code{padding:0}.md-table{border-collapse:collapse;margin:8px 0}.md-table th,.md-table td{border:1px solid var(--line);padding:4px 8px;text-align:left}
 .md-link{text-decoration:underline dotted;cursor:help}
+.note{display:flex;gap:12px;align-items:center;justify-content:space-between}
+.linediff{font-family:var(--mono,monospace);font-size:.9em;margin:8px 0;border:1px solid var(--border,#ddd);border-radius:4px}
+.linediff .dl{padding:2px 8px;white-space:pre-wrap}
+.linediff .dl .mark{display:inline-block;width:1.2em;color:var(--muted)}
+.linediff .dl.added{background:rgba(31,122,69,.12)}
+.linediff .dl.removed{background:rgba(179,38,30,.12);text-decoration:line-through}
+.proposal{border-left:3px solid var(--warn)}

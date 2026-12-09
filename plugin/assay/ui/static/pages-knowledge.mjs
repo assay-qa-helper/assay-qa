@@ -7,7 +7,8 @@ import {
   html, enc, when, plural, useFetch, useGuard, Loading, notify, confirmDialog, openDialog,
 } from "./components.mjs";
 import { pickArea } from "./testlist.mjs";
-import { EvidenceBlock, ReferencedBy, useRefs } from "./refs.mjs";
+import { EvidenceBlock, ReferencedBy, useRefs, refHref } from "./refs.mjs";
+import { diffLines } from "./pages-tests.mjs";
 
 export const KNOWLEDGE_TYPES = ["domain_rule", "flow", "check", "help_doc", "page", "role", "entity", "heuristic",
                                 "locator", "test_data", "environment"];
@@ -16,7 +17,99 @@ const words = (s) => String(s || "").replace(/_/g, " ");
 
 function StatusPill({ k }) {
   const cls = k.status === "proposed" ? " warn" : k.status === "disputed" ? " grey" : "";
-  return html`<span class=${"pill" + cls}>${k.status} v${k.version}</span>`;
+  return html`<span class=${"pill" + cls}>${k.label || k.status} v${k.version}</span>`;
+}
+
+// ---- the one-time note about what "current" means now ----
+
+const NOTE_KEY = "assay.knowledge.current-note-dismissed";
+const NOTE_TEXT = "Current now means the latest confirmed revision. Changes proposed to a confirmed rule wait beside it until accepted.";
+
+function noteDismissed() {
+  try {
+    return localStorage.getItem(NOTE_KEY) === "1";
+  } catch (e) {
+    return false; // no storage (private window, blocked): the note shows until dismissed in this view
+  }
+}
+
+export function CurrentMeaningNote() {
+  const [hidden, setHidden] = useState(noteDismissed);
+  if (hidden) return null;
+  const dismiss = () => {
+    setHidden(true);
+    try {
+      localStorage.setItem(NOTE_KEY, "1");
+    } catch (e) { /* the note comes back next time; nothing else depends on it */ }
+  };
+  return html`<div class="card note" role="note"><span>${NOTE_TEXT}</span>
+    <button type="button" class="btn" onClick=${dismiss}>Got it</button></div>`;
+}
+
+// ---- a proposal waiting beside the current revision ----
+
+function LineDiff({ from, to, label }) {
+  const rows = diffLines(String(from || "").split("\n"), String(to || "").split("\n"));
+  if (!rows.some((r) => r.op !== "same")) return null;
+  return html`<div class="linediff" aria-label=${label}>${rows.map((r, i) => html`<div key=${i} class=${"dl " + r.op}>
+    <span class="mark">${r.op === "added" ? "+" : r.op === "removed" ? "−" : " "}</span>${r.step}</div>`)}</div>`;
+}
+
+export function ProposalCard({ item, p }) {
+  const [note, setNote] = useState("");
+  const [reason, setReason] = useState("");
+  const [busy, guard] = useGuard();
+  const base = `/api/knowledge/${enc(item.item_id)}/proposals/${p.version}`;
+  const planned = !!p.planned_for;
+  const who = p.agent || p.author;
+  const heading = planned
+    ? `Planned for ${p.planned_for}${p.planned_when ? ` (${p.planned_when})` : ""}`
+    : `Proposed change${p.session_key ? ` from ${p.session_key}` : ""} (${who})`;
+  const approve = guard(async () => {
+    await post(`${base}/accept`, { planned: true });
+    notify(`“${p.title}” approved as planned for ${p.planned_for}`);
+  });
+  const accept = guard(async () => {
+    await post(`${base}/accept`, note.trim() ? { note: note.trim() } : {});
+    notify(`“${p.title}” accepted`);
+  });
+  const activate = guard(async () => {
+    await post(`${base}/activate`, {});
+    notify(`“${p.title}” is now current`);
+  });
+  const reject = guard(async () => {
+    if (!reason.trim()) return;
+    await post(`${base}/reject`, { reason: reason.trim() });
+    notify(`“${p.title}” rejected`);
+  });
+  return html`<div class="card proposal">
+    <div class="headline"><b>${heading}</b> <span class="pill warn">${p.label}</span></div>
+    ${planned && p.session_key ? html`<div class="muted small">Written in ${p.session_key} by ${who} · ${when(p.created_at)}</div>` : null}
+    ${p.planned_removal ? html`<p class="warn">removes this rule when ${p.planned_for} ships</p>` : null}
+    ${p.planned_flag ? html`<div class="muted small">Behind the flag ${p.planned_flag}</div>` : null}
+    ${p.stale ? html`<p class="warn">based on v${p.based_on_version}, current is v${item.version}</p>` : null}
+    <${LineDiff} label="Title changes" from=${item.title} to=${p.title} />
+    <${LineDiff} label="Text changes" from=${item.body} to=${p.body} />
+    ${!p.stale && !planned ? html`<label class="field">Note (optional)
+      <input aria-label=${`Note for accepting v${p.version}`} value=${note} onInput=${(e) => setNote(e.target.value)} /></label>` : null}
+    <label class="field">Reason for rejecting
+      <input aria-label=${`Reason for rejecting v${p.version}`} value=${reason} onInput=${(e) => setReason(e.target.value)} /></label>
+    <div class="actions">
+      ${p.stale ? null : planned
+        ? (p.approved_planned
+          ? html`<button type="button" class="btn primary" disabled=${busy} onClick=${activate}>Activate (shipped)</button>`
+          : html`<button type="button" class="btn primary" disabled=${busy} onClick=${approve}>Approve as planned</button>`)
+        : html`<button type="button" class="btn primary" disabled=${busy} onClick=${accept}>Accept</button>`}
+      <button type="button" class="btn" disabled=${busy || !reason.trim()} onClick=${reject}>Reject</button>
+    </div>
+  </div>`;
+}
+
+function Decision({ h }) {
+  if (h.decision === "accepted" || h.decision === "rejected") {
+    return html`<span>${h.decision} by ${h.decided_by} at ${when(h.decided_at)}${h.decision_note ? `: ${h.decision_note}` : ""}</span>`;
+  }
+  return h.pending ? html`<span class="muted">waiting for a decision</span>` : null;
 }
 
 function AreaCell({ project, k }) {
@@ -57,7 +150,9 @@ function KnowledgeList({ project, area: area0 }) {
       ${d ? html`<span class="muted">${[plural(d.counts.total, "item"), `${d.counts.confirmed} confirmed`,
         `${d.counts.proposed} proposed`, `${d.counts.disputed} disputed`, `${d.counts.no_area} in no area`]
         .join(" · ")}</span>` : null}
+      <a href=${`#/p/${enc(project)}/knowledge/from-sessions`}>From sessions</a>
     </div>
+    <${CurrentMeaningNote} />
     <div class="filters">
       <input type="search" class="search" aria-label="Search knowledge" placeholder="Search title and text…"
              value=${typed} onInput=${(e) => setTyped(e.target.value)} />
@@ -117,6 +212,7 @@ function KnowledgeDetail({ project, itemId }) {
   const d = state.data;
   if (!d) return html`<${Loading} state=${state} />`;
   const k = d.item;
+  const origins = { derived_from: (d.origins && d.origins.derived_from) || [], citations: (d.origins && d.origins.citations) || [] };
   const decide = (verb) => guard(async () => {
     if (verb === "dispute") {
       const ok = await confirmDialog({ title: `Dispute “${k.title}”`, okLabel: "Dispute", danger: true,
@@ -157,6 +253,7 @@ function KnowledgeDetail({ project, itemId }) {
     </div>
     <div class="card"><p class="body">${k.body}</p></div>
     <${Structured} value=${k.structured} />
+    ${(d.proposals || []).map((p) => html`<${ProposalCard} key=${p.version} item=${k} p=${p} />`)}
     <h3>Sources</h3>
     ${k.citations.length ? k.citations.map((c, i) => html`<div class="card" key=${i}>
         <div class="muted small">${c.source_title || c.source_id}${c.source_kind ? ` · ${words(c.source_kind)}` : ""}</div>
@@ -173,17 +270,65 @@ function KnowledgeDetail({ project, itemId }) {
           <td class=${t.cites_version < k.version ? "warn" : ""}>v${t.cites_version}${
             t.cites_version < k.version ? " (older)" : ""}</td></tr>`)}</tbody></table>`
       : html`<p class="muted">No test cites it.</p>`}
-    <h3>Revisions</h3>
+    <h3>Where did this come from</h3>
+    ${origins.derived_from.length || origins.citations.length ? html`<ul>
+        ${origins.derived_from.map((r, i) => html`<li key=${"r" + i}>${words(r.rel)}
+          <a href=${refHref(project, r.to_kind, r.to_key || r.to_id)}>${r.title || r.to_key || r.to_id}</a></li>`)}
+        ${origins.citations.map((c, i) => html`<li key=${"c" + i}>quoted from ${c.source_title || c.source_id}</li>`)}</ul>`
+      : html`<p class="muted">Nothing recorded: no session or source is linked to it.</p>`}
+    <h3>Revisions and decisions</h3>
     <table class="tbl">
-      <thead><tr><th>Version</th><th>Title</th><th>Status</th><th>By</th><th>When</th><th>Note</th></tr></thead>
+      <thead><tr><th>Version</th><th>Label</th><th>Title</th><th>By</th><th>Session</th><th>Agent</th><th>When</th>
+        <th>Decision</th><th>Note</th></tr></thead>
       <tbody>${[...d.history].reverse().map((h) => html`<tr key=${h.id}>
-        <td>v${h.version}</td><td>${h.title}</td><td>${h.status}</td><td>${h.author}</td>
-        <td class="muted">${when(h.created_at)}</td><td class="muted">${h.note || ""}</td></tr>`)}</tbody>
+        <td>v${h.version}</td><td>${h.label || h.status}</td><td>${h.title}</td><td>${h.author}</td>
+        <td class="muted">${h.session_key || ""}</td><td class="muted">${h.agent || ""}</td>
+        <td class="muted">${when(h.created_at)}</td><td><${Decision} h=${h} /></td>
+        <td class="muted">${h.note || ""}</td></tr>`)}</tbody>
     </table>
   </div>`;
 }
 
-export function KnowledgePage({ project, itemId, area }) {
+// What sessions left waiting for a decision, grouped by session. Planned proposals are decided one at a time on their
+// item page; a stale one can only be rejected there.
+export function FromSessions({ project }) {
+  const state = useFetch(`/api/p/${enc(project)}/knowledge/from-sessions`);
+  const [picked, setPicked] = useState({});
+  const [busy, guard] = useGuard();
+  const d = state.data;
+  const keyOf = (p) => `${p.item_id}:${p.version}`;
+  const chosen = d ? d.sessions.flatMap((s) => s.proposals).filter((p) => picked[keyOf(p)]) : [];
+  const toggle = (p) => setPicked({ ...picked, [keyOf(p)]: !picked[keyOf(p)] });
+  const confirmSelected = guard(async () => {
+    await post(`/api/p/${enc(project)}/knowledge/confirm-many`,
+               { items: chosen.map((p) => ({ item_id: p.item_id, version: p.version })) });
+    setPicked({});
+    notify(`${plural(chosen.length, "proposal")} confirmed`);
+  });
+  return html`<div>
+    <div class="crumbs muted"><a href=${`#/p/${enc(project)}/knowledge`}>Knowledge</a> › From sessions</div>
+    <div class="headline"><h1>From sessions</h1></div>
+    <${CurrentMeaningNote} />
+    <${Loading} state=${state}>${d ? (d.sessions.length ? html`<div>
+      ${d.sessions.map((s) => html`<div class="card" key=${s.key}>
+        <div class="headline"><b>${s.key}</b> <span class="muted">${s.title || s.subject || ""} · ${when(s.updated_at)}</span></div>
+        <table class="tbl"><tbody>${s.proposals.map((p) => html`<tr key=${keyOf(p)}>
+          <td>${p.batchable && !p.stale
+            ? html`<input type="checkbox" aria-label=${`Select ${p.title} v${p.version}`} checked=${!!picked[keyOf(p)]}
+                onChange=${() => toggle(p)} />` : null}</td>
+          <td><a href=${`#/p/${enc(project)}/knowledge/${enc(p.item_id)}`}>${p.title}</a>
+            <span class="muted small"> ${words(p.type)} · v${p.version}${p.pending ? ` (based on v${p.based_on_version})` : ""}</span></td>
+          <td><span class="pill warn">${p.label}</span>${p.stale ? html` <span class="warn small">stale: reject it on its page</span>` : null}</td>
+          <td class="muted">${p.agent || p.author}</td></tr>`)}</tbody></table>
+      </div>`)}
+      <div class="actions"><button type="button" class="btn primary" disabled=${busy || !chosen.length}
+        onClick=${confirmSelected}>Confirm selected</button></div></div>`
+      : html`<p class="muted">No session left a proposal waiting.</p>`) : null}<//>
+  </div>`;
+}
+
+export function KnowledgePage({ project, itemId, area, view }) {
+  if (view === "sessions") return html`<${FromSessions} project=${project} />`;
   return itemId ? html`<${KnowledgeDetail} project=${project} itemId=${itemId} />`
     : html`<${KnowledgeList} project=${project} area=${area} />`;
 }

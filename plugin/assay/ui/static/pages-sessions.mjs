@@ -113,7 +113,7 @@ function Questions({ project, questions, busy, guard }) {
     </div>`) : html`<p class="muted">No questions.</p>`}</section>`;
 }
 
-function Proposals({ proposals, busy, guard }) {
+function Proposals({ project, proposals, busy, guard }) {
   const decide = (p, verb) => guard(async () => {
     const body = { base_version: p.base_version };
     if (verb === "confirm") await post(`/api/knowledge/${enc(p.item_id)}/confirm`, body);
@@ -128,9 +128,9 @@ function Proposals({ proposals, busy, guard }) {
   });
   return html`<section><h2>Knowledge proposals</h2>
     ${proposals.length ? proposals.map((p) => html`<div class="card" key=${p.item_id}>
-      <div><b>${p.title}</b> <span class="pill warn">${p.pending ? `proposed change v${p.version}, based on v${p.based_on_version}` : `proposed v${p.version}`}</span></div>
+      <div><b>${p.pending ? html`<a href=${`#/p/${enc(project)}/knowledge/${enc(p.item_id)}`}>${p.title}</a>` : p.title}</b> <span class="pill warn">${p.pending ? `proposed change v${p.version}, based on v${p.based_on_version}` : `proposed v${p.version}`}</span></div>
       <p class="body">${p.body}</p>
-      ${p.pending ? html`<p class="muted">Waiting for a decision: assay kb accept or reject.</p>` : html`<div class="actions">
+      ${p.pending ? html`<p class="muted">Waiting for a decision: accept or reject it on <a href=${`#/p/${enc(project)}/knowledge/${enc(p.item_id)}`}>its knowledge page</a>.</p>` : html`<div class="actions">
         <button type="button" class="btn primary" disabled=${busy} onClick=${decide(p, "confirm")}>Confirm</button>
         <button type="button" class="btn" disabled=${busy} onClick=${decide(p, "dispute")}>Reject</button>
         <button type="button" class="btn" disabled=${busy} onClick=${edit(p)}>Edit and confirm</button>
@@ -287,7 +287,7 @@ export function SessionPage({ project, sessionKey }) {
     <${Questions} project=${project} questions=${d.questions} busy=${busy} guard=${guard} />
     ${made ? html`<${TrialRounds} project=${project} rounds=${d.trial_rounds} />
       <${Runs} runs=${d.runs} />` : null}
-    <${Proposals} proposals=${d.proposals} busy=${busy} guard=${guard} />
+    <${Proposals} project=${project} proposals=${d.proposals} busy=${busy} guard=${guard} />
     <${Gates} d=${d} sessionKey=${s.key} busy=${busy} guard=${guard} />
     <${Artifacts} project=${project} artifacts=${d.artifacts} />
     ${d.pr_checks ? html`<${PrChecks} project=${project} checks=${d.pr_checks} />` : null}
