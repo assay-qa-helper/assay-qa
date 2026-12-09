@@ -70,6 +70,7 @@ def _add(name: str, table: Table) -> None:
 # ---- global and excluded ----------------------------------------------------------------------------------------
 _add("users", Table("global"))  # bundled only when a bundled row references the user
 _add("schema_migrations", Table("excluded", key=("version",)))  # each database has its own schema history
+_add("assay_meta", Table("excluded", key=("key",)))  # per-database facts (db_uid): every database keeps its own
 
 # ---- projects and tables with their own project_id --------------------------------------------------------------
 _add("projects", Table("project", "SELECT id FROM projects WHERE id = ANY(%(pids)s)"))
@@ -160,7 +161,7 @@ _add("evidence_blob_chunks", Table(
     ("evidence_blobs",), ("sha256", "seq")))
 
 # schema_migrations is a table; the views are derived and rebuilt by the migrations.
-EXCLUDED: frozenset[str] = frozenset({"schema_migrations", "refs_all", "knowledge_current"})
+EXCLUDED: frozenset[str] = frozenset({"schema_migrations", "assay_meta", "refs_all", "knowledge_current"})
 
 
 def restore_order() -> list[str]:
