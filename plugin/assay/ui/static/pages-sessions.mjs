@@ -5,7 +5,7 @@ import { useEffect, useState } from "./vendor/htm-preact-standalone.mjs";
 import { post, query } from "./api.mjs";
 import {
   html, enc, when, plural, useFetch, useGuard, useProject, Loading, notify, confirmDialog, openDialog,
-  ExportButton, verdictClass,
+  ExportButton, verdictClass, EvidenceStrip,
 } from "./components.mjs";
 import { EvidenceBlock } from "./refs.mjs";
 import { TrialCounts } from "./pages-executions.mjs";
@@ -132,6 +132,7 @@ function Questions({ project, questions, busy, guard }) {
         ${q.status === "open" ? html`<button type="button" class="btn primary" disabled=${busy}
           onClick=${answer(q)}>Answer</button>` : null}</div>
       ${q.resolution ? html`<p><b>Answer:</b> ${q.resolution}</p>` : null}
+      ${q.evidence && q.evidence.length ? html`<${EvidenceStrip} items=${q.evidence} />` : null}
       <${EvidenceBlock} project=${project} refs=${q.refs.filter((r) => r.from_kind === "question")} />
     </div>`) : html`<p class="muted">No questions.</p>`}</section>`;
 }

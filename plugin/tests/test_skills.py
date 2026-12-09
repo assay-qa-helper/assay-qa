@@ -453,3 +453,10 @@ def test_failure_matching_planned_knowledge_is_a_test_change_not_a_bug():
     assert "--agent-run <your agent run id>" in executor
     assert "matches planned vN behind flag F" in triage
     assert "**test needs change**, not a" in triage
+
+
+def test_explorer_attaches_question_evidence():
+    text = (PLUGIN / "skills/explorer/SKILL.md").read_text(encoding="utf-8")
+    assert "assay evidence add" in text and "--evidence" in text
+    assert "evidence evidence:" in text  # the observation link
+    assert "credential form" in text and "Never attach" in text

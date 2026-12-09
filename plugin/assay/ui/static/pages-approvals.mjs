@@ -5,6 +5,7 @@ import { useState } from "./vendor/htm-preact-standalone.mjs";
 import { get, post } from "./api.mjs";
 import {
   html, enc, when, useFetch, useGuard, Loading, notify, confirmDialog, textDialog, nameDialog,
+  EvidenceStrip,
 } from "./components.mjs";
 import { observedSteps, listWords } from "./pages-tests.mjs";
 import { mergeArea } from "./pages-areas.mjs";
@@ -106,7 +107,8 @@ export function ApprovalsPage({ project }) {
       </tr>`) : null}
       ${show("questions") ? d.questions.map((q) => html`<tr key=${"q" + q.id}>
         <td><span class="pill">question</span></td>
-        <td>${q.text}<div class="muted small">by ${q.author} · ${when(q.created_at)}</div></td>
+        <td>${q.text}<div class="muted small">by ${q.author} · ${when(q.created_at)}</div>
+          ${q.evidence && q.evidence.length ? html`<${EvidenceStrip} items=${q.evidence} />` : null}</td>
         <td class="buttons"><button type="button" class="btn primary" disabled=${busy} onClick=${answer(q)}>Answer…</button></td>
       </tr>`) : null}
       ${show("areas") ? areas.map((a) => html`<tr key=${"a" + a.key}>

@@ -210,3 +210,9 @@ ul.plain{list-style:none;padding:0}ul.plain li{margin:4px 0}
 .linediff .dl.added{background:rgba(31,122,69,.12)}
 .linediff .dl.removed{background:rgba(179,38,30,.12);text-decoration:line-through}
 .proposal{border-left:3px solid var(--warn)}
+
+/* evidence strips on questions, database badge */
+.evidence-strip{display:flex;gap:8px;flex-wrap:wrap;align-items:flex-start;margin:6px 0}
+.evidence-strip .shot{margin:0;max-width:120px}.evidence-strip .shot img{max-width:120px;max-height:80px}
+.evidence-strip a.chip{text-decoration:none;max-width:240px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.db-badge{font-size:12px}

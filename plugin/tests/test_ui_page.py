@@ -1904,3 +1904,55 @@ def test_session_phases_now_line_rendered(session_world, svc):
     assert "started by alex" in page["text"]
     assert "sam: finished test design, just now" in page["text"] or "sam: finished test design," in page["text"]
     assert "alex: exploration" in listing["text"] and "last seen 5 h ago (grooming)" in listing["text"]
+
+
+def _approvals_with_evidence(full, items):
+    body = _getter(full)("/api/p/ACME/approvals")
+    body["questions"][0]["evidence"] = items
+    return {"GET /api/p/ACME/approvals": body}
+
+
+def _ev(i, **kw):
+    return {"id": f"0000000{i}-0000-0000-0000-000000000000", "label": f"shot-{i}", "media_type": "image/png",
+            "kind": "screenshot", "step": None, "run_id": None, "via": "question", **kw}
+
+
+def test_question_evidence_strip(full):
+    """8 screenshots on a question: 6 thumbnails and "+2 more"; a thumbnail opens the viewer, "+2 more" the rest."""
+    canned = _approvals_with_evidence(full, [_ev(i, step=i if i == 2 else None) for i in range(1, 9)])
+    result = _render(full, [
+        {"hash": "#/p/ACME/approvals", "click": ["Questions 1"]},
+        {"actions": [{"click": "shot-1"}, {"wait": 80}, {"key": "ArrowRight"}, {"key": "Escape"}, {"click": "+2 more"},
+                     {"wait": 80}]},
+    ], canned)
+    first, second = result["steps"]
+    assert len(first["images"]) == 6 and "+2 more" in first["buttons"]
+    assert "Evidence 1 of 8" in second["acted"][1] and "Evidence 2 of 8" in second["acted"][2]
+    assert "Evidence 2 of 8" not in second["acted"][3]  # Esc closed it
+    assert len(second["images"]) == 8 and "+2 more" not in second["buttons"]
+
+
+def test_question_evidence_chips_and_page_html_view(full):
+    canned = _approvals_with_evidence(full, [
+        _ev(1, kind="page_html", media_type="text/html", label="checkout page"),
+        _ev(2, kind="console", media_type="text/plain", label="console errors"),
+    ])
+    result = _render(full, [{"hash": "#/p/ACME/approvals", "click": ["Questions 1"]}], canned)
+    anchors = {a["text"]: a for a in result["steps"][0]["anchors"] if a["class"] == "chip"}
+    page, other = anchors["Page HTML: checkout page"], anchors["console: console errors"]
+    assert page["href"].endswith("/api/evidence/00000001-0000-0000-0000-000000000000/view")
+    assert other["href"].endswith("/api/evidence/00000002-0000-0000-0000-000000000000")
+    assert page["target"] == "_blank" and result["steps"][0]["images"] == []
+
+
+def test_db_badge(seeded):
+    remote = {"ok": True, "mode": "remote", "url": "assay@db.example.com:5432/assay", "server_version": "16.2",
+              "schema_version": 27, "latest_schema": 27, "projects": 1, "size_bytes": 5242880, "blob_bytes": 0}
+    result = _render(seeded, [{"hash": "#/"}], {"GET /api/db": remote})
+    assert "DB: remote · db.example.com" in result["steps"][0]["text"]
+    assert "assay@" not in result["steps"][0]["text"]
+    local = _render(seeded, [{"hash": "#/"}], {"GET /api/db": {**remote, "mode": "local", "url": ""}})
+    assert "DB: local" in local["steps"][0]["text"]
+    down = _render(seeded, [{"hash": "#/"}], {"GET /api/db": {"__status": 500, "body": {"ok": False, "error": {
+        "code": "unavailable", "message": "no database"}}}})
+    assert "DB: unavailable" in down["steps"][0]["text"]
