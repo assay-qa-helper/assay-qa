@@ -55,7 +55,10 @@ def test_backup_project_contents(svc, db, tmp_path):
     out = tmp_path / "acme.assay"
     manifest = backup(svc, out, ["ACME"], False)
     assert manifest["omitted_refs"] == {"relates_to": 1}
-    assert [p["key"] for p in manifest["projects"]] == ["ACME"]
+    with db.connect() as conn:
+        uid = str(conn.execute("select uid from projects where key = 'ACME'").fetchone()["uid"])
+    assert manifest["projects"] == [{"key": "ACME", "uid": uid, "name": "Acme"}]
+    assert uid != str(pid)
     assert [r["key"] for r in _rows(out, "projects")] == ["ACME"]
     assert [r["text"] for r in _rows(out, "questions")] == ["what is shared?"]
     assert _rows(out, "tests") == []
@@ -159,6 +162,56 @@ def test_backup_refuses_secret_inside_json(svc, db, tmp_path):
         backup(svc, tmp_path / "x.assay", ["ACME"], False)
     assert "projects.settings" in str(exc.value) and SECRET not in str(exc.value)
     assert _left(tmp_path) == []
+
+
+def test_backup_refuses_secret_in_json_key(svc, db, tmp_path):
+    svc.create_project("ACME", "Acme", {})
+    config.set_secret("tracker_token", SECRET)
+    with db.connect() as conn:
+        conn.execute("update projects set settings = %s::jsonb", (json.dumps({f"k-{SECRET}": 1}),))
+    with pytest.raises(Invalid) as exc:
+        backup(svc, tmp_path / "x.assay", ["ACME"], False)
+    assert "projects.settings" in str(exc.value) and SECRET not in str(exc.value)
+    assert _left(tmp_path) == []
+
+
+def test_backup_refuses_secret_in_a_user_row(svc, db, tmp_path):
+    svc.create_project("ACME", "Acme", {})
+    svc.open_question("ACME", "q")
+    config.set_secret("tracker_token", SECRET)
+    with db.connect() as conn:
+        conn.execute("update users set email = %s", (f"{SECRET}@x.io",))
+    with pytest.raises(Invalid) as exc:
+        backup(svc, tmp_path / "x.assay", ["ACME"], False)
+    assert "users.email" in str(exc.value) and SECRET not in str(exc.value)
+    assert _left(tmp_path) == []
+
+
+def test_backup_refuses_corrupt_blob(svc, db, project, tmp_path):
+    sha = hashlib.sha256(b"what it should be").hexdigest()
+    with db.connect() as conn:
+        conn.execute("insert into evidence_blob_chunks (sha256, seq, data) values (%s, 0, %s)", (sha, b"damaged"))
+        conn.execute("insert into evidence_blobs (sha256, size_bytes, chunk_count) values (%s, 7, 1)", (sha,))
+        conn.execute("insert into evidence (project_id, label, sha256, path, size_bytes, media_type, kind) "
+                     "values (%s, 'x', %s, '/nowhere', 7, 'image/png', 'screenshot')", (_ids(db, "ACME"), sha))
+    with pytest.raises(Invalid) as exc:
+        backup(svc, tmp_path / "c.assay", ["ACME"], False)
+    assert "corrupt" in str(exc.value) and sha in str(exc.value)
+    assert _left(tmp_path) == []
+
+
+def test_reader_refuses_oversized_line(tmp_path, monkeypatch):
+    from assay.bundle import format as fmt
+
+    path = tmp_path / "b.assay"
+    with fmt.BundleWriter(path) as w:
+        with w.part("tables/t.jsonl") as f:
+            f.write(b'{"a":"' + b"x" * 200 + b'"}\n')
+        w.finish({"format_version": fmt.FORMAT_VERSION})
+    monkeypatch.setattr(fmt, "MAX_LINE", 100)
+    with fmt.BundleReader(path) as r:
+        with pytest.raises(Invalid):
+            list(r.rows("t"))
 
 
 def test_no_secrets_means_no_scanning(svc, tmp_path, monkeypatch):

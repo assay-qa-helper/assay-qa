@@ -120,6 +120,7 @@ def _plan(conn, pids: list, order: list[str]):
     """Pass 1: decide, per table in restore order, which rows go in. Returns (allowed, omitted_rows, omitted_refs,
     user_ids): `allowed[table]` is the set of key tuples to write, or None when every selected row goes in."""
     fks = _fks(conn)
+    # Memory here is O(the bundled rows' key and foreign-key columns): ids, never whole rows.
     bundled = {n for n in order if n not in _BLOB_TABLES and n != "users"}
     # values of each (table, column) that some foreign key points at, among the rows that go in
     needed = {(ref, refcol) for cols in fks.values() for _, ref, refcol in cols if ref in bundled}
@@ -235,7 +236,7 @@ def backup(svc, out: Path, projects: list[str] | None, all_projects: bool,
             conn.isolation_level = psycopg.IsolationLevel.REPEATABLE_READ
             conn.read_only = True
             # 2. the projects
-            found = conn.execute("select id, key from projects order by key").fetchall()
+            found = conn.execute("select id, key, uid, name from projects order by key").fetchall()
             if keys is not None:
                 have = {r["key"] for r in found}
                 for k in keys:
@@ -289,13 +290,16 @@ def backup(svc, out: Path, projects: list[str] | None, all_projects: bool,
                                       "without it")
                     lost += 1
                     continue
-                writer.add_blob(sha, _blob_chunks(conn, sha, meta["chunk_count"]))
+                try:
+                    writer.add_blob(sha, _blob_chunks(conn, sha, meta["chunk_count"]))
+                except ValueError:  # the chunks do not hash to the name
+                    raise Invalid(f"backup refused: evidence blob {sha} in the database is corrupt") from None
                 blob_count += 1
                 blob_bytes += meta["size_bytes"]
             manifest = {
                 "format_version": FORMAT_VERSION, "schema_version": int(schema), "assay_version": __version__,
                 "created_at": dt.datetime.now(dt.timezone.utc).isoformat(), "source_db_uid": uid,
-                "projects": [{"id": str(r["id"]), "key": r["key"]} for r in found],
+                "projects": [{"key": r["key"], "uid": str(r["uid"]), "name": r["name"]} for r in found],
                 "counts": counts, "omitted_refs": omitted_refs, "omitted_rows": omitted_rows,
                 "blobs": {"count": blob_count, "bytes": blob_bytes, **({"missing": lost} if lost else {})},
             }

@@ -11,8 +11,11 @@ import uuid
 import zipfile
 from typing import IO, Iterable, Iterator
 
+from assay.errors import Invalid
+
 FORMAT_VERSION = 1
 CHUNK = 1024 * 1024
+MAX_LINE = 64 * 1024 * 1024  # one row; like the manifest cap, so a single giant line cannot exhaust memory
 
 _TABLE_RE = re.compile(r"^[a-z_][a-z0-9_]*$")
 _SHA_RE = re.compile(r"^[0-9a-f]{64}$")
@@ -206,7 +209,9 @@ class BundleReader:
         if name not in self._names:
             return
         with self._zip.open(name) as f:
-            for line in f:
+            while line := f.readline(MAX_LINE + 1):
+                if len(line) > MAX_LINE:
+                    raise Invalid(f"bundle member {name} has a line longer than {MAX_LINE} bytes")
                 if line.strip():
                     yield json.loads(line)
 
