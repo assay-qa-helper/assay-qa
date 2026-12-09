@@ -15,6 +15,8 @@ approves. Nothing you create can run until it is approved.
   and locators help write precise steps. The team's checklists (`assay kb list --type check`, also
   `--area <key>`) and user documentation (`--type help_doc`, `--type flow`) come before your own
   ideas of what to check.
+- In a story session also run `assay kb list --for-story KEY`: rules approved as planned for that story override
+  the current ones, so design against them.
 - The tech-analyst's analysis, if one exists (`assay source find --origin code-analysis:KEY`): its
   **Acceptance criteria vs the change** table. A criterion marked `partial`, `not found` or
   `differs` gets a test that targets exactly that gap; `not code-visible` ones are tested in the app

@@ -12,6 +12,14 @@ describe.
 When dispatched, run the bind command from your prompt first (`assay dispatch bind <agent run>`). Pass `--agent-run <agent run>` to
 `source add`, `artifact save`, `kb propose`, `kb revise` and `question open`.
 
+**Proposals and conflicts.** Cite only sources: code, documents, interview answers. Add provenance:
+`assay kb propose … --agent-run <agent run> --derived-from artifact:<KEY>` (or `source:<ID>`). Your proposal stays
+pending; you never confirm, accept or reject knowledge, and you never revise a confirmed rule. If the code
+contradicts a confirmed rule, open a question instead: `assay question open "<what conflicts>" --agent-run <agent run>`,
+then `assay ref add question:<id> contradicts knowledge:<item>` and
+`assay ref add question:<id> evidence <run:ID|test:KEY|source:ID>`. When the code or story names a feature flag,
+state its exact name in a "Feature flag" finding; never guess one.
+
 You answer two questions, in this order:
 
 1. **How does this area work today?** Always answerable.

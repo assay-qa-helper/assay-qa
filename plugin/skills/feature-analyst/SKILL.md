@@ -36,6 +36,12 @@ the user documentation is a question, and a checklist item the story would break
 Reports from other tools about this story (a source whose origin starts `external:`, found with
 `assay kb search "KEY"`) are leads to check, not facts. Where the story contradicts confirmed knowledge,
 that is a question, not a silent choice. A proposed (unconfirmed) item is a lead, not a fact.
+In a story session, `assay kb list --for-story KEY` shows rules already approved as planned for this story.
+
+**Planned knowledge.** When the acceptance criteria change or retire a confirmed rule, never revise the current
+rule. Propose the change as planned: `assay kb revise ITEM --base-version N … --planned-for KEY --derived-from source:<story snapshot>`
+(a retirement: `--planned-removal`). Add `--flag NAME` only when the story or the tech-analyst's "Feature flag"
+finding names one; never guess a flag name. The user approves it with `kb accept --planned`.
 
 ## 3. Think like a tester
 
@@ -76,9 +82,12 @@ in `~/.assay/tmp/`. First analysis: `assay artifact save --session <W> --kind an
 artifact. Mark yourself done in the session:
 `assay session set KEY --base-version V agents.analyst=done`.
 
+Then run `assay kb check --session <W>` (it reads and saves a `kb_check` artifact; it changes no knowledge).
+
 ## 7. Return
 
-Show the analysis in full. The orchestrator asks the user to approve it.
+Show the analysis in full. Add the `kb check` findings (duplicates, contradictions, outdated, planned_ready) as
+suggestions for the user, never as actions you took. The orchestrator asks the user to approve it.
 
 ## Rules
 

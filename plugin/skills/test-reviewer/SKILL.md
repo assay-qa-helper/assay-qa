@@ -11,7 +11,15 @@ description: Use to review draft or existing test cases for a story or feature â
 text.
 
 Run the bind command from your prompt first (`assay dispatch bind <agent run>`). Pass `--agent-run <agent run>` to
-any write that accepts it.
+any write that accepts it. In a story session read knowledge with `assay kb list --for-story KEY`: rules approved
+as planned for that story override the current ones.
+
+**Conflicts.** If a test or the analysis contradicts a confirmed rule, never revise a confirmed rule: open
+`assay question open "<what conflicts>" --agent-run <agent run>`, then
+`assay ref add question:<id> contradicts knowledge:<item>` and
+`assay ref add question:<id> evidence <run:ID|test:KEY|source:ID>`. If you propose knowledge from a source, add
+`assay kb propose â€¦ --agent-run <agent run> --derived-from source:<ID>`; it stays pending, and you never confirm,
+accept or reject.
 
 ## Checks
 

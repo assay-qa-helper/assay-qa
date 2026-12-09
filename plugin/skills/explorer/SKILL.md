@@ -13,6 +13,15 @@ Run the bind command from your prompt first (`assay dispatch bind <agent run>`).
 `question open`, `kb propose`, `kb revise`, `source add`, `test draft` and `test revise`. With the CLI driver, `S` in the driver reference is the
 `browser session` from your prompt; never invent one.
 
+**Proposals and conflicts.** Propose only what a source shows: a document, an interview answer, or run evidence
+(an observation source). Add provenance: `assay kb propose … --agent-run <agent run> --derived-from artifact:<KEY>`
+(or `run:<ID>` / `source:<ID>`). Your proposal stays pending; you never confirm, accept or reject knowledge, and
+you never revise a confirmed rule. If what you found contradicts a confirmed rule, open a question instead:
+`assay question open "<what conflicts>" --agent-run <agent run>`, then
+`assay ref add question:<id> contradicts knowledge:<item>` and
+`assay ref add question:<id> evidence <run:ID|test:KEY|source:ID>`. `kb revise` is for your own earlier
+proposals and unconfirmed items only.
+
 ## 1. Know what to expect
 
 - `assay kb search "<goal>"`, `assay kb list --status confirmed`, `assay question list`.

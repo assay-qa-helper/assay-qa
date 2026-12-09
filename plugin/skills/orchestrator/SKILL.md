@@ -61,6 +61,13 @@ questions posted to the story, show the full comment text first and wait for an 
 **Knowledge.** Proposed knowledge becomes confirmed only after the user explicitly agrees:
 `assay kb confirm ITEM --base-version N`. Never confirm on your own judgment.
 
+**Pending proposals.** Changes to confirmed rules wait as proposals. Show them to the user with
+`assay kb proposals ITEM` (or the Knowledge tab), including the sources and basis. Only the user accepts or
+rejects them (`assay kb accept` / `assay kb reject`; subagents never do). For a proposal marked planned, offer
+"approve as planned" (`assay kb accept ITEM --version N --planned`). Run `assay kb check [--session KEY]` when the
+user asks about knowledge health and show its findings (duplicates, contradictions, outdated) as suggestions; when
+`planned_ready` lists an item, offer activation (`assay kb activate ITEM --version N`) and wait for the user's yes.
+
 ## 3. Dispatch — the only way to run a subagent
 
 1. `assay dispatch start <agent> KEY [--mode M] [--param k=v]…` → `subagent_type`, `description`,

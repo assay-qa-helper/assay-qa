@@ -84,6 +84,14 @@ questions with `assay question open "<question>" --source <id>`.
   revision and redo the change from it.
 - **Confirming** (`assay kb confirm ITEM --base-version N`) and **disputing**
   (`assay kb dispute ITEM --base-version N`) need the user's explicit decision in this conversation.
+- `--basis documented|answered|observed|inferred` says what a proposal rests on; without it Assay derives it
+  from the citations. Pass `--basis` when the default would be wrong.
+- **Proposals.** A change to a confirmed rule is pending until the user decides. `assay kb proposals ITEM` lists
+  them. Show the change and its sources, then, only on the user's explicit decision:
+  `assay kb accept ITEM --version N [--note "…"]` or `assay kb reject ITEM --version N --reason "…"` (a reason is
+  required). A stale proposal cannot be accepted; revise from the current rule. A planned proposal
+  (`Planned for KEY`) is approved with `assay kb accept ITEM --version N --planned`; the current rule stays until
+  the user decides to `assay kb activate ITEM --version N`.
 
 ## 5. Resolve questions
 

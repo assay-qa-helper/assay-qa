@@ -271,3 +271,37 @@ def test_documented_executor_commands_run(run_cli, svc, tmp_path):
     ar = svc.start_agent_run("ACME", "explorer", str(e.id), "survey", e.session, None)
     drafted = run_cli("test", "draft", "--file", spec, "--agent-run", ar.id)["test"]
     assert run_cli("test", "show", drafted["key"])["test"]["origin_session"] == e.session
+
+
+def _skill(name):
+    return (PLUGIN / "skills" / name / "SKILL.md").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("name", ["explorer", "test-executor", "tech-analyst", "test-reviewer"])
+def test_agents_flag_conflicts_not_revise(name):
+    text = _skill(name)
+    assert "contradicts" in text
+    assert "never revise a confirmed rule" in text
+    assert "--derived-from" in text
+
+
+def test_analyst_runs_kb_check():
+    assert "assay kb check --session" in _skill("feature-analyst")
+
+
+def test_knowledge_skill_decides_proposals():
+    text = _skill("knowledge")
+    for cmd in ("assay kb accept", "assay kb reject", "assay kb activate", "assay kb proposals", "--basis"):
+        assert cmd in text
+
+
+def test_orchestrator_shows_proposals_and_checks():
+    text = _skill("orchestrator")
+    assert "kb proposals" in text and "planned_ready" in text and "approve as planned" in text
+
+
+def test_story_skills_plan_knowledge():
+    for name in ("feature-analyst", "story-challenger"):
+        assert "--planned-for" in _skill(name)
+    for name in ("test-designer", "test-reviewer", "test-executor"):
+        assert "kb list --for-story" in _skill(name)
