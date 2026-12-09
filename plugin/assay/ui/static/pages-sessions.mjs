@@ -14,7 +14,7 @@ import { EditKnowledgeBody, KNOWLEDGE_TYPES } from "./pages-knowledge.mjs";
 const STATUSES = ["Ongoing", "Waiting", "Running", "Done", "Cancelled"];
 const DEFAULT_ON = ["Ongoing", "Waiting", "Running"];
 const KINDS = ["story", "pr", "exploration", "bug", "execution", "adhoc"];
-const words = (s) => String(s || "").replace(/_/g, " ");
+const words = (s) => (s === "data_issue" ? "Data issue" : String(s || "").replace(/_/g, " "));
 
 function StatusPill({ status }) {
   const cls = status === "Waiting" ? " warn" : status === "Done" || status === "Cancelled" ? " grey" : "";
@@ -243,7 +243,7 @@ function Runs({ runs }) {
   return html`<section><h2>Runs</h2>
     ${runs.length ? runs.map((r) => html`<div class="row" key=${r.id}>
       <a href=${`#/runs/${enc(r.id)}`} target="_blank" rel="noopener">${r.test_key} v${r.version}</a>
-      <span class=${verdictClass(r.verdict)}>${r.verdict || r.status}</span>
+      <span class=${verdictClass(r.verdict)}>${r.verdict ? words(r.verdict) : r.status}</span>
       <span class="muted">${r.environment}${r.round_key ? ` · ${r.round_key}` : ""} · ${when(r.created_at)}</span></div>`)
       : html`<p class="muted">No runs yet.</p>`}</section>`;
 }

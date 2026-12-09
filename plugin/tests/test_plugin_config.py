@@ -270,8 +270,18 @@ NEW = dict(tracker="youtrack", tracker_url="https://yt2.example.test", tracker_t
 def _old_install(svc):
     opts = {k: v for k, v in OLD.items() if v}
     plugin_config.apply(opts, lambda: svc)
-    svc.create_test_if_any = None  # (no tests needed: the project and its settings are the data)
     return opts
+
+
+def test_resolved_pending_changes_drop_the_stashed_token(qa_home, svc):
+    opts = _old_install(svc)
+    plugin_config.apply(NEW, lambda: svc)
+    plugin_config.save_options(NEW)  # the different token is stashed
+    assert config.secret("pending-youtrack-token") == "new-token"
+    assert (qa_home / "state" / "pending-changes.json").exists()
+    plugin_config.apply(opts, lambda: svc)  # the answers match the saved ones again: nothing pending
+    assert not (qa_home / "state" / "pending-changes.json").exists()
+    assert config.secret("pending-youtrack-token") is None
 
 
 def test_check_reports_existing_install(qa_home, svc, run_cli):

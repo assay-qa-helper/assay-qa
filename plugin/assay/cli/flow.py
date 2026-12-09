@@ -53,14 +53,18 @@ def _dispatch_session(svc, args, project, params):
     ref = args.key
     if args.agent == "explorer" and args.mode == "survey":
         try:  # an exploration's own session, which for a story's exploration is the story's
-            ref = svc.get_exploration(args.key).session or args.key
+            ref = svc.get_exploration(params.get("exploration_id") or args.key).session or args.key
         except (Invalid, NotFound):
             pass
     try:
         session = svc.get_session(ref, project)
         if session.lifecycle != "open":
-            raise Invalid(f"{args.key}'s newest session {session.key} is {session.lifecycle}; start a new one with: "
-                          f"assay session init {args.key} --new --flow <flow> --mode <mode>")
+            if session.subject_kind == "story" and session.lifecycle == "closed":
+                # A story keeps one session for its life: session init reopens it; --new would make a second.
+                how = f"reopen it with: assay session init {session.subject_ref} --flow <flow> --mode <mode>"
+            else:
+                how = f"start a new one with: assay session init {args.key} --new --flow <flow> --mode <mode>"
+            raise Invalid(f"{args.key}'s newest session {session.key} is {session.lifecycle}; {how}")
         return session.key
     except NotFound:
         if not (args.agent == "explorer" and args.mode == "survey"):

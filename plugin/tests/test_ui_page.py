@@ -1543,7 +1543,7 @@ def test_exploration_session_page_render(explored_world):
     page = result["steps"][0]
     for want in ("Exploration", "Learn sharing", "staging", "member", "budget used", "Tests created", w["made"],
                  "Share a list", "v1 · draft", "Knowledge", "Sharing rule", "domain rule", "Share flow", "flow",
-                 "Questions", "Who may share?", "Price must be above zero", "Trial rounds", w["round"], "1 runnable · 1 mismatch", "Runs"):
+                 "Questions", "Who may share?", "Price must be above zero", "Trial rounds", w["round"], "1 mismatch", "Runs"):  # the round's latest try, as its page counts
         assert want in page["text"], want
     assert page["buttons"].count("Export .md") == 2 and "Export tests .md" in page["buttons"]  # a row per test (made and inferred) and all
     hrefs = [a["href"] for a in page["anchors"]]
@@ -1661,6 +1661,16 @@ def test_execution_page_hints_where_drafts_are_approved_not_trial_page(seeded, s
     result = _render(seeded, [{"hash": f"#/p/ACME/executions/{e.key}"}, {"hash": f"#/p/ACME/executions/trial/{rnd}"}])
     execution, trial = result["steps"]
     assert HINT in execution["text"] and HINT not in trial["text"]
+
+
+def test_test_page_marks_a_voided_trial_run_void_without_details(seeded, svc):
+    t = svc.draft_test("ACME", "Coupon expires", "", [Step("A", "ea")])
+    run = svc.start_run(t.key, 1, "staging", kind="trial")
+    pass_steps(svc, run.id)
+    svc.finish_run(run.id, "ok", "runnable")
+    svc.void_run(run.id, "wrong account")
+    page = _render(seeded, [{"hash": f"#/p/ACME/tests/{t.key}", "click": ["Trial runs 1"]}])["steps"][0]["clicked"][0]
+    assert "void" in page.lower() and "Details" in page  # marked in the main row, Details closed
 
 
 def test_execution_row_opens_latest_non_void_run(seeded, svc):

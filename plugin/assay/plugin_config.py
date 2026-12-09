@@ -174,7 +174,7 @@ def pending_changes() -> list[dict]:
 def _write_pending(changes: list[dict]) -> None:
     f = _pending_file()
     if not changes:
-        f.unlink(missing_ok=True)
+        _clear_pending()  # nothing pending: a stashed token the user never chose goes too
         return
     f.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(f, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)

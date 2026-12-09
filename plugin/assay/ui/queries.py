@@ -666,7 +666,7 @@ def _trial_runs(svc, project: str, test_key: str | None = None, limit: int = 200
         _project(conn, project)
         rows = conn.execute("""
             select r.id, t.key as test_key, v.version as test_version, v.title, r.environment, r.status, r.verdict,
-                   r.created_at, r.finished_at, u.name as author,
+                   r.created_at, r.finished_at, u.name as author, r.voided_at is not null as voided, r.void_reason,
                    (select count(*) from evidence e where e.run_id = r.id) as evidence
             from runs r join test_versions v on v.id = r.test_version_id join tests t on t.id = v.test_id
             join projects p on p.id = t.project_id join users u on u.id = r.author_id
@@ -1234,13 +1234,15 @@ def _session_output(svc, session) -> dict:
                                       and r.version = (select max(version) from knowledge_revisions
                                                        where item_id = r.item_id)
                                     order by r.created_at""", (session.id,)).fetchall()
-        rounds = conn.execute("""select r.key, r.goal, r.environment, r.status, r.created_at,
-                                        (select count(*) from trial_round_tests m where m.round_id = r.id) as tests,
-                                        coalesce((select array_agg(x.verdict order by x.created_at) from runs x
-                                                  where x.trial_round_id = r.id and x.voided_at is null), '{}')
-                                          as verdicts
+        rounds = []
+        for r in conn.execute("""select r.id, r.key, r.goal, r.environment, r.status, r.created_at
                                  from trial_rounds r where r.exploration_id = any(%s) order by r.seq""",
-                              (ids,)).fetchall()
+                              (ids,)).fetchall():
+            # As the round page counts: each named test's latest live run; a test never run is "not run".
+            items = conn.execute(_ROUND_ITEMS, (r["id"],)).fetchall()
+            rounds.append({"key": r["key"], "goal": r["goal"], "environment": r["environment"],
+                           "status": r["status"], "created_at": r["created_at"], "tests": len(items),
+                           "verdicts": [("not_run" if i["id"] is None else i["verdict"]) for i in items]})
         runs = conn.execute("""select r.id, t.key as test_key, v.version, r.verdict, r.status, r.environment,
                                       r.created_at, tr.key as round_key
                                from runs r join test_versions v on v.id = r.test_version_id

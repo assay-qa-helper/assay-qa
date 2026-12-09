@@ -241,6 +241,14 @@ class TestsMixin(ServiceBase):
         run_id, session_id = self._provenance(conn, project_id, agent_run_id)
         # Version 1 always says where the test came from; a later version only when an agent run wrote it.
         provenance = "recorded" if run_id else ("unknown" if version == 1 else None)
+        if not run_id and version == 1 and story_ref:
+            # No agent run (the designer runs inline): the story's own session, as the 0024 backfill would say.
+            srow = conn.execute("""select id from sessions where project_id = %s and subject_kind = 'story'
+                                   and subject_ref = %s and merged_into is null and lifecycle <> 'cancelled'
+                                   order by (lifecycle = 'open') desc, created_at desc, seq desc limit 1""",
+                                (project_id, story_ref)).fetchone()
+            if srow:
+                session_id, provenance = srow["id"], "story"
         vid = conn.execute("""insert into test_versions (test_id, version, title, preconditions, steps, story_ref, status,
                                                          author_id, session_id, agent_run_id, provenance)
                               values (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) returning id""",

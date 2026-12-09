@@ -40,7 +40,7 @@ again, even after a failed first install. If Claude Code already reaches your tr
 server (YouTrack's, or the Atlassian plugin for Jira), Assay uses that and needs no token. Change your
 answers with `/plugin configure assay@assay`.
 
-Tokens stay on your machine (the system keychain and `~/.assay/secrets.yml`, mode 0600) and never
+Tokens stay on your machine (in `~/.assay/secrets.yml`, mode 0600) and never
 enter the chat or the database. To use your own PostgreSQL, enter its URL in the install form
 (`postgresql://user:password@host:5432/db`); Assay keeps the password in `secrets.yml`, not in its
 settings file. A URL without a password uses `PGPASSWORD` or `~/.pgpass`.
