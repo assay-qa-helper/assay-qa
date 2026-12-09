@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import hashlib
 import os
+import tempfile
 from pathlib import Path
 
 from assay import paths
-from assay.errors import NotFound
+from assay.errors import Invalid, NotFound
 
 CHUNK_BYTES = 4 * 1024 * 1024
 
@@ -37,11 +38,15 @@ def put(conn, sha256: str, src: Path | bytes) -> bool:
     if has(conn, sha256):
         return False
     seq = size = 0
+    h = hashlib.sha256()
     for piece in _pieces(src):
+        h.update(piece)
         conn.execute("insert into evidence_blob_chunks (sha256, seq, data) values (%s, %s, %s) "
                      "on conflict do nothing", (sha256, seq, piece))
         seq += 1
         size += len(piece)
+    if h.hexdigest() != sha256:
+        raise Invalid(f"evidence bytes do not match sha256 {sha256}; not stored")
     cur = conn.execute("insert into evidence_blobs (sha256, size_bytes, chunk_count) values (%s, %s, %s) "
                        "on conflict do nothing", (sha256, size, seq))
     return cur.rowcount == 1
@@ -54,11 +59,12 @@ def stream_to(conn, sha256: str, dest: Path) -> None:
         raise NotFound(f"evidence blob {sha256} does not exist")
     dest = Path(dest)
     dest.parent.mkdir(parents=True, exist_ok=True)
-    tmp = dest.with_suffix(f".tmp{os.getpid()}")
+    fd, tmpname = tempfile.mkstemp(dir=dest.parent, suffix=".tmp")
+    tmp = Path(tmpname)
     h = hashlib.sha256()
     size = 0
     try:
-        with tmp.open("wb") as out:
+        with os.fdopen(fd, "wb") as out:
             for seq in range(blob["chunk_count"]):
                 row = conn.execute("select data from evidence_blob_chunks where sha256 = %s and seq = %s",
                                    (sha256, seq)).fetchone()

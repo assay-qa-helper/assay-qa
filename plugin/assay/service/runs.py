@@ -5,6 +5,7 @@ import json
 import mimetypes
 import os
 import shutil
+import tempfile
 from pathlib import Path
 from uuid import UUID
 
@@ -430,12 +431,19 @@ class RunsMixin(ServiceBase):
         dest = blobs.cache_path(sha)
         if not dest.exists():
             dest.parent.mkdir(parents=True, exist_ok=True)
-            tmp = dest.with_suffix(f".tmp{os.getpid()}")
-            if data is None:
-                shutil.copyfile(file, tmp)
-            else:
-                tmp.write_bytes(data)
-            os.replace(tmp, dest)
+            fd, tmpname = tempfile.mkstemp(dir=dest.parent, suffix=".tmp")
+            tmp = Path(tmpname)
+            try:
+                with os.fdopen(fd, "wb") as out:
+                    if data is None:
+                        with file.open("rb") as src:
+                            shutil.copyfileobj(src, out)
+                    else:
+                        out.write(data)
+                os.replace(tmp, dest)
+            except BaseException:
+                tmp.unlink(missing_ok=True)
+                raise
         blobs.put(conn, sha, file if data is None else data)
         return sha, size, dest
 
@@ -528,13 +536,10 @@ class RunsMixin(ServiceBase):
         ever returned, whatever the record's path says."""
         eid = self._uuid(evidence_id, "evidence id")
         with self.db.connect() as conn:
-            row = conn.execute("select sha256, path, media_type from evidence where id = %s", (eid,)).fetchone()
+            row = conn.execute("select sha256, media_type from evidence where id = %s", (eid,)).fetchone()
         if not row:
             raise NotFound(f"evidence {eid} does not exist")
-        store = paths.evidence_dir().resolve()
-        expected = (store / row["sha256"][:2] / row["sha256"]).resolve()
-        if Path(row["path"]).resolve() != expected or store not in expected.parents:
-            raise NotFound(f"evidence {eid} has no file in the evidence store")
+        expected = blobs.cache_path(row["sha256"])  # derived, never the row's path
         if expected.is_file():
             return expected, row["media_type"]
         with self.db.connect() as conn:

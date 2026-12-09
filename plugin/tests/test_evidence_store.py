@@ -207,3 +207,24 @@ def test_blob_failure_fails_evidence_write(svc, db, run, monkeypatch):
         svc.add_evidence(str(run.id), _file(run, "a.png", b"x"), "a")
     with db.connect() as conn:
         assert conn.execute("select count(*) n from evidence").fetchone()["n"] == 0
+
+
+def test_foreign_path_served_from_db(svc, db, run):
+    ev = svc.add_evidence(str(run.id), _file(run, "a.png", b"remote bytes"), "a")
+    Path(ev.path).unlink()
+    with db.connect() as conn:
+        conn.execute("update evidence set path = '/elsewhere/machine/x' where id = %s", (ev.id,))
+    path, _ = svc.evidence_file(str(ev.id))
+    assert path.read_bytes() == b"remote bytes"
+    assert path == blobs.cache_path(ev.sha256).resolve()
+
+
+def test_put_refuses_wrong_hash(db, tmp_path):
+    f = tmp_path / "a.bin"
+    f.write_bytes(b"changed after hashing")
+    with pytest.raises(Exception, match="do not match"):
+        with db.connect() as conn:
+            blobs.put(conn, "0" * 64, f)
+    with db.connect() as conn:
+        assert not blobs.has(conn, "0" * 64)
+        assert conn.execute("select count(*) n from evidence_blob_chunks").fetchone()["n"] == 0
