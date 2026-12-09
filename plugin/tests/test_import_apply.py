@@ -451,6 +451,93 @@ def test_bundle_changed_mid_run_refused(db, svc, svc_b, tmp_path, monkeypatch):
     assert _schemas(db) == []
 
 
+def _cross_project_bundle(svc_b):
+    """ACME and BETA on the source; a ref in ACME points at BETA's rule (carried: both ends are in the bundle)."""
+    a, b = _mk(svc_b, "ACME"), _mk(svc_b, "BETA")
+    a_item, _ = _item(svc_b, a, "ACME rule", "a rule only ACME has")
+    b_item, _ = _item(svc_b, b, "BETA rule", "a rule only BETA has")
+    _insert(svc_b, "refs", project_id=a, rel="about", from_kind="knowledge", from_id=a_item, to_kind="knowledge",
+            to_id=b_item, created_by=svc_b.actor.id)
+    return a, b, a_item, b_item
+
+
+def test_cross_project_ref_follows_the_fresh_id(db, svc, svc_b, tmp_path):
+    """A later bundle of ACME and BETA mapped to new projects, after the first went into WEBSHOP: BETA's rule exists
+    here (in WEBSHOP), so it comes in with a fresh id; ACME's ref must point at that new row, not at WEBSHOP's."""
+    _a, b, a_item, b_item = _cross_project_bundle(svc_b)
+    _mk(svc, "WEBSHOP")
+    first = _file(svc_b, tmp_path, ["ACME", "BETA"], "first.assay")
+    importer.import_bundle(svc, first, {"ACME": "WEBSHOP", "BETA": "WEBSHOP"}, False, None)
+    _item(svc_b, b, "BETA later", "a later rule")
+    second = _file(svc_b, tmp_path, ["ACME", "BETA"], "second.assay")
+    result = importer.import_bundle(svc, second, {"ACME": "new", "BETA": "new"}, False, None)
+    assert [p["status"] for p in result["projects"]] == ["applied", "applied"]
+    with db.connect() as conn:
+        beta_rule = conn.execute("""select i.id::text as id from knowledge_items i
+                                    join knowledge_current c on c.item_id = i.id
+                                    where i.project_id = %s and c.title = 'BETA rule'""",
+                                 (_pid(db, "BETA"),)).fetchone()["id"]
+        acme_rule = conn.execute("""select i.id::text as id from knowledge_items i
+                                    join knowledge_current c on c.item_id = i.id
+                                    where i.project_id = %s and c.title = 'ACME rule'""",
+                                 (_pid(db, "ACME"),)).fetchone()["id"]
+        refs = conn.execute("select from_id::text as f, to_id::text as t from refs where project_id = %s",
+                            (_pid(db, "ACME"),)).fetchall()
+    assert beta_rule != b_item and acme_rule != a_item
+    assert [(r["f"], r["t"]) for r in refs] == [(acme_rule, beta_rule)]
+
+
+def test_preview_ids_are_the_applied_ids(db, svc, svc_b, tmp_path):
+    """Fresh ids are deterministic: the preview's planned ids are the ids the import writes."""
+    _item(svc_b, _mk(svc_b, "ACME"), "Coupons", "two coupons per order")
+    file = _file(svc_b, tmp_path, ["ACME"], "acme.assay")
+    restore(svc, file)  # its rows exist here, in ACME: into WEBSHOP they get fresh ids
+    web = _mk(svc, "WEBSHOP")
+    importer.import_bundle(svc, file, {"ACME": "WEBSHOP"}, True, None)
+    preview = _artifact(db, web, "import_preview")[0]["data"]["rows"]
+    planned = {r["target_id"] for r in preview if r["table"] == "knowledge_items" and r["action"] == "create"}
+    importer.import_bundle(svc, file, {"ACME": "WEBSHOP"}, False, None)
+    with db.connect() as conn:
+        written = {r["id"] for r in conn.execute("select id::text as id from knowledge_items where project_id = %s",
+                                                 (web,))}
+    assert planned and planned == written
+
+
+def test_cross_project_foreign_key_applies_the_referenced_project_first(db, svc, svc_b, tmp_path):
+    """A test set in ACME holding a test of BETA (written outside the service, which refuses it): BETA goes in
+    first, and the member points at BETA's imported test."""
+    a, b = _mk(svc_b, "ACME"), _mk(svc_b, "BETA")
+    t = _test(svc_b, b, "BETA-T1", 1, "Pay by card", [("pay", "paid")])
+    s = _insert(svc_b, "test_sets", project_id=a, key="ACME-S1", seq=1, created_by=svc_b.actor.id)
+    _insert(svc_b, "test_set_members", set_id=s["id"], test_id=t, added_by=svc_b.actor.id)
+    file = _file(svc_b, tmp_path, ["ACME", "BETA"], "two.assay")
+    restore(svc, file)  # both exist here already: into new projects every row gets a fresh id
+    svc.archive_project("ACME", "old")
+    svc.archive_project("BETA", "old")
+    result = importer.import_bundle(svc, file, {"ACME": "new", "BETA": "new"}, False, None)
+    assert [(p["src"], p["status"], p["dst"]) for p in result["projects"]] == [
+        ("BETA", "applied", "BETA2"), ("ACME", "applied", "ACME2")]
+    with db.connect() as conn:
+        member = conn.execute("""select m.test_id from test_set_members m join test_sets s on s.id = m.set_id
+                                 where s.project_id = %s""", (_pid(db, "ACME2"),)).fetchone()
+        test = conn.execute("select id from tests where project_id = %s", (_pid(db, "BETA2"),)).fetchone()
+    assert member["test_id"] == test["id"] and str(test["id"]) != t
+
+
+def test_cross_project_foreign_key_cycle_refused(db, svc, svc_b, tmp_path):
+    a, b = _mk(svc_b, "ACME"), _mk(svc_b, "BETA")
+    ta = _test(svc_b, a, "ACME-T1", 1, "Pay by card", [("pay", "paid")])
+    tb = _test(svc_b, b, "BETA-T1", 1, "Refund", [("refund", "refunded")])
+    for pid, key, test in ((a, "ACME-S1", tb), (b, "BETA-S1", ta)):
+        s = _insert(svc_b, "test_sets", project_id=pid, key=key, seq=1, created_by=svc_b.actor.id)
+        _insert(svc_b, "test_set_members", set_id=s["id"], test_id=test, added_by=svc_b.actor.id)
+    file = _file(svc_b, tmp_path, ["ACME", "BETA"], "two.assay")
+    before = _digest(db)
+    with pytest.raises(Invalid, match="point at each other"):
+        importer.import_bundle(svc, file, {"ACME": "new", "BETA": "new"}, False, None)
+    assert _digest(db) == before
+
+
 def test_concurrent_import_skipped_inside_the_transaction(db, svc, svc_b, tmp_path, monkeypatch):
     """Another run imported ACME between this run's check and its transaction: ACME is reported as already
     imported (into the project it went to) and BETA still goes in."""

@@ -91,9 +91,11 @@ def import_bundle(svc, file, mapping: dict[str, str], dry_run: bool = False, dec
     targets, previews, rows, known, open_rows = {}, {}, {}, set(), []
     with svc.db.connect() as conn:
         full = staging.stage(conn, file)
+        order = merge_apply.project_order(conn, full, [p["key"] for p in pending])
+        renames = merge_apply.bundle_renames(conn, full, effective)
         for p in pending:
             conn.execute("savepoint one_project")
-            st = merge_apply.only_project(conn, full, p["key"])
+            st = merge_apply.only_project(conn, full, p["key"], renames)
             plan = build_plan(conn, st, {p["key"]: effective[p["key"]]})
             groups = merge_apply.rows_by_project(conn, st, plan)
             targets[p["key"]] = pid, _key = _target(plan, st.projects[0])
@@ -125,10 +127,10 @@ def import_bundle(svc, file, mapping: dict[str, str], dry_run: bool = False, dec
                 "src": p["key"], "dst": targets[p["key"]][1], "status": "preview", **previews[p["key"]]})
         return result
 
-    for p in projects:
-        if p["key"] in skipped:
-            result["projects"].append(skipped[p["key"]])
-            continue
+    # projects already imported first, then the others in dependency order (by key where they are independent)
+    result["projects"] = [skipped[p["key"]] for p in projects if p["key"] in skipped]
+    by_key = {p["key"]: p for p in pending}
+    for p in (by_key[k] for k in order):
         dst = effective[p["key"]]
         try:
             with svc.db.connect() as conn:
@@ -144,7 +146,10 @@ def import_bundle(svc, file, mapping: dict[str, str], dry_run: bool = False, dec
                 if st.bundle_sha != sha:
                     raise Invalid(f"the bundle file {file} changed during the import (sha256 {st.bundle_sha}, not "
                                   f"{sha}, which the decisions and the already-imported check used)")
-                st = merge_apply.only_project(conn, st, p["key"])
+                # the other projects' ids as the whole bundle's plan gives them now (deterministic: what the
+                # projects applied before this one wrote), so pointers across bundle projects follow them
+                renames = merge_apply.bundle_renames(conn, st, effective)
+                st = merge_apply.only_project(conn, st, p["key"], renames)
                 plan = build_plan(conn, st, {p["key"]: dst})
                 out = merge_apply.apply_plan(svc, conn, st, plan, decisions, project=p["key"], bundle_file=file)
                 staging.drop(conn, st)

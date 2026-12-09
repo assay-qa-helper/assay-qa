@@ -193,7 +193,8 @@ def _projects(conn, staging: Staging, plan: Plan) -> None:
             new_key = _free_key(key, taken)
             taken.add(new_key)
             exists = conn.execute("select 1 from public.projects where id = %s", (src,)).fetchone()
-            new_id = str(conn.execute("select gen_random_uuid() as u").fetchone()["u"]) if exists else src
+            # deterministic (the bundle and the source project), so every plan of this bundle gives the same id
+            new_id = _derived_id(f"project:{staging.bundle_sha}:{src}") if exists else src
             if new_id != src:
                 pairs[src] = new_id
             plan.project_map[src] = NEW
@@ -286,6 +287,11 @@ def remap(conn, staging: Staging, plan: Plan, pairs: dict[str, str], identities:
 # ---- rows ----------------------------------------------------------------------------------------------------------
 
 
+def _derived_id(seed: str) -> str:
+    """A uuid derived from `seed` (md5, as `_fresh_ids` derives them in SQL)."""
+    return str(uuid.UUID(hashlib.md5(f"assay-import:{seed}".encode()).hexdigest()))
+
+
 def _fresh_ids(conn, staging: Staging, plan: Plan) -> dict[str, str]:
     """Staged uuid identities that exist in the target table outside the row's target project -> a fresh uuid."""
     s = _q(staging.schema)
@@ -303,9 +309,14 @@ def _fresh_ids(conn, staging: Staging, plan: Plan) -> dict[str, str]:
     conn.execute(f"create table if not exists {s}._fresh (old uuid primary key, new uuid not null)")
     for t in tables:
         c = _q(_uuid_identity(t))
+        # deterministic (table, target project, incoming id): every plan of a bundle gives the same ids (the
+        # preview shows what an import writes; each project's narrowed plan agrees with the whole bundle's), and a
+        # later bundle's row finds the copy an earlier import made
         conn.execute(f"""insert into {s}._fresh (old, new)
-                         select q.ident, gen_random_uuid() from (
-                           select distinct i.ident from {s}._scope i
+                         select q.ident,
+                                md5('assay-import:' || %(t)s || ':' || q.pid::text || ':' || q.ident::text)::uuid
+                         from (
+                           select distinct i.ident, i.pid from {s}._scope i
                            where i.side = 'in' and i.tbl = %(t)s
                              and exists (select 1 from public.{_q(t)} p where p.{c} = i.ident)
                              and not exists (select 1 from {s}._scope g where g.side = 'tg' and g.tbl = i.tbl

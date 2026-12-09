@@ -94,19 +94,100 @@ def _staged_tables() -> list[str]:
     return [n for n in registry.restore_order() if n not in _BLOB_TABLES and n != "users"]
 
 
-def only_project(conn, staging: Staging, key: str) -> Staging:
+def _id_tables() -> list[str]:
+    """Staged tables whose rows are known by a uuid `id` (what foreign keys and polymorphic pointers name)."""
+    return [t for t in _staged_tables() if t == "projects" or _uuid_identity(t) == "id"]
+
+
+def _owners(conn, staging: Staging) -> dict[str, str]:
+    """{row id: the key of the bundle project it belongs to}, over the whole (not yet planned) staging."""
+    out: dict[str, str] = {}
+    with _search_path(conn, staging.schema):
+        for p in staging.projects:
+            for table in _id_tables():
+                for r in conn.execute(f"select t.id::text as id from {_q(table)} t where {_where(conn, table)}",
+                                      {"pids": [str(p["id"])]}).fetchall():
+                    out[r["id"]] = str(p["key"])
+    return out
+
+
+def project_order(conn, staging: Staging, keys: list[str]) -> list[str]:
+    """`keys` (bundle projects to apply) in an order where a project whose rows point at another one's through a
+    foreign key comes after it (the service never writes such rows; an old or hand-made bundle may carry them).
+    Projects that point at each other refuse: one transaction per project cannot insert them. Ties: by key."""
+    owners = _owners(conn, staging)
+    deps: dict[str, set[str]] = {k: set() for k in keys}
+    examples: dict[tuple[str, str], str] = {}
+    fks = [r for r in conn.execute(_FK_SQL).fetchall()
+           if r["tbl"] in _staged_tables() and r["ref"] in _id_tables() and r["ref"] != "projects"]
+    with _search_path(conn, staging.schema):
+        for p in staging.projects:
+            if str(p["key"]) not in deps:
+                continue
+            for fk in fks:
+                for r in conn.execute(f"select distinct t.{_q(fk['col'])}::text as v from {_q(fk['tbl'])} t "
+                                      f"where t.{_q(fk['col'])} is not null and {_where(conn, fk['tbl'])}",
+                                      {"pids": [str(p["id"])]}).fetchall():
+                    q = owners.get(r["v"])
+                    if q is not None and q != str(p["key"]) and q in deps:
+                        deps[str(p["key"])].add(q)
+                        examples.setdefault((str(p["key"]), q), f"{fk['tbl']}.{fk['col']}")
+    order: list[str] = []
+    left = dict(deps)
+    while left:
+        ready = sorted(k for k, d in left.items() if not d - set(order))
+        if not ready:
+            cyc = sorted(left)
+            how = "; ".join(f"{a} -> {b} ({examples[(a, b)]})" for a in cyc for b in sorted(left[a]) if b in left)
+            raise Invalid(f"bundle projects {', '.join(cyc)} point at each other through foreign keys ({how}): "
+                          "one transaction per project cannot import them; nothing was imported")
+        order.append(ready[0])
+        del left[ready[0]]
+    return order
+
+
+def bundle_renames(conn, staging: Staging, mapping: dict[str, str]) -> dict[str, str]:
+    """Every incoming id the whole bundle's plan re-points (fresh ids, folded areas, reused sources, projects),
+    planned under a savepoint that is rolled back: the staging is as it was."""
+    from assay.bundle.merge_plan import build_plan
+
+    conn.execute("savepoint whole_bundle")
+    try:
+        return dict(build_plan(conn, staging, mapping).id_remap)
+    finally:
+        conn.execute("rollback to savepoint whole_bundle")
+
+
+def only_project(conn, staging: Staging, key: str, renames: dict[str, str] | None = None) -> Staging:
     """The staging narrowed to one bundle project: the other bundle projects' rows are deleted from the staging
     schema (children first), so a plan and an apply see one source project even when several go into one target
-    project. Run before build_plan (the rows still carry the bundle's project ids). Users stay: they are shared."""
+    project. Run before build_plan (the rows still carry the bundle's ids). Users stay: they are shared.
+
+    `renames` (`bundle_renames`): what the whole bundle's plan does with the other projects' ids. The kept rows'
+    pointers at those rows (foreign keys, refs ends and the other polymorphic columns) are re-pointed first, so a
+    ref from this project to another bundle project's row names the id that row has (or gets) here."""
+    from assay.bundle.merge_plan import remap
+
     keep = [p for p in staging.projects if str(p["key"]) == key]
     if not keep:
         raise Invalid(f"the bundle has no project {key}")
     others = [str(p["id"]) for p in staging.projects if str(p["key"]) != key]
-    if others:
-        with _search_path(conn, staging.schema):
-            for table in reversed(_staged_tables()):
-                conn.execute(f"delete from {_q(table)} t where {_where(conn, table)}", {"pids": others})
-    return replace(staging, projects=keep)
+    if not others:
+        return replace(staging, projects=keep)
+    outside: dict[str, str] = {}
+    with _search_path(conn, staging.schema):
+        for table in _id_tables():
+            for r in conn.execute(f"select t.id::text as id from {_q(table)} t where {_where(conn, table)}",
+                                  {"pids": others}).fetchall():
+                if (renames or {}).get(r["id"], r["id"]) != r["id"]:
+                    outside[r["id"]] = renames[r["id"]]
+        for table in reversed(_staged_tables()):
+            conn.execute(f"delete from {_q(table)} t where {_where(conn, table)}", {"pids": others})
+    narrowed = replace(staging, projects=keep)
+    if outside:
+        remap(conn, narrowed, Plan(rows=[], project_map={}, id_remap={}, bundle_sha=staging.bundle_sha), outside,
+              identities=False)
+    return narrowed
 
 
 def rows_by_project(conn, staging: Staging, plan: Plan) -> dict[str | None, list[PlanRow]]:
