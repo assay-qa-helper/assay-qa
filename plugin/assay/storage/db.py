@@ -35,6 +35,19 @@ class Database:
             # The password lives in secrets.yml, never in config.yml; without one, libpq falls back
             # to PGPASSWORD or ~/.pgpass.
             db = cls(url, secrets.provider().get(config.DB_PASSWORD_ALIAS), budget_ms)
+        elif budget_ms:
+            # A budgeted caller (the hook's phase rail) never starts the server or waits on pg.lock: it attaches to a
+            # server that is already running, else it gives up.
+            try:
+                from pgserver.utils import PostmasterInfo
+
+                info = PostmasterInfo.read_from_pgdata(paths.pg_dir())
+                if info is None or not info.is_running():
+                    raise RuntimeError("the local database is not running")
+                db = cls(info.get_uri(), None, budget_ms)
+            except Exception as exc:
+                raise Unavailable(f"local database is not running: {exc}; {_SETUP_HINT}") from exc
+            return db  # and it never migrates
         else:
             try:
                 import pgserver
@@ -51,6 +64,8 @@ class Database:
                 db = cls(srv.get_uri(), None, budget_ms)
             except Exception as exc:  # pgserver raises assorted errors on startup
                 raise Unavailable(f"local database could not start: {exc}; {_SETUP_HINT}") from exc
+        if budget_ms:
+            return db  # a budgeted caller never migrates (an old schema makes its queries fail, and it fails open)
         try:
             from assay.storage import migrate
 

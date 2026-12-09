@@ -809,3 +809,32 @@ def test_rail_connect_timeout_passed(monkeypatch):
         with Database("postgresql://x@10.255.255.1/d").connect():
             pass
     assert "connect_timeout" not in seen
+
+
+def test_budgeted_open_never_migrates(monkeypatch):
+    from assay.storage import migrate
+    from assay.storage.db import Database
+
+    monkeypatch.setattr(migrate, "apply", lambda db, upto=None: pytest.fail("a budgeted open must not migrate"))
+    db = Database.open({"database_url": "postgresql://x@127.0.0.1:1/d"}, budget_ms=2000)
+    assert db.budget_ms == 2000
+
+
+def test_budgeted_open_neither_starts_the_server_nor_waits_on_its_lock(tmp_path, monkeypatch):
+    import fcntl
+    import time
+
+    import pgserver
+    from assay import paths
+    from assay.errors import Unavailable
+    from assay.storage.db import Database
+
+    pg = tmp_path / "pg"
+    monkeypatch.setattr(paths, "pg_dir", lambda: pg)
+    monkeypatch.setattr(pgserver, "get_server", lambda *a, **k: pytest.fail("a budgeted open must not start the server"))
+    with open(tmp_path / "pg.lock", "w") as held:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        t = time.monotonic()
+        with pytest.raises(Unavailable):
+            Database.open({}, budget_ms=2000)
+        assert time.monotonic() - t < 1
