@@ -277,6 +277,24 @@ def test_sync_copies_missing_and_reports_lost(svc, db, project, tmp_path):
     assert svc.sync_evidence("ACME")["copied"] == 0
 
 
+def test_sync_reports_corrupt_cache_file_and_keeps_earlier_blobs(svc, db, project, tmp_path):
+    evs = []
+    for name, data in (("a.png", b"good one"), ("b.png", b"will rot")):
+        f = tmp_path / name
+        f.write_bytes(data)
+        evs.append(svc.add_loose_evidence("ACME", f, name))
+    with db.connect() as conn:
+        conn.execute("delete from evidence_blobs where sha256 = any(%s)", ([e.sha256 for e in evs],))
+    blobs.cache_path(evs[1].sha256).write_bytes(b"rotten bytes")
+    out = svc.sync_evidence()
+    assert out["copied"] == 1 and out["missing"] == [
+        {"evidence_id": str(evs[1].id), "sha256": evs[1].sha256, "path": evs[1].path, "reason": "corrupt cache file"}]
+    with db.connect() as conn:
+        assert blobs.has(conn, evs[0].sha256) and not blobs.has(conn, evs[1].sha256)
+        assert conn.execute("select count(*) as n from evidence_blob_chunks where sha256 = %s",
+                            (evs[1].sha256,)).fetchone()["n"] == 0
+
+
 def _loose_cli(run_cli, tmp_path, project="ACME", data=b"png"):
     f = tmp_path / f"{project}.png"
     f.write_bytes(data)

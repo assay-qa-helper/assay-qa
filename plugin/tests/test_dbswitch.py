@@ -54,15 +54,20 @@ def test_password_in_url_goes_to_secrets_and_never_to_output(local_is_test_db, p
     assert "s3cr3t" not in config.load()["database_url"] and config.secret(config.DB_PASSWORD_ALIAS) == "s3cr3t-pw"
 
 
+def _secrets():
+    return (config.stored_secret(config.DB_PASSWORD_ALIAS), config.stored_secret(dbswitch.PREVIOUS_PASSWORD_ALIAS))
+
+
 def _snapshot():
-    return config.load()
+    """The config and both password secrets: a refused switch must leave all of it alone."""
+    return config.load(), _secrets()
 
 
 def test_use_remote_refuses_unreachable(local_is_test_db):
     before = _snapshot()
     with pytest.raises(QAError, match="connect"):
         dbswitch.use("remote", url="postgresql://u@127.0.0.1:1/x?connect_timeout=2")
-    assert config.load() == before
+    assert _snapshot() == before
 
 
 def test_use_remote_refuses_old_server(local_is_test_db, pg_uri, monkeypatch):
@@ -70,7 +75,7 @@ def test_use_remote_refuses_old_server(local_is_test_db, pg_uri, monkeypatch):
     monkeypatch.setattr(dbswitch, "MIN_SERVER_VERSION", 990000)
     with pytest.raises(Invalid, match="server version"):
         dbswitch.use("remote", url=pg_uri)
-    assert config.load() == before
+    assert _snapshot() == before
 
 
 def test_use_remote_refuses_newer_schema(local_is_test_db, db, pg_uri):
@@ -83,7 +88,7 @@ def test_use_remote_refuses_newer_schema(local_is_test_db, db, pg_uri):
     finally:
         with db.connect() as conn:
             conn.execute("delete from schema_migrations where version = 9999")
-    assert config.load() == before
+    assert _snapshot() == before
 
 
 def _loose_evidence(svc, tmp_path, name="a.png"):
@@ -103,7 +108,7 @@ def test_use_remote_refuses_missing_evidence(local_is_test_db, svc, db, pg_uri, 
     before = _snapshot()
     with pytest.raises(Invalid, match="evidence") as exc:
         dbswitch.use("remote", url=pg_uri)
-    assert str(ev.id) in str(exc.value) and config.load() == before
+    assert str(ev.id) in str(exc.value) and _snapshot() == before
     dbswitch.use("remote", url=pg_uri, allow_missing_evidence=True)
     assert config.load()["database_url"] == pg_uri
 
@@ -123,7 +128,7 @@ def test_failed_validation_leaves_config(local_is_test_db, pg_uri):
     for target, url in (("remote", None), ("previous", None), ("remote", "postgresql://u@127.0.0.1:1/x")):
         with pytest.raises(QAError):
             dbswitch.use(target, url=url)
-        assert config.load() == before
+        assert _snapshot() == before
 
 
 def test_no_silent_fallback(monkeypatch):
@@ -141,3 +146,42 @@ def test_db_cli(run_cli, pg_uri):
     out = run_cli("db", "status")
     assert out["mode"] == "remote" and "password" not in str(out)
     run_cli("db", "use", "remote", ok=False)  # --url is required
+
+
+def test_remote_to_remote_password_follows_url(local_is_test_db, pg_uri, monkeypatch):
+    config.set_value("database_url", _with_password(pg_uri))  # remote A, password stored
+    assert config.stored_secret(config.DB_PASSWORD_ALIAS) == "s3cr3t-pw"
+    seen = []
+    real_init = Database.__init__
+
+    def spy(self, uri, password=None, budget_ms=None):
+        seen.append((uri, password))
+        real_init(self, uri, password, budget_ms)
+
+    monkeypatch.setattr(Database, "__init__", spy)
+    b = pg_uri + "&application_name=b"
+    dbswitch.use("remote", url=b)
+    assert [pw for uri, pw in seen if uri == b] and all(pw is None for uri, pw in seen if uri == b)
+    assert config.stored_secret(config.DB_PASSWORD_ALIAS) is None
+    assert config.stored_secret(dbswitch.PREVIOUS_PASSWORD_ALIAS) == "s3cr3t-pw"
+
+
+def test_previous_round_trips_passwords(local_is_test_db, pg_uri):
+    config.set_value("database_url", _with_password(pg_uri))
+    dbswitch.use("local")
+    assert _secrets() == (None, "s3cr3t-pw")
+    dbswitch.use("previous")
+    stripped = config.split_database_password(_with_password(pg_uri))[0]
+    assert _secrets() == ("s3cr3t-pw", None) and config.load()["database_url"] == stripped
+    dbswitch.use("previous")
+    assert _secrets() == (None, "s3cr3t-pw") and config.load()["database_url"] is None
+
+
+def test_unreachable_current_database_is_explained(local_is_test_db, pg_uri):
+    config.set_value("database_url", "postgresql://u@127.0.0.1:1/x?connect_timeout=2")
+    before = _snapshot()
+    with pytest.raises(QAError, match="current database is unreachable.*assay db use local.*--allow-missing-evidence"):
+        dbswitch.use("remote", url=pg_uri)
+    assert _snapshot() == before
+    r = dbswitch.use("remote", url=pg_uri, allow_missing_evidence=True)
+    assert "unreachable" in r["sync_skipped"] and config.load()["database_url"] == pg_uri

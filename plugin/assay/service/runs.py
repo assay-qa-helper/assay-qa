@@ -457,15 +457,20 @@ class RunsMixin(ServiceBase):
             by_sha.setdefault(r["sha256"], []).append(r)
         for sha, group in by_sha.items():
             src = blobs.cache_path(sha)
-            with self.db.connect() as conn:
-                if blobs.has(conn, sha):
-                    already += 1
-                    continue
-                if src.is_file():
-                    blobs.put(conn, sha, src)
-                    copied += 1
-                    continue
-            missing += [{"evidence_id": str(r["id"]), "sha256": sha, "path": r["path"]} for r in group]
+            reason = None
+            try:
+                with self.db.connect() as conn:  # an exception here rolls this blob's chunks back
+                    if blobs.has(conn, sha):
+                        already += 1
+                        continue
+                    if src.is_file():
+                        blobs.put(conn, sha, src)
+                        copied += 1
+                        continue
+            except Invalid:
+                reason = "corrupt cache file"
+            missing += [{"evidence_id": str(r["id"]), "sha256": sha, "path": r["path"],
+                         **({"reason": reason} if reason else {})} for r in group]
         return {"copied": copied, "already": already, "missing": missing}
 
     def _store_evidence(self, conn, file: Path, data: bytes | None, size: int) -> tuple[str, int, Path]:

@@ -51,14 +51,9 @@ def status(cfg: dict) -> dict:
     return _db_status(Database.open(cfg), "remote" if cfg.get("database_url") else "local")
 
 
-def _stored_password() -> str | None:
-    from assay import secrets
-
-    return secrets.provider().get(config.DB_PASSWORD_ALIAS)
-
-
 def _check(db: Database, mode: str) -> dict:
     """The checks a target must pass; raises Invalid naming the failing one. No migration, nothing left behind."""
+    step = "connect"
     try:
         conn_cm = db.connect()
         conn = conn_cm.__enter__()
@@ -66,10 +61,12 @@ def _check(db: Database, mode: str) -> dict:
         raise Invalid(f"check 'connect' failed for {redact(db.uri)}: {exc}") from exc
     try:
         try:
+            step = "server version"
             num = int(conn.execute("select current_setting('server_version_num') as v").fetchone()["v"])
             if num < MIN_SERVER_VERSION:
                 raise Invalid(f"check 'server version' failed: PostgreSQL {num} is older than the required "
                               f"{MIN_SERVER_VERSION} (PostgreSQL {MIN_SERVER_VERSION // 10000})")
+            step = "schema version"
             has = conn.execute("select to_regclass('schema_migrations') as r").fetchone()["r"] is not None
             newest = conn.execute("select coalesce(max(version), 0) as v from schema_migrations").fetchone()["v"] \
                 if has else 0
@@ -77,20 +74,22 @@ def _check(db: Database, mode: str) -> dict:
             if newest > latest:
                 raise Invalid(f"check 'schema version' failed: this database (schema {newest}) is newer than this "
                               f"Assay (schema {latest}); update Assay")
+            step = "create temp table"
             conn.execute("create temp table assay_probe (x int)")
             conn.rollback()
         except psycopg.Error as exc:
             conn.rollback()
-            raise Invalid(f"check 'create temp table' failed: {exc}") from exc
+            raise Invalid(f"check '{step}' failed: {exc}") from exc
     finally:
         conn_cm.__exit__(None, None, None)
     return _db_status(db, mode)
 
 
 def validate(url: str, password: str | None = None) -> dict:
-    """Open the target without migrating it and check it; returns its status or raises Invalid."""
+    """Open the target without migrating it and check it; returns its status or raises Invalid. The password is the
+    one in the URL or the one given; with neither, libpq falls back to PGPASSWORD or ~/.pgpass."""
     clean, pw = config.split_database_password(url)
-    return _check(Database(clean, pw or password or _stored_password()), "remote")
+    return _check(Database(clean, pw or password), "remote")
 
 
 def _current(cfg: dict) -> str:
@@ -114,34 +113,42 @@ def use(target: str, url: str | None = None, allow_missing_evidence: bool = Fals
         if not new:
             raise Invalid("there is no previous database setting to return to")
         new_pw = config.stored_secret(PREVIOUS_PASSWORD_ALIAS) if new != "local" else None
+    skipped = None
     if new != "local":
         # Decision 8: leave the old database holding every evidence blob this machine has cached.
         from assay.backend import get_backend
 
-        missing = get_backend(cfg).sync_evidence()["missing"]
+        try:
+            missing = get_backend(cfg).sync_evidence()["missing"]
+        except Unavailable as exc:
+            if not allow_missing_evidence:
+                raise Invalid("the current database is unreachable, so its evidence cannot be synced; run `assay db "
+                              "use local` first, or pass --allow-missing-evidence to switch anyway (evidence that "
+                              f"exists only in the unreachable database stays there): {exc}") from exc
+            missing, skipped = [], f"the current database is unreachable: {exc}"
         if missing and not allow_missing_evidence:
             lines = ", ".join(f"{m['evidence_id']} ({m['path']})" for m in missing[:10])
             raise Invalid(f"{len(missing)} evidence row(s) have no bytes in the current database or this machine's "
                           f"cache: {lines}; pass --allow-missing-evidence to switch anyway")
-        after = _check_target_remote(new, new_pw)
+        # The password follows the URL: only the one that came with the target is used to validate it.
+        after = _check(Database(new, new_pw), "remote")
     else:
         after = _check(Database.open({**cfg, "database_url": None}), "local")
     result_from = redact(current) if current != "local" else "local"
     if new != current:
-        # every check passed: write the config
+        # Every check passed. Secrets go first, so a crash cannot pair the new URL with the old password.
+        _put_secret(PREVIOUS_PASSWORD_ALIAS, current_pw)
+        _put_secret(config.DB_PASSWORD_ALIAS, new_pw)
         config.set_value("database_previous", current)
-        if current_pw:
-            config.set_secret(PREVIOUS_PASSWORD_ALIAS, current_pw)
-        else:
-            config.delete_secret(PREVIOUS_PASSWORD_ALIAS)
-        if new == "local":
-            config.set_value("database_url", None)
-        else:
-            config.set_value("database_url", new)
-            if new_pw:
-                config.set_secret(config.DB_PASSWORD_ALIAS, new_pw)
-    return {"from": result_from, "to": after}
+        config.set_value("database_url", None if new == "local" else new)
+    result = {"from": result_from, "to": after}
+    if skipped:
+        result["sync_skipped"] = skipped
+    return result
 
 
-def _check_target_remote(url: str, password: str | None) -> dict:
-    return _check(Database(url, password or _stored_password()), "remote")
+def _put_secret(alias: str, value: str | None) -> None:
+    if value:
+        config.set_secret(alias, value)
+    else:
+        config.delete_secret(alias)
