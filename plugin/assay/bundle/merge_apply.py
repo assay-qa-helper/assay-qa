@@ -21,7 +21,7 @@ A conflict without a decision refuses. "Equal" is decided by the planner only (S
 from __future__ import annotations
 
 import json
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 
 from assay.bundle.backup import _BLOB_TABLES, _q, _where
@@ -63,13 +63,12 @@ def load_decisions(path, bundle_sha: str) -> dict[str, str]:
     return {str(k): v for k, v in doc["decisions"].items()}
 
 
-def check_decisions(plan: Plan, decisions: dict[str, str], open_rows: list[PlanRow], *, strict: bool,
+def check_decisions(known: set[str], decisions: dict[str, str], open_rows: list[PlanRow], *, strict: bool,
                     real: bool) -> list[str]:
-    """Refuse decisions naming conflicts the plan does not have (`strict`; a re-run after a partly applied import
-    passes strict=False: the applied projects' conflicts are gone) and, for a real import, conflicts in `open_rows`
-    without a decision. Returns the unknown ids (empty when strict)."""
-    known = {r.conflict_id for r in plan.rows if r.action == "conflict"}
-    unknown = sorted(set(decisions) - known)
+    """Refuse decisions naming conflicts not in `known` (the conflict ids of the plans; `strict` — a re-run after a
+    partly applied import passes strict=False: the applied projects' conflicts are gone) and, for a real import,
+    conflicts in `open_rows` without a decision. Returns the unknown ids (empty when strict)."""
+    unknown = sorted(set(decisions) - set(known))
     if unknown and strict:
         raise Invalid("the decisions file names conflict(s) this import does not have: "
                       f"{', '.join(unknown[:_MAX_LISTED])} (a dry run lists the conflicts)")
@@ -93,6 +92,21 @@ def _ident_sql(table: str, alias: str) -> str:
 
 def _staged_tables() -> list[str]:
     return [n for n in registry.restore_order() if n not in _BLOB_TABLES and n != "users"]
+
+
+def only_project(conn, staging: Staging, key: str) -> Staging:
+    """The staging narrowed to one bundle project: the other bundle projects' rows are deleted from the staging
+    schema (children first), so a plan and an apply see one source project even when several go into one target
+    project. Run before build_plan (the rows still carry the bundle's project ids). Users stay: they are shared."""
+    keep = [p for p in staging.projects if str(p["key"]) == key]
+    if not keep:
+        raise Invalid(f"the bundle has no project {key}")
+    others = [str(p["id"]) for p in staging.projects if str(p["key"]) != key]
+    if others:
+        with _search_path(conn, staging.schema):
+            for table in reversed(_staged_tables()):
+                conn.execute(f"delete from {_q(table)} t where {_where(conn, table)}", {"pids": others})
+    return replace(staging, projects=keep)
 
 
 def rows_by_project(conn, staging: Staging, plan: Plan) -> dict[str | None, list[PlanRow]]:
@@ -250,23 +264,10 @@ def archived_message(key: str, note: str | None) -> str:
     return f"project {key} is archived ({note or 'no note'}); unarchive it with: assay project unarchive {key}"
 
 
-def _merge_imports(conn, staging: Staging, created: list[PlanRow]) -> list[PlanRow]:
-    """A bundled `imports` row whose bundle the target project already took (another id, same bundle and project)
-    is that row: whatever names it (aliases, marks) names the target's row instead, and it is not inserted."""
-    s = _q(staging.schema)
-    keep = []
-    for row in created:
-        r = conn.execute(f"""select t.id::text as id from {s}.imports i
-                             join public.imports t on t.bundle_sha = i.bundle_sha and t.project_id = i.project_id
-                             where i.id::text = %s""", (row.target_id,)).fetchone()
-        if r is None:
-            keep.append(row)
-            continue
-        for table in ("key_aliases", "pair_marks"):
-            conn.execute(f"update {s}.{_q(table)} set import_id = %s where import_id::text = %s",
-                         (r["id"], row.target_id))
-        row.detail = {**row.detail, "merged_into": r["id"]}
-    return keep
+def _carried(j: dict) -> dict:
+    """A bundled `imports` row is the source's import history: it comes in as `carried`, which the already-imported
+    check ignores (its project_id was remapped onto the target; it must never read as "imported here")."""
+    return {**j, "carried": True}
 
 
 def _take_incoming(conn, staging: Staging, row: PlanRow) -> dict:
@@ -333,7 +334,7 @@ def apply_plan(svc, conn, staging: Staging, plan: Plan, decisions: dict[str, str
     pid = prow.target_id
     groups = rows_by_project(conn, staging, plan)
     mine = groups.get(pid, [])
-    check_decisions(plan, decisions, mine, strict=False, real=True)
+    check_decisions(set(), decisions, mine, strict=False, real=True)
 
     # 1. created and appended rows, parents first
     fks = conn.execute(_FK_SQL).fetchall()
@@ -342,14 +343,12 @@ def apply_plan(svc, conn, staging: Staging, plan: Plan, decisions: dict[str, str
     for r in mine:
         if r.action in ("create", "append"):
             planned.setdefault(r.table, []).append(r)
-    if "imports" in planned:
-        planned["imports"] = _merge_imports(conn, staging, planned["imports"])
     inserted: dict[str, int] = {}
     for table in _staged_tables():  # projects first: it follows users in restore_order()
         rows = planned.get(table)
         if not rows:
             continue
-        override = _project_override(conn, prow) if table == "projects" else None
+        override = {"projects": _project_override(conn, prow), "imports": _carried}.get(table)
         source = _Planned(conn, staging, table, {r.target_id for r in rows}, override)
         inserted[table] = _insert_table(conn, source, _Table(conn, table, fks, users))
         if inserted[table] != len(rows):
@@ -405,5 +404,5 @@ def apply_plan(svc, conn, staging: Staging, plan: Plan, decisions: dict[str, str
             "marks_written": marks, "aliases_written": aliases, "overwritten": [o["conflict_id"] for o in overwritten]}
 
 
-__all__ = ["DECISIONS", "NEW", "apply_plan", "archived_message", "begin_project", "check_decisions",
+__all__ = ["DECISIONS", "NEW", "apply_plan", "archived_message", "begin_project", "check_decisions", "only_project",
            "load_decisions", "rows_by_project", "summary"]

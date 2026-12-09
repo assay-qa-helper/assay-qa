@@ -3,6 +3,9 @@
 -- `import_preview` (a dry run's plan) and `import_applied` (what an import did). Renumbered artifacts get key aliases
 -- too (kind 'artifact').
 
+-- One row per (bundle, target project, source project): several bundle projects may go into one target project.
+-- `carried`: a row that came in with an import (the source database's own import history). It is kept as history
+-- and never means "this bundle was imported here".
 CREATE TABLE imports (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   bundle_sha text NOT NULL,
@@ -10,8 +13,9 @@ CREATE TABLE imports (
   source_project_uid uuid,
   applied_at timestamptz NOT NULL DEFAULT now(),
   applied_by uuid NOT NULL REFERENCES users(id),
-  UNIQUE (bundle_sha, project_id)
+  carried boolean NOT NULL DEFAULT false
 );
+CREATE UNIQUE INDEX imports_once ON imports (bundle_sha, project_id, source_project_uid) WHERE NOT carried;
 
 ALTER TABLE key_aliases ADD CONSTRAINT key_aliases_import_id_fkey FOREIGN KEY (import_id) REFERENCES imports(id);
 ALTER TABLE pair_marks ADD CONSTRAINT pair_marks_import_id_fkey FOREIGN KEY (import_id) REFERENCES imports(id);

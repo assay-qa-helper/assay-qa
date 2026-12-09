@@ -162,7 +162,7 @@ def _check_mapping(conn, staging: Staging, mapping: dict[str, str]) -> None:
                       "a project key here or 'new'")
     targets = sorted({d for d in mapping.values() if d != NEW})
     found = {r["key"]: r for r in conn.execute(
-        "select key, archived_at from public.projects where key = any(%s)", (targets,))}
+        "select p.key, p.archived_at from public.projects p where p.key = any(%s)", (targets,))}
     missing = [d for d in targets if d not in found]
     if missing:
         raise Invalid(f"no project {', '.join(missing)} here: map onto an existing project key or 'new'")
@@ -200,7 +200,7 @@ def _projects(conn, staging: Staging, plan: Plan) -> None:
             plan.add(PlanRow("create", "projects", src, new_id, f"project {key} -> new project {new_key}",
                              detail={"key": new_key, "source_key": key}))
         else:
-            tid = str(conn.execute("select id from public.projects where key = %s", (dst,)).fetchone()["id"])
+            tid = str(conn.execute("select p.id from public.projects p where p.key = %s", (dst,)).fetchone()["id"])
             if tid != src:
                 pairs[src] = tid
             plan.project_map[src] = tid
@@ -325,10 +325,13 @@ def _columns(conn, table: str) -> list[str]:
 
 def _compare(conn, staging: Staging, table: str) -> list[dict]:
     """Each staged row of `table`: its identity, a label, whether the target has it, and which compare columns
-    differ (`IS DISTINCT FROM`, column by column)."""
+    differ (`IS DISTINCT FROM`, column by column). A keyed table's `key` and `seq` are not compared: an earlier import
+    renumbered the row here (its alias records the source key), and the row is known by its uuid."""
     s = _q(staging.schema)
     ident = _identity(table)
     cols = registry.compare_columns(conn, table)
+    if table in _KEYED:
+        cols = [c for c in cols if c not in ("key", "seq")]
     present = set(_columns(conn, table))
     label = next((c for c in _LABEL_COLUMNS if c in present), None)
     diffs = ", ".join(f"case when s.{_q(c)} is distinct from p.{_q(c)} then {_lit(c)} end" for c in cols)
@@ -550,7 +553,8 @@ def _keys(conn, staging: Staging, plan: Plan) -> None:
                                         "where project_id = %s", (pid,)).fetchone()["n"]
             nxt[pid] += 1
             seq, key = nxt[pid], f"{prefix[pid]}-{letter}{nxt[pid]}"
-            conn.execute(f"update {s}.{_q(table)} set key = %s, seq = %s where id = %s", (key, seq, r["id"]))
+            conn.execute(f"update {s}.{_q(table)} set key = %s, seq = %s where project_id = %s and id = %s",
+                         (key, seq, pid, r["id"]))
             created[r["id"]].detail = {**created[r["id"]].detail, "key": key, "seq": seq, "old_key": r["key"]}
             if key == r["key"]:
                 continue

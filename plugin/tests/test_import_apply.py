@@ -81,8 +81,10 @@ def test_apply_creates_and_counts_match_plan(db, svc, svc_b, tmp_path):
     assert p["counts"]["create"] == sum(source.values())
     with db.connect() as conn:
         imp = conn.execute("select * from imports where project_id = %s", (pid,)).fetchall()
-        assert [(r["bundle_sha"], r["applied_by"]) for r in imp if r["bundle_sha"] == _sha(file)] == \
-            [(_sha(file), svc.actor.id)]
+        assert [(r["bundle_sha"], r["applied_by"], r["carried"]) for r in imp if r["bundle_sha"] == _sha(file)] == \
+            [(_sha(file), svc.actor.id, False)]
+        # the source's own import history came along, marked as carried (history, never "imported here")
+        assert [r["carried"] for r in imp if r["bundle_sha"] != _sha(file)] == [True]
         # evidence bytes came from the bundle
         for r in conn.execute("select sha256 from evidence where project_id = %s", (pid,)).fetchall():
             assert conn.execute("select 1 from evidence_blobs where sha256 = %s", (r["sha256"],)).fetchone()
@@ -108,7 +110,47 @@ def test_reimport_is_noop(db, svc, svc_b, tmp_path):
     before = _digest(db)
     p = _project(importer.import_bundle(svc, other, {"BETA": "new"}, False, None), "BETA")
     assert p["status"] == "already_imported" and p["dst"] == "BETA"
+    assert p["detail"].startswith("mapping BETA=new ignored: already imported into BETA on ")
     assert _digest(db) == before
+
+
+def _two_projects(svc_b, tmp_path):
+    for key in ("ACME", "BETA"):
+        _item(svc_b, _mk(svc_b, key), f"{key} rule", f"a rule only {key} has")
+    return _file(svc_b, tmp_path, ["ACME", "BETA"], "two.assay")
+
+
+def test_two_bundle_projects_into_one_target(db, svc, svc_b, tmp_path):
+    file = _two_projects(svc_b, tmp_path)
+    tgt = _mk(svc, "WEBSHOP")
+    result = importer.import_bundle(svc, file, {"ACME": "WEBSHOP", "BETA": "WEBSHOP"}, False, None)
+    assert [(p["src"], p["status"], p["dst"]) for p in result["projects"]] == [
+        ("ACME", "applied", "WEBSHOP"), ("BETA", "applied", "WEBSHOP")]
+    with db.connect() as conn:
+        titles = {r["title"] for r in conn.execute(
+            "select r.title from knowledge_revisions r join knowledge_items i on i.id = r.item_id "
+            "where i.project_id = %s", (tgt,))}
+        assert titles == {"ACME rule", "BETA rule"}
+        assert conn.execute("select count(*) n from imports where project_id = %s and not carried",
+                            (tgt,)).fetchone()["n"] == 2
+    before = _digest(db)
+    again = importer.import_bundle(svc, file, {"ACME": "WEBSHOP", "BETA": "WEBSHOP"}, False, None)
+    assert [p["status"] for p in again["projects"]] == ["already_imported", "already_imported"]
+    assert _digest(db) == before
+
+
+def test_carried_import_history_never_counts_as_imported(db, svc, svc_b, tmp_path):
+    """An imports row that arrived with an earlier import (the source's history) never makes a bundle look applied."""
+    src = _mk(svc_b, "SHOP")
+    _item(svc_b, src, "Coupons", "two coupons per order")
+    file = _file(svc_b, tmp_path, ["SHOP"], "shop.assay")
+    tgt = _mk(svc, "WEBSHOP")
+    with svc_b.db.connect() as conn:
+        uid = conn.execute("select uid from projects where key = 'SHOP'").fetchone()["uid"]
+    _insert(svc, "imports", bundle_sha=_sha(file), project_id=tgt, source_project_uid=uid, applied_by=svc.actor.id,
+            carried=True)
+    p = _project(importer.import_bundle(svc, file, {"SHOP": "WEBSHOP"}, False, None), "SHOP")
+    assert p["status"] == "applied"
 
 
 # ---- decisions -------------------------------------------------------------------------------------------------------
@@ -243,18 +285,42 @@ def test_aliases_written_and_resolve(db, svc, svc_b, tmp_path):
     assert [a["key"] for a in _artifact(db, tgt, "import_applied")] == ["WEBSHOP-D3"]
 
 
-def test_take_incoming_never_rewrites_keys(db, svc, svc_b, tmp_path):
-    """A later bundle from a source whose keys were renumbered here: its keyed rows differ in key and seq (the plan
-    calls that a conflict). Taking the incoming row must not give the target row the source's key back."""
+def _renumbered_source(svc, svc_b, tmp_path):
+    """SHOP-T1 imported into WEBSHOP, where it became WEBSHOP-T2."""
     src = _mk(svc_b, "SHOP")
     t = _test(svc_b, src, "SHOP-T1", 1, "Pay by card", [("pay", "paid")])
     tgt = _mk(svc, "WEBSHOP")
     _test(svc, tgt, "WEBSHOP-T1", 1, "Log in with a password", [("enter the password", "logged in")])
-    importer.import_bundle(svc, _file(svc_b, tmp_path, ["SHOP"], "first.assay"), {"SHOP": "WEBSHOP"}, False, None)
-    _item(svc_b, src, "Returns", "returns are accepted for thirty days after delivery")
+    first = importer.import_bundle(svc, _file(svc_b, tmp_path, ["SHOP"], "first.assay"), {"SHOP": "WEBSHOP"},
+                                   False, None)
+    assert _project(first, "SHOP")["renumbered"] == [{"kind": "test", "old_key": "SHOP-T1", "new_key": "WEBSHOP-T2"}]
+    return src, tgt, t
+
+
+def test_later_bundle_renumbered_rows_already_present(db, svc, svc_b, tmp_path):
+    src, _tgt, t = _renumbered_source(svc, svc_b, tmp_path)
+    item, _ = _item(svc_b, src, "Returns", "returns are accepted for thirty days after delivery")
+    file = _file(svc_b, tmp_path, ["SHOP"], "second.assay")
+    p = _project(importer.import_bundle(svc, file, {"SHOP": "WEBSHOP"}, True, None), "SHOP")
+    assert p["conflicts"] == [] and p["renumbered"] == []
+    assert p["tables"]["tests"] == {"already_present": 1}
+    assert p["tables"]["knowledge_items"] == {"create": 1}
+    applied = _project(importer.import_bundle(svc, file, {"SHOP": "WEBSHOP"}, False, None), "SHOP")
+    assert applied["aliases_written"] == 0
+    with db.connect() as conn:
+        assert conn.execute("select count(*) n from key_aliases").fetchone()["n"] == 1
+        assert conn.execute("select key from tests where id = %s", (t,)).fetchone()["key"] == "WEBSHOP-T2"
+
+
+def test_take_incoming_never_rewrites_keys(db, svc, svc_b, tmp_path):
+    """A conflict on a renumbered row: taking the incoming row must not give the target row the source's key back."""
+    _src, tgt, t = _renumbered_source(svc, svc_b, tmp_path)
+    with svc_b.db.connect() as conn:
+        conn.execute("update tests set origin = 'exploration' where id = %s", (t,))
+        conn.commit()
     file = _file(svc_b, tmp_path, ["SHOP"], "second.assay")
     conflicts = _project(importer.import_bundle(svc, file, {"SHOP": "WEBSHOP"}, True, None), "SHOP")["conflicts"]
-    assert [(c["table"], c["row"], c["columns"]) for c in conflicts] == [("tests", t, ["key", "seq"])]
+    assert [(c["table"], c["row"], c["columns"]) for c in conflicts] == [("tests", t, ["origin"])]
     dec = _decisions(tmp_path, file, {conflicts[0]["id"]: "take_incoming"})
     importer.import_bundle(svc, file, {"SHOP": "WEBSHOP"}, False, dec)
     with db.connect() as conn:
@@ -344,6 +410,76 @@ def test_interrupted_between_projects(db, svc, svc_b, tmp_path, monkeypatch):
         assert [r["key"] for r in conn.execute("select key from projects order by key")] == ["ACME", "BETA"]
         assert conn.execute("select count(*) n from knowledge_items").fetchone()["n"] == 2
     assert _schemas(db) == []
+
+
+def test_refusal_in_a_later_project_reports_the_committed_ones(db, svc, svc_b, tmp_path, monkeypatch):
+    file = _two_projects(svc_b, tmp_path)
+    real = merge_apply.apply_plan
+
+    def refuse(*args, **kwargs):
+        if kwargs["project"] == "BETA":
+            raise Invalid("a planned row is not staged")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(merge_apply, "apply_plan", refuse)
+    with pytest.raises(Invalid) as e:
+        importer.import_bundle(svc, file, {"ACME": "new", "BETA": "new"}, False, None)
+    msg = str(e.value)
+    assert "a planned row is not staged" in msg and "nothing was imported into BETA" in msg
+    assert "projects imported before it stay imported: ACME -> ACME" in msg
+    assert [(p["src"], p["status"]) for p in e.value.result["projects"]] == [("ACME", "applied")]
+
+
+def test_bundle_changed_mid_run_refused(db, svc, svc_b, tmp_path, monkeypatch):
+    from dataclasses import replace
+
+    from assay.bundle import staging
+
+    file = _two_projects(svc_b, tmp_path)
+    real, calls = staging.stage, []
+
+    def changed(conn, f):
+        st = real(conn, f)
+        calls.append(1)
+        return replace(st, bundle_sha="f" * 64) if len(calls) > 1 else st  # the preflight saw the original
+
+    monkeypatch.setattr(staging, "stage", changed)
+    with pytest.raises(Invalid, match="changed"):
+        importer.import_bundle(svc, file, {"ACME": "new", "BETA": "new"}, False, None)
+    with db.connect() as conn:
+        assert conn.execute("select count(*) n from projects").fetchone()["n"] == 0
+    assert _schemas(db) == []
+
+
+def test_concurrent_import_skipped_inside_the_transaction(db, svc, svc_b, tmp_path, monkeypatch):
+    """Another run imported ACME between this run's check and its transaction: ACME is reported as already
+    imported (into the project it went to) and BETA still goes in."""
+    file = _two_projects(svc_b, tmp_path)
+    importer.import_bundle(svc, file, {"ACME": "new", "BETA": "new"}, False, None)
+    with db.connect() as conn:  # undo BETA only, as if the other run had imported just ACME
+        beta = conn.execute("select id from projects where key = 'BETA'").fetchone()["id"]
+        conn.execute("set local assay.bypass_guards = 'on'")
+        conn.execute("delete from artifact_versions where artifact_id in (select id from artifacts "
+                     "where project_id = %s)", (beta,))
+        for t in ("artifacts", "imports", "knowledge_revisions", "knowledge_items", "projects"):
+            col = "id" if t == "projects" else "project_id"
+            if t == "knowledge_revisions":
+                conn.execute("delete from knowledge_revisions where item_id in (select id from knowledge_items "
+                             "where project_id = %s)", (beta,))
+            else:
+                conn.execute(f"delete from {t} where {col} = %s", (beta,))
+    real, seen = importer._already_imported, []
+
+    def late(conn, sha, project, dst):
+        seen.append(project["key"])
+        return None if len(seen) <= 2 else real(conn, sha, project, dst)  # the first check misses ACME
+
+    monkeypatch.setattr(importer, "_already_imported", late)
+    result = importer.import_bundle(svc, file, {"ACME": "new", "BETA": "new"}, False, None)
+    assert [(p["src"], p["status"], p["dst"]) for p in result["projects"]] == [
+        ("ACME", "already_imported", "ACME"), ("BETA", "applied", "BETA")]
+    with db.connect() as conn:
+        assert [r["key"] for r in conn.execute("select key from projects order by key")] == ["ACME", "BETA"]
 
 
 def test_dry_run_changes_nothing_but_the_preview(db, svc, svc_b, tmp_path):

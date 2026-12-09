@@ -202,7 +202,7 @@ _MERGE: dict[str, tuple[MergePolicy, tuple[str, ...]]] = {
     "trial_rounds": (_M, ()),
     "refs": (_L, ()),
     # an import of a bundle into a project: the bundle's data is in the project, so its re-import is a no-op there
-    "imports": (_A, ()),
+    "imports": (_A, ("carried",)),  # carried: set when a bundled row comes in with an import (history)
     "pair_marks": (_M, ("import_id",)),
     "credentials": (_M, ()),
     "artifacts": (_A, ()),
