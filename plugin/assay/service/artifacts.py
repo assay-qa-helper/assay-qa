@@ -17,7 +17,7 @@ from assay.service.base import ServiceBase
 from assay.service.sessions import resolve_session
 
 KINDS = ("analysis", "grooming", "test_design", "review", "coverage", "pr_check", "handoff_spec",
-         "execution_report", "exploration_report", "note")
+         "execution_report", "exploration_report", "note", "kb_check")
 MAX_BODY_BYTES = 1024 * 1024
 KEY_RE = re.compile(r"^(.+)-D(\d+)$")
 PR_REF_RE = re.compile(r"^[^/\s#]+/[^/\s#]+#\d+$")

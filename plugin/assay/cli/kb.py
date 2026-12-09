@@ -106,6 +106,13 @@ def list_(args):
                                                                          args.area, for_story=args.for_story)]}
 
 
+@command("kb", "check", help="Look for duplicate, contradicted and outdated knowledge; saves a kb_check artifact when a session is known",
+         args=[PROJECT_ARG, arg("--session", help="the session (key or story) to save the check in"),
+               arg("--agent-run", help="the agent run this check comes from (subagents only)")])
+def check(args):
+    return backend().kb_check(project_key(args), session=args.session, agent_run_id=args.agent_run)
+
+
 @command("kb", "history", help="All revisions of a knowledge item", args=[arg("item")])
 def history(args):
     return {"revisions": [r.to_dict() for r in backend().knowledge_history(args.item)]}
