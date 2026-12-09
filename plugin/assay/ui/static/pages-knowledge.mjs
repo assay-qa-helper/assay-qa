@@ -242,6 +242,9 @@ function KnowledgeDetail({ project, itemId }) {
   });
   return html`<div class="detail">
     <div class="muted crumbs"><a href=${`#/p/${enc(project)}/knowledge`}>Knowledge</a> › ${words(k.type)}</div>
+    ${k.retired_at ? html`<div class="card retired-banner"><strong>Retired</strong>${k.retired_into
+        ? html` — merged into <a href=${`#/p/${enc(project)}/knowledge/${enc(k.retired_into)}`}>${k.retired_into_title || "another item"}</a>` : null}.
+        It takes no new revisions; its history is kept.</div>` : null}
     <div class="headline"><h1>${k.title}</h1><span class="pill">${words(k.type)}</span><${StatusPill} k=${k} /></div>
     <div class="row muted">Area: <${AreaCell} project=${project} k=${k} /> · by ${k.author} · ${when(k.created_at)}</div>
     <div class="actions">

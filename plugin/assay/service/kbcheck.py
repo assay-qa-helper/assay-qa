@@ -224,6 +224,18 @@ class KbCheckMixin:
             order by c.item_id""", (pid,)).fetchall()
         for r in retired:
             out.append({"item": str(r["item_id"]), "reason": "tests_retired", "source": None, "newer_source": None})
+        # a test whose latest version cites a revision of a retired item: it needs to follow the item it moved to
+        for r in conn.execute("""
+            select distinct t.key, t.seq, i.id as item, i.retired_into
+            from (select distinct on (test_id) id, test_id from test_versions order by test_id, version desc) lt
+                 join tests t on t.id = lt.test_id
+                 join test_version_knowledge k on k.test_version_id = lt.id
+                 join knowledge_revisions kr on kr.id = k.knowledge_revision_id
+                 join knowledge_items i on i.id = kr.item_id
+            where t.project_id = %s and i.retired_at is not null
+            order by t.seq, i.id""", (pid,)):
+            out.append({"reason": "cites_retired", "test": r["key"], "item": str(r["item"]),
+                        "into": str(r["retired_into"]) if r["retired_into"] else None})
         return out
 
     def _kb_story_done(self, conn, pid, story_key: str) -> bool:

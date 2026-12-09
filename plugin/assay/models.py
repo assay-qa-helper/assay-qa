@@ -96,6 +96,8 @@ class KnowledgeRevision(Record):
     planned_when: str | None = None  # free text: a flag or a fix version
     planned_flag: str | None = None
     planned_removal: bool = False
+    retired_at: datetime | None = None  # the item was retired; it takes no new revision
+    retired_into: UUID | None = None  # the item it was merged into, when retired into one
 
     @property
     def decision(self) -> str | None:

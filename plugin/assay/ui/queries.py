@@ -765,6 +765,10 @@ def knowledge_detail(svc, item_id: str) -> dict:
         proposals = _open_proposals(svc, conn, latest.item_id, history)
     item = latest.to_dict()
     item["area_name"] = area_name
+    item["retired_into_title"] = None
+    if latest.retired_into:
+        item["retired_into_title"] = next((h.title for h in reversed(svc.knowledge_history(latest.retired_into))
+                                           if not h.pending), None)
     item["label"] = knowledge_label(latest.status, latest.basis, unresolved)
     item["citations"] = [{**c, "source_title": (titles.get(str(c["source_id"])) or {}).get("title"),
                           "source_kind": (titles.get(str(c["source_id"])) or {}).get("kind")}

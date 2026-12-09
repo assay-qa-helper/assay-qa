@@ -113,6 +113,18 @@ def check(args):
     return backend().kb_check(project_key(args), session=args.session, agent_run_id=args.agent_run)
 
 
+@command("kb", "retire", help="Retire a knowledge item (it leaves current knowledge; its history stays); --into names the item that replaces it",
+         args=[arg("item"), arg("--into", metavar="ITEM", help="the knowledge item that replaces it"),
+               arg("--note", required=True, help="why it is retired")])
+def retire(args):
+    return backend().retire_knowledge(args.item, args.into, args.note)
+
+
+@command("kb", "unretire", help="Bring a retired knowledge item back", args=[arg("item")])
+def unretire(args):
+    return backend().unretire_knowledge(args.item)
+
+
 @command("kb", "history", help="All revisions of a knowledge item", args=[arg("item")])
 def history(args):
     return {"revisions": [r.to_dict() for r in backend().knowledge_history(args.item)]}

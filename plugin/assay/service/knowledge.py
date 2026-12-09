@@ -21,7 +21,7 @@ BASIS_SOURCES = {"documented": ("document", "issue_snapshot", "code"), "answered
 
 REV_SELECT = """select r.*, i.type, p.key as project_key, u.name as author, a.key as area_key,
                        du.name as decided_by_name, s.key as session_key, ar.agent as agent_name,
-                       sr.version as supersedes_version
+                       sr.version as supersedes_version, i.retired_at, i.retired_into
                 from knowledge_revisions r join knowledge_items i on i.id = r.item_id
                 join projects p on p.id = i.project_id join users u on u.id = r.author_id
                 left join areas a on a.id = i.area_id
@@ -87,7 +87,8 @@ class KnowledgeMixin(ServiceBase):
                                  row.get("basis"), bool(row.get("pending")), row.get("decided_by_name"),
                                  row.get("decided_at"), row.get("decision_note"), row.get("session_key"),
                                  row.get("agent_name"), row.get("supersedes_version"), row.get("planned_for"),
-                                 row.get("planned_when"), row.get("planned_flag"), bool(row.get("planned_removal")))
+                                 row.get("planned_when"), row.get("planned_flag"), bool(row.get("planned_removal")),
+                                 row.get("retired_at"), row.get("retired_into"))
 
     def _check_citations(self, conn, project_id, citations: list[Citation]) -> None:
         for c in citations:
@@ -219,6 +220,7 @@ class KnowledgeMixin(ServiceBase):
         item = conn.execute("select * from knowledge_items where id = %s for update", (iid,)).fetchone()
         if not item:
             raise NotFound(f"knowledge item {iid} does not exist")
+        self._refuse_retired_item(item)
         current = self._revision(conn, self._current_row(conn, iid))
         version = conn.execute("select max(version) as v from knowledge_revisions where item_id = %s",
                                (iid,)).fetchone()["v"] + 1
@@ -263,11 +265,60 @@ class KnowledgeMixin(ServiceBase):
                                      new_status, new_cites, supersedes=current.id, structured=new_structured,
                                      note=note, agent_run_id=agent_run_id, **extra)
 
+    def _refuse_retired_item(self, item) -> None:
+        """A retired item takes no new revision and no decision (the database refuses too, with a terser message)."""
+        if item["retired_at"] is None:
+            return
+        into = f" (merged into {item['retired_into']})" if item["retired_into"] else ""
+        raise Invalid(f"knowledge item {item['id']} is retired{into}; unretire it with: assay kb unretire {item['id']}")
+
+    def retire_knowledge(self, item_id, into: str | None, note: str) -> dict:
+        """Retire an item: it leaves current knowledge and takes no new revision; its history stays readable. `into`
+        names the item that replaces it. Closing the item's open marks comes with the marks (0 for now)."""
+        if not note or not note.strip():
+            raise Invalid("retiring a knowledge item needs a note: say why")
+        iid = self._uuid(item_id, "knowledge item id")
+        into_id = self._uuid(into, "knowledge item id") if into else None
+        with self.db.connect() as conn:
+            self._lock_items(conn, [iid] + ([into_id] if into_id else []))
+            item = conn.execute("select * from knowledge_items where id = %s", (iid,)).fetchone()
+            if not item:
+                raise NotFound(f"knowledge item {iid} does not exist")
+            if item["retired_at"] is not None:
+                raise Invalid(f"knowledge item {iid} is already retired")
+            if into_id:
+                if into_id == iid:
+                    raise Invalid("an item cannot be retired into itself")
+                target = conn.execute("select * from knowledge_items where id = %s", (into_id,)).fetchone()
+                if not target:
+                    raise NotFound(f"knowledge item {into_id} does not exist")
+                if target["project_id"] != item["project_id"]:
+                    raise Invalid(f"knowledge item {into_id} belongs to another project")
+                if target["retired_at"] is not None:
+                    raise Invalid(f"knowledge item {into_id} is retired: retire into a live item")
+            conn.execute("""update knowledge_items set retired_at = now(), retired_by = %s, retired_into = %s,
+                            retire_note = %s where id = %s""", (self.actor.id, into_id, note.strip(), iid))
+            return {"item": str(iid), "into": str(into_id) if into_id else None, "closed_marks": 0}
+
+    def unretire_knowledge(self, item_id) -> dict:
+        iid = self._uuid(item_id, "knowledge item id")
+        with self.db.connect() as conn:
+            item = conn.execute("select * from knowledge_items where id = %s for update", (iid,)).fetchone()
+            if not item:
+                raise NotFound(f"knowledge item {iid} does not exist")
+            if item["retired_at"] is None:
+                raise Invalid(f"knowledge item {iid} is not retired")
+            conn.execute("""update knowledge_items set retired_at = null, retired_by = null, retired_into = null,
+                            retire_note = null where id = %s""", (iid,))
+            return {"item": str(iid)}
+
     def _pending_row(self, conn, item_id, version: int, what: str):
         """The item's revision `version`, which must be a pending proposal nobody decided yet."""
         iid = self._uuid(item_id, "knowledge item id")
-        if not conn.execute("select 1 from knowledge_items where id = %s for update", (iid,)).fetchone():
+        item = conn.execute("select * from knowledge_items where id = %s for update", (iid,)).fetchone()
+        if not item:
             raise NotFound(f"knowledge item {iid} does not exist")
+        self._refuse_retired_item(item)
         row = conn.execute(REV_SELECT + " where r.item_id = %s and r.version = %s", (iid, version)).fetchone()
         if not row:
             raise NotFound(f"knowledge item {iid} has no version {version}")
