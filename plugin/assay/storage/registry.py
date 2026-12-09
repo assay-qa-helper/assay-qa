@@ -18,10 +18,11 @@ Adding a table: add it here (the guard test fails until you do), with the SQL th
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Literal
 
 Scope = Literal["project", "global", "excluded"]
+MergePolicy = Literal["append_only", "mutable", "link"]
 
 
 @dataclass(frozen=True)
@@ -30,6 +31,11 @@ class Table:
     project_sql: str | None = None
     parents: tuple[str, ...] = ()
     key: tuple[str, ...] = ("id",)
+    # How an import treats a row whose key already exists in the target (project-scope tables only):
+    # append_only: must be identical, anything else is an error; mutable: may differ, a conflict needing a decision;
+    # link: insert if missing. `ignore` lists bookkeeping columns left out of content hashes.
+    merge: MergePolicy | None = None
+    ignore: tuple[str, ...] = ()
 
 
 _P = "project_id = ANY(%(pids)s)"
@@ -165,6 +171,77 @@ _add("evidence_blob_chunks", Table(
 
 # schema_migrations is a table; the views are derived and rebuilt by the migrations.
 EXCLUDED: frozenset[str] = frozenset({"schema_migrations", "assay_meta", "refs_all", "knowledge_current"})
+
+
+# ---- merge policy and bookkeeping columns, per project table -------------------------------------------------------
+# (policy, columns left out of hashes). Classified from the columns and from how the service writes each table:
+# a table the service updates in place after insert (status changes, upserts) is `mutable` even where the addendum's
+# first list called it append-only (knowledge_revisions, test_versions, runs, run_steps, artifact_versions).
+_A, _M, _L = "append_only", "mutable", "link"
+_MERGE: dict[str, tuple[MergePolicy, tuple[str, ...]]] = {
+    "projects": (_M, ("uid", "settings_version", "archived_at", "archived_by", "archive_note")),
+    "sessions": (_M, ("version", "updated_at", "updated_by")),
+    "agent_runs": (_M, ("claude_agent_id", "claude_session_id", "bound_at")),
+    "sources": (_A, ("tsv",)),
+    "areas": (_M, ()),
+    "knowledge_items": (_M, ()),
+    "questions": (_M, ()),
+    "tests": (_M, ()),
+    "explorations": (_M, ()),
+    "frontier_entries": (_M, ()),
+    "test_sets": (_M, ()),
+    "test_plans": (_M, ()),
+    "executions": (_M, ()),
+    "area_suggestions": (_M, ()),
+    "bugs": (_M, ()),
+    "trial_rounds": (_M, ()),
+    "refs": (_L, ()),
+    "pair_marks": (_M, ("import_id",)),
+    "credentials": (_M, ()),
+    "artifacts": (_A, ()),
+    "key_aliases": (_L, ("import_id",)),
+    "flag_states": (_M, ()),
+    "evidence": (_A, ("path",)),  # path is where this machine keeps the file; sha256 identifies the bytes
+    "area_revisions": (_A, ()),
+    "knowledge_revisions": (_M, ("tsv",)),
+    "citations": (_A, ()),
+    "question_links": (_L, ()),
+    "test_versions": (_M, ()),
+    "test_version_knowledge": (_L, ()),
+    "runs": (_M, ()),
+    "run_steps": (_M, ()),
+    "bug_runs": (_L, ()),
+    "bug_tests": (_L, ()),
+    "test_areas": (_L, ()),
+    "test_area_events": (_A, ("uid",)),  # uid is a local unique id beside id
+    "test_set_members": (_L, ()),
+    "test_plan_entries": (_L, ()),
+    "test_plan_links": (_L, ()),
+    "execution_items": (_M, ()),
+    "execution_plans": (_L, ()),
+    "trial_round_tests": (_L, ()),
+    "frontier_sources": (_L, ()),
+    "session_events": (_A, ()),
+    "artifact_versions": (_M, ()),
+    "artifact_posts": (_A, ()),
+    "approvals": (_A, ()),
+    "gate_approvals": (_M, ()),
+    "evidence_blobs": (_A, ("created_at",)),
+    "evidence_blob_chunks": (_A, ()),
+}
+for _name, (_policy, _ignore) in _MERGE.items():
+    TABLES[_name] = replace(TABLES[_name], merge=_policy, ignore=_ignore)
+del _name, _policy, _ignore
+
+
+def compare_columns(conn, table: str) -> list[str]:
+    """The columns of `table` that decide whether two rows are the same: all columns, in table order, minus the
+    registry's `ignore` columns and the key columns."""
+    t = TABLES[table]
+    skip = set(t.ignore) | set(t.key)
+    rows = conn.execute("select column_name from information_schema.columns "
+                        "where table_schema = 'public' and table_name = %s order by ordinal_position", (table,))
+    return [r["column_name"] for r in rows if r["column_name"] not in skip]
 
 
 def restore_order() -> list[str]:

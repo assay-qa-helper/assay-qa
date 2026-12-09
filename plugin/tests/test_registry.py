@@ -216,3 +216,32 @@ def test_restore_order_respects_fks(db):
         for p in t.parents:
             if name in pos and p in pos:
                 assert pos[p] < pos[name], f"{p} must be restored before {name}"
+
+
+def test_every_project_table_has_merge_policy():
+    for name, t in registry.TABLES.items():
+        if t.scope == "project":
+            assert t.merge in ("append_only", "mutable", "link"), f"{name} has no merge policy"
+        else:
+            assert t.merge is None, f"{name} is not project-scoped and needs no merge policy"
+
+
+def test_ignore_columns_exist(db):
+    with db.connect() as conn:
+        for name, t in registry.TABLES.items():
+            cols = {r["column_name"] for r in conn.execute(
+                "select column_name from information_schema.columns where table_schema='public' and table_name=%s",
+                (name,))}
+            for c in t.ignore:
+                assert c in cols, f"{name}.ignore lists {c}, which is not a column"
+
+
+def test_compare_columns_leave_out_key_and_bookkeeping(db):
+    with db.connect() as conn:
+        sessions = registry.compare_columns(conn, "sessions")
+        assert "id" not in sessions and "updated_at" not in sessions and "updated_by" not in sessions
+        assert "story_key" in sessions and "state" in sessions
+        # a composite key: neither key column is compared
+        assert registry.compare_columns(conn, "bug_runs") == ["step", "note", "manual", "linked_by", "linked_at"]
+        assert "tsv" not in registry.compare_columns(conn, "knowledge_revisions")
+        assert "tsv" not in registry.compare_columns(conn, "sources")
