@@ -1825,6 +1825,16 @@ def test_knowledge_evolution_planned_approve_then_activate(evolving, svc):
     assert result["posts"][0]["body"] == {"planned": True}
 
 
+def test_knowledge_evolution_confirm_selected_with_nothing_picked_posts_nothing(evolving):
+    w = evolving
+    result = _render(w, [
+        {"hash": "#/p/ACME/knowledge/from-sessions"},
+        {"actions": [{"click": "Confirm selected"}, {"wait": 200}]},
+    ], canned={"POST /api/p/ACME/knowledge/confirm-many": {"ok": True, "confirmed": []}})
+    assert "Confirm selected" in result["steps"][0]["disabled"]
+    assert result["posts"] == []
+
+
 def test_knowledge_evolution_batch_drops_picks_that_stopped_being_batchable(evolving, svc):
     w = evolving
     other = svc.propose_knowledge("ACME", "domain_rule", "Delivery fee", "Fee is 5", [])

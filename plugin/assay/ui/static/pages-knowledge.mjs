@@ -300,6 +300,7 @@ export function FromSessions({ project }) {
   const chosen = d ? d.sessions.flatMap((s) => s.proposals).filter((p) => picked[keyOf(p)] && p.batchable && !p.stale) : [];  // a pick that stopped being batchable is not sent
   const toggle = (p) => setPicked({ ...picked, [keyOf(p)]: !picked[keyOf(p)] });
   const confirmSelected = guard(async () => {
+    if (!chosen.length) return;  // nothing batchable is picked: do not POST an empty batch
     await post(`/api/p/${enc(project)}/knowledge/confirm-many`,
                { items: chosen.map((p) => ({ item_id: p.item_id, version: p.version })) });
     setPicked({});

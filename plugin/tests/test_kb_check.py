@@ -213,12 +213,22 @@ def test_trial_and_voided_runs_are_not_contradictions(svc, db, project):
     r1 = _item(svc, "Rule one", RULE)
     t1 = _test(svc, r1)
     t2 = _test(svc, r1)
+    # A trial run cannot carry verdict 'fail' (runs_verdict_check), so make it look exactly like a failing official
+    # run and flip only `kind`: the kind filter alone must keep it out. The constraint is restored afterwards.
+    trial = _run(db, t1, "fail", {1: "assertion_failed"})
+    assert len(svc.kb_check("ACME")["contradictions"]) == 1  # as an official run it would be evidence
     with db.connect() as conn:
-        uid = conn.execute("select id from users limit 1").fetchone()["id"]
-        rid = conn.execute("""insert into runs (test_version_id, environment, method, status, verdict, author_id, kind)
-                              values (%s, 'qa', 'manual', 'finished', 'mismatch', %s, 'trial') returning id""",
-                           (t1.id, uid)).fetchone()["id"]
-        conn.execute("insert into run_steps (run_id, step, status, action) values (%s, 1, 'assertion_failed', 'a')", (rid,))
+        conn.execute("alter table runs drop constraint runs_verdict_check")
+        conn.execute("update runs set kind = 'trial' where id = %s", (trial,))
+    try:
+        assert svc.kb_check("ACME")["contradictions"] == []
+    finally:
+        with db.connect() as conn:
+            conn.execute("delete from run_steps where run_id = %s", (trial,))
+            conn.execute("delete from runs where id = %s", (trial,))
+            conn.execute("""alter table runs add constraint runs_verdict_check check (verdict is null
+              or (kind = 'official' and verdict in ('pass','fail','blocked','data_issue'))
+              or (kind = 'trial' and verdict in ('runnable','mismatch','not_runnable','data_issue')))""")
     voided = _run(db, t2, "fail", {1: "assertion_failed"})
     with db.connect() as conn:
         conn.execute("update runs set voided_at = now(), void_reason = 'x' where id = %s", (voided,))

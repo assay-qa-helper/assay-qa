@@ -35,7 +35,7 @@ def _snapshot_done(src) -> bool:
 class KbCheckMixin:
     def _kb_duplicate_rows(self, conn, pid, method: str):
         if method == "trgm":
-            conn.execute("select set_limit(%s)", (DUP_TRGM,))
+            conn.execute("select set_config('pg_trgm.similarity_threshold', %s, true)", (str(DUP_TRGM),))
             sim = "similarity(a.txt, b.txt)"
             pre = "a.txt % b.txt"
             floor = DUP_TRGM
