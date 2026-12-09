@@ -43,7 +43,7 @@ def test_import_from_previous_archives_source(run_cli, db, db_b, svc_b, tmp_path
     arch = _archive(db_b, "ACME")
     assert arch["archived_at"] is not None
     assert arch["archive_note"] == f"imported into {dbswitch.redact(db.uri)} ACME on {TODAY}"
-    assert out["source_archive"]["archived"] == ["ACME"]
+    assert out["source_archive"] == [] and out["projects"][0]["source_archived"] == arch["archive_note"]
     assert _archive(db, "ACME")["archived_at"] is None
     # a dry run archives nothing
     again = run_cli("import", "--from", "previous", "--map", "ACME=new", "--dry-run", ok=False)
@@ -70,9 +70,79 @@ def test_source_archive_failure_keeps_the_import(run_cli, db, db_b, svc_b, tmp_p
     monkeypatch.setattr(Service, "archive_project", boom)
     out = run_cli("import", "--from", "previous", "--map", "ACME=new")
     assert out["projects"][0]["status"] == "applied"
-    sa = out["source_archive"]
-    assert "source went away" in sa["failed"] and sa["hint"].startswith("assay db use previous && assay project archive ACME --note")
+    [sa] = out["source_archive"]
+    assert sa["project"] == "ACME" and "source went away" in sa["failed"]
+    assert sa["hint"].startswith("assay db use previous && assay project archive ACME --note")
     assert _pid(db, "ACME")
+
+
+def _two_sources(svc_b):
+    _mk(svc_b, "ONE")
+    _mk(svc_b, "TWO")
+
+
+def test_archive_failure_does_not_stop_the_next_project(run_cli, db, db_b, svc_b, monkeypatch):
+    from assay.service import Service
+
+    _two_sources(svc_b)
+    config.set_value("database_previous", db_b.uri)
+    real = Service.archive_project
+
+    def flaky(self, key, note):
+        if key == "ONE":
+            raise RuntimeError("cannot archive ONE")
+        return real(self, key, note)
+
+    monkeypatch.setattr(Service, "archive_project", flaky)
+    out = run_cli("import", "--from", "previous", "--map", "ONE=new", "--map", "TWO=new")
+    assert [p["status"] for p in out["projects"]] == ["applied", "applied"]
+    assert [(f["project"], "cannot archive ONE" in f["failed"]) for f in out["source_archive"]] == [("ONE", True)]
+    assert _archive(db_b, "ONE")["archived_at"] is None and _archive(db_b, "TWO")["archived_at"] is not None
+    assert _pid(db, "ONE") and _pid(db, "TWO")
+
+
+def test_source_archived_right_after_its_own_project_commits(run_cli, db, db_b, svc_b, monkeypatch):
+    from assay.bundle import importer
+
+    _two_sources(svc_b)
+    config.set_value("database_previous", db_b.uri)
+    real, calls = importer.merge_apply.apply_plan, []
+
+    def second_fails(*a, **kw):
+        calls.append(1)
+        if len(calls) == 2:
+            raise importer.Invalid("second project refused")
+        return real(*a, **kw)
+
+    monkeypatch.setattr(importer.merge_apply, "apply_plan", second_fails)
+    out = run_cli("import", "--from", "previous", "--map", "ONE=new", "--map", "TWO=new", ok=False)
+    assert "second project refused" in out["error"]["message"]
+    assert _pid(db, "ONE") and _archive(db_b, "ONE")["archived_at"] is not None
+    with db.connect() as conn:
+        assert conn.execute("select 1 from projects where key = 'TWO'").fetchone() is None
+    assert _archive(db_b, "TWO")["archived_at"] is None
+
+
+def test_from_with_conflicts_points_at_the_file_route(run_cli, db, db_b, svc, svc_b, tmp_path):
+    from tests.test_import_apply import _conflicted
+
+    _conflicted(db, svc, svc_b, tmp_path)
+    config.set_value("database_previous", db_b.uri)
+    out = run_cli("import", "--from", "previous", "--map", "ACME=ACME", ok=False)
+    msg = out["error"]["message"]
+    assert "conflicts need decisions, which --from cannot carry" in msg
+    assert "assay import ACME.assay --map ACME=ACME --decisions decisions.json" in msg
+    assert _archive(db_b, "ACME")["archived_at"] is None
+    # a dry run still shows the conflicts
+    assert run_cli("import", "--from", "previous", "--map", "ACME=ACME", "--dry-run")["projects"][0]["conflicts"]
+
+
+def test_from_with_decisions_refused_up_front(run_cli, db, db_b, tmp_path):
+    config.set_value("database_previous", db_b.uri)
+    d = tmp_path / "d.json"
+    d.write_text("{}")
+    out = run_cli("import", "--from", "previous", "--map", "ACME=new", "--decisions", str(d), ok=False)
+    assert "--from cannot carry" in out["error"]["message"] and "assay backup" in out["error"]["message"]
 
 
 def test_same_db_merge_archives_old_project(run_cli, db, svc, tmp_path):

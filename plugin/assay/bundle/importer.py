@@ -76,8 +76,10 @@ def _archive_merged(svc, conn, project: dict, dst: str) -> dict | None:
 
 
 def import_bundle(svc, file, mapping: dict[str, str], dry_run: bool = False, decisions_path=None,
-                  archive_merged: bool = True) -> dict:
-    """`archive_merged`: archive the bundle projects' own copies in this database (a same-database merge)."""
+                  archive_merged: bool = True, after_project=None, conflict_hint: str | None = None) -> dict:
+    """`archive_merged`: archive the bundle projects' own copies in this database (a same-database merge).
+    `after_project(project_result)`: called right after an applied project's transaction committed.
+    `conflict_hint`: the refusal for a real import with conflicts without a decision, in place of the usual one."""
     file = Path(file)
     if not file.is_file():
         raise NotFound(f"bundle {file} does not exist")
@@ -122,7 +124,12 @@ def import_bundle(svc, file, mapping: dict[str, str], dry_run: bool = False, dec
             open_rows += groups.get(pid, [])
             previews[p["key"]] = merge_apply.summary(rows[p["key"]], decisions)
             conn.execute("rollback to savepoint one_project")
-        unknown = merge_apply.check_decisions(known, decisions, open_rows, strict=not done, real=not dry_run)
+        try:
+            unknown = merge_apply.check_decisions(known, decisions, open_rows, strict=not done, real=not dry_run)
+        except Invalid as exc:
+            if conflict_hint and "need a decision" in str(exc):
+                raise Invalid(conflict_hint) from None
+            raise
         conn.rollback()
     if unknown:
         result["decisions_not_used"] = unknown
@@ -181,6 +188,8 @@ def import_bundle(svc, file, mapping: dict[str, str], dry_run: bool = False, dec
             raise _stopped(exc, p["key"], dst, result) from None
         effective[p["key"]] = out["dst"]
         result["projects"].append({"src": p["key"], "status": "applied", **out})
+        if after_project:
+            after_project(result["projects"][-1])
     return result
 
 
@@ -218,6 +227,8 @@ def import_from(svc, which: str, mapping: dict[str, str], dry_run: bool = False,
     from assay.bundle.backup import backup
     from assay.service import Service
 
+    if decisions_path:
+        raise Invalid(_file_route(mapping, "conflict decisions are not supported, --from cannot carry them"))
     other = dbswitch.open_other(which)
     src = Service.for_local_user(other, svc.actor.name)
     with other.connect() as conn:
@@ -231,26 +242,34 @@ def import_from(svc, which: str, mapping: dict[str, str], dry_run: bool = False,
     with tempfile.TemporaryDirectory(prefix="assay-import-") as tmp:
         file = Path(tmp) / "from.assay"
         backup(src, file, sorted(mapping), False)
-        result = import_bundle(svc, file, mapping, dry_run, decisions_path, archive_merged=False)
+        target = dbswitch.redact(svc.db.uri)
+        today = date.today().isoformat()
+        failures: list[dict] = []
+
+        def archive_source(p: dict) -> None:
+            """Right after the project's own transaction committed: a stop later never leaves it unarchived."""
+            note = f"imported into {target} {p['dst']} on {today}"
+            try:
+                src.archive_project(p["src"], note)
+                p["source_archived"] = note
+            except Exception as exc:  # the import stays applied whatever the source did; the others go on
+                failures.append({"project": p["src"], "failed": str(exc),
+                                 "hint": f"assay db use previous && assay project archive {p['src']} --note \"{note}\""})
+
+        hint = _file_route(mapping, "conflicts need decisions, which --from cannot carry")
+        result = import_bundle(svc, file, mapping, dry_run, None, archive_merged=False,
+                               after_project=None if dry_run else archive_source, conflict_hint=hint)
     result["from"] = which
-    if dry_run:
-        return result
-    target = dbswitch.redact(svc.db.uri)
-    today = date.today().isoformat()
-    archived, failed = [], None
-    for p in result["projects"]:
-        if p["status"] != "applied":
-            continue
-        note = f"imported into {target} {p['dst']} on {today}"
-        try:
-            src.archive_project(p["src"], note)
-            archived.append(p["src"])
-        except Exception as exc:  # the import stays applied whatever the source did
-            failed = {"project": p["src"], "failed": str(exc),
-                      "hint": f"assay db use previous && assay project archive {p['src']} --note \"{note}\""}
-            break
-    result["source_archive"] = {"archived": archived, **(failed or {})}
+    if not dry_run:
+        result["source_archive"] = failures
     return result
+
+
+def _file_route(mapping: dict[str, str], why: str) -> str:
+    s, d = next(iter(sorted(mapping.items())), ("SRC", "DST"))
+    return (f"{why}; export the source and import the file: assay db use previous && assay backup --project {s} "
+            f"--out {s}.assay && assay db use previous && assay import {s}.assay --map {s}={d} --decisions "
+            f"decisions.json - then archive {s} in the source database by hand")
 
 
 def _skipped(src: str, dst: str, done: dict) -> dict:
