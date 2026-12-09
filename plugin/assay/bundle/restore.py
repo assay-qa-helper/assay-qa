@@ -2,8 +2,8 @@
 
 The order:
 1. every part is checked against the manifest (`verify_parts`); a mismatch is refused, naming the parts;
-2. the schema guard: a bundle from a newer schema is refused; an older one goes through `_upgrade` (the single call
-   site for transforms);
+2. the schema guard: a bundle from a newer schema is refused, as is one older than schema 30 (bundles exist from
+   0.5.1); one in between goes through `_upgrade` (the single call site for transforms);
 3. the empty-target guard: a bundled project whose uid or key already exists here is refused, unless it is the one
    project named by --replace-project and confirmed by --confirm with the same key;
 4. a dry run stops here, after matching the users, and changes nothing;
@@ -54,12 +54,8 @@ def _check_upgradable(from_version: int, to_version: int) -> None:
     if from_version > to_version:
         raise Invalid(f"bundle is from a newer Assay (schema {from_version}, this database is {to_version}): "
                       "upgrade Assay first")
-    if from_version < to_version:
-        try:
-            from assay.bundle import transforms  # noqa: F401  (Task 11)
-        except ImportError:
-            raise Invalid(f"bundle is from an older Assay (schema {from_version}, this database is {to_version}); "
-                          "this version of Assay cannot upgrade bundles yet") from None
+    from assay.bundle import transforms
+    transforms.check_supported(from_version)
 
 
 def _upgrade(rows, table: str, from_version: int, to_version: int):

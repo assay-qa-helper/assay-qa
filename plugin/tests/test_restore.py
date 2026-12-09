@@ -373,3 +373,44 @@ def test_self_references_inserted_parents_first(svc, db, svc_b, tmp_path, monkey
     monkeypatch.setattr(restore_mod, "BATCH", 1)
     restore(svc_b, out)
     assert _counts(svc_b.db, "ACME")["executions"] == 2
+
+
+def test_transform_applied_in_order(monkeypatch):
+    from assay.bundle import transforms
+
+    monkeypatch.setitem(transforms.TRANSFORMS, 30, lambda t, r: {("renamed" if k == "old" else k): v
+                                                                 for k, v in r.items()})
+    monkeypatch.setitem(transforms.TRANSFORMS, 31, lambda t, r: None if r.get("drop") else r)
+    rows = [{"old": 1}, {"old": 2, "drop": True}, {"old": 3}]
+    assert list(transforms.upgrade(iter(rows), "questions", 30, 32)) == [{"renamed": 1}, {"renamed": 3}]
+    assert list(transforms.upgrade(iter([{"old": 1}]), "questions", 31, 32)) == [{"old": 1}]
+    assert list(transforms.upgrade(iter([{"old": 1}]), "questions", 32, 32)) == [{"old": 1}]
+
+
+def test_restore_uses_transforms(svc, db, svc_b, tmp_path, monkeypatch):
+    from assay.bundle import restore as restore_mod, transforms
+
+    out, _, _ = _bundle(svc, db, tmp_path)
+    old = _rewrite(out, tmp_path / "old.assay", manifest=lambda d: d.update(schema_version=30))
+    monkeypatch.setattr(restore_mod, "_schema_version", lambda conn: 31)
+    monkeypatch.setitem(transforms.TRANSFORMS, 30,
+                        lambda t, r: {**r, "probe": "filled"} if t == "questions" else r)
+    with svc_b.db.connect() as conn:
+        conn.execute("alter table questions add column probe text")
+    try:
+        result = restore(svc_b, old)
+        assert result["schema_version"] == 30
+        with svc_b.db.connect() as conn:
+            probes = [r["probe"] for r in conn.execute("select probe from questions")]
+        assert probes and set(probes) == {"filled"}
+    finally:
+        with svc_b.db.connect() as conn:
+            conn.execute("alter table questions drop column if exists probe")
+
+
+def test_pre_bundle_schema_refused(svc, db, svc_b, tmp_path):
+    out, _, _ = _bundle(svc, db, tmp_path)
+    old = _rewrite(out, tmp_path / "old.assay", manifest=lambda d: d.update(schema_version=29))
+    with pytest.raises(QAError, match=r"schema \(29\) predates bundles; back it up again with this Assay"):
+        restore(svc_b, old)
+    assert _counts(svc_b.db, "ACME")["projects"] == 0
