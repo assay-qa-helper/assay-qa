@@ -82,6 +82,25 @@ class KnowledgeRevision(Record):
     structured: dict = field(default_factory=dict)
     area_key: str | None = None
     note: str | None = None  # where the status change was made, e.g. "via: ui"
+    basis: str | None = None  # documented | answered | observed | inferred
+    pending: bool = False  # a proposal waiting next to the current rule
+    decided_by: str | None = None  # user name
+    decided_at: datetime | None = None
+    decision_note: str | None = None
+    session_key: str | None = None
+    agent: str | None = None  # agent name of the run that wrote it
+    supersedes_version: int | None = None
+    planned_for: str | None = None  # story key the revision is planned for
+    planned_when: str | None = None  # free text: a flag or a fix version
+    planned_flag: str | None = None
+    planned_removal: bool = False
+
+    @property
+    def decision(self) -> str | None:
+        """accepted | rejected once a decision is recorded on the revision, else None."""
+        if self.decided_at is None:
+            return None
+        return "rejected" if self.status == "disputed" else "accepted"
 
 
 @dataclass(frozen=True)

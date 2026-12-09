@@ -1169,3 +1169,91 @@ def test_approve_from_runs_needs_x_assay(ui, svc, project):
     assert svc.get_test(a).status == "draft"
     assert _from_runs(port, cookie, source, [])[0] == 400
     assert _from_runs(port, cookie, "ACME-E99", [a])[0] == 404
+
+
+def _pending(svc, body="Owners and editors can share"):
+    from assay.models import Citation
+    src = svc.add_source("ACME", "observation", "Notes", "The owner can share notes", "https://app.local")
+    rev = svc.propose_knowledge("ACME", "domain_rule", "Share rule", "Owners share", [Citation(src.id, "owner can share")])
+    svc.revise_knowledge(rev.item_id, 1, status="confirmed")
+    svc.revise_knowledge(rev.item_id, 2, body=body)
+    return str(rev.item_id)
+
+
+def test_accept_reject_routes_need_post_guard(ui, svc, project):
+    srv, port = ui
+    cookie = login(srv, port)
+    iid = _pending(svc)
+    path = f"/api/knowledge/{iid}/proposals/3/accept"
+    resp, _ = call(port, "POST", path, {}, cookie=cookie, origin=f"http://127.0.0.1:{port}")
+    assert resp.status == 403
+    assert svc.knowledge_history(iid)[-1].decided_at is None
+    resp, payload = post(port, path, {"note": "looks right"}, cookie)
+    assert resp.status == 200 and js(payload)["knowledge"]["status"] == "confirmed"
+    h = svc.knowledge_history(iid)
+    assert h[2].decided_at and h[2].decision_note == "looks right" and h[3].body == "Owners and editors can share"
+    iid2 = _pending(svc, "Another")
+    rpath = f"/api/knowledge/{iid2}/proposals/3/reject"
+    assert call(port, "POST", rpath, {"reason": "no"}, cookie=cookie, origin=f"http://127.0.0.1:{port}")[0].status == 403
+    assert post(port, rpath, {}, cookie)[0].status == 400  # a reason is needed
+    resp, _ = post(port, rpath, {"reason": "no"}, cookie)
+    assert resp.status == 200
+    last = svc.knowledge_history(iid2)[2]
+    assert last.status == "disputed" and last.decision_note == "no"
+    # the default note says it came from the UI
+    iid3 = _pending(svc, "Third")
+    post(port, f"/api/knowledge/{iid3}/proposals/3/accept", {}, cookie)
+    assert svc.knowledge_history(iid3)[2].decision_note == "via: ui"
+
+
+def test_planned_proposal_fields_and_routes(ui, svc, project):
+    from assay.models import Citation
+    from assay.ui import queries as q
+    srv, port = ui
+    cookie = login(srv, port)
+    iid = _pending(svc)
+    svc.reject_proposal(iid, 3, "replace")
+    svc.revise_knowledge(iid, 2, body="Planned wording", planned_for="ACME-9", planned_when="flag x")
+    p = q.knowledge_detail(svc, iid)["proposals"][0]
+    assert (p["planned_for"], p["planned_when"], p["approved_planned"]) == ("ACME-9", "flag x", False)
+    assert p["label"] == "Planned for ACME-9"
+    path = f"/api/knowledge/{iid}/proposals/4"
+    resp, payload = post(port, path + "/accept", {"planned": True}, cookie)
+    assert resp.status == 200 and js(payload)["knowledge"]["status"] == "confirmed"
+    p = q.knowledge_detail(svc, iid)["proposals"][0]
+    assert p["approved_planned"] is True and p["label"] == "Approved, planned for ACME-9"
+    assert q.knowledge_detail(svc, iid)["item"]["version"] == 2
+    resp, _ = post(port, path + "/activate", {}, cookie)
+    assert resp.status == 200
+    d = q.knowledge_detail(svc, iid)
+    assert d["item"]["body"] == "Planned wording" and d["proposals"] == []
+
+
+def test_from_sessions_and_confirm_many_routes(ui, svc, project):
+    srv, port = ui
+    cookie = login(srv, port)
+    svc.open_session("ACME", "ACME-1", "A", "analysis")
+    iid = _pending(svc)
+    svc.revise_knowledge(iid, 2, body="Session wording", session="ACME-W1")
+    resp, payload = get(port, "/api/p/ACME/knowledge/from-sessions", cookie)
+    assert resp.status == 200
+    prop = js(payload)["sessions"][0]["proposals"]
+    assert any(x["item_id"] == iid for x in prop)
+    items = [{"item_id": x["item_id"], "version": x["version"]} for x in prop if x["item_id"] == iid][:1]
+    path = "/api/p/ACME/knowledge/confirm-many"
+    assert call(port, "POST", path, {"items": items}, cookie=cookie, origin=f"http://127.0.0.1:{port}")[0].status == 403
+    assert post(port, path, {"items": []}, cookie)[0].status == 400
+    resp, payload = post(port, path, {"items": items}, cookie)
+    assert resp.status == 200 and js(payload)["confirmed"][0]["status"] == "confirmed"
+    assert post(port, path, {"items": items}, cookie)[0].status == 409
+
+
+def test_confirm_many_refuses_other_project(ui, svc, project):
+    srv, port = ui
+    cookie = login(srv, port)
+    svc.create_project("OTHER", "Other", {})
+    iid = _pending(svc)
+    items = [{"item_id": iid, "version": 3}]
+    resp, _ = post(port, "/api/p/OTHER/knowledge/confirm-many", {"items": items}, cookie)
+    assert resp.status == 400
+    assert svc.knowledge_history(iid)[-1].version == 3 and svc.knowledge_history(iid)[-1].decided_at is None

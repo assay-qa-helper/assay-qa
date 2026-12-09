@@ -34,3 +34,14 @@ Expected PR-check verdict: **Needs QA or changes**. Findings a good check report
 | — | AC1 "Only the owner sees the Share button": implemented in the UI (`owner && flag`); hidden for everyone while the flag is off. | `implemented` (UI) with P1, P3 |
 
 Not a finding: members cannot add notes (the add form is owner-only) — consistent with read access.
+
+## Knowledge check (Phase 4)
+
+Seeded in `plugin/tests/test_phase4_e2e.py` from `docs/sharing.md`; `assay kb check` reports exactly these:
+
+| Finding | What it is |
+|---|---|
+| Duplicate | Two confirmed rules saying "A notebook has exactly one owner. Only the owner can share a notebook." under different titles. |
+| Contradiction | The confirmed rule "A reader can open the notebook but cannot change it" has a test whose latest official run failed on its rule step (P2: a reader can edit). |
+
+A planned change to a sharing rule for ACME-12 shows under `planned_ready` once the story's snapshot says Done.

@@ -19,19 +19,37 @@ _SETUP_HINT = "run /assay:setup"
 
 
 class Database:
-    def __init__(self, uri: str, password: str | None = None):
+    def __init__(self, uri: str, password: str | None = None, budget_ms: int | None = None):
         self.uri = uri
         self._password = password
+        # An optional time budget for callers that must never hang (the hook's phase rail): a connect timeout and
+        # transaction-local statement and lock timeouts. None (the default) changes nothing. The budget applies to each
+        # connection and each statement separately, not to a whole hook call; the gated hook path reuses the gate
+        # check's own (unbudgeted) backend for the rail instead.
+        self.budget_ms = budget_ms
 
     @classmethod
-    def open(cls, cfg: dict) -> "Database":
+    def open(cls, cfg: dict, budget_ms: int | None = None) -> "Database":
         url = cfg.get("database_url")
         if url:
             from assay import config, secrets
 
             # The password lives in secrets.yml, never in config.yml; without one, libpq falls back
             # to PGPASSWORD or ~/.pgpass.
-            db = cls(url, secrets.provider().get(config.DB_PASSWORD_ALIAS))
+            db = cls(url, secrets.provider().get(config.DB_PASSWORD_ALIAS), budget_ms)
+        elif budget_ms:
+            # A budgeted caller (the hook's phase rail) never starts the server or waits on pg.lock: it attaches to a
+            # server that is already running, else it gives up.
+            try:
+                from pgserver.utils import PostmasterInfo
+
+                info = PostmasterInfo.read_from_pgdata(paths.pg_dir())
+                if info is None or not info.is_running():
+                    raise RuntimeError("the local database is not running")
+                db = cls(info.get_uri(), None, budget_ms)
+            except Exception as exc:
+                raise Unavailable(f"local database is not running: {exc}; {_SETUP_HINT}") from exc
+            return db  # and it never migrates
         else:
             try:
                 import pgserver
@@ -45,9 +63,11 @@ class Database:
                     if fcntl:
                         fcntl.flock(lock, fcntl.LOCK_EX)
                     srv = pgserver.get_server(pg, cleanup_mode=None)
-                db = cls(srv.get_uri())
+                db = cls(srv.get_uri(), None, budget_ms)
             except Exception as exc:  # pgserver raises assorted errors on startup
                 raise Unavailable(f"local database could not start: {exc}; {_SETUP_HINT}") from exc
+        if budget_ms:
+            return db  # a budgeted caller never migrates (an old schema makes its queries fail, and it fails open)
         try:
             from assay.storage import migrate
 
@@ -60,8 +80,13 @@ class Database:
     def connect(self) -> Iterator[psycopg.Connection]:
         try:
             extra = {"password": self._password} if self._password else {}
+            if self.budget_ms:
+                extra["connect_timeout"] = max(1, -(-self.budget_ms // 1000))
             conn = psycopg.connect(self.uri, row_factory=dict_row, **extra)
         except psycopg.OperationalError as exc:
             raise Unavailable(f"database unreachable: {exc}; {_SETUP_HINT}") from exc
         with conn:
+            if self.budget_ms:
+                conn.execute("select set_config('statement_timeout', %s, true), set_config('lock_timeout', %s, true)",
+                             (str(self.budget_ms), str(self.budget_ms)))
             yield conn

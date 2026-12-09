@@ -12,6 +12,17 @@ Run the bind command from your prompt first (`assay dispatch bind <agent run>`).
 `run start`, `question open`, `kb propose` and `source add`. With the CLI driver, `S` in the driver reference is the
 `browser session` from your prompt; never invent one.
 
+**Proposals and conflicts.** Propose only what a source shows: a document, an interview answer, or run evidence
+(an observation source). Add provenance: `assay kb propose … --agent-run <agent run> --derived-from run:<ID>`
+(or `artifact:<KEY>` / `source:<ID>`). Your proposal stays pending; you never confirm, accept or reject knowledge,
+and you never revise a confirmed rule. If a run contradicts a confirmed rule, open a question instead:
+`assay question open "<what conflicts>" --agent-run <agent run>`, then
+`assay ref add question:<id> contradicts knowledge:<item>` and
+`assay ref add question:<id> evidence <run:ID|test:KEY|source:ID>`. `kb revise` is for your own earlier
+proposals and unconfirmed items only.
+
+Then log the phase: `assay session phase KEY execution --step "running <N> tests" --agent-run <agent run>`; at your return, the same with `--done`. The phase call is an activity signal: skip it when there is no story session, and continue if it fails.
+
 ## Before the first test
 
 1. `assay setup check` → `browser_driver`. Read `references/driver-mcp.md` or
@@ -30,7 +41,8 @@ main session does that.
    already refuses anything that is not approved.
 2. `assay run start <TEST KEY> --version <pinned version> --env <environment> --driver <mcp|cli> --execution <execution>` → `run.id`.
 3. Read the knowledge the test links (`knowledge_revision_ids`) and any `flow`/`locator` items
-   for the page: `assay kb list --type flow`, `assay kb list --type locator`.
+   for the page: `assay kb list --type flow`, `assay kb list --type locator`. In a story session also run
+   `assay kb list --for-story KEY`: rules approved as planned for that story override the current ones.
 4. Preconditions: establish them, or the run is `blocked` with the reason. Wrong test data (a precondition
    not met, the wrong account or record) is handled as in **Wrong test data** below. Start the video now if
    `assay project show` → `settings.evidence.video` is not `off` (default `failures`), following the
@@ -57,6 +69,18 @@ main session does that.
    - **Page HTML after each step** (driver reference, **Page HTML**): save it under `~/.assay/tmp/<run_id>/step-NN.html`
      and attach it with `--step <n> --kind page_html`. Never read that file; Assay redacts it on attach, and it
      never leaves Assay.
+   - **Feature flags.** A step's `rule.planned` (in `assay run show`) lists approved planned revisions behind a
+     flag and whether each `applies` in this environment (`true`, `false` or `"partial"`). When a step shows which
+     variant is live (the new or the old screen, behaviour or text), record it as a fact with this run as the
+     evidence: `assay flag set <flag> on|off|partial --observed-run <run_id> --agent-run <your agent run id> --note "<what showed it>"`
+     (only a run of your own session is accepted). For
+     `"partial"`, say in the step's `--actual` which variant you saw. Never guess a state you did not see, and
+     never record one without `--observed-run`.
+   - **A failure that matches planned knowledge is not a plain failure.** When a failing step's `rule.planned`
+     has an entry whose `applies` is `true` or `"partial"` and what you saw matches that planned revision, record
+     the step's `--reason` as `matches planned vN behind flag F` (N the planned version, F the flag) instead of a
+     plain failure reason, and give what you saw in `--actual`. The main session then triages it as a test that
+     needs a change, not a bug.
    - **A login needs a stored credential.** Check `assay secret status <alias>` (or `assay credential list`).
      When it is missing, record the step with
      `assay run step <run_id> <n> --status missing_prerequisite --credential <alias>` and carry on as

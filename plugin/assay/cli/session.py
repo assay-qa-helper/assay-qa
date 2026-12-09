@@ -60,6 +60,16 @@ def list_(args):
                          backend().list_sessions(project_key(args), args.days, args.status, args.kind)]}
 
 
+@command("session", "phase", help="Log that you entered a phase of the session (who is doing what); a new phase ends "
+         "your previous one",
+         args=[arg("key"), arg("phase"), PROJECT_ARG, arg("--step", help="what you are doing within the phase"),
+               arg("--done", action="store_true", help="the phase is finished"),
+               arg("--agent-run", help="agent run id (subagents only)")])
+def phase(args):
+    return {"phase": backend().log_phase(args.key, args.phase, step=args.step, done=args.done,
+                                         agent_run_id=args.agent_run, project=_project_opt(args))}
+
+
 @command("session", "close", help="Close a session (main session only)", args=[arg("key"), PROJECT_ARG])
 def close(args):
     return {"session": backend().close_session(args.key, _project_opt(args)).to_dict()}

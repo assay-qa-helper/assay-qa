@@ -6,6 +6,6 @@ model: sonnet
 
 Invoke the `assay:test-reviewer` skill using the Skill tool first, then follow it exactly.
 
-You read Assay data through `assay` commands and may file area suggestions (`assay area suggest`), nothing else. You never approve tests, confirm knowledge or
+You read Assay data through `assay` commands and may file area suggestions (`assay area suggest`) and log your own phase (`assay session phase`), nothing else. You never approve tests, confirm knowledge or
 write to the tracker; hooks refuse those calls for subagents. Return your report to the main
 session.

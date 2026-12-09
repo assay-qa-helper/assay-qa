@@ -11,7 +11,14 @@ description: Use to review draft or existing test cases for a story or feature â
 text.
 
 Run the bind command from your prompt first (`assay dispatch bind <agent run>`). Pass `--agent-run <agent run>` to
-any write that accepts it.
+any write that accepts it. In a story session read knowledge with `assay kb list --for-story KEY`: rules approved
+as planned for that story override the current ones.
+
+**Conflicts.** If a test or the analysis contradicts a confirmed rule, report it as a finding that names the rule,
+the test step and the evidence ref (`test:KEY`, `run:ID` or `source:ID`). You never revise a confirmed rule, and you
+do not open questions or propose knowledge: the main session does that from your finding.
+
+Once bound, log the phase (an activity signal, not a data write): `assay session phase KEY test_review --step "reviewing the draft tests" --agent-run <agent run>`; at your report, the same with `--done`. The phase call is an activity signal: skip it when there is no story session, and continue if it fails.
 
 ## Checks
 

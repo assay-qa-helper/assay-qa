@@ -29,6 +29,28 @@ function waitingLine(w) {
   return parts.join(" · ");
 }
 
+// "12 min ago": relative times are computed here, the server sends timestamps.
+export function ago(iso, nowMs = Date.now()) {
+  const min = Math.floor((nowMs - new Date(iso).getTime()) / 60000);
+  if (!(min >= 1)) return "just now";
+  if (min < 60) return `${min} min ago`;
+  if (min < 48 * 60) return `${Math.floor(min / 60)} h ago`;
+  return `${Math.floor(min / 1440)} d ago`;
+}
+
+// The Now line: what each person (and agent) is doing. An activity signal, not a lock; an old entry reads "last seen".
+// "Diana: grooming (challenging the story), 12 min ago · Alex's explorer: exploration, 3 min ago"
+export function nowText(n) {
+  const who = n.agent ? `${n.who}'s ${n.agent}` : n.who;
+  const phase = words(n.phase) + (n.step ? ` (${n.step})` : "");
+  if (n.done && !n.stale) return `${who}: finished ${words(n.phase)}, ${ago(n.at)}`;
+  return n.stale ? `${who}: last seen ${ago(n.at)} (${words(n.phase)})` : `${who}: ${phase}, ${ago(n.at)}`;
+}
+
+function NowLine({ now }) {
+  return now && now.length ? html`<div class="row now-line"><b>Now</b> ${now.map(nowText).join(" · ")}</div>` : null;
+}
+
 export function SessionsPage({ project }) {
   const me = useProject().user;
   const [on, setOn] = useState(DEFAULT_ON);
@@ -55,7 +77,7 @@ export function SessionsPage({ project }) {
         <option value="">Anyone</option>${names.map((n) => html`<option key=${n} value=${n}>${n}</option>`)}</select></label>
     </div>
     ${on.length ? html`<${Loading} state=${state}>${rows.length ? html`<table class="rows">
-      <thead><tr><th>Session</th><th>Subject</th><th>Title</th><th>Status</th><th>Waiting</th><th>Running</th>
+      <thead><tr><th>Session</th><th>Subject</th><th>Title</th><th>Status</th><th>Waiting</th><th>Running</th><th>Now</th>
         <th>Last activity</th></tr></thead>
       <tbody>${rows.map((s) => html`<tr key=${s.key}>
         <td><a href=${`#/p/${enc(project)}/sessions/${enc(s.key)}`}>${s.key}</a></td>
@@ -63,8 +85,9 @@ export function SessionsPage({ project }) {
         <td>${s.title || html`<span class="muted">—</span>`}</td>
         <td><${StatusPill} status=${s.display_status} /></td>
         <td>${waitingLine(s.waiting) || html`<span class="muted">nothing</span>`}</td>
-        <td>${s.running_agents.length ? s.running_agents.map((a) => `${a.agent} on ${a.item}`).join(", ")
+        <td>${s.running_agents.length ? s.running_agents.map((a) => `${a.agent} on ${a.item}${a.started_by ? ` (started by ${a.started_by})` : ""}`).join(", ")
           : html`<span class="muted">—</span>`}</td>
+        <td>${s.now && s.now.length ? s.now.map(nowText).join(" · ") : html`<span class="muted">—</span>`}</td>
         <td class="muted">${when(s.last_activity)}</td></tr>`)}</tbody></table>`
       : html`<p class="muted">No sessions match.</p>`}<//>`
       : html`<p class="muted">Choose at least one status.</p>`}
@@ -113,7 +136,7 @@ function Questions({ project, questions, busy, guard }) {
     </div>`) : html`<p class="muted">No questions.</p>`}</section>`;
 }
 
-function Proposals({ proposals, busy, guard }) {
+function Proposals({ project, proposals, busy, guard }) {
   const decide = (p, verb) => guard(async () => {
     const body = { base_version: p.base_version };
     if (verb === "confirm") await post(`/api/knowledge/${enc(p.item_id)}/confirm`, body);
@@ -128,13 +151,13 @@ function Proposals({ proposals, busy, guard }) {
   });
   return html`<section><h2>Knowledge proposals</h2>
     ${proposals.length ? proposals.map((p) => html`<div class="card" key=${p.item_id}>
-      <div><b>${p.title}</b> <span class="pill warn">proposed v${p.version}</span></div>
+      <div><b>${p.pending ? html`<a href=${`#/p/${enc(project)}/knowledge/${enc(p.item_id)}`}>${p.title}</a>` : p.title}</b> <span class="pill warn">${p.pending ? `proposed change v${p.version}, based on v${p.based_on_version}` : `proposed v${p.version}`}</span></div>
       <p class="body">${p.body}</p>
-      <div class="actions">
+      ${p.pending ? html`<p class="muted">Waiting for a decision: accept or reject it on <a href=${`#/p/${enc(project)}/knowledge/${enc(p.item_id)}`}>its knowledge page</a>.</p>` : html`<div class="actions">
         <button type="button" class="btn primary" disabled=${busy} onClick=${decide(p, "confirm")}>Confirm</button>
         <button type="button" class="btn" disabled=${busy} onClick=${decide(p, "dispute")}>Reject</button>
         <button type="button" class="btn" disabled=${busy} onClick=${edit(p)}>Edit and confirm</button>
-      </div></div>`) : html`<p class="muted">No proposals waiting.</p>`}</section>`;
+      </div>`}</div>`) : html`<p class="muted">No proposals waiting.</p>`}</section>`;
 }
 
 function Gates({ d, sessionKey, busy, guard }) {
@@ -273,7 +296,8 @@ export function SessionPage({ project, sessionKey }) {
     <div class="muted crumbs"><a href=${`#/p/${enc(project)}/sessions`}>Sessions</a> › ${s.key}</div>
     <div class="headline"><h1>${s.title || s.subject_ref}</h1><${StatusPill} status=${s.display_status} /></div>
     <div class="row muted">${s.key} · ${s.subject_kind} ${s.subject_ref} · started by ${s.created_by}, ${when(s.created_at)}
-      ${s.running_agents.length ? ` · running: ${s.running_agents.map((a) => `${a.agent} on ${a.item}`).join(", ")}` : ""}</div>
+      ${s.running_agents.length ? ` · running: ${s.running_agents.map((a) => `${a.agent} on ${a.item}${a.started_by ? ` (started by ${a.started_by})` : ""}`).join(", ")}` : ""}</div>
+    <${NowLine} now=${d.now} />
     <div class="actions">
       <${ExportButton} kind="session" id=${s.key} label="Export session .md" />
       <${ExportButton} kind="questions" id=${s.key} label="Export questions .md" />
@@ -287,7 +311,7 @@ export function SessionPage({ project, sessionKey }) {
     <${Questions} project=${project} questions=${d.questions} busy=${busy} guard=${guard} />
     ${made ? html`<${TrialRounds} project=${project} rounds=${d.trial_rounds} />
       <${Runs} runs=${d.runs} />` : null}
-    <${Proposals} proposals=${d.proposals} busy=${busy} guard=${guard} />
+    <${Proposals} project=${project} proposals=${d.proposals} busy=${busy} guard=${guard} />
     <${Gates} d=${d} sessionKey=${s.key} busy=${busy} guard=${guard} />
     <${Artifacts} project=${project} artifacts=${d.artifacts} />
     ${d.pr_checks ? html`<${PrChecks} project=${project} checks=${d.pr_checks} />` : null}

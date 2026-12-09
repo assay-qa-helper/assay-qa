@@ -17,11 +17,11 @@ from urllib.parse import parse_qs
 from assay import export_md
 from assay.errors import Invalid, NotApproved, NotFound, QAError
 from assay.models import _plain
+from assay.service.knowledge import UI_APPROVAL_NOTE  # noqa: F401
 from assay.service.sessions import STATUSES
 from assay.ui import queries
 
 STATUS_BY_CODE = {"invalid": 400, "not_found": 404, "conflict": 409, "not_approved": 403, "unavailable": 503}
-UI_APPROVAL_NOTE = "via: ui"
 MARKS = ("obsolete", "restore", "needs_change", "clear_needs_change")
 
 KEY = r"([A-Za-z0-9][A-Za-z0-9_-]*)"
@@ -218,8 +218,11 @@ def _sessions(svc, project: str, q: dict) -> dict:
         raise Invalid(f"status must be some of {list(STATUSES)}")
     rows = svc.list_sessions(project, days=_int_param(q, "days", 90), statuses=statuses,
                              subject_kind=_one(q, "kind"), person=_one(q, "person"))
+    with svc.db.connect() as conn:
+        now = queries.sessions_now(conn, [s.id for s in rows])  # one batch, not one lookup per session
     return {"sessions": [{"key": s.key, "subject_kind": s.subject_kind, "subject_ref": s.subject_ref, "title": s.title,
                           "display_status": s.display_status, "waiting": s.waiting, "running_agents": s.running_agents,
+                          "now": _plain(now[s.id]),
                           "created_by": s.created_by, "last_activity": _plain(s.updated_at)} for s in rows]}
 
 
@@ -254,6 +257,7 @@ GET_ROUTES: list[tuple[str, Callable[..., Any]]] = [
     (rf"/api/p/{KEY}/knowledge", lambda svc, q, p: queries.knowledge_list(
         svc, p, q=_one(q, "q") or "", type=_one(q, "type") or None, status=_one(q, "status") or None,
         area=_one(q, "area") or None, include_sub_areas=_flag(q, "include_sub_areas"))),
+    (rf"/api/p/{KEY}/knowledge/from-sessions", lambda svc, q, p: queries.knowledge_from_sessions(svc, p)),
     (rf"/api/knowledge/{ID}", lambda svc, q, i: queries.knowledge_detail(svc, i)),
     (rf"/api/p/{KEY}/bugs", lambda svc, q, p: {"bugs": [b.to_dict() for b in svc.list_bugs(
         p, _one(q, "status") or None, _one(q, "test") or None, _one(q, "run") or None)]}),
@@ -360,6 +364,38 @@ def _edit_knowledge(svc, b, i):
     status = "proposed" if _bool(b, "draft") else "confirmed"
     return {"knowledge": svc.revise_knowledge(i, _int(b, "base_version"), title=_text(b, "title"),
                                               body=_text(b, "body"), status=status, note=UI_APPROVAL_NOTE).to_dict()}
+
+
+def _accept_proposal(svc, b, i, version):
+    """Accept a pending proposal (or, with `planned`, approve it for its story). The user's note is kept; without one
+    the decision records "via: ui", the same as every other UI decision."""
+    note = _text(b, "note", required=False)
+    return {"knowledge": svc.accept_proposal(i, int(version), note=note or UI_APPROVAL_NOTE,
+                                             planned=_bool(b, "planned")).to_dict()}
+
+
+def _reject_proposal(svc, b, i, version):
+    reason = _text(b, "reason")
+    return {"knowledge": svc.reject_proposal(i, int(version), reason).to_dict()}
+
+
+def _activate_proposal(svc, b, i, version):
+    note = _text(b, "note", required=False)
+    return {"knowledge": svc.activate_planned(i, int(version), note=note or UI_APPROVAL_NOTE).to_dict()}
+
+
+def _confirm_many(svc, b, p):
+    """Confirm the listed waiting proposals together, all or nothing. A stale or planned entry refuses the batch."""
+    items = b.get("items")
+    if not isinstance(items, list) or not items:
+        raise Invalid("items must be a non-empty list of {item_id, version}")
+    pairs = []
+    for it in items:
+        if not isinstance(it, dict) or not isinstance(it.get("item_id"), str) or isinstance(it.get("version"), bool) \
+                or not isinstance(it.get("version"), int):
+            raise Invalid("each item is {item_id, version}")
+        pairs.append((it["item_id"], it["version"]))
+    return {"confirmed": [r.to_dict() for r in svc.confirm_many(p, pairs)]}
 
 
 STEP_KEYS = ("action", "expected", "basis", "citation")
@@ -514,6 +550,10 @@ POST_ROUTES: list[tuple[str, Callable[..., Any]]] = [
     (rf"/api/knowledge/{ID}/dispute", _knowledge("disputed")),
     (rf"/api/knowledge/{ID}/area", _knowledge_area),
     (rf"/api/knowledge/{ID}/edit", _edit_knowledge),
+    (rf"/api/knowledge/{ID}/proposals/(\d+)/accept", _accept_proposal),
+    (rf"/api/knowledge/{ID}/proposals/(\d+)/reject", _reject_proposal),
+    (rf"/api/knowledge/{ID}/proposals/(\d+)/activate", _activate_proposal),
+    (rf"/api/p/{KEY}/knowledge/confirm-many", _confirm_many),
     (rf"/api/tests/{KEY}/edit", _edit_test),
     # A bug draft: the user words it, dismisses it, or links the tracker issue it became. Filing it in the tracker
     # stays in Claude Code ("file bug ACME-B3"), where the tracker write is approved.

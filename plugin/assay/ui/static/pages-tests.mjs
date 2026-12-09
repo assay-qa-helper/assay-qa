@@ -118,9 +118,9 @@ function StepsTab({ test }) {
     </table>`;
 }
 
-// A step diff by longest common subsequence, so an inserted step shows as one added row.
-function diffSteps(a, b) {
-  const sig = (s) => `${s.action}\u0000${s.expected}\u0000${s.basis}`;
+// A diff by longest common subsequence, so an inserted item shows as one added row. `sig` says what makes two items the
+// same (default: the item itself, e.g. a line of text). Each row is {op: same | added | removed, step: the item, at}.
+export function diffLines(a, b, sig = (x) => String(x)) {
   const n = a.length;
   const m = b.length;
   const L = Array.from({ length: n + 1 }, () => new Array(m + 1).fill(0));
@@ -138,6 +138,11 @@ function diffSteps(a, b) {
     else { out.push({ op: "removed", step: a[i], at: null }); i += 1; }
   }
   return out;
+}
+
+// A step diff: steps are the same when action, expected and basis match.
+function diffSteps(a, b) {
+  return diffLines(a, b, (s) => `${s.action}\u0000${s.expected}\u0000${s.basis}`);
 }
 
 function FieldChange({ label, from, to }) {

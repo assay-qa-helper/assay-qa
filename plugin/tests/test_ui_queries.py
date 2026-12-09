@@ -853,3 +853,290 @@ def test_run_outcomes_of_an_execution_and_a_trial_round(svc, project):
     assert q.run_outcomes(svc, "ACME", rnd) == {d: {"version": 1, "outcome": "passed"}}
     with pytest.raises(NotFound):
         q.run_outcomes(svc, "ACME", "ACME-E99")
+
+
+# ---- knowledge evolution: labels, proposals, traceability, From sessions ----
+
+def _kb(svc, title="Share rule", confirmed=True, body="Owners can share"):
+    src = svc.add_source("ACME", "observation", "Notes", "The owner can share notes", "https://app.local")
+    rev = svc.propose_knowledge("ACME", "domain_rule", title, body, [Citation(src.id, "owner can share")])
+    if confirmed:
+        svc.revise_knowledge(rev.item_id, 1, status="confirmed")
+    return str(rev.item_id)
+
+
+def test_knowledge_detail_shows_pending_beside_current(svc, project):
+    iid = _kb(svc)
+    svc.revise_knowledge(iid, 2, body="Owners and editors can share")
+    d = q.knowledge_detail(svc, iid)
+    assert d["item"]["version"] == 2 and d["item"]["label"] == "Confirmed"
+    assert len(d["proposals"]) == 1
+    p = d["proposals"][0]
+    assert (p["version"], p["based_on_version"], p["stale"]) == (3, 2, False)
+    assert p["body"] == "Owners and editors can share" and p["author"] == "tester"
+    assert {"title", "structured", "session_key", "agent", "created_at", "planned_for", "planned_when",
+            "planned_removal", "approved_planned"} <= set(p)
+    row = q.knowledge_list(svc, "ACME")["knowledge"][0]
+    assert (row["label"], row["basis"], row["pending_count"]) == ("Confirmed", "observed", 1)
+    svc.accept_proposal(iid, 3)
+    assert q.knowledge_detail(svc, iid)["proposals"] == []
+    assert q.knowledge_list(svc, "ACME")["knowledge"][0]["pending_count"] == 0
+
+
+def test_knowledge_history_traceability(svc, project):
+    svc.open_session("ACME", "ACME-1", "A", "analysis")
+    iid = _kb(svc)
+    svc.revise_knowledge(iid, 2, body="Accepted wording", session="ACME-W1")
+    svc.revise_knowledge(iid, 2, body="Rejected wording", session="ACME-W1")
+    svc.accept_proposal(iid, 3, note="ok")
+    svc.reject_proposal(iid, 4, "not what the docs say")
+    h = {e["version"]: e for e in q.knowledge_detail(svc, iid)["history"]}
+    assert h[3]["pending"] and h[3]["decision"] == "accepted" and h[3]["decided_by"] == "tester"
+    assert h[3]["decision_note"] == "ok" and h[3]["session_key"] == "ACME-W1" and h[3]["agent"] is None
+    assert h[4]["decision"] == "rejected" and h[4]["decision_note"] == "not what the docs say"
+    assert h[4]["label"] == "Disputed"
+    assert h[5]["decision"] == "accepted" and h[5]["label"] == "Confirmed" and not h[5]["pending"]
+    assert h[1]["decision"] is None and h[1]["basis"] == "observed"
+
+
+def test_knowledge_from_sessions_groups_and_batch_confirm(svc, project):
+    from assay.errors import Conflict
+    svc.open_session("ACME", "ACME-1", "A", "analysis")
+    svc.open_session("ACME", "ACME-2", "A", "analysis")
+    a, b = _kb(svc, "Rule A"), _kb(svc, "Rule B", body="B body")
+    svc.revise_knowledge(a, 2, body="A newer", session="ACME-W1")
+    svc.revise_knowledge(b, 2, body="B newer", session="ACME-W2")
+    fresh = _kb(svc, "Fresh", confirmed=False)  # a current proposed revision, never confirmed
+    svc.open_session("ACME", "ACME-3", "A", "analysis")
+    svc.revise_knowledge(fresh, 1, body="Fresh edited", session="ACME-W3")
+    groups = q.knowledge_from_sessions(svc, "ACME")["sessions"]
+    assert [g["key"] for g in groups][:2] == ["ACME-W3", "ACME-W2"] and len(groups) == 3
+    first = groups[1]["proposals"][0]
+    assert (first["item_id"], first["version"], first["pending"], first["based_on_version"], first["stale"]) == \
+        (b, 3, True, 2, False)
+    assert {"title", "type", "label", "author", "agent"} <= set(first)
+    assert groups[0]["proposals"][0]["pending"] is False and groups[0]["subject"] == "ACME-3"
+    # a stale entry refuses the whole batch and changes nothing
+    svc.revise_knowledge(a, 2, body="A other", session="ACME-W1")
+    with pytest.raises(Conflict, match="Rule A"):
+        svc.confirm_many("ACME", [(b, 3), (a, 3), (a, 4)])
+    assert svc.knowledge_history(b)[-1].version == 3 and svc.list_knowledge("ACME", status="confirmed")[0].version == 2
+    svc.reject_proposal(a, 4, "dup")
+    items = [(p["item_id"], p["version"]) for g in q.knowledge_from_sessions(svc, "ACME")["sessions"]
+             for p in g["proposals"]]
+    done = svc.confirm_many("ACME", items)
+    assert len(done) == 3 and all(r.status == "confirmed" and not r.pending for r in done)
+    assert q.knowledge_from_sessions(svc, "ACME")["sessions"] == []
+    with pytest.raises(Conflict):
+        svc.confirm_many("ACME", [(a, 3)])
+
+
+def test_unresolved_label_from_open_about_question(svc, project):
+    rev = svc.propose_knowledge("ACME", "domain_rule", "Maybe", "b", [], basis="inferred")
+    iid = str(rev.item_id)
+    assert q.knowledge_list(svc, "ACME")["knowledge"][0]["label"] == "Assumption"
+    qu = svc.open_question("ACME", "Is it true?", knowledge_item_ids=[iid])
+    assert q.knowledge_list(svc, "ACME")["knowledge"][0]["label"] == "Unresolved"
+    assert q.knowledge_detail(svc, iid)["item"]["label"] == "Unresolved"
+    svc.resolve_question(qu.id, "Yes")
+    assert q.knowledge_list(svc, "ACME")["knowledge"][0]["label"] == "Assumption"
+
+
+def test_knowledge_origins_list_derived_from(svc, project):
+    iid = _kb(svc)
+    src = svc.add_source("ACME", "document", "Doc", "More text", "https://app.local/doc")
+    svc.revise_knowledge(iid, 2, body="x", derived_from=[f"source:{src.id}"])
+    o = q.knowledge_detail(svc, iid)["origins"]
+    assert [r["to_id"] for r in o["derived_from"]] == [str(src.id)] and o["derived_from"][0]["from_version"] == 3
+    assert [(c["quote"], c["source_title"]) for c in o["citations"]] == [("owner can share", "Notes")]
+
+
+def test_from_sessions_batchable_flag(svc, project):
+    svc.open_session("ACME", "ACME-1", "A", "analysis")
+    plain, planned = _kb(svc, "Plain"), _kb(svc, "Planned", body="P")
+    svc.revise_knowledge(plain, 2, body="Plain newer", session="ACME-W1")
+    svc.revise_knowledge(planned, 2, body="Planned newer", session="ACME-W1", planned_for="ACME-9")
+    got = {p["title"]: p for p in q.knowledge_from_sessions(svc, "ACME")["sessions"][0]["proposals"]}
+    assert got["Plain"]["batchable"] is True and got["Planned"]["batchable"] is False
+
+
+def test_pending_proposals_count_in_approvals_and_overview(svc, project):
+    iid = _kb(svc)  # confirmed v2: nothing waits
+    assert q.approvals(svc, "ACME")["knowledge"] == [] and q.project_summary(svc, "ACME")["approvals"] == 0
+    svc.revise_knowledge(iid, 2, body="Owners and editors can share")  # v3 pending beside the confirmed v2
+    a = q.approvals(svc, "ACME")["knowledge"]
+    assert [(k["item_id"], k["version"], k["pending"]) for k in a] == [(iid, 3, True)]
+    assert q.project_summary(svc, "ACME")["approvals"] == 1
+    assert {p["key"]: p for p in q.projects_overview(svc)}["ACME"]["approvals"] == 1
+    svc.reject_proposal(iid, 3, "no")
+    assert q.approvals(svc, "ACME")["knowledge"] == [] and q.project_summary(svc, "ACME")["approvals"] == 0
+
+
+def test_from_sessions_lists_pending_proposals_without_a_session(svc, project):
+    svc.open_session("ACME", "ACME-1", "A", "analysis")
+    a, b = _kb(svc, "Rule A"), _kb(svc, "Rule B")
+    svc.revise_knowledge(a, 2, body="A newer", session="ACME-W1")
+    svc.revise_knowledge(b, 2, body="B newer")  # a UI draft edit / kb revise without --session
+    _kb(svc, "Loose proposed", confirmed=False)  # a current proposed revision outside a session: Approvals has it
+    groups = q.knowledge_from_sessions(svc, "ACME")["sessions"]
+    assert [g["key"] for g in groups] == ["ACME-W1", None]
+    loose = groups[1]
+    assert loose["title"] == "No session" and loose["updated_at"]
+    assert [(p["item_id"], p["version"], p["pending"], p["batchable"]) for p in loose["proposals"]] == [
+        (b, 3, True, True)]
+    assert "created_at" not in loose["proposals"][0]
+
+
+def test_proposal_names_what_changed_besides_the_text(svc, project):
+    iid = _kb(svc)
+    doc = svc.add_source("ACME", "document", "Spec", "Editors may share notes too.", "spec.md")
+    svc.revise_knowledge(iid, 2, citations=[Citation(doc.id, "Editors may share")])
+    svc.revise_knowledge(iid, 2, body="Owners and editors can share")
+    p3, p4 = q.knowledge_detail(svc, iid)["proposals"]
+    assert p3["changed"] == ["citations", "basis"] and p4["changed"] == []
+
+
+def test_knowledge_list_row_has_pending_count(svc, project):
+    iid = _kb(svc)
+    svc.revise_knowledge(iid, 2, body="one")
+    svc.revise_knowledge(iid, 2, body="two")
+    assert q.knowledge_list(svc, "ACME")["knowledge"][0]["pending_count"] == 2
+
+
+# ---- session phases: the Now line, phase events in the timeline, who started a running agent ----
+
+def _alex(db):
+    from assay.service import Service
+
+    return Service.for_local_user(db, "alex")
+
+
+def _backdate(db, sid, who, **delta):
+    with db.connect() as conn:
+        conn.execute("""update session_events set created_at = now() - make_interval(hours => %s, mins => %s)
+                        where session_id = %s and kind = 'phase'
+                          and actor_id = (select id from users where name = %s)""",
+                     (delta.get("hours", 0), delta.get("mins", 0), sid, who))
+
+
+def test_session_now_line(svc, project, db):
+    s = svc.open_session("ACME", "ACME-12", "A", "analysis")
+    alex = _alex(db)
+    svc.log_phase("ACME-12", "grooming", step="challenging the story", project="ACME")
+    alex.log_phase("ACME-12", "exploration", project="ACME")
+    _backdate(db, s.id, "tester", mins=12)
+    page = q.session_page(svc, s.key)
+    assert [n["who"] for n in page["now"]] == ["alex", "tester"]  # newest first
+    assert page["now"][1]["phase"] == "grooming" and page["now"][1]["step"] == "challenging the story"
+    assert not any(n["stale"] for n in page["now"])
+    assert q.NOW_STALE_HOURS == 4
+    _backdate(db, s.id, "tester", hours=5)
+    now = {n["who"]: n for n in q.session_page(svc, s.key)["now"]}
+    assert now["tester"]["stale"] is True and now["alex"]["stale"] is False
+
+
+def test_now_running_agent_without_phase_and_once_with(svc, project, db):
+    s = svc.open_session("ACME", "ACME-12", "A", "analysis")
+    alex = _alex(db)
+    r1 = alex.start_agent_run("ACME", "explorer", "ACME-12", "story", s.key, None)
+    alex.start_agent_run("ACME", "analyst", "ACME-12", "story", s.key, None)
+    alex.log_phase("ACME-12", "exploration", agent_run_id=str(r1.id), project="ACME")
+    now = q.session_page(svc, s.key)["now"]
+    by_agent = {n["agent"]: n for n in now}
+    assert len(now) == 2
+    assert by_agent["explorer"]["phase"] == "exploration"
+    assert by_agent["analyst"]["phase"] == "running" and by_agent["analyst"]["who"] == "alex"
+
+
+def test_running_agent_shows_starter(svc, project, db):
+    s = svc.open_session("ACME", "ACME-12", "A", "analysis")
+    _alex(db).start_agent_run("ACME", "explorer", "ACME-12", "story", s.key, None)
+    assert svc.get_session(s.key).running_agents[0]["started_by"] == "alex"
+    assert q.session_page(svc, s.key)["session"]["running_agents"][0]["started_by"] == "alex"
+
+
+def test_timeline_has_phase_events(svc, project, db):
+    s = svc.open_session("ACME", "ACME-12", "A", "analysis")
+    alex = _alex(db)
+    run = alex.start_agent_run("ACME", "explorer", "ACME-12", "story", s.key, None)
+    svc.log_phase("ACME-12", "grooming", step="challenging the story", project="ACME")
+    alex.log_phase("ACME-12", "exploration", agent_run_id=str(run.id), project="ACME")
+    labels = [e["label"] for e in q.session_page(svc, s.key)["timeline"] if e["kind"] == "phase"]
+    assert "tester: grooming (challenging the story)" in labels
+    assert "alex's explorer: exploration" in labels
+
+
+def test_sessions_list_now_is_batched(svc, project, db):
+    from assay.ui import api
+
+    s1 = svc.open_session("ACME", "ACME-12", "A", "analysis")
+    s2 = svc.open_session("ACME", "ACME-13", "A", "analysis")
+    svc.log_phase("ACME-12", "grooming", project="ACME")
+    _alex(db).start_agent_run("ACME", "explorer", "ACME-13", "story", s2.key, None)
+    rows = {r["key"]: r for r in api._sessions(svc, "ACME", {})["sessions"]}
+    assert [n["phase"] for n in rows[s1.key]["now"]] == ["grooming"]
+    assert [(n["who"], n["phase"]) for n in rows[s2.key]["now"]] == [("alex", "running")]
+
+
+def test_now_done_entry_and_timeline_marks_done(svc, project, db):
+    s = svc.open_session("ACME", "ACME-12", "A", "analysis")
+    svc.log_phase("ACME-12", "test_design", done=True, project="ACME")
+    (n,) = q.session_page(svc, s.key)["now"]
+    assert n["done"] is True and n["phase"] == "test_design"
+    labels = [e["label"] for e in q.session_page(svc, s.key)["timeline"] if e["kind"] == "phase"]
+    assert labels == ["tester: test_design (done)"]
+
+
+def test_now_finished_agent_run_leaves_now_but_stays_in_timeline(svc, project, db):
+    s = svc.open_session("ACME", "ACME-12", "A", "analysis")
+    alex = _alex(db)
+    run = alex.start_agent_run("ACME", "explorer", "ACME-12", "story", s.key, None)
+    alex.log_phase("ACME-12", "exploration", agent_run_id=str(run.id), project="ACME")
+    svc.log_phase("ACME-12", "grooming", project="ACME")
+    with db.connect() as conn:
+        conn.execute("update agent_runs set status = 'done' where session_id = %s", (s.id,))
+    page = q.session_page(svc, s.key)
+    assert [n["who"] for n in page["now"]] == ["tester"]
+    assert any(e["label"].startswith("alex's explorer") for e in page["timeline"])
+
+
+def test_now_running_without_phase_stale_cutoff(svc, project, db):
+    s = svc.open_session("ACME", "ACME-12", "A", "analysis")
+    _alex(db).start_agent_run("ACME", "explorer", "ACME-12", "story", s.key, None)
+    (n,) = q.session_page(svc, s.key)["now"]
+    assert n["phase"] == "running" and n["stale"] is False
+    with db.connect() as conn:
+        conn.execute("update agent_runs set started_at = now() - interval '5 hours' where session_id = %s", (s.id,))
+    (n,) = q.session_page(svc, s.key)["now"]
+    assert n["phase"] == "running" and n["stale"] is True
+
+
+def test_now_empty_for_closed_and_cancelled_sessions(svc, project, db):
+    from assay.ui import api
+
+    s = svc.open_session("ACME", "ACME-12", "A", "analysis")
+    c = svc.open_session("ACME", "ACME-13", "A", "analysis")
+    svc.log_phase("ACME-12", "grooming", project="ACME")
+    svc.log_phase("ACME-13", "grooming", project="ACME")
+    svc.close_session("ACME-12")
+    svc.close_session("ACME-13", cancel=True)
+    assert q.session_page(svc, s.key)["now"] == [] and q.session_page(svc, c.key)["now"] == []
+    rows = api._sessions(svc, "ACME", {"status": ["Done,Cancelled"]})["sessions"]
+    assert rows and all(r["now"] == [] for r in rows)
+
+
+def test_sessions_now_query_count_is_constant(svc, project, db):
+    class Counting:
+        def __init__(self, conn):
+            self.conn, self.n = conn, 0
+
+        def execute(self, *a, **k):
+            self.n += 1
+            return self.conn.execute(*a, **k)
+
+    for n in (1, 4):
+        ids = [svc.open_session("ACME", f"ACME-{40 + i}", "A", "analysis", new=True).id for i in range(n)]
+        with db.connect() as conn:
+            c = Counting(conn)
+            q.sessions_now(c, ids)
+        assert c.n == 2

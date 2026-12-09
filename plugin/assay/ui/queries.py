@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import re
+from datetime import datetime, timedelta, timezone
 
 from assay.errors import Invalid, NotFound
 from assay.models import REF_KINDS, _plain
@@ -316,10 +317,11 @@ _DRAFTS = """select count(*) as n from (
                select distinct on (v.test_id) v.status from test_versions v join tests t on t.id = v.test_id
                join projects p on p.id = t.project_id where p.key = %s order by v.test_id, v.version desc) x
              where status = 'draft'"""
-_PROPOSED = """select count(*) as n from (
-                 select distinct on (r.item_id) r.status from knowledge_revisions r join knowledge_items i on i.id = r.item_id
-                 join projects p on p.id = i.project_id where p.key = %s order by r.item_id, r.version desc) x
-               where status = 'proposed'"""
+# Knowledge waiting for the user: a current revision that is proposed, or a pending proposal nobody decided yet.
+_KB_WAITING = """(r.status = 'proposed' and ((r.pending and r.decided_at is null)
+                  or (not r.pending and r.id in (select id from knowledge_current))))"""
+_PROPOSED = f"""select count(*) as n from knowledge_revisions r join knowledge_items i on i.id = r.item_id
+               join projects p on p.id = i.project_id where p.key = %s and {_KB_WAITING}"""
 _OPEN_Q = """select count(*) as n from questions qs join projects p on p.id = qs.project_id
              where p.key = %s and qs.status = 'open'"""
 _PROPOSED_AREAS = """select count(*) as n from (
@@ -374,14 +376,12 @@ def approvals(svc, project: str) -> dict:
               from test_versions v join tests t on t.id = v.test_id join projects p on p.id = t.project_id
               join users u on u.id = v.author_id where p.key = %s order by v.test_id, v.version desc) x
             where status = 'draft' order by seq""", (project,)).fetchall()
-        knowledge = conn.execute("""
-            select * from (
-              select distinct on (r.item_id) r.id, r.item_id, r.version, r.title, r.body, r.status, r.created_at,
-                     i.type, a.key as area, u.name as author
-              from knowledge_revisions r join knowledge_items i on i.id = r.item_id join projects p on p.id = i.project_id
-              join users u on u.id = r.author_id left join areas a on a.id = i.area_id
-              where p.key = %s order by r.item_id, r.version desc) x
-            where status = 'proposed' order by created_at""", (project,)).fetchall()
+        knowledge = conn.execute(f"""
+            select r.id, r.item_id, r.version, r.title, r.body, r.status, r.created_at, r.pending, r.planned_for,
+                   i.type, a.key as area, u.name as author
+            from knowledge_revisions r join knowledge_items i on i.id = r.item_id join projects p on p.id = i.project_id
+            join users u on u.id = r.author_id left join areas a on a.id = i.area_id
+            where p.key = %s and {_KB_WAITING} order by r.created_at, r.version""", (project,)).fetchall()
         questions = conn.execute("""
             select qs.id, qs.text, qs.created_at, u.name as author
             from questions qs join projects p on p.id = qs.project_id join users u on u.id = qs.author_id
@@ -497,10 +497,10 @@ def area_detail(svc, key: str) -> dict:
         # and how many of the project's items are in no area at all.
         knowledge = conn.execute(f"""
             select * from (
-              select distinct on (r.item_id) r.item_id, r.version, r.title, r.status, i.type, r.created_at,
+              select r.item_id, r.version, r.title, r.status, i.type, r.created_at,
                      a.key as area_key
-              from knowledge_revisions r join knowledge_items i on i.id = r.item_id join areas a on a.id = i.area_id
-              where i.area_id in ({_SUB_AREAS}) order by r.item_id, r.version desc) x
+              from knowledge_current r join knowledge_items i on i.id = r.item_id join areas a on a.id = i.area_id
+              where i.area_id in ({_SUB_AREAS})) x
             order by lower(title), item_id""", {"gkey": key, "project": area.project_key}).fetchall()
         no_area_knowledge = conn.execute("""
             select count(*) as n from knowledge_items i join projects p on p.id = i.project_id
@@ -535,16 +535,15 @@ def edit_test_areas(svc, key: str, add=None, remove=None) -> list[dict]:
 
 def projects_overview(svc) -> list[dict]:
     with svc.db.connect() as conn:
-        rows = conn.execute("""
+        rows = conn.execute(f"""
             select p.key, p.name,
               (select count(*) from tests t where t.project_id = p.id) as tests,
               (select count(*) from executions e where e.project_id = p.id and e.status = 'open') as open_executions,
               (select count(*) from (select distinct on (v.test_id) v.status from test_versions v
                  join tests t on t.id = v.test_id where t.project_id = p.id order by v.test_id, v.version desc) x
                  where status = 'draft')
-              + (select count(*) from (select distinct on (r.item_id) r.status from knowledge_revisions r
-                 join knowledge_items i on i.id = r.item_id where i.project_id = p.id order by r.item_id, r.version desc) x
-                 where status = 'proposed')
+              + (select count(*) from knowledge_revisions r join knowledge_items i on i.id = r.item_id
+                 where i.project_id = p.id and {_KB_WAITING})
               + (select count(*) from questions qs where qs.project_id = p.id and qs.status = 'open')
               + (select count(*) from (select distinct on (r.area_id) r.status from area_revisions r
                  join areas a on a.id = r.area_id where a.project_id = p.id order by r.area_id, r.version desc) x
@@ -569,11 +568,11 @@ def projects_overview(svc) -> list[dict]:
 # tests whose latest version cites any revision of it.
 _KNOWLEDGE_CUR = """
 with cur as (
-  select distinct on (r.item_id) r.item_id, r.id, r.version, r.title, r.body, r.status, r.note, r.created_at,
+  select r.item_id, r.id, r.version, r.title, r.body, r.status, r.note, r.created_at, r.basis,
          i.type, i.area_id, a.key as area_key, u.name as author
-  from knowledge_revisions r join knowledge_items i on i.id = r.item_id join projects p on p.id = i.project_id
+  from knowledge_current r join knowledge_items i on i.id = r.item_id join projects p on p.id = i.project_id
   join users u on u.id = r.author_id left join areas a on a.id = i.area_id
-  where p.key = %(project)s order by r.item_id, r.version desc
+  where p.key = %(project)s
 ), latest_tests as (
   select distinct on (v.test_id) v.id, v.test_id from test_versions v join tests t on t.id = v.test_id
   join projects p on p.id = t.project_id where p.key = %(project)s order by v.test_id, v.version desc
@@ -581,7 +580,13 @@ with cur as (
 select cur.*,
        (select name from area_revisions ar where ar.area_id = cur.area_id order by ar.version desc limit 1) as area_name,
        (select count(distinct lt.test_id) from latest_tests lt join test_version_knowledge k on k.test_version_id = lt.id
-        join knowledge_revisions kr on kr.id = k.knowledge_revision_id where kr.item_id = cur.item_id) as tests
+        join knowledge_revisions kr on kr.id = k.knowledge_revision_id where kr.item_id = cur.item_id) as tests,
+       (select count(*) from knowledge_revisions pr where pr.item_id = cur.item_id and pr.pending
+          and (pr.decided_at is null or (pr.planned_for is not null and pr.status = 'confirmed'
+               and not exists (select 1 from knowledge_revisions n where n.supersedes = pr.id)))) as pending_count,
+       exists (select 1 from refs_all ra join questions qq on qq.id = ra.from_id
+               where ra.from_kind = 'question' and ra.rel = 'about' and ra.to_kind = 'knowledge'
+                 and ra.to_id = cur.item_id and qq.status = 'open') as unresolved
 from cur where true
 """
 
@@ -591,7 +596,7 @@ def knowledge_list(svc, project: str, *, q: str = "", type: str | None = None, s
     """The project's knowledge (each item's latest revision), filtered by text (title or body), type, status and area:
     an area key (with `include_sub_areas`, its descendants too) or "none" for items in no area. `counts` are over the
     whole project, unfiltered."""
-    from assay.service.knowledge import KNOWLEDGE_TYPES, STATUSES as KB_STATUSES
+    from assay.service.knowledge import KNOWLEDGE_TYPES, STATUSES as KB_STATUSES, knowledge_label
 
     _check(type, KNOWLEDGE_TYPES, "type")
     _check(status, KB_STATUSES, "status")
@@ -618,16 +623,59 @@ def knowledge_list(svc, project: str, *, q: str = "", type: str | None = None, s
     counts = {"total": len(all_rows), "no_area": sum(1 for r in all_rows if r["area_id"] is None)}
     for s in KB_STATUSES:
         counts[s] = sum(1 for r in all_rows if r["status"] == s)
-    items = [_plain({k: r[k] for k in ("item_id", "version", "title", "type", "status", "area_key", "area_name",
-                                       "author", "created_at", "tests")}) for r in rows]
+    items = [_plain({**{k: r[k] for k in ("item_id", "version", "title", "type", "status", "area_key", "area_name",
+                                          "author", "created_at", "tests", "basis", "pending_count")},
+                     "label": knowledge_label(r["status"], r["basis"], r["unresolved"])}) for r in rows]
     return {"knowledge": items, "counts": counts}
 
 
+def _history_entry(h) -> dict:
+    from assay.service.knowledge import knowledge_label
+
+    d = {k: v for k, v in h.to_dict().items() if k in ("id", "version", "title", "status", "author", "created_at",
+                                                       "note", "basis", "pending", "decided_by", "decided_at",
+                                                       "decision_note", "session_key", "agent")}
+    d["decision"] = h.decision
+    d["label"] = knowledge_label(h.status, h.basis, False, h.planned_for, h.pending)
+    return d
+
+
+def _open_proposals(svc, conn, item_id, history) -> list[dict]:
+    """The pending revisions still waiting: undecided ones, and approved planned ones not yet activated. `stale` is
+    whether the content they were based on has changed since; `based_on_version` is the revision they supersede."""
+    from assay.service.knowledge import REV_SELECT, knowledge_label
+
+    rows = {r["version"]: r for r in conn.execute(REV_SELECT + " where r.item_id = %s", (item_id,)).fetchall()}
+    current = svc._current_row(conn, item_id)
+    activated = {h.supersedes_version for h in history if h.supersedes_version is not None}
+    out = []
+    for h in history:
+        approved = bool(h.planned_for and h.status == "confirmed" and h.decided_at)
+        if not h.pending or (h.decided_at and not (approved and h.version not in activated)):
+            continue
+        # what differs from the current revision besides title and body (those are shown as a diff)
+        mine, cur = svc._content_of(conn, rows[h.version]), svc._content_of(conn, current)
+        changed = [name for i, name in ((3, "citations"), (4, "basis"), (2, "structured part")) if mine[i] != cur[i]]
+        out.append(_plain({
+            "changed": changed,
+            "version": h.version, "title": h.title, "body": h.body, "structured": h.structured, "author": h.author,
+            "session_key": h.session_key, "agent": h.agent, "created_at": h.created_at,
+            "based_on_version": h.supersedes_version, "stale": svc._is_stale(conn, rows[h.version], current),
+            "planned_for": h.planned_for, "planned_when": h.planned_when, "planned_flag": h.planned_flag,
+            "planned_removal": h.planned_removal, "approved_planned": approved, "basis": h.basis,
+            "label": knowledge_label(h.status, h.basis, False, h.planned_for, True)}))
+    return out
+
+
 def knowledge_detail(svc, item_id: str) -> dict:
-    """One knowledge item: its latest revision (body, structured part, citations with each source's title), every
-    revision (oldest first) and the tests whose latest version cites it (and which revision)."""
+    """One knowledge item: its current revision (body, structured part, citations with each source's title, label),
+    the proposals waiting beside it, every revision (oldest first, with who decided what and where it came from), where
+    it comes from (derived_from refs and citations) and the tests whose latest version cites it (and which revision)."""
+    from assay.service.knowledge import knowledge_label
+
     history = svc.knowledge_history(item_id)
-    latest = history[-1]
+    # the current revision is the latest one that is not a pending proposal
+    latest = next((h for h in reversed(history) if not h.pending), history[-1])
     with svc.db.connect() as conn:
         source_ids = list({c.source_id for c in latest.citations})
         titles = {str(r["id"]): r for r in conn.execute(
@@ -645,16 +693,71 @@ def knowledge_detail(svc, item_id: str) -> dict:
             row = conn.execute("""select ar.name from area_revisions ar join areas a on a.id = ar.area_id
                                   where a.key = %s order by ar.version desc limit 1""", (latest.area_key,)).fetchone()
             area_name = row["name"] if row else None
+        unresolved = bool(conn.execute(
+            """select 1 from refs_all ra join questions qq on qq.id = ra.from_id
+               where ra.from_kind = 'question' and ra.rel = 'about' and ra.to_kind = 'knowledge' and ra.to_id = %s
+                 and qq.status = 'open' limit 1""", (latest.item_id,)).fetchone())
+        proposals = _open_proposals(svc, conn, latest.item_id, history)
     item = latest.to_dict()
     item["area_name"] = area_name
+    item["label"] = knowledge_label(latest.status, latest.basis, unresolved)
     item["citations"] = [{**c, "source_title": (titles.get(str(c["source_id"])) or {}).get("title"),
                           "source_kind": (titles.get(str(c["source_id"])) or {}).get("kind")}
                          for c in item["citations"]]
-    return {"item": item,
-            "history": [{k: v for k, v in h.to_dict().items() if k in ("id", "version", "title", "status", "author",
-                                                                       "created_at", "note")} for h in history],
+    refs = refs_of(svc, "knowledge", latest.item_id)["from"]
+    origins = {"derived_from": [r for r in refs if r["rel"] == "derived_from"], "citations": item["citations"]}
+    return {"item": item, "proposals": proposals, "history": [_history_entry(h) for h in history],
+            "origins": origins,
             "tests": [_plain({k: r[k] for k in ("key", "version", "title", "status", "cites_version")})
                       for r in tests]}
+
+
+def knowledge_from_sessions(svc, project: str) -> dict:
+    """What sessions left waiting for the user's decision: current `proposed` revisions and undecided pending
+    proposals (approved planned ones are decided one at a time and are not listed), grouped by the session that wrote
+    them, newest session first; undecided pending proposals written outside any session come last, in a group with
+    `key` None titled "No session". An undecided planned proposal is listed with `batchable: false` (it is decided on its
+    own); every other entry is `batchable: true`."""
+    from assay.service.knowledge import REV_SELECT, knowledge_label
+
+    with svc.db.connect() as conn:
+        _project(conn, project)
+        rows = conn.execute(
+            REV_SELECT + """ where p.key = %(p)s and r.status = 'proposed'
+                and ((r.pending and r.decided_at is null) or
+                     (r.session_id is not null and not r.pending
+                      and r.id = (select id from knowledge_current where item_id = r.item_id)))
+                order by r.created_at, r.version""", {"p": project}).fetchall()
+        current = {r["item_id"]: r for r in conn.execute(
+            REV_SELECT + " where p.key = %s and r.id in (select id from knowledge_current)", (project,))}
+        sessions = {r["id"]: r for r in conn.execute(
+            """select s.id, s.key, s.subject_ref, s.title, s.updated_at from sessions s join projects p on p.id = s.project_id
+               where p.key = %s""", (project,))}
+        groups: dict = {}
+        loose = {"key": None, "subject": None, "title": "No session", "updated_at": None, "proposals": []}
+        for r in rows:
+            stale = bool(r["pending"] and svc._is_stale(conn, r, current[r["item_id"]]))
+            if r["session_id"] is None:
+                g = loose
+            else:
+                sess = sessions[r["session_id"]]
+                g = groups.setdefault(r["session_id"], {"key": sess["key"], "subject": sess["subject_ref"],
+                                                        "title": sess["title"], "updated_at": sess["updated_at"],
+                                                        "proposals": []})
+            g["proposals"].append({
+                "item_id": r["item_id"], "version": r["version"], "title": r["title"], "type": r["type"],
+                "label": knowledge_label(r["status"], r["basis"], False, r["planned_for"], r["pending"]),
+                "pending": r["pending"], "based_on_version": r["supersedes_version"] if r["pending"] else None,
+                "stale": stale, "author": r["author"], "agent": r["agent_name"], "planned_for": r["planned_for"],
+                "batchable": not r["planned_for"], "created_at": r["created_at"]})
+    ordered = sorted(groups.values(), key=lambda g: (g["updated_at"], g["key"]), reverse=True)
+    if loose["proposals"]:  # pending proposals written outside a session (a UI draft edit, kb revise without --session)
+        loose["updated_at"] = max(p["created_at"] for p in loose["proposals"])
+        ordered.append(loose)
+    for g in ordered:
+        for p in g["proposals"]:
+            p.pop("created_at", None)
+    return _plain({"sessions": ordered})
 
 
 # ---- trial runs ----
@@ -1015,10 +1118,11 @@ def ref_preview(svc, kind: str, id, version: int | None = None, step: int | None
     rid = svc._uuid(id, f"{kind} id")
     with svc.db.connect() as conn:
         if kind == "knowledge":
-            revs = conn.execute("select version, title, body, status from knowledge_revisions where item_id = %s "
-                                "order by version", (rid,)).fetchall()
+            revs = conn.execute("select version, title, body, status, pending from knowledge_revisions "
+                                "where item_id = %s order by version", (rid,)).fetchall()
             _need(revs, kind, id)
-            current = revs[-1]["version"]
+            # current is the latest revision that is not a pending proposal
+            current = max((r["version"] for r in revs if not r["pending"]), default=revs[-1]["version"])
             row = next((r for r in revs if r["version"] == (version or current)), None)
             _need(row, "knowledge revision", f"{id} v{version}")
             return {"kind": kind, "id": str(rid), "key": None, "title": row["title"], "status": row["status"],
@@ -1076,8 +1180,8 @@ _SIMPLE_LABELS = {  # kind -> sql giving (id, key, title, status) for ids
     "execution": "select id, key, title, status from executions where id = any(%s)",
     "area": """select distinct on (a.id) a.id, a.key, r.name as title, r.status from areas a
                join area_revisions r on r.area_id = a.id where a.id = any(%s) order by a.id, r.version desc""",
-    "knowledge": """select distinct on (r.item_id) r.item_id as id, null::text as key, r.title, r.status
-                    from knowledge_revisions r where r.item_id = any(%s) order by r.item_id, r.version desc""",
+    "knowledge": """select r.item_id as id, null::text as key, r.title, r.status
+                    from knowledge_current r where r.item_id = any(%s)""",
     "test": """select distinct on (t.id) t.id, t.key, v.title, v.status from tests t
                join test_versions v on v.test_id = t.id where t.id = any(%s) order by t.id, v.version desc""",
     "artifact": """select distinct on (a.id) a.id, a.key, v.title, v.status from artifacts a
@@ -1132,6 +1236,43 @@ def refs_of(svc, kind: str, id) -> dict:
 KNOWN_GATES = ["analysis", "exploration", "execution", "tracker_write"]
 
 
+NOW_STALE_HOURS = 4  # a person last seen longer ago than this is shown as "last seen", not as working now
+
+
+def sessions_now(conn, session_ids) -> dict:
+    """The Now line of each session, in two queries however many sessions: each person's (actor and agent run)
+    latest phase in the main session, and the running agent runs (their latest phase, else phase "running").
+    Finished agent runs and closed or cancelled sessions show nothing. Newest first; an entry older than
+    NOW_STALE_HOURS is `stale`. Entries: {who, agent, phase, step, done, at, stale}."""
+    ids = list(session_ids)
+    out = {i: [] for i in ids}
+    if not ids:
+        return out
+    for r in conn.execute("""select distinct on (e.session_id, e.actor_id, e.agent_run_id) e.session_id,
+                                    u.name as who, r.agent, e.phase, e.step, e.done, e.created_at as at
+                             from session_events e join users u on u.id = e.actor_id
+                             join sessions s on s.id = e.session_id and s.lifecycle = 'open'
+                             left join agent_runs r on r.id = e.agent_run_id
+                             where e.session_id = any(%s) and e.kind = 'phase'
+                               and (e.agent_run_id is null or r.status = 'running')
+                             order by e.session_id, e.actor_id, e.agent_run_id, e.created_at desc, e.id desc""", (ids,)):
+        out[r["session_id"]].append({k: r[k] for k in ("who", "agent", "phase", "step", "done", "at")})
+    for r in conn.execute("""select r.session_id, u.name as who, r.agent, r.started_at as at from agent_runs r
+                             join sessions s on s.id = r.session_id and s.lifecycle = 'open'
+                             left join users u on u.id = r.started_by
+                             where r.session_id = any(%s) and r.status = 'running'
+                               and not exists (select 1 from session_events e where e.agent_run_id = r.id
+                                               and e.kind = 'phase')""", (ids,)):
+        out[r["session_id"]].append({"who": r["who"], "agent": r["agent"], "phase": "running", "step": None,
+                                     "done": False, "at": r["at"]})
+    cutoff = datetime.now(timezone.utc) - timedelta(hours=NOW_STALE_HOURS)
+    for entries in out.values():
+        entries.sort(key=lambda n: n["at"], reverse=True)
+        for n in entries:
+            n["stale"] = n["at"] < cutoff
+    return out
+
+
 def _timeline(conn, sid) -> list[dict]:
     """What happened in a session, newest first: one query per kind of entity."""
     out = []
@@ -1155,9 +1296,16 @@ def _timeline(conn, sid) -> list[dict]:
                              join executions e on e.id = ei.execution_id where r.session_id = %s
                              group by e.id""", (sid,)):
         out.append({"at": r["at"], "kind": "execution", "label": r["title"] or r["key"], "key": r["key"]})
-    for r in conn.execute("""select e.kind, e.created_at, u.name from session_events e join users u on u.id = e.actor_id
+    for r in conn.execute("""select e.kind, e.created_at, e.phase, e.step, e.done, u.name, r.agent
+                             from session_events e join users u on u.id = e.actor_id
+                             left join agent_runs r on r.id = e.agent_run_id
                              where e.session_id = %s""", (sid,)):
-        out.append({"at": r["created_at"], "kind": r["kind"], "label": f"{r['kind']} by {r['name']}"})
+        if r["kind"] == "phase":
+            who = f"{r['name']}'s {r['agent']}" if r["agent"] else r["name"]
+            label = f"{who}: {r['phase']}" + (f" ({r['step']})" if r["step"] else "") + (" (done)" if r["done"] else "")
+        else:
+            label = f"{r['kind']} by {r['name']}"
+        out.append({"at": r["created_at"], "kind": r["kind"], "label": label})
     out.sort(key=lambda e: e["at"], reverse=True)
     return out
 
@@ -1179,12 +1327,20 @@ def _pr_checks(conn, sid) -> list[dict]:
 
 
 def _proposals(conn, sid) -> list[dict]:
-    """Knowledge items with a revision from this session whose latest revision is still proposed."""
-    return conn.execute("""select r.item_id, r.title, r.version, r.body, r.version as base_version, r.status
-                           from knowledge_revisions r
-                           where r.item_id in (select item_id from knowledge_revisions where session_id = %s)
-                             and r.version = (select max(version) from knowledge_revisions where item_id = r.item_id)
-                             and r.status = 'proposed' order by r.created_at""", (sid,)).fetchall()
+    """What this session left waiting: items it touched whose current revision is still proposed, and its pending
+    proposals nobody decided yet (those carry `pending`)."""
+    return conn.execute("""select * from (
+                             select r.item_id, r.title, r.version, r.body, r.version as base_version, r.status,
+                                    false as pending, null::int as based_on_version, r.created_at
+                             from knowledge_current r
+                             where r.item_id in (select item_id from knowledge_revisions where session_id = %s)
+                               and r.status = 'proposed'
+                             union all
+                             select r.item_id, r.title, r.version, r.body, null::int as base_version, r.status,
+                                    true as pending, sr.version as based_on_version, r.created_at
+                             from knowledge_revisions r left join knowledge_revisions sr on sr.id = r.supersedes
+                             where r.session_id = %s and r.pending and r.decided_at is null) w
+                           order by created_at, version""", (sid, sid)).fetchall()
 
 
 def session_page(svc, key: str) -> dict:
@@ -1199,6 +1355,7 @@ def session_page(svc, key: str) -> dict:
                                 order by created_at""", (session.id,)).fetchall()
         proposals = _proposals(conn, session.id)
         timeline = _timeline(conn, session.id)
+        now = sessions_now(conn, [session.id])[session.id]
         pr_checks = _pr_checks(conn, session.id) if session.subject_kind == "story" else None
     questions = []
     all_refs = refs_of_many(svc, "question", [q["id"] for q in qrows])  # one batch, not one lookup per question
@@ -1208,7 +1365,7 @@ def session_page(svc, key: str) -> dict:
                           "refs": refs["from"] + refs["to"]})
     page = {"session": session.to_dict(), "gates": {g: a.to_dict() for g, a in gates.items()},
             "known_gates": KNOWN_GATES, "artifacts": artifacts, "questions": questions,
-            "proposals": [dict(p) for p in proposals], "timeline": timeline}
+            "proposals": [dict(p) for p in proposals], "timeline": timeline, "now": now}
     if pr_checks is not None:
         page["pr_checks"] = pr_checks
     page.update(_session_output(svc, session))
@@ -1229,10 +1386,8 @@ def _session_output(svc, session) -> dict:
                                  and lv.version = (select max(version) from test_versions where test_id = t.id)
                                 where v.session_id = %s and v.version = 1 order by t.seq""", (session.id,)).fetchall()
         knowledge = conn.execute("""select r.item_id, i.type, r.title, r.version, r.status
-                                    from knowledge_revisions r join knowledge_items i on i.id = r.item_id
+                                    from knowledge_current r join knowledge_items i on i.id = r.item_id
                                     where r.item_id in (select item_id from knowledge_revisions where session_id = %s)
-                                      and r.version = (select max(version) from knowledge_revisions
-                                                       where item_id = r.item_id)
                                     order by r.created_at""", (session.id,)).fetchall()
         rounds = []
         for r in conn.execute("""select r.id, r.key, r.goal, r.environment, r.status, r.created_at

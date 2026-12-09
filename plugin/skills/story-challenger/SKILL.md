@@ -17,6 +17,8 @@ Return structured findings that the analyst turns into questions and risks.
 
 ## When you are invoked
 
+On entry log the phase: `assay session phase KEY challenge --step "challenging the story"`. The phase call is an activity signal: skip it when there is no story session, and continue if it fails. Do not mark it done: the analyst logs its own phase again when you return.
+
 The analyst calls you after reading the story, its linked stories, the relevant knowledge and the
 existing tests. You receive:
 
@@ -188,6 +190,12 @@ Output findings as:
 - `[KB-CONTRADICTION]` — story says X, KB documents Y for the same scenario
 - `[KB-GAP]` — story introduces behavior not documented in the KB
 - `[KB-SIDE-EFFECT]` — story touches area documented for a different feature
+
+When the story deliberately changes or retires a confirmed rule, do not revise the current rule. You run inline
+from the feature-analyst, which makes the planned proposal from your finding:
+`assay kb revise ITEM --base-version N … --planned-for KEY --derived-from source:<story snapshot id>` (a retirement:
+`--planned-removal`). Add `--flag NAME` only when the story or the tech-analyst's
+"Feature flag" finding names one; never guess a flag name.
 
 ---
 

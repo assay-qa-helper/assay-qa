@@ -21,13 +21,13 @@ def decide(payload, svc=None):
 
 
 # C1
-def test_content_revision_of_confirmed_knowledge_resets_to_proposed(svc, project):
+def test_content_revision_of_confirmed_knowledge_waits_as_proposal(svc, project):
     r = svc.propose_knowledge("ACME", "domain_rule", "Owner shares", "Only owners share.", [])
     svc.revise_knowledge(r.item_id, 1, status="confirmed")
     r3 = svc.revise_knowledge(r.item_id, 2, body="agent-rewritten body")
-    assert r3.status == "proposed"
-    r4 = svc.revise_knowledge(r.item_id, 3, title="Renamed")
-    assert r4.status == "proposed"
+    assert r3.status == "proposed" and r3.pending
+    r4 = svc.revise_knowledge(r.item_id, 2, title="Renamed")  # the confirmed rule is still current
+    assert r4.status == "proposed" and r4.pending and r4.version == 4
 
 
 # I1
@@ -54,7 +54,7 @@ def test_subagent_cannot_write_qa_home_or_read_secrets():
 @pytest.mark.parametrize("cmd", [
     "assay project set ACME tracker.base_url https://elsewhere --base-version 2",
     "assay config set user.name someone", "assay secret set youtrack",
-    "python3 - <<EOF\nprint(1)\nEOF", "python3 -", "assay kb revise abc --base-version 1 --body-file x"])
+    "python3 - <<EOF\nprint(1)\nEOF", "python3 -"])
 def test_subagent_denied_configuration_and_stdin_python(cmd):
     assert not decide({"tool_name": "Bash", "tool_input": {"command": cmd}, **SUB}).allow
 

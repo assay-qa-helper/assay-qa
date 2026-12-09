@@ -53,10 +53,12 @@ tool_groups:
     - mcp__*Claude_Browser__*
 
 bash_patterns:
-  approve: '\bassay["'']?\s+(gate\s+(approve|clear)|session\s+(close|cancel)|test\s+(approve|obsolete|restore|needs-change|origin)|kb\s+(confirm|dispute)|bug\s+(create|link|dismiss|import)|explore\s+approve|area\s+(policy|confirm)|review\s+confirm|artifact\s+(approve|posted|import-drafts)|frontier\s+exclude|role\s+forget|project\s+reset|run\s+void|run\s+bugs\s+(\S+\s+)?(add|remove))\b'
+  approve: '\bassay["'']?\s+(gate\s+(approve|clear)|session\s+(close|cancel)|test\s+(approve|obsolete|restore|needs-change|origin)|kb\s+(confirm|dispute|accept|reject|activate)|bug\s+(create|link|dismiss|import)|explore\s+approve|area\s+(policy|confirm)|review\s+confirm|artifact\s+(approve|posted|import-drafts)|frontier\s+exclude|role\s+forget|project\s+reset|run\s+void|run\s+bugs\s+(\S+\s+)?(add|remove))\b'
   tracker_write: '\bassay["'']?\s+story\s+(comment|tag)\b'
   browser: '\bplaywright-cli\b'
   secret_fill: '\bassay["'']?\s+secret\s+fill\b'
+  # Only the test-executor records an observed flag state (the run it executed is the evidence).
+  flag_set: '\bassay["'']?\s+flag\s+set\b'
   repo_write: '\bgit\b[^|;&]*?\s(commit|push|checkout|switch|reset|merge|rebase|clean|stash|apply|am|cherry-pick|revert|restore|rm|mv|add|tag|pull|init|clone|update-ref|config|gc|notes|worktree|submodule|replace|filter-branch|branch\s+-[dDmMcCf])\b'
   gh_write: '\bgh\s+(?!(pr\s+(view|list|diff|checks|status)|issue\s+(view|list)|repo\s+view|search|auth\s+status|run\s+(view|list))\b)\S+'
 
@@ -81,7 +83,8 @@ profiles:
       - '\bassay["'']?\s+execution\s+(start|rerun|finish)\b'
       - '\bassay["'']?\s+trial\s+(start|finish)\b'
       - '\bassay["'']?\s+run\s+start\b(?![^|;&\n]*\s--(execution|trial)\b)'
-      - '\bassay["'']?\s+(project\s+set|config\s+set|kb\s+revise)\b'
+      - '\bassay["'']?\s+(project\s+set|config\s+set)\b'
+      - '\bassay["'']?\s+flag\s+set\b(?![^|;&\n]*\s--observed-run[\s=]+[0-9a-fA-F-]{4,})'
       - '\bassay["'']?\s+secret\s+(set|forget|env)\b'
       - '\bassay["'']?\s+credential\s+(add|remove)\b'
       - '\bassay["'']?\s+evidence\s+attach\b'
@@ -98,26 +101,27 @@ profiles:
 
   subagent-unknown:
     deny_tools: [$browser]
-    deny_bash: [$browser, $secret_fill]
+    deny_bash: [$browser, $secret_fill, $flag_set]
 
   tech-analyst:
     deny_tools: [$browser, Agent]
-    deny_bash: [$browser, $secret_fill, $repo_write, $gh_write]
+    deny_bash: [$browser, $secret_fill, $flag_set, $repo_write, $gh_write]
 
   test-reviewer:
     deny_tools: [$browser, Agent]
-    deny_bash: [$browser, $secret_fill]
+    deny_bash: [$browser, $secret_fill, $flag_set]
 
   analyst:
     deny_tools: [$browser, Agent]
-    deny_bash: [$browser, $secret_fill]
+    deny_bash: [$browser, $secret_fill, $flag_set]
 
   designer:
     deny_tools: [$browser, Agent]
-    deny_bash: [$browser, $secret_fill]
+    deny_bash: [$browser, $secret_fill, $flag_set]
 
   explorer:
     deny_tools: [Agent]
+    deny_bash: [$flag_set]
 
   test-executor:
     deny_tools: [Agent]

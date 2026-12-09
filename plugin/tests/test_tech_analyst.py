@@ -57,3 +57,42 @@ def test_find_prior_code_analysis(run_cli, tmp_path):
             "--origin", "code-analysis:ACME-12", "--content-file", f)
     found = run_cli("source", "find", "--project", "ACME", "--origin", "code-analysis:ACME-12")["sources"]
     assert len(found) == 1 and found[0]["kind"] == "code"
+
+
+def _skill(name):
+    from pathlib import Path
+    return (Path(__file__).resolve().parent.parent / "skills" / name / "SKILL.md").read_text(encoding="utf-8")
+
+
+def test_forecast_mode_documented():
+    text = _skill("tech-analyst")
+    for phrase in ("code-forecast:", "changed but not forecast", "forecast but unchanged", "Forecast:",
+                   "Forecast vs change"):
+        assert phrase in text, phrase
+    pr = text.split("## Mode: `pr`")[1]
+    assert "code-forecast:" in pr and "Forecast vs change" in pr
+
+
+def test_feature_analyst_dispatches_forecast_when_repos_configured():
+    text = _skill("feature-analyst")
+    assert "code-forecast:KEY" in text
+    assert "settings.code.repos" in text
+    assert "grooming" in text
+
+
+def test_forecast_guards_search_failure_reads_defects_and_deltas():
+    text = _skill("tech-analyst")
+    assert "succeeded and lists no branch or pull request" in text
+    assert "return without a forecast and say the change search failed" in text
+    assert "known defects" in text
+    assert "forecast delta" in text
+
+
+def test_find_prior_forecast(run_cli, tmp_path):
+    run_cli("project", "create", "ACME", "--name", "Acme")
+    f = tmp_path / "f.md"
+    f.write_text("**Forecast:** web@origin/main:src/share.ts:10 likely changes", encoding="utf-8")
+    run_cli("source", "add", "--project", "ACME", "--kind", "code", "--title", "Impact forecast ACME-12",
+            "--origin", "code-forecast:ACME-12", "--content-file", f)
+    found = run_cli("source", "find", "--project", "ACME", "--origin", "code-forecast:ACME-12")["sources"]
+    assert len(found) == 1 and found[0]["kind"] == "code"

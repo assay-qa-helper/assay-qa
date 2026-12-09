@@ -662,3 +662,253 @@ def test_origin_set_by_user_main_session_only():
     cmd = 'assay test origin ACME-T4 --session ACME-W3'
     assert not decide(bash(cmd, **SUB)).allow
     assert decide(bash(cmd)).allow
+
+
+def test_subagent_may_revise_knowledge():
+    assert decide(bash("assay kb revise X --base-version 2 --body-file f", **SUB)).allow
+
+
+def test_subagent_cannot_decide_knowledge():
+    for cmd in ["assay kb accept X --version 3", "assay kb reject X --version 3 --reason r",
+                "assay kb confirm X --base-version 2", "assay kb dispute X --base-version 2",
+                "assay kb activate X --version 3"]:
+        assert not decide(bash(cmd, **SUB)).allow, cmd
+        assert decide(bash(cmd)).allow, cmd
+
+
+def test_subagent_may_log_phase():
+    for cmd in ["assay session phase ACME-12 exploration --step 'survey' --agent-run r1",
+                "assay session phase ACME-12 exploration --done"]:
+        assert decide(bash(cmd, **SUB)).allow, cmd
+    assert not decide(bash("assay session close ACME-12", **SUB)).allow
+
+
+# --- the phase rail -----------------------------------------------------------------------------------------------
+RAIL = [("assay test draft ACME-12 --file t.json", "test_design"), ("assay test revise ACME-T1 --base-version 1", "test_design"),
+        ("assay kb propose --file k.json", "knowledge"), ("assay kb revise abc --base-version 1", "knowledge"),
+        ("assay run start ACME-T1 --version 1", "execution"), ("assay bug draft ACME-12", "triage"),
+        ('"${CLAUDE_PLUGIN_ROOT}/bin/assay" bug create ACME-12 --file b.md', "triage"),
+        ("assay source add --kind code --path /x", "tech_analysis"),
+        ("assay artifact save --session ACME-12 --kind analysis --file a.md", "analysis"),
+        ("assay artifact save --session ACME-12 --kind grooming --file a.md", "grooming"),
+        ("assay artifact save --session ACME-12 --kind review --file a.md", "test_review"),
+        ("assay artifact save --session ACME-12 --kind exploration_report --file a.md", "exploration")]
+
+
+@pytest.mark.parametrize("cmd,phase", RAIL)
+def test_implicit_phase_mapping(cmd, phase):
+    assert hooks.implicit_phase(cmd) == phase
+
+
+def test_implicit_phase_unmapped():
+    for cmd in ["assay kb list", "assay artifact save --kind note --file a.md","assay test list"]:
+        assert hooks.implicit_phase(cmd) is None, cmd
+
+
+def test_implicit_phase_commands_exist():
+    out = subprocess.run([sys.executable, "-m", "assay", "--help-json"], capture_output=True, text=True,
+                         cwd=Path(hooks.__file__).resolve().parents[1]).stdout
+    commands = json.loads(out)["commands"]
+    for cmd, _ in RAIL:
+        words = cmd.split("assay", 1)[1].lstrip("\"'").split()
+        assert " ".join(words[:2]) in commands, cmd
+
+
+def _phases(db):
+    with db.connect() as conn:
+        return conn.execute("select phase, agent_run_id from session_events where kind = 'phase'").fetchall()
+
+
+def test_phase_rail_logs_once(svc, project, db):
+    svc.open_session("ACME", "ACME-12", "A", "analysis")
+    for _ in range(2):
+        assert decide(bash("assay test draft ACME-12 --file t.json"), svc).allow
+    rows = _phases(db)
+    assert [r["phase"] for r in rows] == ["test_design"]
+
+
+def test_phase_rail_fails_open(svc, project, db):
+    assert decide(bash("assay test draft ACME-12 --file t.json"), unavailable=True).allow
+    assert decide(bash("assay test draft ACME-12 --file t.json"), svc).allow  # no session for the key
+    assert decide(bash("assay test draft --file t.json"), svc).allow  # no key at all
+    assert _phases(db) == []
+
+
+def test_phase_rail_subagent_uses_binding(svc, project, db):
+    sess = svc.open_session("ACME", "ACME-12", "A", "analysis")
+    run = svc.start_agent_run("ACME", "explorer", "ACME-12", "story", sess.key, None)
+    _bound("a7", "explorer", run_id=str(run.id))
+    d = decide(bash("assay kb propose --file k.json", agent_id="a7", agent_type="assay:explorer"), svc)
+    assert d.allow
+    (row,) = _phases(db)
+    assert row["phase"] == "knowledge" and str(row["agent_run_id"]) == str(run.id)
+
+
+def test_implicit_phase_command_position_only():
+    for cmd in ['echo "assay test draft"', 'git commit -m "assay run start x"', "echo assay kb propose"]:
+        assert hooks.implicit_phase(cmd) is None, cmd
+    for cmd in ['"${CLAUDE_PLUGIN_ROOT}/bin/assay" test draft ACME-12 --file t.json', "cd x && assay run start T --version 1",
+                "./bin/assay kb propose --file k.json", "ls; assay bug draft ACME-12", "(assay test revise T --base-version 1)"]:
+        assert hooks.implicit_phase(cmd), cmd
+
+
+def test_phase_rail_bound_agent_logs_on_its_own_item(svc, project, db):
+    own = svc.open_session("ACME", "ACME-12", "A", "analysis")
+    svc.open_session("ACME", "ACME-99", "B", "analysis")
+    run = svc.start_agent_run("ACME", "explorer", "ACME-12", "story", own.key, None)
+    _bound("a8", "explorer", run_id=str(run.id))
+    cmd = "assay kb propose --file k.json  # mentions ACME-99"
+    assert decide(bash(cmd, agent_id="a8", agent_type="assay:explorer"), svc).allow
+    with db.connect() as conn:
+        (row,) = conn.execute("select s.subject_ref as key from session_events e join sessions s on s.id = e.session_id "
+                              "where e.kind = 'phase'").fetchall()
+    assert row["key"] == "ACME-12"
+
+
+def test_phase_rail_reuses_gate_backend(svc, project, db):
+    import copy
+
+    svc.open_session("ACME", "ACME-12", "A", "analysis")
+    policy = copy.deepcopy(POLICY)  # a gated Bash command that also maps to a phase: gate every main Bash call
+    policy["profiles"]["main"]["require"][0]["tools"] = ["Bash"]
+    svc.approve_gate("ACME-12", "tracker_write")
+    gate_calls, rail_calls = [], []
+
+    def gate():
+        gate_calls.append(1)
+        return svc
+
+    def rail():
+        rail_calls.append(1)
+        return svc
+    assert hooks.pre_tool_use(bash("assay test draft ACME-12 --file t.json"), policy, gate, rail).allow
+    assert gate_calls == [1] and rail_calls == []  # the rail used the gate's backend: no second factory call
+    assert [r["phase"] for r in _phases(db)] == ["test_design"]
+
+
+def test_rail_database_has_a_time_budget(db):
+    from assay.storage.db import Database
+
+    budgeted = Database(db.uri, None, budget_ms=1500)
+    with budgeted.connect() as conn:
+        assert conn.execute("show statement_timeout").fetchone()["statement_timeout"] == "1500ms"
+        assert conn.execute("show lock_timeout").fetchone()["lock_timeout"] == "1500ms"
+    with db.connect() as conn:  # the default for every other caller is untouched
+        assert conn.execute("show statement_timeout").fetchone()["statement_timeout"] == "0"
+
+
+def test_rail_connect_timeout_passed(monkeypatch):
+    import psycopg
+    from assay.errors import Unavailable
+    from assay.storage.db import Database
+
+    seen = {}
+
+    def fake(uri, **kw):
+        seen.update(kw)
+        raise psycopg.OperationalError("down")
+    monkeypatch.setattr(psycopg, "connect", fake)
+    with pytest.raises(Unavailable):
+        with Database("postgresql://x@10.255.255.1/d", None, budget_ms=2000).connect():
+            pass
+    assert seen["connect_timeout"] == 2
+    seen.clear()
+    with pytest.raises(Unavailable):
+        with Database("postgresql://x@10.255.255.1/d").connect():
+            pass
+    assert "connect_timeout" not in seen
+
+
+def test_budgeted_open_never_migrates(monkeypatch):
+    from assay.storage import migrate
+    from assay.storage.db import Database
+
+    monkeypatch.setattr(migrate, "apply", lambda db, upto=None: pytest.fail("a budgeted open must not migrate"))
+    db = Database.open({"database_url": "postgresql://x@127.0.0.1:1/d"}, budget_ms=2000)
+    assert db.budget_ms == 2000
+
+
+def test_budgeted_open_neither_starts_the_server_nor_waits_on_its_lock(tmp_path, monkeypatch):
+    import fcntl
+    import time
+
+    import pgserver
+    from assay import paths
+    from assay.errors import Unavailable
+    from assay.storage.db import Database
+
+    pg = tmp_path / "pg"
+    monkeypatch.setattr(paths, "pg_dir", lambda: pg)
+    monkeypatch.setattr(pgserver, "get_server", lambda *a, **k: pytest.fail("a budgeted open must not start the server"))
+    with open(tmp_path / "pg.lock", "w") as held:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        t = time.monotonic()
+        with pytest.raises(Unavailable):
+            Database.open({}, budget_ms=2000)
+        assert time.monotonic() - t < 1
+
+
+def test_budgeted_open_attaches_to_a_running_local_server(db, pg_data, monkeypatch):
+    from assay import paths
+    from assay.storage.db import Database
+
+    monkeypatch.setattr(paths, "pg_dir", lambda: pg_data)
+    rail = Database.open({}, budget_ms=2000)
+    with rail.connect() as conn:
+        assert conn.execute("select 1 as one").fetchone()["one"] == 1
+        assert conn.execute("show statement_timeout").fetchone()["statement_timeout"] == "2s"
+
+
+def test_phase_rail_end_to_end_with_the_real_rail_backend(svc, project, db, pg_data, monkeypatch):
+    from assay import paths
+
+    monkeypatch.setattr(paths, "pg_dir", lambda: pg_data)
+    svc.open_session("ACME", "ACME-12", "A", "analysis")
+    for _ in range(2):
+        d = hooks.pre_tool_use(bash("assay test draft ACME-12 --file t.json"), POLICY, lambda: svc, hooks._rail_backend)
+        assert d.allow
+    assert [r["phase"] for r in _phases(db)] == ["test_design"]
+
+
+EXEC = {"agent_id": "ae1", "agent_type": "assay:test-executor"}
+
+
+def test_only_the_bound_executor_may_record_observed_flag():
+    _bound("ae1", "test-executor")
+    ok = "assay flag set new-sharing on --env staging --observed-run 3f2a --agent-run r1 --note seen"
+    assert decide(bash(ok, **EXEC)).allow
+    for cmd in ["assay flag set new-sharing on --env staging", "assay flag set x off --env prod && echo --observed-run"]:
+        assert not decide(bash(cmd, **EXEC)).allow, cmd  # declared states stay with the user
+    assert decide(bash("assay flag set new-sharing on --env staging")).allow  # main may declare
+    assert decide(bash("assay flag list", **EXEC)).allow
+
+
+@pytest.mark.parametrize("agent", ["tech-analyst", "test-reviewer", "explorer", "analyst", "designer"])
+def test_other_agents_cannot_set_flags(agent):
+    aid = "af-" + agent
+    _bound(aid, agent)
+    for cmd in ["assay flag set x on --env prod --observed-run 3f2a9c", '"${CLAUDE_PLUGIN_ROOT}/bin/assay" flag set x on --env prod']:
+        assert not decide(bash(cmd, agent_id=aid, agent_type="assay:" + agent)).allow, (agent, cmd)
+    assert decide(bash("assay flag list", agent_id=aid, agent_type="assay:" + agent)).allow
+
+
+def test_unknown_subagent_cannot_set_flags():
+    assert not decide(bash("assay flag set x on --observed-run 3f2a9c", **SUB)).allow
+    assert decide(bash("assay flag list", **SUB)).allow
+
+
+def test_executor_observed_run_needs_a_value():
+    _bound("ae1", "test-executor")
+    for cmd in ['assay flag set x on --env prod --note "--observed-run"', "assay flag set x on --env prod --observed-run"]:
+        assert not decide(bash(cmd, **EXEC)).allow, cmd
+    assert decide(bash("assay flag set x on --observed-run=3f2a9c", **EXEC)).allow
+
+
+def test_bound_agent_must_pass_agent_run_to_log_a_phase():
+    _bound("ap1", "explorer", run_id="r-phase-1")
+    ex = {"agent_id": "ap1", "agent_type": "assay:explorer"}
+    d = decide(bash("assay session phase ACME-12 exploration --step survey", **ex))
+    assert not d.allow and "--agent-run r-phase-1" in d.message
+    assert decide(bash("assay session phase ACME-12 exploration --agent-run r-phase-1", **ex)).allow
+    assert decide(bash("assay session phase ACME-12 exploration")).allow  # the main session logs as itself
+    assert decide(bash("assay session phase ACME-12 exploration", **SUB)).allow  # an unbound user subagent is not bound

@@ -271,3 +271,185 @@ def test_documented_executor_commands_run(run_cli, svc, tmp_path):
     ar = svc.start_agent_run("ACME", "explorer", str(e.id), "survey", e.session, None)
     drafted = run_cli("test", "draft", "--file", spec, "--agent-run", ar.id)["test"]
     assert run_cli("test", "show", drafted["key"])["test"]["origin_session"] == e.session
+
+
+def _skill(name):
+    return (PLUGIN / "skills" / name / "SKILL.md").read_text(encoding="utf-8")
+
+
+AGENT_SKILLS = ["explorer", "test-executor", "tech-analyst", "test-reviewer"]
+
+
+@pytest.mark.parametrize("name", ["explorer", "test-executor", "tech-analyst"])
+def test_agents_flag_conflicts_not_revise(name):
+    text = _skill(name)
+    assert "contradicts" in text
+    assert "never revise a confirmed rule" in text
+    assert "--derived-from" in text
+
+
+def test_reviewer_reports_conflicts_and_stays_read_only():
+    text = _skill("test-reviewer")
+    assert "never revise a confirmed rule" in text
+    for forbidden in ("kb propose", "question open", "ref add"):
+        assert forbidden not in text
+
+
+@pytest.mark.parametrize("name", AGENT_SKILLS)
+def test_agent_skills_never_decide_knowledge(name):
+    spans = SPAN.findall(_skill(name))
+    for span in spans:
+        assert not re.search(r"assay\s+kb\s+(accept|reject|activate|confirm|dispute)\b", span), span
+
+
+def test_documented_kb_commands_parse():
+    """The command shapes the skills document are accepted by the CLI's own argument parser."""
+    from assay import cli
+
+    cli._load_groups()
+    parser = cli._parser()
+    shapes = [
+        "kb propose --type flow --title T --body-file f.md --cite s1::q --agent-run 1 --derived-from artifact:K "
+        "--basis observed --session K",
+        "kb revise ITEM --base-version 2 --body-file f.md --planned-for ACME-1 --planned-when flag --flag new_ui",
+        "kb revise ITEM --base-version 2 --planned-for ACME-1 --planned-removal --derived-from source:3",
+        "kb check --session ACME-1", "kb check", "kb list --for-story ACME-1", "kb proposals ITEM",
+        "kb accept ITEM --version 3 --planned", "kb accept ITEM --version 3 --note n",
+        "kb reject ITEM --version 3 --reason r", "kb activate ITEM --version 3",
+        "ref add question:7 contradicts knowledge:ITEM", "ref add question:7 evidence run:12",
+        "ref add question:7 evidence test:ACME-T1", "ref add question:7 evidence source:5",
+        "question open Q --agent-run 1",
+    ]
+    for shape in shapes:
+        parser.parse_args(shape.split())
+
+
+def test_analyst_runs_kb_check():
+    assert "assay kb check --session" in _skill("feature-analyst")
+
+
+def test_knowledge_skill_decides_proposals():
+    text = _skill("knowledge")
+    for cmd in ("assay kb accept", "assay kb reject", "assay kb activate", "assay kb proposals", "--basis"):
+        assert cmd in text
+
+
+def test_orchestrator_shows_proposals_and_checks():
+    text = _skill("orchestrator")
+    assert "kb proposals" in text and "planned_ready" in text
+    assert "assay kb accept ITEM --version N --planned" in text and "assay kb activate ITEM --version N" in text
+
+
+def test_story_skills_plan_knowledge():
+    for name in ("feature-analyst", "story-challenger"):
+        assert "--planned-for" in _skill(name)
+    for name in ("test-designer", "test-reviewer", "test-executor"):
+        assert "kb list --for-story" in _skill(name)
+
+
+PHASES = {
+    "feature-analyst": ["analysis", "grooming"],
+    "story-challenger": ["challenge"],
+    "tech-analyst": ["tech_analysis"],
+    "test-designer": ["test_design"],
+    "test-reviewer": ["test_review"],
+    "explorer": ["exploration"],
+    "test-executor": ["execution"],
+    "bug-triage": ["triage"],
+}
+DISPATCHED = ("explorer", "test-executor", "tech-analyst", "test-reviewer")
+
+
+def _phase_lines(name):
+    return [ln for ln in _skill(name).splitlines() if "session phase" in ln]
+
+
+@pytest.mark.parametrize("name", sorted(PHASES))
+def test_skills_log_their_phase(name):
+    spans = " ".join(SPAN.findall(_skill(name)))
+    assert "assay session phase" in spans
+    for phase in PHASES[name]:
+        assert re.search(rf"session phase \S+ {phase}\b", spans), phase
+    if name == "story-challenger":
+        assert "--done" not in spans
+    else:
+        # --done on the same command as the skill's own phase (or "the same with --done" after it)
+        assert any("--done" in ln for ln in _phase_lines(name))
+        assert re.search(r"session phase \S+ \w+ --done|the same with `--done`", _skill(name))
+    has_run = bool(re.search(r"session phase [^`]*--agent-run", spans))
+    assert has_run == (name in DISPATCHED)
+
+
+@pytest.mark.parametrize("name", sorted([*PHASES, "orchestrator"]))
+def test_phase_logging_is_an_activity_signal_that_never_blocks(name):
+    text = _skill(name)
+    assert "activity signal" in text and "continue if it fails" in text
+
+
+def test_challenger_does_not_close_the_phase_and_analyst_logs_again():
+    text = _skill("feature-analyst")
+    starts = [m.start() for m in SPAN.finditer(text) if "session phase" in m.group(0)]
+    first, again = starts[0], next(s for s in starts if s > text.index("assay:story-challenger"))
+    call = text.index("assay:story-challenger")
+    assert first < call < again
+
+
+def test_orchestrator_does_not_log_triage():
+    assert not re.search(r"session phase \S+ triage", _skill("orchestrator"))
+
+
+def test_tech_analyst_pr_and_explorer_survey_skip_the_phase():
+    assert "`pr` mode" in _skill("tech-analyst").split("session phase", 1)[1].split("\n", 1)[0]
+    assert "survey mode" in _skill("explorer").split("session phase", 1)[1].split("\n", 1)[0]
+
+
+def test_reviewer_agent_may_log_its_phase():
+    assert "session phase" in (PLUGIN / "agents/test-reviewer.md").read_text(encoding="utf-8")
+
+
+def test_handoff_is_determined_flow():
+    text = _skill("automation-handoff")
+    for phrase in ("Assert after", "Teardown", "Shared flows", "--type flow"):
+        assert phrase in text
+    assert "(illustrative" not in text
+    assert "Automation flow KEY" in text
+    # Gherkin only inside the Cucumber clause
+    for line in text.splitlines():
+        if "Given" in line:
+            assert "Cucumber" in line
+
+
+def test_handoff_detects_framework():
+    text = _skill("automation-handoff")
+    for name in ("Playwright", "Cypress", "pytest", "Cucumber"):
+        assert name in text
+
+
+def test_handoff_finds_old_title():
+    assert "Scenario spec KEY" in _skill("automation-handoff")
+
+
+def test_executor_records_observed_flag_state():
+    text = _skill("test-executor")
+    assert "assay flag set" in text and "--observed-run" in text
+    assert "flag removed: NAME" in _skill("tech-analyst")
+
+
+def test_handoff_detection_order_and_set_input():
+    text = _skill("automation-handoff")
+    for p in ("playwright.config", "cypress.config", "*.feature", "several match"):
+        assert p in text
+    assert text.index("*.feature") < text.index("playwright.config")
+    assert "Use Gherkin only when" in text
+    assert 'Automation flows <SET|PLAN key>' in text
+    assert "assay set show" in text and "assay plan show" in text
+    assert "never inline its mechanics" in text
+
+
+def test_failure_matching_planned_knowledge_is_a_test_change_not_a_bug():
+    executor, triage = _skill("test-executor"), _skill("bug-triage")
+    assert "matches planned vN behind flag F" in executor
+    assert "`true` or `\"partial\"`" in executor
+    assert "--agent-run <your agent run id>" in executor
+    assert "matches planned vN behind flag F" in triage
+    assert "**test needs change**, not a" in triage

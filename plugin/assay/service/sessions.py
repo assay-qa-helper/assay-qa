@@ -13,6 +13,8 @@ from assay.service.base import ServiceBase
 GATE_RE = re.compile(r"^[a-z][a-z0-9_]{1,40}$")
 KEY_RE = re.compile(r"^[A-Z][A-Z0-9_]*-W\d+$")
 STATUSES = ("Running", "Waiting", "Ongoing", "Done", "Cancelled")
+PHASES = ("analysis", "grooming", "challenge", "tech_analysis", "test_design", "test_review", "exploration",
+          "execution", "triage", "knowledge")
 S_SELECT = """select s.*, p.key as project_key, u.name as updated_by_name, cu.name as created_by_name,
                      coalesce(q.n, 0) as open_questions, coalesce(k.n, 0) as proposed_knowledge,
                      coalesce(a.runs, '[]'::jsonb) as running_agents, ar.by_kind as artifact_view,
@@ -24,14 +26,16 @@ S_SELECT = """select s.*, p.key as project_key, u.name as updated_by_name, cu.na
               from sessions s join projects p on p.id = s.project_id
               join users u on u.id = s.updated_by join users cu on cu.id = s.created_by
               left join lateral (select count(*) as n from questions where session_id = s.id and status = 'open') q on true
-              left join lateral (select count(*) as n from knowledge_revisions kr
-                                 where kr.item_id in (select item_id from knowledge_revisions where session_id = s.id)
-                                   and kr.status = 'proposed'
-                                   and kr.version = (select max(version) from knowledge_revisions
-                                                     where item_id = kr.item_id)) k on true
-              left join lateral (select jsonb_agg(jsonb_build_object('agent', agent, 'item', item, 'id', id)
-                                                  order by started_at) as runs
-                                 from agent_runs where session_id = s.id and status = 'running') a on true
+              left join lateral (select (select count(*) from knowledge_current kc
+                                         where kc.item_id in (select item_id from knowledge_revisions where session_id = s.id)
+                                           and kc.status = 'proposed')
+                                        + (select count(*) from knowledge_revisions kp
+                                           where kp.session_id = s.id and kp.pending and kp.decided_at is null) as n) k on true
+              left join lateral (select jsonb_agg(jsonb_build_object('agent', r.agent, 'item', r.item, 'id', r.id,
+                                                                     'started_by', su.name)
+                                                  order by r.started_at) as runs
+                                 from agent_runs r left join users su on su.id = r.started_by
+                                 where r.session_id = s.id and r.status = 'running') a on true
               left join lateral (select jsonb_object_agg(kind, key) as by_kind
                                  from (select distinct on (kind) kind, key from artifacts
                                        where session_id = s.id order by kind, seq desc) newest) ar on true"""
@@ -131,6 +135,52 @@ class SessionsMixin(ServiceBase):
                         where id = %s""", (self.actor.id, session_id))
         conn.execute("insert into session_events (session_id, kind, actor_id) values (%s, 'reopened', %s)",
                      (session_id, self.actor.id))
+
+    def log_phase(self, ref: str, phase: str, *, step: str | None = None, done: bool = False, agent_run_id=None,
+                  implicit: bool = False, project: str | None = None) -> dict | None:
+        """Record that the caller (a person: actor plus agent run) entered `phase` in the session for `ref`.
+        With `implicit`, nothing is logged (None) when that person's latest phase is already `phase`, when the
+        ref has no session, or when the session is not open."""
+        if phase not in PHASES:
+            raise Invalid(f"unknown phase '{phase}'; phases: {', '.join(PHASES)}")
+        with self.db.connect() as conn:
+            try:
+                s = resolve_session(conn, ref, project)
+            except NotFound:
+                if implicit:
+                    return None
+                raise
+            if implicit and s["lifecycle"] != "open":
+                return None  # the rail never logs into a closed or cancelled session
+            run_id, _ = self._provenance(conn, s["project_id"], agent_run_id)
+            if implicit:
+                last = conn.execute("""select phase from session_events
+                                       where session_id = %s and kind = 'phase' and actor_id = %s
+                                         and agent_run_id is not distinct from %s
+                                       order by created_at desc, id desc limit 1""",
+                                    (s["id"], self.actor.id, run_id)).fetchone()
+                if last and last["phase"] == phase:
+                    return None
+            r = conn.execute("""insert into session_events (session_id, kind, actor_id, phase, step, agent_run_id, done, implicit)
+                                values (%s, 'phase', %s, %s, %s, %s, %s, %s) returning created_at""",
+                             (s["id"], self.actor.id, phase, step, run_id, done, implicit)).fetchone()
+        return {"session": s["key"], "actor": self.actor.name, "agent_run_id": str(run_id) if run_id else None,
+                "phase": phase, "step": step, "done": done, "implicit": implicit, "at": r["created_at"]}
+
+    def session_now(self, session_id) -> list[dict]:
+        """The latest phase event of each person (actor, agent run) in a session, newest first."""
+        with self.db.connect() as conn:
+            rows = conn.execute("""select distinct on (e.actor_id, e.agent_run_id) u.name as actor, e.agent_run_id,
+                                          r.agent, e.phase, e.step, e.done, e.created_at as at
+                                   from session_events e join users u on u.id = e.actor_id
+                                   left join agent_runs r on r.id = e.agent_run_id
+                                   where e.session_id = %s and e.kind = 'phase'
+                                   order by e.actor_id, e.agent_run_id, e.created_at desc, e.id desc""",
+                                (session_id,)).fetchall()
+        out = [{"actor": r["actor"], "agent_run_id": str(r["agent_run_id"]) if r["agent_run_id"] else None,
+                "agent": r["agent"], "phase": r["phase"], "step": r["step"], "done": r["done"], "at": r["at"]}
+               for r in rows]
+        return sorted(out, key=lambda n: n["at"], reverse=True)
 
     def update_session(self, ref: str, base_version: int, changes: dict, project: str | None = None) -> Session:
         with self.db.connect() as conn:
