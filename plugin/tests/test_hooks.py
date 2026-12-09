@@ -869,3 +869,9 @@ def test_subagent_may_record_observed_flag_only():
         assert not decide(bash(cmd, **SUB)).allow, cmd
     assert decide(bash("assay flag set new-sharing on --env staging")).allow  # main may declare
     assert decide(bash("assay flag list", **SUB)).allow
+
+
+def test_subagent_observed_run_needs_a_value():
+    for cmd in ['assay flag set x on --env prod --note "--observed-run"', "assay flag set x on --env prod --observed-run"]:
+        assert not decide(bash(cmd, **SUB)).allow, cmd
+    assert decide(bash("assay flag set x on --observed-run=3f2a9c", **SUB)).allow

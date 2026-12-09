@@ -7,7 +7,7 @@ from datetime import date
 
 import psycopg
 
-from assay.service.flags import latest_flag_states
+from assay.service.flags import FLAG_STALE_DAYS, flag_state_at, latest_flag_states
 from assay.service.knowledge import REV_SELECT
 
 DUP_TRGM = 0.6
@@ -18,7 +18,7 @@ DUP_GROUP_LIMIT = 500
 # Step statuses that mean the rule's expectation was not met; blocked, error and the like say nothing about the rule.
 RULE_FAILURE_STATUSES = ("assertion_failed", "mismatch")
 FLAG_RUN_DAYS = 30  # an environment counts for a flag while it had runs in this many days
-DONE_STATUSES =("done", "closed", "resolved", "released", "fixed")
+DONE_STATUSES = ("done", "closed", "resolved", "released", "fixed")
 STATUS_LINE = re.compile(r"^Status:\s*(.+?)\s*$", re.M)
 
 
@@ -126,7 +126,7 @@ class KbCheckMixin:
     def _kb_run_contradictions(self, conn, pid, planned, states=None) -> tuple[list[dict], list[dict]]:
         """(contradictions, seen_in_run): rule steps that failed in a test's latest finished official run, for the
         knowledge the test is linked to. A failure inside the session of the story that plans the item's change, or
-        in an environment where the planned revision's flag is on, is the planned change showing: it is returned in
+        in an environment where the planned revision's flag was on when the run happened, is the planned change showing: it is returned in
         the second list instead."""
         states = latest_flag_states(conn, pid) if states is None else states
         runs = conn.execute("""
@@ -165,7 +165,8 @@ class KbCheckMixin:
             for item in items:
                 for step in bad:
                     own = [p for p in plans.get(item, []) if p["planned_for"] in stories or (
-                        p["planned_flag"] and (states.get((p["planned_flag"], run["environment"])) or {}).get("state") == "on")]
+                        p["planned_flag"] and flag_state_at(conn, pid, p["planned_flag"], run["environment"],
+                                                            run["run_at"]) == "on")]
                     if own:
                         p = own[0]
                         seen.append({"item": str(item), "version": p["version"], "planned_for": p["planned_for"],
@@ -249,15 +250,16 @@ class KbCheckMixin:
         for p in flagged:
             flag = p["planned_flag"]
             base = {"item": str(p["item_id"]), "version": p["version"], "planned_for": p["planned_for"], "flag": flag}
-            if envs and all((states.get((flag, e)) or {}).get("state") == "on" for e in envs):
+            if envs and all((states.get((flag, e)) or {}).get("state") == "on"
+                            and not (states.get((flag, e)) or {}).get("stale") for e in envs):
                 ready.append({**base, "signal": "flag_on_everywhere", "environments": envs})
             for e in envs:
                 if (flag, e) not in states and (flag, e) not in seen_unknown:
                     seen_unknown.add((flag, e))
                     unknown.append({"flag": flag, "environment": e, "item": str(p["item_id"])})
-            needle = f"flag removed: {flag}".lower()
+            needle = re.compile(rf"flag removed:\s*{re.escape(flag)}(?![\w.-])", re.I)
             origins = [f"code-analysis:{p['planned_for']}", f"code-forecast:{p['planned_for']}"]
-            if any(needle in (s["content"] or "").lower() for s in conn.execute(
+            if any(needle.search(s["content"] or "") for s in conn.execute(
                     "select content from sources where project_id = %s and origin = any(%s)", (pid, origins))):
                 ready.append({**base, "signal": "flag_removed"})
         return ready, unknown

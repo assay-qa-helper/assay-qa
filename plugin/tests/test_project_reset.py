@@ -100,3 +100,14 @@ def test_reset_drops_story_test_memberships_and_keeps_the_test(svc, explored):
     with svc.db.connect() as conn:
         for table in ("test_areas", "test_area_events", "area_suggestions"):
             assert conn.execute(f"select count(*) as n from {table}").fetchone()["n"] == 0
+
+
+def test_reset_keeps_flag_history_without_the_forgotten_run(svc, explored):
+    with svc.db.connect() as conn:
+        run = conn.execute("select r.id from runs r join test_versions v on v.id = r.test_version_id join tests t "
+                           "on t.id = v.test_id where t.origin = 'exploration'").fetchone()["id"]
+    svc.set_flag_state("DEMO", "f", None, "on", note="seen", observed_run=str(run))
+    svc.reset_project_exploration("DEMO", confirm=True)
+    [flag] = svc.flag_states("DEMO", "f")
+    assert (flag["state"], flag["basis"], flag["evidence_run"]) == ("on", "declared", None)
+    assert flag["note"] == "seen; evidence run forgotten by reset"

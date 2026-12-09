@@ -123,8 +123,9 @@ def test_kb_check_flag_signals(svc, db, project):
     rule = _item(svc)
     _plan(svc, rule)
     tv = _test(svc, rule)
-    r_stg, r_prod = _run(db, tv, "staging"), _run(db, tv, "prod", day=1)
     svc.set_flag_state("ACME", FLAG, "staging", "on")
+    _run(db, tv, "staging")
+    r_prod = _run(db, tv, "prod", day=1)
     out = svc.kb_check("ACME")
     assert out["flags_unknown"] == [{"flag": FLAG, "environment": "prod", "item": str(rule.item_id)}]
     assert not [p for p in out["planned_ready"] if p["signal"] == "flag_on_everywhere"]
@@ -141,7 +142,6 @@ def test_kb_check_flag_signals(svc, db, project):
         conn.execute("update runs set created_at = now() - interval '40 days' where id = %s", (r_prod,))
     svc.set_flag_state("ACME", FLAG, "prod", "off")
     assert [p for p in svc.kb_check("ACME")["planned_ready"] if p["signal"] == "flag_on_everywhere"]
-    del r_stg
 
 
 def test_kb_check_flag_off_environment_is_a_contradiction(svc, db, project):
@@ -169,3 +169,68 @@ def test_flag_cli(run_cli, svc, project):
     run_cli("flag", "set", FLAG, "on", "--env", "staging", "--project", "ACME", "--note", "declared by Dana")
     out = run_cli("flag", "list", FLAG, "--project", "ACME")
     assert [(f["environment"], f["state"], f["basis"]) for f in out["flags"]] == [("staging", "on", "declared")]
+
+
+def test_flag_removed_matches_the_exact_flag(svc, project):
+    rule = _item(svc)
+    _plan(svc, rule)
+    svc.add_source("ACME", "code", "Impact analysis ACME-12", "Flag removed: new-sharing-v2\n", "code-analysis:ACME-12")
+    assert svc.kb_check("ACME")["planned_ready"] == []
+    svc.add_source("ACME", "code", "Impact analysis ACME-12", "Flag Removed:  new-sharing\n", "code-analysis:ACME-12")
+    assert [p["signal"] for p in svc.kb_check("ACME")["planned_ready"]] == ["flag_removed"]
+
+
+def test_flag_judged_at_run_time(svc, db, project):
+    rule = _item(svc)
+    planned = _plan(svc, rule)
+    early = _run(db, _test(svc, rule), "staging")
+    svc.set_flag_state("ACME", FLAG, "staging", "on")  # turned on after the failing run
+    out = svc.kb_check("ACME")
+    assert [(c["kind"], c["run"]) for c in out["contradictions"]] == [("run", str(early))]
+    assert _planned_of(svc, early)[0]["applies"] is False
+    late = _run(db, _test(svc, rule), "staging")  # the flag was on before this one
+    out = svc.kb_check("ACME")
+    assert [c["run"] for c in out["contradictions"]] == [str(early)]
+    assert _planned_of(svc, late) == [{"item_id": str(rule.item_id), "version": planned.version, "flag": FLAG,
+                                       "applies": True}]
+
+
+def test_flag_on_everywhere_ignores_stale_states(svc, db, project):
+    rule = _item(svc)
+    _plan(svc, rule)
+    tv = _test(svc, rule)
+    svc.set_flag_state("ACME", FLAG, "staging", "on")
+    _run(db, tv, "staging")
+    assert [p["signal"] for p in svc.kb_check("ACME")["planned_ready"] if p["signal"] == "flag_on_everywhere"]
+    with db.connect() as conn:
+        conn.execute("update flag_states set created_at = now() - interval '15 days'")
+    assert not [p for p in svc.kb_check("ACME")["planned_ready"] if p["signal"] == "flag_on_everywhere"]
+
+
+def test_voided_run_is_not_evidence(svc, db, project):
+    rule = _item(svc)
+    run = _run(db, _test(svc, rule), "staging")
+    svc.void_run(run, "wrong environment")
+    with pytest.raises(Invalid):
+        svc.set_flag_state("ACME", FLAG, None, "on", observed_run=str(run))
+
+
+def test_partial_in_the_stories_own_session_applies(svc, db, project):
+    rule = _item(svc)
+    planned = _plan(svc, rule)
+    svc.open_session("ACME", "ACME-12", "A", "analysis")
+    svc.set_flag_state("ACME", FLAG, "qa", "partial")
+    run = _run(db, _test(svc, rule), "qa", session="ACME-12")
+    assert _planned_of(svc, run)[0] == {"item_id": str(rule.item_id), "version": planned.version, "flag": FLAG,
+                                        "applies": True}
+
+
+def test_migration_0028_reruns(db):
+    from pathlib import Path
+
+    from assay.storage import migrate
+
+    sql = (Path(migrate.__file__).parent / "migrations" / "0028_flag_states.sql").read_text()
+    with db.connect() as conn:
+        conn.execute(sql)
+        conn.execute(sql)

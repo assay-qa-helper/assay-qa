@@ -21,6 +21,14 @@ def latest_flag_states(conn, pid, flag: str | None = None) -> dict:
     return {(r["flag"], r["environment"]): r for r in rows}
 
 
+def flag_state_at(conn, pid, flag: str, environment: str, at) -> str | None:
+    """The flag's state in an environment as it was recorded at or before `at` (a run's time), or None."""
+    row = conn.execute("""select state from flag_states where project_id = %s and flag = %s and environment = %s
+                          and created_at <= %s order by created_at desc, id limit 1""",
+                       (pid, flag, environment, at)).fetchone()
+    return row["state"] if row else None
+
+
 class FlagsMixin(ServiceBase):
     def set_flag_state(self, project: str, flag: str, environment: str | None, state: str, *, note: str | None = None,
                        observed_run: str | None = None) -> dict:
@@ -34,9 +42,11 @@ class FlagsMixin(ServiceBase):
             pid = self._project_row(conn, project)["id"]
             run_id = None
             if observed_run:
-                row = conn.execute("""select r.id, r.environment, t.project_id from runs r
+                row = conn.execute("""select r.id, r.environment, r.voided_at, t.project_id from runs r
                                       join test_versions v on v.id = r.test_version_id join tests t on t.id = v.test_id
                                       where r.id = %s""", (self._uuid(observed_run, "run id"),)).fetchone()
+                if row and row["voided_at"]:
+                    raise Invalid(f"run {observed_run} is void: a void run is not evidence")
                 if not row or row["project_id"] != pid:
                     raise Invalid(f"run {observed_run} is not a run of project {project}")
                 if environment and environment != row["environment"]:

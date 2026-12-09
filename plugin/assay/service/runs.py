@@ -17,7 +17,7 @@ from assay.models import Evidence, Run, RunStep
 from assay.secrets import known_values, scrub
 from assay.service.base import ServiceBase
 from assay.service.credentials import ALIAS_RE
-from assay.service.flags import latest_flag_states
+from assay.service.flags import flag_state_at
 from assay.service.knowledge import REV_SELECT
 
 MAX_EVIDENCE_BYTES = 200 * 1024 * 1024  # room for a video of a long run
@@ -174,12 +174,8 @@ class RunsMixin(ServiceBase):
                 plans.setdefault(p["item_id"], []).append(p)
         if not plans:
             return {}
-        states: dict = {}
         stories: dict = {}
         for r in rows:
-            pid = r.get("project_id")
-            if pid not in states:
-                states[pid] = latest_flag_states(conn, pid)
             if r.get("session_id") and r["session_id"] not in stories:
                 s = conn.execute("select subject_ref, story_key from sessions where id = %s", (r["session_id"],)).fetchone()
                 stories[r["session_id"]] = {s["subject_ref"], s["story_key"]} - {None} if s else set()
@@ -191,8 +187,8 @@ class RunsMixin(ServiceBase):
                     if p["id"] in seen:
                         continue
                     seen.add(p["id"])
-                    st = states[r.get("project_id")].get((p["planned_flag"], r["environment"]))
-                    state = st["state"] if st else None
+                    state = flag_state_at(conn, r.get("project_id"), p["planned_flag"], r["environment"],
+                                          r["created_at"])
                     if p["planned_for"] in stories.get(r.get("session_id"), ()) or state == "on":
                         applies = True
                     else:
