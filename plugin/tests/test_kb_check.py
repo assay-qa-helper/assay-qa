@@ -19,14 +19,17 @@ def _test(svc, rev, steps=None):
     return svc.draft_test("ACME", "Title rule", "", steps, story_ref="ACME-1", knowledge_revision_ids=[rev.id])
 
 
-def _run(db, tv, verdict, statuses, created="2026-01-01", session=None):
-    """A finished official run of test version `tv` with the given step statuses ({step: status})."""
+def _run(db, tv, verdict, statuses, day=0, session=None, kind="official"):
+    """A finished run (official unless told otherwise) of test version `tv` with the given step statuses
+    ({step: status}), made `day` days from now (runs older than the rule they test are not evidence against it)."""
     with db.connect() as conn:
         uid = conn.execute("select id from users limit 1").fetchone()["id"]
         sid = conn.execute("select id from sessions where subject_ref = %s", (session,)).fetchone()["id"] if session else None
         rid = conn.execute("""insert into runs (test_version_id, environment, method, status, verdict, author_id, created_at,
-                              session_id) values (%s, 'qa', 'manual', 'finished', %s, %s, %s, %s) returning id""",
-                           (tv.id, verdict, uid, created, sid)).fetchone()["id"]
+                              session_id, kind)
+                              values (%s, 'qa', 'manual', 'finished', %s, %s, now() + make_interval(days => %s), %s, %s)
+                              returning id""",
+                           (tv.id, verdict, uid, day, sid, kind)).fetchone()["id"]
         for n, st in statuses.items():
             conn.execute("insert into run_steps (run_id, step, status, action) values (%s,%s,%s,'a')", (rid, n, st))
     return rid
@@ -82,8 +85,8 @@ def test_contradiction_from_failed_rule_step(svc, db, project):
     t3 = _test(svc, r3)
     run1 = _run(db, t1, "fail", {1: "assertion_failed", 2: "passed"})
     _run(db, t2, "fail", {1: "assertion_failed"})
-    _run(db, t3, "fail", {1: "assertion_failed"}, created="2026-01-01")
-    _run(db, t3, "pass", {1: "passed"}, created="2026-02-01")
+    _run(db, t3, "fail", {1: "assertion_failed"}, day=1)
+    _run(db, t3, "pass", {1: "passed"}, day=2)
     out = svc.kb_check("ACME")
     assert out["contradictions"] == [{"item": str(r1.item_id), "kind": "run", "test": t1.key, "run": str(run1),
                                       "step": 1, "ref": None}]
@@ -189,9 +192,9 @@ def test_blocked_or_error_rule_step_is_not_evidence(svc, db, project):
     r1 = _item(svc, "Rule one", RULE)
     t1 = _test(svc, r1)
     for st in ("blocked", "error", "missing_prerequisite"):
-        _run(db, t1, "fail", {1: st}, created="2026-03-01")
+        _run(db, t1, "fail", {1: st}, day=3)
         assert svc.kb_check("ACME")["contradictions"] == []
-    _run(db, t1, "fail", {1: "mismatch"}, created="2026-04-01")
+    _run(db, t1, "fail", {1: "mismatch"}, day=4)
     assert [c["step"] for c in svc.kb_check("ACME")["contradictions"]] == [1]
 
 
@@ -204,31 +207,22 @@ def test_contradiction_uses_the_runs_own_test_version(svc, db, project):
     v3 = svc.get_test(t1.key, 3)
     _run(db, v3, "fail", {1: "assertion_failed"})
     assert svc.kb_check("ACME")["contradictions"] == []
-    _run(db, t1, "fail", {1: "assertion_failed"}, created="2026-05-01")
+    _run(db, t1, "fail", {1: "assertion_failed"}, day=5)
     # v1's run is now the newest: flagged through v1's link
     assert len(svc.kb_check("ACME")["contradictions"]) == 1
 
 
-def test_trial_and_voided_runs_are_not_contradictions(svc, db, project):
+def test_newer_trial_run_does_not_hide_the_latest_official_failure(svc, db, project):
     r1 = _item(svc, "Rule one", RULE)
     t1 = _test(svc, r1)
+    official = _run(db, t1, "fail", {1: "assertion_failed"}, day=1)
+    _run(db, t1, "mismatch", {1: "mismatch"}, day=2, kind="trial")  # newer, but a trial run is no official verdict
+    assert [(c["kind"], c["run"]) for c in svc.kb_check("ACME")["contradictions"]] == [("run", str(official))]
+
+
+def test_voided_runs_are_not_contradictions(svc, db, project):
+    r1 = _item(svc, "Rule one", RULE)
     t2 = _test(svc, r1)
-    # A trial run cannot carry verdict 'fail' (runs_verdict_check), so make it look exactly like a failing official
-    # run and flip only `kind`: the kind filter alone must keep it out. The constraint is restored afterwards.
-    trial = _run(db, t1, "fail", {1: "assertion_failed"})
-    assert len(svc.kb_check("ACME")["contradictions"]) == 1  # as an official run it would be evidence
-    with db.connect() as conn:
-        conn.execute("alter table runs drop constraint runs_verdict_check")
-        conn.execute("update runs set kind = 'trial' where id = %s", (trial,))
-    try:
-        assert svc.kb_check("ACME")["contradictions"] == []
-    finally:
-        with db.connect() as conn:
-            conn.execute("delete from run_steps where run_id = %s", (trial,))
-            conn.execute("delete from runs where id = %s", (trial,))
-            conn.execute("""alter table runs add constraint runs_verdict_check check (verdict is null
-              or (kind = 'official' and verdict in ('pass','fail','blocked','data_issue'))
-              or (kind = 'trial' and verdict in ('runnable','mismatch','not_runnable','data_issue')))""")
     voided = _run(db, t2, "fail", {1: "assertion_failed"})
     with db.connect() as conn:
         conn.execute("update runs set voided_at = now(), void_reason = 'x' where id = %s", (voided,))
@@ -274,3 +268,69 @@ def test_duplicate_pairs_are_capped(svc, project, monkeypatch):
     out = svc.kb_check("ACME", use_trgm=False)
     assert len(out["duplicates"]) == 2 and out["truncated"] is True
     assert svc.kb_check("ACME", use_trgm=False)["duplicates"][0]["similarity"] >= out["duplicates"][1]["similarity"]
+
+
+# ---------------------------------------------------------------- final review fixes
+
+def test_trgm_query_is_well_formed(svc, db, project):
+    """The trigram prefilter is the `%` operator: it must reach the server as `%`, not break psycopg's placeholder
+    parsing (which the trgm fallback would otherwise hide). Needs no pg_trgm: the query is only formatted."""
+    from psycopg import ClientCursor
+
+    from assay.service import kbcheck
+
+    for method in ("trgm", "lexeme"):
+        sql, floor = kbcheck._dup_sql(method)
+        with db.connect() as conn:
+            pid = conn.execute("select id from projects where key = 'ACME'").fetchone()["id"]
+            text = ClientCursor(conn).mogrify(sql, {"pid": pid, "limit": 500, "floor": floor, "max": 201})
+        assert ("a.txt % b.txt" in text) == (method == "trgm")
+
+
+def test_trgm_client_side_error_is_not_swallowed(svc, project, monkeypatch):
+    import psycopg
+
+    from assay.service import kbcheck
+
+    monkeypatch.setattr(kbcheck, "_dup_sql", lambda method: ("select %(pid)s % x", 0.6))
+    with pytest.raises(psycopg.ProgrammingError):
+        svc.kb_check("ACME", use_trgm=True)
+
+
+def test_ref_contradiction_needs_an_open_question_and_a_live_rule(svc, project):
+    from assay.models import RefTarget
+
+    r1 = _item(svc, "Rule one", RULE)
+    r2 = _item(svc, "Rule two", OTHER)
+    answered = svc.open_question("ACME", "Does rule one hold?")
+    svc.add_ref("ACME", RefTarget("question", answered.id), "contradicts", RefTarget("knowledge", r1.item_id))
+    svc.answer_question(answered.id, "Yes, it holds")
+    open_q = svc.open_question("ACME", "Does rule two hold?")
+    svc.add_ref("ACME", RefTarget("question", open_q.id), "contradicts", RefTarget("knowledge", r2.item_id))
+    assert [c["item"] for c in svc.kb_check("ACME")["contradictions"]] == [str(r2.item_id)]
+    svc.revise_knowledge(r2.item_id, r2.version, status="disputed")
+    assert svc.kb_check("ACME")["contradictions"] == []
+
+
+def test_oversized_group_is_skipped_and_reported(svc, project, monkeypatch):
+    from assay.service import kbcheck
+
+    monkeypatch.setattr(kbcheck, "DUP_GROUP_LIMIT", 2)
+    for i in range(3):
+        _item(svc, f"Notebook title {i}", RULE)
+    a = _item(svc, "Notebook title", RULE, type="check")
+    b = _item(svc, "Notebook title", RULE, type="check")
+    out = svc.kb_check("ACME", use_trgm=False)
+    assert [{d["a"], d["b"]} for d in out["duplicates"]] == [{str(a.item_id), str(b.item_id)}]
+    assert out["skipped_groups"] == [{"type": "domain_rule", "area": None, "items": 3}]
+    assert "Not compared: 3 domain_rule items in no area" in kbcheck._body({k: v for k, v in out.items()
+                                                                              if k != "artifact"})
+
+
+def test_run_older_than_the_current_revision_is_not_a_contradiction(svc, db, project):
+    r1 = _item(svc, "Rule one", RULE)
+    t1 = _test(svc, r1)
+    _run(db, t1, "fail", {1: "assertion_failed"}, day=-1)  # failed before the rule was last revised
+    assert svc.kb_check("ACME")["contradictions"] == []
+    run = _run(db, t1, "fail", {1: "assertion_failed"}, day=1)
+    assert [c["run"] for c in svc.kb_check("ACME")["contradictions"]] == [str(run)]

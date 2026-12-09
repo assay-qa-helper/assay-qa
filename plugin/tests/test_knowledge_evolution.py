@@ -295,7 +295,9 @@ def test_basis_derived_from_citations(svc, project):
     assert basis_for("document") == "documented"
     assert basis_for("observation") == "observed"
     assert basis_for(None) == "inferred"
-    assert basis_for("observation", basis="documented") == "documented"
+    assert basis_for("document", basis="inferred") == "inferred"
+    with pytest.raises(Invalid):  # a basis may not claim more than the citations support
+        basis_for("observation", basis="documented")
     with pytest.raises(Invalid):
         basis_for(None, basis="guess")
 
@@ -316,8 +318,10 @@ def test_cli_accept_reject_proposals(run_cli, tmp_path):
     body = tmp_path / "b.md"
     body.write_text("one", encoding="utf-8")
     rev = run_cli("kb", "propose", "--project", "ACME", "--type", "domain_rule", "--title", "R",
-                  "--body-file", body, "--basis", "documented")["revision"]
-    assert rev["basis"] == "documented"
+                  "--body-file", body, "--basis", "inferred")["revision"]
+    assert rev["basis"] == "inferred"
+    run_cli("kb", "propose", "--project", "ACME", "--type", "domain_rule", "--title", "R2",
+            "--body-file", body, "--basis", "documented", ok=False)  # nothing cited backs "documented"
     item = rev["item_id"]
     run_cli("kb", "confirm", item, "--base-version", 1)
     body.write_text("two", encoding="utf-8")
@@ -519,8 +523,8 @@ def test_session_proposals_carry_pending_and_based_on(svc, project):
 def test_basis_change_on_confirmed_rule_is_pending(svc, project):
     v2 = _rule(svc)
     assert v2.basis == "observed"
-    v3 = svc.revise_knowledge(v2.item_id, 2, basis="documented")
-    assert v3.pending and v3.status == "proposed" and v3.basis == "documented"
+    v3 = svc.revise_knowledge(v2.item_id, 2, basis="inferred")
+    assert v3.pending and v3.status == "proposed" and v3.basis == "inferred"
     assert [k.version for k in svc.list_knowledge("ACME")] == [2]
 
 
@@ -553,7 +557,9 @@ def test_reject_withdraws_approved_planned(svc, project):
     with pytest.raises(Invalid):
         svc.reject_proposal(v2.item_id, 3, reason=" ")
     r = svc.reject_proposal(v2.item_id, 3, reason="story dropped")
-    assert (r.status, r.decision, r.decision_note) == ("disputed", "rejected", "story dropped")
+    assert (r.status, r.decision) == ("disputed", "rejected")
+    assert r.decision_note.startswith("approved as planned by tester at ")
+    assert r.decision_note.endswith("; withdrawn by tester: story dropped")
     assert [k.version for k in svc.list_knowledge("ACME", for_story="ACME-12")] == [2]
     with pytest.raises(Invalid):
         svc.activate_planned(v2.item_id, 3)
@@ -596,3 +602,87 @@ def test_backfill_two_proposed_after_confirmed_are_both_pending(old_db):
         rows = _rows(conn, item)
         assert [rows[v]["pending"] for v in (1, 2, 3)] == [False, True, True]
         assert [r["version"] for r in conn.execute("select * from knowledge_current where item_id = %s", (item,))] == [1]
+
+
+# ---------------------------------------------------------------- final review fixes
+
+def test_revision_of_disputed_rule_is_pending(svc, project):
+    v2 = _rule(svc)
+    v3 = svc.revise_knowledge(v2.item_id, 2, status="disputed")
+    run = _agent_run(svc)
+    v4 = svc.revise_knowledge(v2.item_id, 3, body="agent says otherwise", agent_run_id=run.id)
+    assert (v4.pending, v4.status) == (True, "proposed")
+    assert [(k.version, k.status) for k in svc.list_knowledge("ACME")] == [(3, "disputed")]
+    v5 = svc.accept_proposal(v2.item_id, 4)
+    assert [(k.version, k.status, k.body) for k in svc.list_knowledge("ACME")] == [
+        (5, "confirmed", "agent says otherwise")]
+    assert v3.status == "disputed" and v5.version == 5
+
+
+def test_ui_confirmed_edit_of_disputed_rule_applies_directly(svc, project):
+    v2 = _rule(svc)
+    svc.revise_knowledge(v2.item_id, 2, status="disputed")
+    v4 = svc.revise_knowledge(v2.item_id, 3, body="user wording", status="confirmed")
+    assert not v4.pending and svc.list_knowledge("ACME")[0].version == 4
+
+
+def test_explicit_basis_needs_supporting_citation(svc, project):
+    doc = _src(svc, "document", text="The rule is stated here.")
+    ans = _src(svc, "interview_answer", text="The expert said so.")
+    with pytest.raises(Invalid, match="interview answer"):
+        svc.propose_knowledge("ACME", "domain_rule", "R", "b", [Citation(doc.id, "rule is stated")], basis="answered")
+    with pytest.raises(Invalid, match="observation"):
+        svc.propose_knowledge("ACME", "domain_rule", "R", "b", [], basis="observed")
+    assert svc.propose_knowledge("ACME", "domain_rule", "R", "b", [], basis="inferred").basis == "inferred"
+    r = svc.propose_knowledge("ACME", "domain_rule", "R", "b", [Citation(ans.id, "expert said")], basis="answered")
+    with pytest.raises(Invalid, match="document"):  # revise checks it against the citations it keeps
+        svc.revise_knowledge(r.item_id, 1, basis="documented")
+    assert svc.revise_knowledge(r.item_id, 1, basis="documented",
+                                citations=[Citation(doc.id, "rule is stated")]).basis == "documented"
+
+
+def test_withdrawn_planned_keeps_who_approved_it(svc, project):
+    v2 = _rule(svc)
+    svc.revise_knowledge(v2.item_id, 2, body="planned body", planned_for="ACME-12")
+    svc.accept_proposal(v2.item_id, 3, note="go", planned=True)
+    svc.reject_proposal(v2.item_id, 3, reason="story dropped")
+    h = {r.version: r for r in svc.knowledge_history(v2.item_id)}
+    assert "approved as planned by tester at " in h[3].decision_note
+    assert ": go; withdrawn by tester: story dropped" in h[3].decision_note
+
+
+def test_confirm_many_locks_items_in_id_order(svc, project, monkeypatch):
+    a, b = _rule(svc), _rule(svc)
+    svc.revise_knowledge(a.item_id, 2, body="a2")
+    svc.revise_knowledge(b.item_id, 2, body="b2")
+    calls = []
+    real = type(svc)._lock_items
+
+    def spy(self, conn, ids):
+        locked = real(self, conn, ids)
+        calls.append(locked)
+        return locked
+    monkeypatch.setattr(type(svc), "_lock_items", spy)
+    pairs = sorted([(str(a.item_id), 3), (str(b.item_id), 3)], reverse=True)
+    svc.confirm_many("ACME", pairs)
+    assert calls == [sorted([a.item_id, b.item_id])]
+
+
+def test_backfill_restated_confirmed_then_edit(old_db):
+    """v1 confirmed, v2 proposed with the same text (a status-only change), v3 proposed with new text: v3 is a legacy
+    content change after the confirmed rule, so it waits (pending); v2 changed nothing and stays current, so v3 is
+    based on the current revision and can be accepted."""
+    with old_db.connect() as conn:
+        s = Seed(conn)
+        item = s.item()
+        v1 = s.rev(item, 1, "confirmed", body="same")
+        v2 = s.rev(item, 2, "proposed", body="same", supersedes=v1)
+        s.rev(item, 3, "proposed", body="new", supersedes=v2)
+    migrate.apply(old_db)
+    with old_db.connect() as conn:
+        rows = _rows(conn, item)
+        assert [rows[v]["pending"] for v in (1, 2, 3)] == [False, False, True]
+        assert [r["version"] for r in conn.execute("select * from knowledge_current where item_id = %s", (item,))] == [2]
+        before = conn.execute("select * from knowledge_revisions order by item_id, version").fetchall()
+        conn.execute(MIGRATION.read_text())
+        assert conn.execute("select * from knowledge_revisions order by item_id, version").fetchall() == before

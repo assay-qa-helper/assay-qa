@@ -1865,3 +1865,21 @@ def test_knowledge_evolution_page_renders_when_storage_throws(evolving):
     result = _render(evolving, [{"hash": "#/p/ACME/knowledge"}], storage_throws=True)
     text = result["steps"][0]["text"]
     assert "Prices" in text and "Current now means the latest confirmed revision." in text
+
+
+def test_knowledge_evolution_pending_visible_outside_the_item_page(evolving, svc):
+    from assay.models import Citation
+
+    w = evolving
+    other = svc.propose_knowledge("ACME", "domain_rule", "Delivery fee", "Fee is 5", [])
+    svc.revise_knowledge(other.item_id, 1, status="confirmed")
+    svc.revise_knowledge(other.item_id, 2, body="Fee is 7")  # outside any session
+    doc = svc.add_source("ACME", "document", "Spec", "Prices are positive numbers.", "spec.md")
+    svc.revise_knowledge(w["item"], 2, citations=[Citation(doc.id, "Prices are positive")], session=w["session"])
+    result = _render(w, [{"hash": "#/p/ACME/knowledge"}, {"hash": "#/p/ACME/knowledge/from-sessions"},
+                         {"hash": "#/p/ACME/approvals"}, {"hash": f"#/p/ACME/knowledge/{w['item']}"}])
+    listing, sessions, approvals, detail = (s["text"] for s in result["steps"])
+    assert "2 proposals waiting" in listing and "1 proposal waiting" in listing
+    assert "No session" in sessions and "Delivery fee" in sessions
+    assert "proposed change beside the current rule" in approvals and "Review" in approvals
+    assert "Also changes its citations, basis" in detail

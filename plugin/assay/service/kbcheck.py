@@ -5,11 +5,15 @@ from __future__ import annotations
 import re
 from datetime import date
 
+import psycopg
+
 from assay.service.knowledge import REV_SELECT
 
 DUP_TRGM = 0.6
 DUP_LEXEME = 0.6
 MAX_DUP_PAIRS = 200
+# A (type, area) group with more current items than this is not compared pair by pair; the result names it.
+DUP_GROUP_LIMIT = 500
 # Step statuses that mean the rule's expectation was not met; blocked, error and the like say nothing about the rule.
 RULE_FAILURE_STATUSES = ("assertion_failed", "mismatch")
 DONE_STATUSES = ("done", "closed", "resolved", "released", "fixed")
@@ -32,37 +36,61 @@ def _snapshot_done(src) -> bool:
     return bool(meta.get("resolution") or meta.get("resolved"))
 
 
+_CUR_ITEMS = """select c.item_id, c.title || ' ' || coalesce(c.body, '') as txt, tsvector_to_array(c.tsv) as lex,
+                      i.type, i.area_id
+               from knowledge_current c join knowledge_items i on i.id = c.item_id
+               where i.project_id = %(pid)s and c.status <> 'disputed'"""
+
+
+def _dup_sql(method: str) -> tuple[str, float]:
+    """(query, similarity floor) comparing every pair of current items of one (type, area) group. Each item's text and
+    lexemes are computed once; the similarity once per pair. Groups larger than DUP_GROUP_LIMIT are left out (see
+    `_kb_skipped_groups`). Parameters: pid, limit, floor, max."""
+    if method == "trgm":
+        sim, pre, floor = "similarity(a.txt, b.txt)", "a.txt %% b.txt", DUP_TRGM  # %% is the literal % operator
+    else:
+        sim = ("cardinality(array(select unnest(a.lex) intersect select unnest(b.lex)))::float8"
+               " / nullif(cardinality(array(select unnest(a.lex) union select unnest(b.lex))), 0)")
+        pre, floor = "a.lex && b.lex", DUP_LEXEME
+    return f"""
+        with cur as ({_CUR_ITEMS}),
+             sized as (select cur.*, count(*) over (partition by cur.type, cur.area_id) as n from cur),
+             small as (select * from sized where n <= %(limit)s)
+        select a.item_id as a, b.item_id as b, a.type, ar.key as area, s.sim as similarity
+        from small a join small b on a.item_id < b.item_id and a.type = b.type
+                                     and a.area_id is not distinct from b.area_id and {pre}
+             cross join lateral (select ({sim})::float8 as sim offset 0) s
+             left join areas ar on ar.id = a.area_id
+        where s.sim >= %(floor)s order by similarity desc, a.item_id, b.item_id limit %(max)s""", floor
+
+
 class KbCheckMixin:
     def _kb_duplicate_rows(self, conn, pid, method: str):
         if method == "trgm":
             conn.execute("select set_config('pg_trgm.similarity_threshold', %s, true)", (str(DUP_TRGM),))
-            sim = "similarity(a.txt, b.txt)"
-            pre = "a.txt % b.txt"
-            floor = DUP_TRGM
-        else:
-            a_, b_ = "tsvector_to_array(a.tsv)", "tsvector_to_array(b.tsv)"
-            sim = (f"(cardinality(array(select unnest({a_}) intersect select unnest({b_})))::float8"
-                   f" / nullif(cardinality(array(select unnest({a_}) union select unnest({b_}))), 0))")
-            pre = f"{a_} && {b_}"
-            floor = DUP_LEXEME
-        return conn.execute(f"""
-            with cur as (select c.item_id, c.title || ' ' || coalesce(c.body, '') as txt, c.tsv, i.type, i.area_id
-                         from knowledge_current c join knowledge_items i on i.id = c.item_id
-                         where i.project_id = %s and c.status <> 'disputed')
-            select a.item_id as a, b.item_id as b, a.type, ar.key as area, {sim}::float8 as similarity
-            from cur a join cur b on a.item_id < b.item_id and a.type = b.type and a.area_id is not distinct from b.area_id
-                 left join areas ar on ar.id = a.area_id
-            where {pre} and {sim} >= %s order by similarity desc, a.item_id, b.item_id limit %s""",
-                            (pid, floor, MAX_DUP_PAIRS + 1)).fetchall()
+        sql, floor = _dup_sql(method)
+        return conn.execute(sql, {"pid": pid, "limit": DUP_GROUP_LIMIT, "floor": floor,
+                                  "max": MAX_DUP_PAIRS + 1}).fetchall()
+
+    def _kb_skipped_groups(self, conn, pid) -> list[dict]:
+        """(type, area) groups too large to compare pair by pair: they are not checked, and the result says so."""
+        rows = conn.execute(f"""select cur.type, ar.key as area, count(*) as items from ({_CUR_ITEMS}) cur
+                                left join areas ar on ar.id = cur.area_id
+                                group by cur.type, ar.key having count(*) > %(limit)s order by cur.type, ar.key""",
+                            {"pid": pid, "limit": DUP_GROUP_LIMIT}).fetchall()
+        return [{"type": r["type"], "area": r["area"], "items": r["items"]} for r in rows]
 
     def _kb_duplicates(self, conn, pid, method: str) -> tuple[list[dict], bool, str]:
-        """(pairs, truncated, method actually used). A trgm failure falls back to the lexeme method."""
+        """(pairs, truncated, method actually used). A database error in the trgm query (pg_trgm missing, say) falls
+        back to the lexeme method."""
         rows = None
         if method == "trgm":
             try:
                 with conn.transaction():
                     rows = self._kb_duplicate_rows(conn, pid, "trgm")
-            except Exception:
+            except psycopg.Error as e:
+                if e.sqlstate is None:  # raised by the client (a malformed query), not by the database: a bug
+                    raise
                 method = "lexeme"
         if rows is None:
             rows = self._kb_duplicate_rows(conn, pid, "lexeme")
@@ -99,7 +127,7 @@ class KbCheckMixin:
         the planned change showing: it is returned in the second list instead."""
         runs = conn.execute("""
             select distinct on (t.id) t.id as test_id, t.key as test_key, r.id as run_id, r.verdict, r.session_id,
-                   r.test_version_id,
+                   r.test_version_id, r.created_at as run_at,
                    v.steps, s.subject_ref, s.story_key
             from runs r join test_versions v on v.id = r.test_version_id join tests t on t.id = v.test_id
                  left join sessions s on s.id = r.session_id
@@ -126,8 +154,9 @@ class KbCheckMixin:
                 select distinct kr.item_id from test_version_knowledge k
                   join knowledge_revisions kr on kr.id = k.knowledge_revision_id
                   join knowledge_current c on c.item_id = kr.item_id
-                where k.test_version_id = %s and c.status <> 'disputed' order by kr.item_id""",
-                                                         (run["test_version_id"],))]
+                where k.test_version_id = %s and c.status <> 'disputed'
+                  and c.created_at <= %s  -- a rule changed after the run is not contradicted by it
+                order by kr.item_id""", (run["test_version_id"], run["run_at"]))]
             stories = {run["subject_ref"], run["story_key"]} - {None}
             for item in items:
                 for step in bad:
@@ -143,9 +172,14 @@ class KbCheckMixin:
         return contradictions, seen
 
     def _kb_ref_contradictions(self, conn, pid) -> list[dict]:
+        """Agent-opened `contradicts` refs to a rule that is not disputed; one from a question counts while the question
+        is open."""
         rows = conn.execute("""select r.from_kind, r.from_id, r.to_id from refs r
                                join knowledge_items i on i.id = r.to_id and i.project_id = %s
+                               join knowledge_current c on c.item_id = r.to_id and c.status <> 'disputed'
+                               left join questions q on r.from_kind = 'question' and q.id = r.from_id
                                where r.project_id = %s and r.rel = 'contradicts' and r.to_kind = 'knowledge'
+                                 and (r.from_kind <> 'question' or q.status = 'open')
                                order by r.created_at, r.id""", (pid, pid)).fetchall()
         return [{"item": str(r["to_id"]), "kind": "ref", "test": None, "run": None, "step": None,
                  "ref": f"{r['from_kind']}:{r['from_id']}"} for r in rows]
@@ -205,6 +239,7 @@ class KbCheckMixin:
                              for p in planned if self._kb_story_done(conn, pid, p["planned_for"])]
             dups, truncated, method = self._kb_duplicates(conn, pid, method)
             result = {"duplicates": dups, "truncated": truncated,
+                      "skipped_groups": self._kb_skipped_groups(conn, pid),
                       "contradictions": run_found + self._kb_ref_contradictions(conn, pid),
                       "outdated": self._kb_outdated(conn, pid),
                       "planned_ready": planned_ready + seen,
@@ -230,6 +265,9 @@ def _body(data: dict) -> str:
                    + (" - already linked" if d["already_linked"] else ""))
     if data.get("truncated"):
         parts.append(f"- Only the {MAX_DUP_PAIRS} most similar pairs are listed.")
+    for g in data.get("skipped_groups") or []:
+        parts.append(f"- Not compared: {g['items']} {g['type']} items in {g['area'] or 'no area'} "
+                     f"(more than {DUP_GROUP_LIMIT} in one group).")
     parts += ["", "## Contradictions"]
     parts += lines(data["contradictions"],
                    lambda c: f"- {c['item']}: failed rule step {c['step']} of {c['test']} (run {c['run']})"

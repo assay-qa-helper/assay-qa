@@ -96,10 +96,13 @@ export function ApprovalsPage({ project }) {
         <td><span class="pill">knowledge</span></td>
         <td><b>${k.title}</b> <span class="muted small">${k.type.replace("_", " ")} v${k.version}${k.area ? ` · ${k.area}` : ""}</span>
           <div class="body">${k.body}</div>
-          <div class="muted small">by ${k.author} · ${when(k.created_at)}</div></td>
-        <td class="buttons">
+          <div class="muted small">${k.pending
+            ? (k.planned_for ? `planned for ${k.planned_for} · ` : "proposed change beside the current rule · ") : ""}by ${k.author} · ${when(k.created_at)}</div></td>
+        ${k.pending
+          ? html`<td class="buttons"><a href=${`#/p/${enc(project)}/knowledge/${enc(k.item_id)}`}>Review</a></td>`
+          : html`<td class="buttons">
           <button type="button" class="btn" disabled=${busy} onClick=${revise(k, "dispute")}>Dispute</button>
-          <button type="button" class="btn primary" disabled=${busy} onClick=${revise(k, "confirm")}>Confirm</button></td>
+          <button type="button" class="btn primary" disabled=${busy} onClick=${revise(k, "confirm")}>Confirm</button></td>`}
       </tr>`) : null}
       ${show("questions") ? d.questions.map((q) => html`<tr key=${"q" + q.id}>
         <td><span class="pill">question</span></td>

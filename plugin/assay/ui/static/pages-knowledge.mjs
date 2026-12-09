@@ -89,6 +89,7 @@ export function ProposalCard({ item, p }) {
     ${p.stale ? html`<p class="warn">based on v${p.based_on_version}, current is v${item.version}</p>` : null}
     <${LineDiff} label="Title changes" from=${item.title} to=${p.title} />
     <${LineDiff} label="Text changes" from=${item.body} to=${p.body} />
+    ${p.changed && p.changed.length ? html`<div class="muted small">Also changes its ${p.changed.join(", ")}</div>` : null}
     ${!p.stale && !planned ? html`<label class="field">Note (optional)
       <input aria-label=${`Note for accepting v${p.version}`} value=${note} onInput=${(e) => setNote(e.target.value)} /></label>` : null}
     <label class="field">Reason for rejecting
@@ -163,7 +164,9 @@ function KnowledgeList({ project, area: area0 }) {
       ? html`<table class="tbl">
           <thead><tr><th>Title</th><th>Type</th><th>Area</th><th>Status</th><th>Tests</th><th>Updated</th></tr></thead>
           <tbody>${d.knowledge.map((k) => html`<tr key=${k.item_id}>
-            <td><a href=${`#/p/${enc(project)}/knowledge/${enc(k.item_id)}`}>${k.title}</a></td>
+            <td><a href=${`#/p/${enc(project)}/knowledge/${enc(k.item_id)}`}>${k.title}</a>${k.pending_count
+              ? html` <span class="pill warn small">${k.pending_count === 1 ? "1 proposal waiting" : `${k.pending_count} proposals waiting`}</span>`
+              : null}</td>
             <td>${words(k.type)}</td><td><${AreaCell} project=${project} k=${k} /></td>
             <td><${StatusPill} k=${k} /></td><td>${k.tests || "—"}</td>
             <td class="muted">${when(k.created_at)}</td></tr>`)}</tbody>
@@ -310,8 +313,10 @@ export function FromSessions({ project }) {
     <div class="headline"><h1>From sessions</h1></div>
     <${CurrentMeaningNote} />
     <${Loading} state=${state}>${d ? (d.sessions.length ? html`<div>
-      ${d.sessions.map((s) => html`<div class="card" key=${s.key}>
-        <div class="headline"><b>${s.key}</b> <span class="muted">${s.title || s.subject || ""} · ${when(s.updated_at)}</span></div>
+      ${d.sessions.map((s) => html`<div class="card" key=${s.key || "no-session"}>
+        <div class="headline">${s.key
+          ? html`<b>${s.key}</b> <span class="muted">${s.title || s.subject || ""} · ${when(s.updated_at)}</span>`
+          : html`<b>No session</b> <span class="muted">written outside a session · ${when(s.updated_at)}</span>`}</div>
         <table class="tbl"><tbody>${s.proposals.map((p) => html`<tr key=${keyOf(p)}>
           <td>${p.batchable && !p.stale
             ? html`<input type="checkbox" aria-label=${`Select ${p.title} v${p.version}`} checked=${!!picked[keyOf(p)]}

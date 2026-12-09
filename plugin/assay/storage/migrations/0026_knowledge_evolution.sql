@@ -25,6 +25,9 @@ END $$;
 -- A legacy proposed revision that changed a confirmed rule's content, with no later non-pending revision, becomes
 -- a pending proposal next to the confirmed rule. Only rows not backfilled yet (basis IS NULL) are looked at.
 -- Repeated until stable, because a revision is only the latest when the later ones have become pending.
+-- A proposed revision that restates the confirmed content (a status-only change) is not pending and stays current;
+-- a later content change then waits beside it, based on the current revision (v1 confirmed, v2 same text, v3 new
+-- text: v3 pending, v2 current).
 DO $$ BEGIN
   LOOP
     UPDATE knowledge_revisions r SET pending = true

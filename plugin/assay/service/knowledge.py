@@ -15,6 +15,9 @@ STRUCTURED_KEYS = {"page": {"how_to_reach", "main_elements", "controls"}, "role"
 STATUSES = ("proposed", "confirmed", "disputed")
 UI_APPROVAL_NOTE = "via: ui"
 BASES = ("documented", "answered", "observed", "inferred")
+# The source kinds an explicit basis needs among the citations (`inferred` needs none).
+BASIS_SOURCES = {"documented": ("document", "issue_snapshot", "code"), "answered": ("interview_answer",),
+                 "observed": ("observation",)}
 
 REV_SELECT = """select r.*, i.type, p.key as project_key, u.name as author, a.key as area_key,
                        du.name as decided_by_name, s.key as session_key, ar.agent as agent_name,
@@ -113,6 +116,22 @@ class KnowledgeMixin(ServiceBase):
             return "observed"
         return "inferred"
 
+    def _check_basis(self, conn, citations, basis: str | None) -> None:
+        """A basis given explicitly may not claim more than the citations support: `documented` needs a cited
+        document, issue snapshot or code; `answered` an interview answer; `observed` an observation. `inferred` is
+        always allowed."""
+        if basis is None:
+            return
+        if basis not in BASES:
+            raise Invalid(f"basis must be one of {list(BASES)}")
+        need = BASIS_SOURCES.get(basis)
+        if not need:
+            return
+        kinds = {r["kind"] for r in conn.execute("select kind from sources where id = any(%s)",
+                                                 ([self._uuid(c.source_id) for c in citations],))} if citations else set()
+        if not kinds & set(need):
+            raise Invalid(f"basis {basis} needs a cited {' or '.join(k.replace('_', ' ') for k in need)} source")
+
     def _insert_revision(self, conn, item_id, version, title, body, status, citations, supersedes=None, structured=None,
                          note=None, agent_run_id=None, *, basis=None, pending=False, decided=False, decision_note=None,
                          session=None, derived_from=(), planned_for=None, planned_when=None, planned_flag=None,
@@ -173,6 +192,7 @@ class KnowledgeMixin(ServiceBase):
         with self.db.connect() as conn:
             pid = self._project_row(conn, project)["id"]
             self._check_citations(conn, pid, citations)
+            self._check_basis(conn, citations, basis)
             area_id = self._area_id(conn, pid, area)
             item_id = conn.execute("insert into knowledge_items (project_id, type, area_id) values (%s,%s,%s) returning id",
                                    (pid, type, area_id)).fetchone()["id"]
@@ -212,6 +232,7 @@ class KnowledgeMixin(ServiceBase):
         new_cites = current.citations if citations is None else list(citations)
         if citations is not None:
             self._check_citations(conn, item["project_id"], new_cites)
+        self._check_basis(conn, new_cites, basis)
         new_structured = current.structured if structured is None else _check_structured(item["type"], structured)
         if area is not None:
             conn.execute("update knowledge_items set area_id = %s where id = %s",
@@ -226,13 +247,13 @@ class KnowledgeMixin(ServiceBase):
                            or new_structured != current.structured
                            or new_basis != current.basis)
         extra = dict(basis=new_basis, session=session, derived_from=derived_from)
-        # What a rule says never changes under a confirmed rule: the change waits as a proposal until the user
-        # accepts it. The exception is the user's own edit saved as confirmed.
+        # What a rule says never changes under a user's decision (confirmed, or disputed / retired): the change waits
+        # as a proposal until the user accepts it. The exception is the user's own edit saved as confirmed.
         if planned_for:
             extra.update(pending=True, planned_for=planned_for, planned_when=planned_when,
                          planned_flag=planned_flag, planned_removal=planned_removal)
             new_status = "proposed"
-        elif current.status == "confirmed" and content_changed and status in (None, "proposed"):
+        elif current.status in ("confirmed", "disputed") and content_changed and status in (None, "proposed"):
             extra.update(pending=True)
             new_status = "proposed"
         elif status == "confirmed" and content_changed:
@@ -320,12 +341,18 @@ class KnowledgeMixin(ServiceBase):
             raise Invalid("rejecting a proposal needs a reason")
         with self.db.connect() as conn:
             row = self._pending_row(conn, item_id, version, "rejected")
+            note = reason.strip()
             if row["decided_at"]:
                 # an approved planned revision can still be withdrawn, until it was activated
                 if not (row["planned_for"] and row["status"] == "confirmed" and not self._activated(conn, row)):
                     raise Invalid(f"version {version} was already decided")
+                # the decision columns now hold the withdrawal; the note keeps who approved it, and when
+                approved = (f"approved as planned by {row['decided_by_name']} at "
+                            f"{row['decided_at'].isoformat(timespec='minutes')}"
+                            + (f": {row['decision_note']}" if row["decision_note"] else ""))
+                note = f"{approved}; withdrawn by {self.actor.name}: {note}"
             conn.execute("""update knowledge_revisions set status = 'disputed', decided_by = %s, decided_at = now(),
-                            decision_note = %s where id = %s""", (self.actor.id, reason.strip(), row["id"]))
+                            decision_note = %s where id = %s""", (self.actor.id, note, row["id"]))
             return self._revision(conn, conn.execute(REV_SELECT + " where r.id = %s", (row["id"],)).fetchone())
 
     def activate_planned(self, item_id, version: int, note: str | None = None) -> KnowledgeRevision:
@@ -343,6 +370,12 @@ class KnowledgeMixin(ServiceBase):
                 return self._decide_into_current(conn, row, "disputed", None, text)
             return self._decide_into_current(conn, row, "confirmed", None, note)
 
+    def _lock_items(self, conn, ids) -> list:
+        """Lock knowledge items in id order, so overlapping batches cannot deadlock each other. Returns the ids locked,
+        in that order."""
+        return [r["id"] for r in conn.execute("select id from knowledge_items where id = any(%s) order by id for update",
+                                              (list(ids),))]
+
     def confirm_many(self, project: str, items: list[tuple[str, int]]) -> list[KnowledgeRevision]:
         """Decide many proposals at once, all or nothing (one transaction; one refusal undoes everything). Each
         (item, version) is a pending proposal (accepted) or the item's current proposed revision (confirmed).
@@ -352,6 +385,7 @@ class KnowledgeMixin(ServiceBase):
         out = []
         with self.db.connect() as conn:
             pid = self._project_row(conn, project)["id"]
+            self._lock_items(conn, [self._uuid(i, "knowledge item id") for i, _ in items])
             for item_id, version in items:
                 iid = self._uuid(item_id, "knowledge item id")
                 owner = conn.execute("select project_id from knowledge_items where id = %s", (iid,)).fetchone()

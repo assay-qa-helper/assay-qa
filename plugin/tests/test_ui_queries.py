@@ -958,3 +958,46 @@ def test_from_sessions_batchable_flag(svc, project):
     svc.revise_knowledge(planned, 2, body="Planned newer", session="ACME-W1", planned_for="ACME-9")
     got = {p["title"]: p for p in q.knowledge_from_sessions(svc, "ACME")["sessions"][0]["proposals"]}
     assert got["Plain"]["batchable"] is True and got["Planned"]["batchable"] is False
+
+
+def test_pending_proposals_count_in_approvals_and_overview(svc, project):
+    iid = _kb(svc)  # confirmed v2: nothing waits
+    assert q.approvals(svc, "ACME")["knowledge"] == [] and q.project_summary(svc, "ACME")["approvals"] == 0
+    svc.revise_knowledge(iid, 2, body="Owners and editors can share")  # v3 pending beside the confirmed v2
+    a = q.approvals(svc, "ACME")["knowledge"]
+    assert [(k["item_id"], k["version"], k["pending"]) for k in a] == [(iid, 3, True)]
+    assert q.project_summary(svc, "ACME")["approvals"] == 1
+    assert {p["key"]: p for p in q.projects_overview(svc)}["ACME"]["approvals"] == 1
+    svc.reject_proposal(iid, 3, "no")
+    assert q.approvals(svc, "ACME")["knowledge"] == [] and q.project_summary(svc, "ACME")["approvals"] == 0
+
+
+def test_from_sessions_lists_pending_proposals_without_a_session(svc, project):
+    svc.open_session("ACME", "ACME-1", "A", "analysis")
+    a, b = _kb(svc, "Rule A"), _kb(svc, "Rule B")
+    svc.revise_knowledge(a, 2, body="A newer", session="ACME-W1")
+    svc.revise_knowledge(b, 2, body="B newer")  # a UI draft edit / kb revise without --session
+    _kb(svc, "Loose proposed", confirmed=False)  # a current proposed revision outside a session: Approvals has it
+    groups = q.knowledge_from_sessions(svc, "ACME")["sessions"]
+    assert [g["key"] for g in groups] == ["ACME-W1", None]
+    loose = groups[1]
+    assert loose["title"] == "No session" and loose["updated_at"]
+    assert [(p["item_id"], p["version"], p["pending"], p["batchable"]) for p in loose["proposals"]] == [
+        (b, 3, True, True)]
+    assert "created_at" not in loose["proposals"][0]
+
+
+def test_proposal_names_what_changed_besides_the_text(svc, project):
+    iid = _kb(svc)
+    doc = svc.add_source("ACME", "document", "Spec", "Editors may share notes too.", "spec.md")
+    svc.revise_knowledge(iid, 2, citations=[Citation(doc.id, "Editors may share")])
+    svc.revise_knowledge(iid, 2, body="Owners and editors can share")
+    p3, p4 = q.knowledge_detail(svc, iid)["proposals"]
+    assert p3["changed"] == ["citations", "basis"] and p4["changed"] == []
+
+
+def test_knowledge_list_row_has_pending_count(svc, project):
+    iid = _kb(svc)
+    svc.revise_knowledge(iid, 2, body="one")
+    svc.revise_knowledge(iid, 2, body="two")
+    assert q.knowledge_list(svc, "ACME")["knowledge"][0]["pending_count"] == 2
