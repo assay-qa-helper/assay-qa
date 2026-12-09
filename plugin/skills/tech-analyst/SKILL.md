@@ -142,6 +142,30 @@ Fill **Searched** for every question that involved a search, even one with no hi
 2. **Existing behaviour first.** For each repo, pin the default branch and read the feature area.
    In a delta, an unchanged SHA need not be re-read, but every carried-forward mechanism finding is
    still checked against Rule 11.
+2b. **Forecast — when `assay story changes KEY` lists no branch or pull request.** There is no diff
+   yet, so do not write steps 4–4b. Write a **forecast** instead (the same impact mode, a branch of
+   it), after steps 0–2 (prior analysis, criteria, repos, existing behaviour). Per acceptance
+   criterion give:
+   - **the code that will likely change**, cited `repo@ref:file:line`;
+   - **dependents**: callers, shared components, APIs, data and migrations, flags, other screens;
+   - **the existing dev tests** covering those places (file and test name, or `no test`);
+   - **the test implications**: what testing must cover because of it.
+   Every claim starts with **Forecast:** — it is a prediction from reading existing code, never a
+   finding about a change. Save it as a code source:
+   `assay source add --kind code --title "Impact forecast KEY" --origin code-forecast:KEY --content-file <file>`
+   then return the summary (criteria with the likeliest-affected areas first) and stop; steps 3 onward
+   need a change. Template:
+   ```
+   # Impact forecast: {KEY}
+   ## Repos & refs read
+   ## Forecast per criterion
+   ### {n}. {criterion verbatim}
+   - **Forecast:** likely code to change — repo@ref:file:line
+   - **Forecast:** dependents — callers, shared components, APIs, data and migrations, flags, other screens
+   - **Forecast:** existing dev tests covering them
+   - **Forecast:** test implications
+   ## Open questions
+   ```
 3. **Linked defects.** Read the story's linked bugs (through the tracker). For each that concerns
    this feature: the code confirms it (say which mechanism), contradicts it, or cannot settle it
    from source (say what would). Never write to the defect.
@@ -160,6 +184,10 @@ Fill **Searched** for every question that involved a search, even one with no hi
    - `pre-existing` — the default branch already did it before the change; cite it there.
    A commit message, branch name or pull request title is never evidence of a verdict (Rule 9).
    `implemented` means the code exists, not that it works: every criterion still needs a test.
+4c. **Forecast vs change.** `assay source find --origin code-forecast:KEY`. If a forecast exists, read
+   the newest and compare it with the change: add a "Forecast vs change" section listing what was
+   **changed but not forecast** (each is a risk to test) and what was **forecast but unchanged** (each
+   is a possible missing part — ask whether it was deliberate). No forecast: omit the section.
 5. **Assemble** the analysis below, reconcile findings in tension (Rule 12), and save it:
    `assay source add --kind code --title "Impact analysis KEY" --origin code-analysis:KEY --content-file <file>`.
 6. **Propose knowledge** for general mechanisms (type `domain_rule` or `heuristic`), each citing
@@ -182,6 +210,9 @@ Fill **Searched** for every question that involved a search, even one with no hi
 
 ## Acceptance criteria vs the change
 | # | criterion (verbatim) | verdict | evidence or searches | what testing must confirm |
+
+## Forecast vs change          (when a forecast exists)
+| item | changed but not forecast / forecast but unchanged | what to test or ask |
 
 ## Other tools' findings          (when a report exists)
 | finding | confirmed / contradicted / cannot settle | evidence |
@@ -249,6 +280,9 @@ analysis, Assay question, proposed knowledge or test design comes out of this ch
    criterion that depends on an open question gets `unclear (open question: …)`, never your guess.
 4. **Criteria against the change** — the verdicts of impact step 4b (`implemented`, `partial`,
    `not found`, `differs`, `not code-visible`, `pre-existing`), each cited.
+4b. **Forecast vs change.** For each item key, `assay source find --origin code-forecast:KEY`; when a
+   forecast exists, add a "Forecast vs change" section to the comment: **changed but not forecast** →
+   a risk to test; **forecast but unchanged** → a possible missing part. No forecast: omit it.
 5. **A bug: is the cause healed?** From the report (steps, actual, expected) find the mechanism in the
    **base** code that produces the wrong behaviour (cite it). Then: does the change remove that
    mechanism, or only mask this symptom (Root cause vs symptom)? Which variants of the report still go

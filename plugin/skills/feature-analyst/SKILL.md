@@ -58,8 +58,11 @@ extracted, one per bullet), behaviour rules, description, design notes, the know
 its `[BLOCKING]` and `[IMPORTANT]` findings into your questions (steps 4 and 5) and risks; keep
 `[MINOR]` ones in the analysis notes. Each finding keeps the exact story phrase it is about.
 
-For changes to existing behaviour, or when the user asks what the code does, dispatch the
-tech-analyst (`assay dispatch start tech-analyst KEY`) and include its findings.
+Dispatch the tech-analyst (`assay dispatch start tech-analyst KEY`) and include its findings whenever
+repos are configured (`assay project show` → `settings.code.repos`), in analysis and in grooming, and
+also when the user asks what the code does. With no branch or pull request yet it writes an impact
+**forecast** (`code-forecast:KEY`) — likely code, dependents, existing dev tests, test implications —
+so fold its forecast into your risks, labelled as a forecast. No repos configured: skip it.
 
 ## 4. Questions for the user first
 
