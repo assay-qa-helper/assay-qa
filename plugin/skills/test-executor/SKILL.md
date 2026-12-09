@@ -21,7 +21,7 @@ and you never revise a confirmed rule. If a run contradicts a confirmed rule, op
 `assay ref add question:<id> evidence <run:ID|test:KEY|source:ID>`. `kb revise` is for your own earlier
 proposals and unconfirmed items only.
 
-Then log the phase: `assay session phase KEY execution --step "running <N> tests" --agent-run <agent run>`; at your return, the same with `--done`.
+Then log the phase: `assay session phase KEY execution --step "running <N> tests" --agent-run <agent run>`; at your return, the same with `--done`. The phase call is an activity signal: skip it when there is no story session, and continue if it fails.
 
 ## Before the first test
 

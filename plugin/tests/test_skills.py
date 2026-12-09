@@ -348,7 +348,6 @@ def test_story_skills_plan_knowledge():
 
 
 PHASES = {
-    "orchestrator": ["triage"],
     "feature-analyst": ["analysis", "grooming"],
     "story-challenger": ["challenge"],
     "tech-analyst": ["tech_analysis"],
@@ -358,6 +357,11 @@ PHASES = {
     "test-executor": ["execution"],
     "bug-triage": ["triage"],
 }
+DISPATCHED = ("explorer", "test-executor", "tech-analyst", "test-reviewer")
+
+
+def _phase_lines(name):
+    return [ln for ln in _skill(name).splitlines() if "session phase" in ln]
 
 
 @pytest.mark.parametrize("name", sorted(PHASES))
@@ -366,11 +370,37 @@ def test_skills_log_their_phase(name):
     assert "assay session phase" in spans
     for phase in PHASES[name]:
         assert re.search(rf"session phase \S+ {phase}\b", spans), phase
-    assert "--done" in spans
-    if name in ("explorer", "test-executor", "tech-analyst", "test-reviewer"):
-        assert "--agent-run" in spans and re.search(r"session phase [^`]*--agent-run", spans)
+    if name == "story-challenger":
+        assert "--done" not in spans
     else:
-        assert not re.search(r"session phase [^`]*--agent-run", spans)
+        # --done on the same command as the skill's own phase (or "the same with --done" after it)
+        assert any("--done" in ln for ln in _phase_lines(name))
+        assert re.search(r"session phase \S+ \w+ --done|the same with `--done`", _skill(name))
+    has_run = bool(re.search(r"session phase [^`]*--agent-run", spans))
+    assert has_run == (name in DISPATCHED)
+
+
+@pytest.mark.parametrize("name", sorted([*PHASES, "orchestrator"]))
+def test_phase_logging_is_an_activity_signal_that_never_blocks(name):
+    text = _skill(name)
+    assert "activity signal" in text and "continue if it fails" in text
+
+
+def test_challenger_does_not_close_the_phase_and_analyst_logs_again():
+    text = _skill("feature-analyst")
+    starts = [m.start() for m in SPAN.finditer(text) if "session phase" in m.group(0)]
+    first, again = starts[0], next(s for s in starts if s > text.index("assay:story-challenger"))
+    call = text.index("assay:story-challenger")
+    assert first < call < again
+
+
+def test_orchestrator_does_not_log_triage():
+    assert not re.search(r"session phase \S+ triage", _skill("orchestrator"))
+
+
+def test_tech_analyst_pr_and_explorer_survey_skip_the_phase():
+    assert "`pr` mode" in _skill("tech-analyst").split("session phase", 1)[1].split("\n", 1)[0]
+    assert "survey mode" in _skill("explorer").split("session phase", 1)[1].split("\n", 1)[0]
 
 
 def test_reviewer_agent_may_log_its_phase():

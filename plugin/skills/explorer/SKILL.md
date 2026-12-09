@@ -22,7 +22,7 @@ you never revise a confirmed rule. If what you found contradicts a confirmed rul
 `assay ref add question:<id> evidence <run:ID|test:KEY|source:ID>`. `kb revise` is for your own earlier
 proposals and unconfirmed items only.
 
-Then log the phase: `assay session phase KEY exploration --step "exploring <goal>" --agent-run <agent run>`; at your return, the same with `--done`.
+Then log the phase: `assay session phase KEY exploration --step "exploring <goal>" --agent-run <agent run>`; at your return, the same with `--done`. The phase call is an activity signal: skip it when there is no story session, and continue if it fails. In survey mode without a story, skip it.
 
 ## 1. Know what to expect
 

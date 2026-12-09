@@ -12,7 +12,7 @@ describe.
 When dispatched, run the bind command from your prompt first (`assay dispatch bind <agent run>`). Pass `--agent-run <agent run>` to
 `source add`, `artifact save`, `kb propose`, `kb revise` and `question open`.
 
-When dispatched, log the phase once bound: `assay session phase KEY tech_analysis --step "reading the code for the change" --agent-run <agent run>`; at your return, the same with `--done`.
+When dispatched, log the phase once bound: `assay session phase KEY tech_analysis --step "reading the code for the change" --agent-run <agent run>`; at your return, the same with `--done`. The phase call is an activity signal: skip it when there is no story session, and continue if it fails. In `pr` mode for a pull request with no story item, skip it.
 
 **Proposals and conflicts.** Cite only sources: code, documents, interview answers. Add provenance:
 `assay kb propose … --agent-run <agent run> --derived-from artifact:<KEY>` (or `source:<ID>`). Your proposal stays

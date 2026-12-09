@@ -17,7 +17,7 @@ Return structured findings that the analyst turns into questions and risks.
 
 ## When you are invoked
 
-On entry log the phase (an activity signal, not a write): `assay session phase KEY challenge --step "challenging the story"`; when you return your findings, `assay session phase KEY challenge --done`.
+On entry log the phase: `assay session phase KEY challenge --step "challenging the story"`. The phase call is an activity signal: skip it when there is no story session, and continue if it fails. Do not mark it done: the analyst logs its own phase again when you return.
 
 The analyst calls you after reading the story, its linked stories, the relevant knowledge and the
 existing tests. You receive:

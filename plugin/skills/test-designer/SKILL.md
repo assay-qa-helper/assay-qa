@@ -10,7 +10,7 @@ approves. Nothing you create can run until it is approved.
 
 ## 1. Inputs
 
-First log the phase: `assay session phase KEY test_design --step "drafting tests for the story"` (update `--step` as you move, for example "drafting tests for AC 3").
+First log the phase: `assay session phase KEY test_design --step "drafting tests for the story"` (update `--step` as you move, for example "drafting tests for AC 3"). The phase call is an activity signal: skip it when there is no story session, and continue if it fails.
 
 - The approved analysis: `assay artifact list --session <W> --kind analysis`, then `assay artifact show <KEY>`.
 - Knowledge for the feature: `assay kb search "<feature>"`, `assay kb list --status confirmed`; flows
