@@ -25,8 +25,8 @@ class Backend(Protocol):
     def missing_credentials(self, session_ref, project=None): ...
 
 
-def get_backend(cfg: dict) -> Service:
-    db = Database.open(cfg)
+def get_backend(cfg: dict, budget_ms: int | None = None) -> Service:
+    db = Database.open(cfg, budget_ms)
     user = cfg.get("user") or {}
     name = user.get("name") or getpass.getuser()
     return Service.for_local_user(db, name, user.get("email"))

@@ -317,7 +317,8 @@ def _names_ui(ti: Any) -> bool:
     return False
 
 
-_A = r"\bassay[\"']?\s+"
+RAIL_BUDGET_MS = 2000  # the phase rail's connect, statement and lock time budget: it must never hold up a command
+_A = r"(?:^\s*|[;&|(\n]\s*|/)assay[\"']?\s+"  # command position only: not inside a quoted argument
 IMPLICIT_PHASES: list[tuple[re.Pattern, str]] = [
     (re.compile(_A + r"test\s+(draft|revise)\b"), "test_design"),
     (re.compile(_A + r"kb\s+(propose|revise)\b"), "knowledge"),
@@ -339,7 +340,7 @@ def implicit_phase(command: str) -> str | None:
     return None
 
 
-def _log_implicit_phase(payload: dict, context: dict | None, backend_factory: Callable[[], Any]) -> None:
+def _log_implicit_phase(payload: dict, context: dict | None, get_svc: Callable[[], Any]) -> None:
     """The phase rail: log the phase a mapped assay command implies, for skills that forget to. Never changes the
     decision and never raises; connects to the database only when the command maps."""
     try:
@@ -349,16 +350,17 @@ def _log_implicit_phase(payload: dict, context: dict | None, backend_factory: Ca
         if not phase:
             return
         ctx = context or {}
-        key = issue_key(payload) or ctx.get("item")
+        key = ctx.get("item") or issue_key(payload)  # a bound agent's own item wins over keys in its command text
         if not key:
             return
-        backend_factory().log_phase(key, phase, agent_run_id=ctx.get("agent_run_id"), implicit=True,
+        get_svc().log_phase(key, phase, agent_run_id=ctx.get("agent_run_id"), implicit=True,
                                     project=ctx.get("project"))
     except Exception:
         return
 
 
-def pre_tool_use(payload: dict, policy: dict, backend_factory: Callable[[], Any]) -> Decision:
+def pre_tool_use(payload: dict, policy: dict, backend_factory: Callable[[], Any],
+                 rail_factory: Callable[[], Any] | None = None) -> Decision:
     tool = str(payload.get("tool_name") or "")
     profile, context = _subagent(payload)
     if profile != "main" and tool == "Bash":
@@ -392,7 +394,7 @@ def pre_tool_use(payload: dict, policy: dict, backend_factory: Callable[[], Any]
 
     applicable = [r for r in rules["require"] if _matches(names, r.get("tools") or [])]
     if not applicable:
-        _log_implicit_phase(payload, context, backend_factory)
+        _log_implicit_phase(payload, context, rail_factory or backend_factory)
         return Decision(True)
     try:
         svc = backend_factory()
@@ -431,7 +433,7 @@ def pre_tool_use(payload: dict, policy: dict, backend_factory: Callable[[], Any]
                 return deny(SETUP_MSG.format(reason=reason))
         if gate not in gates:
             return deny(message)
-    _log_implicit_phase(payload, context, backend_factory)
+    _log_implicit_phase(payload, context, lambda: svc)  # reuse the backend the gate check already built
     return Decision(True)
 
 
@@ -446,11 +448,15 @@ def _gates_in_active_project(svc, key: str):
         return None
 
 
-def _default_backend():
+def _default_backend(budget_ms: int | None = None):
     from assay import config
     from assay.backend import get_backend
 
-    return get_backend(config.load())
+    return get_backend(config.load(), budget_ms)
+
+
+def _rail_backend():
+    return _default_backend(RAIL_BUDGET_MS)
 
 
 def import_legacy_marker(backend_factory: Callable[[], Any]) -> None:
@@ -578,7 +584,7 @@ def main(argv: list[str]) -> int:
         payload = {}
     if event == "pre-tool-use":
         try:
-            decision = pre_tool_use(payload, load_policy(), _default_backend)
+            decision = pre_tool_use(payload, load_policy(), _default_backend, _rail_backend)
         except Exception as exc:  # a broken hook must not silently open a gate
             sys.stderr.write(f"[assay gate] hook error: {exc}\n")
             return 2

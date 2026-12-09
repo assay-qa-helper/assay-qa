@@ -742,3 +742,70 @@ def test_phase_rail_subagent_uses_binding(svc, project, db):
     assert d.allow
     (row,) = _phases(db)
     assert row["phase"] == "knowledge" and str(row["agent_run_id"]) == str(run.id)
+
+
+def test_implicit_phase_command_position_only():
+    for cmd in ['echo "assay test draft"', 'git commit -m "assay run start x"', "echo assay kb propose"]:
+        assert hooks.implicit_phase(cmd) is None, cmd
+    for cmd in ['"${CLAUDE_PLUGIN_ROOT}/bin/assay" test draft ACME-12 --file t.json', "cd x && assay run start T --version 1",
+                "./bin/assay kb propose --file k.json", "ls; assay bug draft ACME-12", "(assay test revise T --base-version 1)"]:
+        assert hooks.implicit_phase(cmd), cmd
+
+
+def test_phase_rail_bound_agent_logs_on_its_own_item(svc, project, db):
+    own = svc.open_session("ACME", "ACME-12", "A", "analysis")
+    svc.open_session("ACME", "ACME-99", "B", "analysis")
+    run = svc.start_agent_run("ACME", "explorer", "ACME-12", "story", own.key, None)
+    _bound("a8", "explorer", run_id=str(run.id))
+    cmd = "assay kb propose --file k.json  # mentions ACME-99"
+    assert decide(bash(cmd, agent_id="a8", agent_type="assay:explorer"), svc).allow
+    with db.connect() as conn:
+        (row,) = conn.execute("select s.subject_ref as key from session_events e join sessions s on s.id = e.session_id "
+                              "where e.kind = 'phase'").fetchall()
+    assert row["key"] == "ACME-12"
+
+
+def test_phase_rail_reuses_gate_backend(svc, project):
+    svc.open_session("ACME", "ACME-12", "A", "analysis")
+    calls = []
+
+    def rail():
+        calls.append(1)
+        return svc
+    call = {"tool_name": "mcp__youtrack__add_issue_comment", "tool_input": {"issueId": "ACME-12", "text": "hi"}}
+    svc.approve_gate("ACME-12", "tracker_write")
+    assert hooks.pre_tool_use(call, POLICY, lambda: svc, rail).allow
+    assert calls == []
+
+
+def test_rail_database_has_a_time_budget(db):
+    from assay.storage.db import Database
+
+    budgeted = Database(db.uri, None, budget_ms=1500)
+    with budgeted.connect() as conn:
+        assert conn.execute("show statement_timeout").fetchone()["statement_timeout"] == "1500ms"
+        assert conn.execute("show lock_timeout").fetchone()["lock_timeout"] == "1500ms"
+    with db.connect() as conn:  # the default for every other caller is untouched
+        assert conn.execute("show statement_timeout").fetchone()["statement_timeout"] == "0"
+
+
+def test_rail_connect_timeout_passed(monkeypatch):
+    import psycopg
+    from assay.errors import Unavailable
+    from assay.storage.db import Database
+
+    seen = {}
+
+    def fake(uri, **kw):
+        seen.update(kw)
+        raise psycopg.OperationalError("down")
+    monkeypatch.setattr(psycopg, "connect", fake)
+    with pytest.raises(Unavailable):
+        with Database("postgresql://x@10.255.255.1/d", None, budget_ms=2000).connect():
+            pass
+    assert seen["connect_timeout"] == 2
+    seen.clear()
+    with pytest.raises(Unavailable):
+        with Database("postgresql://x@10.255.255.1/d").connect():
+            pass
+    assert "connect_timeout" not in seen
