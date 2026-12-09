@@ -40,12 +40,16 @@ def _db_status(db: Database, mode: str) -> dict:
         schema = conn.execute("select coalesce(max(version), 0) as v from schema_migrations").fetchone()["v"] \
             if has("schema_migrations") else 0
         projects = conn.execute("select count(*) as n from projects").fetchone()["n"] if has("projects") else 0
+        imported = [{"project": r["key"], "note": r["archive_note"]} for r in conn.execute(
+            """select key, archive_note from projects where archived_at is not null
+               and (archive_note like 'imported into %%' or archive_note like 'merged into %%') order by key""")
+            ] if has("projects") else []
         size = conn.execute("select pg_database_size(current_database()) as n").fetchone()["n"]
         blob = conn.execute("select coalesce(sum(size_bytes), 0)::bigint as n from evidence_blobs").fetchone()["n"] \
             if has("evidence_blobs") else 0
     return {"mode": mode, "url": redact(db.uri), "server_version": version, "schema_version": int(schema),
             "latest_schema": migrate._migrations()[-1][0], "projects": int(projects), "size_bytes": int(size),
-            "blob_bytes": int(blob)}
+            "blob_bytes": int(blob), "imported": imported}
 
 
 def status(cfg: dict, db: Database | None = None) -> dict:
@@ -162,7 +166,63 @@ def use(target: str, url: str | None = None, allow_missing_evidence: bool = Fals
     result = {"from": result_from, "to": after}
     if skipped:
         result["sync_skipped"] = skipped
+    # The report never fails the switch, which is already done.
+    here_db = Database(new, new_pw, connect_timeout=CONNECT_TIMEOUT) if new != "local" \
+        else Database.open({**cfg, "database_url": None})
+    left_db = None
+    if new != current:
+        left_db = Database(current, current_pw, connect_timeout=CONNECT_TIMEOUT) if current != "local" \
+            else Database.open({**cfg, "database_url": None})
+    result.update(report(here_db, left_db, cfg.get("active_project")))
     return result
+
+
+def project_summaries(db: Database) -> list[dict]:
+    """Every project of a database (archived ones too, marked): key, name, test and knowledge counts."""
+    with db.connect() as conn:
+        rows = conn.execute("""
+            select p.key, p.name, p.archived_at, p.archive_note,
+                   (select count(*) from tests t where t.project_id = p.id) as tests,
+                   (select count(*) from knowledge_items i where i.project_id = p.id
+                     and i.retired_at is null) as knowledge
+            from projects p order by p.key""").fetchall()
+    return [{"key": r["key"], "name": r["name"], "tests": int(r["tests"]), "knowledge": int(r["knowledge"]),
+             "archived": r["archived_at"] is not None, "archive_note": r["archive_note"]} for r in rows]
+
+
+def suggest_imports(here: list[dict], left: list[dict]) -> list[str]:
+    """One dry-run import command per live project of the database just left: onto the project with the same key,
+    else with the same name, else as a new project. Nothing is copied by suggesting."""
+    live = [p for p in here if not p["archived"]]
+    keys = {p["key"] for p in live}
+    names = {" ".join(p["name"].lower().split()): p["key"] for p in reversed(live)}
+    out = []
+    for p in left:
+        if p["archived"]:
+            continue
+        dst = p["key"] if p["key"] in keys else names.get(" ".join(p["name"].lower().split()), "new")
+        out.append(f"assay import --from previous --map {p['key']}={dst} --dry-run")
+    return out
+
+
+def report(here_db: Database, left_db: Database | None, active_project: str | None) -> dict:
+    """What the switch leaves: the projects here, the projects of the database just left, whether the active project
+    exists here, and the import commands that would bring the left ones over. A left database that cannot be read
+    adds `left_unreadable`; reading either one never raises."""
+    out: dict = {"projects": {"here": [], "left": []}, "active_project_missing": False, "suggestions": []}
+    try:
+        out["projects"]["here"] = project_summaries(here_db)
+    except Exception as exc:  # noqa: BLE001 - a report must not fail a switch
+        out["here_unreadable"] = str(exc)
+    if active_project and "here_unreadable" not in out:
+        out["active_project_missing"] = active_project not in {p["key"] for p in out["projects"]["here"]}
+    if left_db is not None:
+        try:
+            out["projects"]["left"] = project_summaries(left_db)
+        except Exception as exc:  # noqa: BLE001
+            out["left_unreadable"] = f"the database just left could not be read: {exc}"
+        out["suggestions"] = suggest_imports(out["projects"]["here"], out["projects"]["left"])
+    return out
 
 
 def open_other(which: str) -> Database:

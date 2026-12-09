@@ -7,7 +7,7 @@ from pathlib import Path
 from assay import config
 from assay.backend import get_backend
 from assay.cli import arg
-from assay.errors import Invalid
+from assay.errors import Invalid, NotFound
 
 PROJECT_ARG = arg("--project", default=None, help="project key (default: active project)")
 
@@ -22,9 +22,17 @@ def backend():
 
 
 def project_key(args) -> str:
-    key = getattr(args, "project", None) or config.load().get("active_project")
+    given = getattr(args, "project", None)
+    if given:
+        return given
+    key = config.load().get("active_project")
     if not key:
         raise Invalid("no project given and no active project; run: assay project use KEY")
+    try:
+        backend().get_project(key)
+    except NotFound:
+        raise Invalid(f"active project {key} does not exist in this database; "
+                      "choose one with: assay project use KEY") from None
     return key
 
 
