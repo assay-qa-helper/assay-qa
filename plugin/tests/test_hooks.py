@@ -765,17 +765,25 @@ def test_phase_rail_bound_agent_logs_on_its_own_item(svc, project, db):
     assert row["key"] == "ACME-12"
 
 
-def test_phase_rail_reuses_gate_backend(svc, project):
+def test_phase_rail_reuses_gate_backend(svc, project, db):
+    import copy
+
     svc.open_session("ACME", "ACME-12", "A", "analysis")
-    calls = []
+    policy = copy.deepcopy(POLICY)  # a gated Bash command that also maps to a phase: gate every main Bash call
+    policy["profiles"]["main"]["require"][0]["tools"] = ["Bash"]
+    svc.approve_gate("ACME-12", "tracker_write")
+    gate_calls, rail_calls = [], []
+
+    def gate():
+        gate_calls.append(1)
+        return svc
 
     def rail():
-        calls.append(1)
+        rail_calls.append(1)
         return svc
-    call = {"tool_name": "mcp__youtrack__add_issue_comment", "tool_input": {"issueId": "ACME-12", "text": "hi"}}
-    svc.approve_gate("ACME-12", "tracker_write")
-    assert hooks.pre_tool_use(call, POLICY, lambda: svc, rail).allow
-    assert calls == []
+    assert hooks.pre_tool_use(bash("assay test draft ACME-12 --file t.json"), policy, gate, rail).allow
+    assert gate_calls == [1] and rail_calls == []  # the rail used the gate's backend: no second factory call
+    assert [r["phase"] for r in _phases(db)] == ["test_design"]
 
 
 def test_rail_database_has_a_time_budget(db):
@@ -862,16 +870,45 @@ def test_phase_rail_end_to_end_with_the_real_rail_backend(svc, project, db, pg_d
     assert [r["phase"] for r in _phases(db)] == ["test_design"]
 
 
-def test_subagent_may_record_observed_flag_only():
-    ok = "assay flag set new-sharing on --env staging --observed-run 3f2a --note seen"
-    assert decide(bash(ok, **SUB)).allow
+EXEC = {"agent_id": "ae1", "agent_type": "assay:test-executor"}
+
+
+def test_only_the_bound_executor_may_record_observed_flag():
+    _bound("ae1", "test-executor")
+    ok = "assay flag set new-sharing on --env staging --observed-run 3f2a --agent-run r1 --note seen"
+    assert decide(bash(ok, **EXEC)).allow
     for cmd in ["assay flag set new-sharing on --env staging", "assay flag set x off --env prod && echo --observed-run"]:
-        assert not decide(bash(cmd, **SUB)).allow, cmd
+        assert not decide(bash(cmd, **EXEC)).allow, cmd  # declared states stay with the user
     assert decide(bash("assay flag set new-sharing on --env staging")).allow  # main may declare
+    assert decide(bash("assay flag list", **EXEC)).allow
+
+
+@pytest.mark.parametrize("agent", ["tech-analyst", "test-reviewer", "explorer", "analyst", "designer"])
+def test_other_agents_cannot_set_flags(agent):
+    aid = "af-" + agent
+    _bound(aid, agent)
+    for cmd in ["assay flag set x on --env prod --observed-run 3f2a9c", '"${CLAUDE_PLUGIN_ROOT}/bin/assay" flag set x on --env prod']:
+        assert not decide(bash(cmd, agent_id=aid, agent_type="assay:" + agent)).allow, (agent, cmd)
+    assert decide(bash("assay flag list", agent_id=aid, agent_type="assay:" + agent)).allow
+
+
+def test_unknown_subagent_cannot_set_flags():
+    assert not decide(bash("assay flag set x on --observed-run 3f2a9c", **SUB)).allow
     assert decide(bash("assay flag list", **SUB)).allow
 
 
-def test_subagent_observed_run_needs_a_value():
+def test_executor_observed_run_needs_a_value():
+    _bound("ae1", "test-executor")
     for cmd in ['assay flag set x on --env prod --note "--observed-run"', "assay flag set x on --env prod --observed-run"]:
-        assert not decide(bash(cmd, **SUB)).allow, cmd
-    assert decide(bash("assay flag set x on --observed-run=3f2a9c", **SUB)).allow
+        assert not decide(bash(cmd, **EXEC)).allow, cmd
+    assert decide(bash("assay flag set x on --observed-run=3f2a9c", **EXEC)).allow
+
+
+def test_bound_agent_must_pass_agent_run_to_log_a_phase():
+    _bound("ap1", "explorer", run_id="r-phase-1")
+    ex = {"agent_id": "ap1", "agent_type": "assay:explorer"}
+    d = decide(bash("assay session phase ACME-12 exploration --step survey", **ex))
+    assert not d.allow and "--agent-run r-phase-1" in d.message
+    assert decide(bash("assay session phase ACME-12 exploration --agent-run r-phase-1", **ex)).allow
+    assert decide(bash("assay session phase ACME-12 exploration")).allow  # the main session logs as itself
+    assert decide(bash("assay session phase ACME-12 exploration", **SUB)).allow  # an unbound user subagent is not bound

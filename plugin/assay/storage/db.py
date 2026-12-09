@@ -23,7 +23,9 @@ class Database:
         self.uri = uri
         self._password = password
         # An optional time budget for callers that must never hang (the hook's phase rail): a connect timeout and
-        # transaction-local statement and lock timeouts. None (the default) changes nothing.
+        # transaction-local statement and lock timeouts. None (the default) changes nothing. The budget applies to each
+        # connection and each statement separately, not to a whole hook call; the gated hook path reuses the gate
+        # check's own (unbudgeted) backend for the rail instead.
         self.budget_ms = budget_ms
 
     @classmethod

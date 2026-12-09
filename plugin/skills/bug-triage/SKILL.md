@@ -68,7 +68,9 @@ and I capture, (C) file it as described. Otherwise continue silently.
 
 ## 5. Classify
 
-Propose, each with a one-line reason:
+First, a failure whose step reason says `matches planned vN behind flag F` is **test needs change**, not a
+bug: the product shows the planned behaviour, so draft no bug. Tell the user, and offer to mark the test
+`assay test needs-change`. Otherwise propose, each with a one-line reason:
 - **Category** (when the project has a category field): regression (worked before), requirement not
   met, incomplete requirement, implementation defect, environment-specific, edge case, testing gap,
   other — mapped to the project's own values.

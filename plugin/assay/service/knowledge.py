@@ -5,7 +5,6 @@ from psycopg.types.json import Jsonb
 from assay.errors import Conflict, Invalid, NotFound
 from assay.models import Citation, KnowledgeRevision, RefTarget, parse_ref
 from assay.service.base import ServiceBase
-from assay.service.flags import latest_flag_states
 
 KNOWLEDGE_TYPES = ("heuristic", "flow", "locator", "check", "test_data", "environment", "help_doc", "domain_rule",
                    "page", "role", "entity")
@@ -422,25 +421,22 @@ class KnowledgeMixin(ServiceBase):
                                 "order by r.version", (iid,)).fetchall()
             return [self._revision(conn, r) for r in rows]
 
-    def _current_for_story(self, conn, project_id, story_key: str | None, environment: str | None = None) -> dict:
+    def _current_for_story(self, conn, project_id, story_key: str | None) -> dict:
         """{item_id: REV_SELECT row} of the project's current knowledge, each item's approved planned revision for
         `story_key` replacing its current revision. Approved planned = pending, planned for the story and confirmed;
         a planned revision whose `supersedes` is no longer the current revision is stale (or already activated)
         and is not used. An approved planned removal drops the item from the story's view.
-        With `environment`, an approved planned revision behind a flag also applies where the flag's latest state in
-        that environment is `on` (whatever story it is planned for); `partial` never switches it."""
+        (A run's per-environment flag view is computed on the run's steps, not here.)"""
         cur = {r["item_id"]: r for r in conn.execute(
             REV_SELECT + " where i.project_id = %s and r.id in (select id from knowledge_current)",
             (project_id,)).fetchall()}
         current = dict(cur)
-        on_flags = [f for (f, env), s in latest_flag_states(conn, project_id).items()
-                    if environment and env == environment and s["state"] == "on"]
-        if story_key or on_flags:
+        if story_key:
             for p in conn.execute(
                     REV_SELECT + " where i.project_id = %s and r.pending and r.status = 'confirmed'"
-                    " and (r.planned_for = %s or r.planned_flag = any(%s::text[]))"
+                    " and r.planned_for = %s"
                     " and not exists (select 1 from knowledge_revisions n where n.supersedes = r.id)"
-                    " order by r.version", (project_id, story_key, on_flags)).fetchall():
+                    " order by r.version", (project_id, story_key)).fetchall():
                 c = current.get(p["item_id"])
                 if c is not None and not self._is_stale(conn, p, c):
                     if p["planned_removal"]:

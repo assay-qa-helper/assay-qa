@@ -235,7 +235,7 @@ class KbCheckMixin:
     def _kb_flag_signals(self, conn, pid, planned, states) -> tuple[list[dict], list[dict]]:
         """(planned_ready entries, flags_unknown) for approved planned revisions behind a flag. Environments are those
         with official or trial runs in the last FLAG_RUN_DAYS days. `flag_on_everywhere`: the flag is `on` in every one
-        of them (at least one). `flag_removed`: a code-analysis or code-forecast source for the story says
+        of them (at least one). `flag_removed`: a code-analysis source (the real change, never a forecast) for the story says
         "flag removed: NAME". `flags_unknown`: an environment with runs and no recorded state for the flag."""
         flagged = [p for p in planned if p["planned_flag"]]
         if not flagged:
@@ -258,7 +258,7 @@ class KbCheckMixin:
                     seen_unknown.add((flag, e))
                     unknown.append({"flag": flag, "environment": e, "item": str(p["item_id"])})
             needle = re.compile(rf"flag removed:\s*{re.escape(flag)}(?![\w-]|\.[\w-])", re.I)
-            origins = [f"code-analysis:{p['planned_for']}", f"code-forecast:{p['planned_for']}"]
+            origins = [f"code-analysis:{p['planned_for']}"]  # a real change only: a forecast is not implemented yet
             if any(needle.search(s["content"] or "") for s in conn.execute(
                     "select content from sources where project_id = %s and origin = any(%s)", (pid, origins))):
                 ready.append({**base, "signal": "flag_removed"})

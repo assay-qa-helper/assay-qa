@@ -62,3 +62,14 @@ def test_cli_session_phase(svc, sess, run_cli):
     assert out["phase"]["phase"] == "challenge" and out["phase"]["step"] == "return paths"
     out = run_cli("session", "phase", "ACME-12", "challenge", "--done", "--project", "ACME")
     assert out["phase"]["done"] is True
+
+
+def test_implicit_phase_skips_closed_and_cancelled_sessions(svc, project):
+    closed = svc.open_session("ACME", "ACME-20", "A", "analysis")
+    cancelled = svc.open_session("ACME", "ACME-21", "B", "analysis")
+    assert svc.log_phase("ACME-20", "triage", implicit=True, project="ACME")
+    svc.close_session(closed.key, "ACME")
+    svc.close_session(cancelled.key, "ACME", cancel=True)
+    for ref in ("ACME-20", "ACME-21"):
+        assert svc.log_phase(ref, "execution", implicit=True, project="ACME") is None
+    assert svc.log_phase("ACME-20", "execution", project="ACME")["phase"] == "execution"  # explicit still logs

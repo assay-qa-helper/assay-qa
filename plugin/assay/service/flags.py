@@ -31,24 +31,33 @@ def flag_state_at(conn, pid, flag: str, environment: str, at) -> str | None:
 
 class FlagsMixin(ServiceBase):
     def set_flag_state(self, project: str, flag: str, environment: str | None, state: str, *, note: str | None = None,
-                       observed_run: str | None = None) -> dict:
+                       observed_run: str | None = None, agent_run_id=None) -> dict:
+        """Record a flag state. A bound agent run (`agent_run_id`) may cite only a run of its own session as evidence."""
         flag = (flag or "").strip()
         if not flag:
             raise Invalid("a flag needs a name")
         if state not in FLAG_STATES:
             raise Invalid(f"a flag state is one of {list(FLAG_STATES)}")
         environment = (environment or "").strip() or None
+        if agent_run_id and not observed_run:
+            raise Invalid("an agent run records a flag state only from a run it observed (--observed-run)")
         with self.db.connect() as conn:
             pid = self._project_row(conn, project)["id"]
             run_id, effective = None, None
             if observed_run:
-                row = conn.execute("""select r.id, r.environment, r.voided_at, r.created_at, t.project_id from runs r
+                row = conn.execute("""select r.id, r.environment, r.voided_at, r.created_at, r.session_id, t.project_id
+                                      from runs r
                                       join test_versions v on v.id = r.test_version_id join tests t on t.id = v.test_id
                                       where r.id = %s""", (self._uuid(observed_run, "run id"),)).fetchone()
                 if row and row["voided_at"]:
                     raise Invalid(f"run {observed_run} is void: a void run is not evidence")
                 if not row or row["project_id"] != pid:
                     raise Invalid(f"run {observed_run} is not a run of project {project}")
+                if agent_run_id:
+                    _, agent_session = self._provenance(conn, pid, agent_run_id)
+                    if row["session_id"] is None or row["session_id"] != agent_session:
+                        raise Invalid(f"run {observed_run} is not a run of this agent run's session: "
+                                      "record only a state a run of your own session showed")
                 if environment and environment != row["environment"]:
                     raise Invalid(f"run {observed_run} ran in {row['environment']}, not {environment}")
                 environment, run_id, effective = row["environment"], row["id"], row["created_at"]

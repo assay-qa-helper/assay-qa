@@ -139,8 +139,8 @@ class SessionsMixin(ServiceBase):
     def log_phase(self, ref: str, phase: str, *, step: str | None = None, done: bool = False, agent_run_id=None,
                   implicit: bool = False, project: str | None = None) -> dict | None:
         """Record that the caller (a person: actor plus agent run) entered `phase` in the session for `ref`.
-        With `implicit`, nothing is logged (None) when that person's latest phase is already `phase`, or when the
-        ref has no session."""
+        With `implicit`, nothing is logged (None) when that person's latest phase is already `phase`, when the
+        ref has no session, or when the session is not open."""
         if phase not in PHASES:
             raise Invalid(f"unknown phase '{phase}'; phases: {', '.join(PHASES)}")
         with self.db.connect() as conn:
@@ -150,6 +150,8 @@ class SessionsMixin(ServiceBase):
                 if implicit:
                     return None
                 raise
+            if implicit and s["lifecycle"] != "open":
+                return None  # the rail never logs into a closed or cancelled session
             run_id, _ = self._provenance(conn, s["project_id"], agent_run_id)
             if implicit:
                 last = conn.execute("""select phase from session_events

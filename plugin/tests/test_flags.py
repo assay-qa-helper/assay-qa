@@ -98,13 +98,10 @@ def test_planned_rule_applies_where_flag_on(svc, db, project):
     assert svc.get_run(staging).steps[0].rule["knowledge_revision_ids"] == [str(rule.id)]
     with db.connect() as conn:
         pid = conn.execute("select id from projects where key = 'ACME'").fetchone()["id"]
-        on = svc._current_for_story(conn, pid, None, "staging")[rule.item_id]
-        off = svc._current_for_story(conn, pid, None, "prod")[rule.item_id]
         none = svc._current_for_story(conn, pid, None)[rule.item_id]
-        story = svc._current_for_story(conn, pid, "ACME-12", "prod")[rule.item_id]
-    assert on["version"] == planned.version
-    assert off["version"] == none["version"] == rule.version
-    assert story["version"] == planned.version  # the story's own session still sees it
+        story = svc._current_for_story(conn, pid, "ACME-12")[rule.item_id]
+    assert none["version"] == rule.version  # no story: the current revision, whatever the flag says
+    assert story["version"] == planned.version  # the story's own session sees the planned one
 
 
 def test_partial_lists_both_variants(svc, db, project):
@@ -116,7 +113,7 @@ def test_partial_lists_both_variants(svc, db, project):
     assert svc.get_run(run).steps[0].rule["knowledge_revision_ids"] == [str(rule.id)]
     with db.connect() as conn:
         pid = conn.execute("select id from projects where key = 'ACME'").fetchone()["id"]
-        assert svc._current_for_story(conn, pid, None, "qa")[rule.item_id]["version"] == rule.version  # not switched
+        assert svc._current_for_story(conn, pid, None)[rule.item_id]["version"] == rule.version  # not switched
 
 
 def test_kb_check_flag_signals(svc, db, project):
@@ -163,6 +160,15 @@ def test_kb_check_flag_removed(svc, project):
     assert [(p["signal"], p["flag"]) for p in out["planned_ready"]] == [("flag_removed", FLAG)]
     svc.add_source("ACME", "code", "Impact forecast ACME-9", "flag removed: other", "code-forecast:ACME-9")
     assert len(svc.kb_check("ACME")["planned_ready"]) == 1
+
+
+def test_flag_removed_ignores_a_forecast_of_the_same_story(svc, project):
+    rule = _item(svc)
+    _plan(svc, rule)
+    svc.add_source("ACME", "code", "Impact forecast ACME-12", f"Likely.\nflag removed: {FLAG}\n", "code-forecast:ACME-12")
+    assert svc.kb_check("ACME")["planned_ready"] == []
+    svc.add_source("ACME", "code", "Impact analysis ACME-12", f"flag removed: {FLAG}\n", "code-analysis:ACME-12")
+    assert [p["signal"] for p in svc.kb_check("ACME")["planned_ready"]] == ["flag_removed"]
 
 
 def test_flag_cli(run_cli, svc, project):
@@ -256,3 +262,21 @@ def test_flag_removed_accepts_a_closing_full_stop(svc, project):
         assert svc.kb_check("ACME")["planned_ready"] == [], text
     svc.add_source("ACME", "code", "Impact analysis ACME-12", "The flag removed: new-sharing.\nNext line", "code-analysis:ACME-12")
     assert [p["signal"] for p in svc.kb_check("ACME")["planned_ready"]] == ["flag_removed"]
+
+
+def test_agent_run_may_cite_only_a_run_of_its_own_session(svc, db, project):
+    rule = _item(svc)
+    tv = _test(svc, rule)
+    mine = svc.open_session("ACME", "ACME-12", "A", "analysis")
+    svc.open_session("ACME", "ACME-13", "B", "analysis")
+    agent = svc.start_agent_run("ACME", "test-executor", "ACME-12", "story", mine.key, None)
+    own = _run(db, tv, "staging", session="ACME-12")
+    foreign = _run(db, tv, "staging", session="ACME-13")
+    loose = _run(db, tv, "staging")
+    out = svc.set_flag_state("ACME", FLAG, None, "on", observed_run=str(own), agent_run_id=str(agent.id))
+    assert out["basis"] == "observed" and out["evidence_run"] == str(own)
+    for bad in (foreign, loose):
+        with pytest.raises(Invalid, match="session"):
+            svc.set_flag_state("ACME", FLAG, None, "on", observed_run=str(bad), agent_run_id=str(agent.id))
+    with pytest.raises(Invalid, match="observed"):
+        svc.set_flag_state("ACME", FLAG, "staging", "on", agent_run_id=str(agent.id))

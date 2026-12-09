@@ -72,9 +72,15 @@ main session does that.
    - **Feature flags.** A step's `rule.planned` (in `assay run show`) lists approved planned revisions behind a
      flag and whether each `applies` in this environment (`true`, `false` or `"partial"`). When a step shows which
      variant is live (the new or the old screen, behaviour or text), record it as a fact with this run as the
-     evidence: `assay flag set <flag> on|off|partial --observed-run <run_id> --note "<what showed it>"`. For
+     evidence: `assay flag set <flag> on|off|partial --observed-run <run_id> --agent-run <your agent run id> --note "<what showed it>"`
+     (only a run of your own session is accepted). For
      `"partial"`, say in the step's `--actual` which variant you saw. Never guess a state you did not see, and
      never record one without `--observed-run`.
+   - **A failure that matches planned knowledge is not a plain failure.** When a failing step's `rule.planned`
+     has an entry whose `applies` is `true` or `"partial"` and what you saw matches that planned revision, record
+     the step's `--reason` as `matches planned vN behind flag F` (N the planned version, F the flag) instead of a
+     plain failure reason, and give what you saw in `--actual`. The main session then triages it as a test that
+     needs a change, not a bug.
    - **A login needs a stored credential.** Check `assay secret status <alias>` (or `assay credential list`).
      When it is missing, record the step with
      `assay run step <run_id> <n> --status missing_prerequisite --credential <alias>` and carry on as

@@ -317,7 +317,10 @@ def _names_ui(ti: Any) -> bool:
     return False
 
 
-RAIL_BUDGET_MS = 2000  # the phase rail's connect, statement and lock time budget: it must never hold up a command
+# The phase rail's budget: connect, statement and lock time, applied per connection and per statement (not once per hook
+# call). It is a property of the backend the rail builds (`_rail_backend`). On the gated path the rail reuses the
+# gate check's own backend instead, which is unbudgeted: that call already fails closed on its own errors.
+RAIL_BUDGET_MS = 2000
 _A = r"(?:^\s*|[;&|(\n]\s*|/)assay[\"']?\s+"  # command position only: not inside a quoted argument
 IMPLICIT_PHASES: list[tuple[re.Pattern, str]] = [
     (re.compile(_A + r"test\s+(draft|revise)\b"), "test_design"),
@@ -330,6 +333,9 @@ IMPLICIT_PHASES: list[tuple[re.Pattern, str]] = [
     (re.compile(_A + r"artifact\s+save\s[^|;&\n]*--kind\s+review\b"), "test_review"),
     (re.compile(_A + r"artifact\s+save\s[^|;&\n]*--kind\s+exploration_report\b"), "exploration"),
 ]
+
+
+PHASE_CMD = re.compile(_A + r"session\s+phase\b")
 
 
 def implicit_phase(command: str) -> str | None:
@@ -388,6 +394,10 @@ def pre_tool_use(payload: dict, policy: dict, backend_factory: Callable[[], Any]
         return deny(f"this tool is not available to the {profile} agent; return the request to the main session.")
     if tool == "Bash":
         command = str(_tool_input(payload).get("command") or "")
+        run_id = (context or {}).get("agent_run_id") if profile != "main" else None
+        if run_id and PHASE_CMD.search(command) and "--agent-run" not in command:
+            # without it the phase would be logged as the user's own person, not this agent run
+            return deny(f"log your phase with --agent-run {run_id} (assay session phase KEY PHASE --agent-run {run_id}).")
         for pat in rules["deny_bash"]:
             if re.search(pat, command):
                 return deny(f"this command is reserved for the main session (pattern {pat}).")

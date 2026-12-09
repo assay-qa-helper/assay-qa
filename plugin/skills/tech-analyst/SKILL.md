@@ -143,7 +143,8 @@ Fill **Searched** for every question that involved a search, even one with no hi
    In a delta, an unchanged SHA need not be re-read, but every carried-forward mechanism finding is
    still checked against Rule 11.
 2b. **Forecast — when `assay story changes KEY` succeeded and lists no branch or pull request.** If it
-   reports `search_failed`, say the search failed and forecast only if the user agrees. There is no diff
+   reports `search_failed`, return without a forecast and say the change search failed (you cannot ask the
+   user: you are dispatched; the main session decides whether to forecast anyway). There is no diff
    yet, so do not write steps 4–4b. Write a **forecast** instead (the same impact mode, a branch of
    it), after steps 0–2 (prior analysis, criteria, repos, existing behaviour). Per acceptance
    criterion give:

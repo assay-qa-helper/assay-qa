@@ -444,3 +444,12 @@ def test_handoff_detection_order_and_set_input():
     assert 'Automation flows <SET|PLAN key>' in text
     assert "assay set show" in text and "assay plan show" in text
     assert "never inline its mechanics" in text
+
+
+def test_failure_matching_planned_knowledge_is_a_test_change_not_a_bug():
+    executor, triage = _skill("test-executor"), _skill("bug-triage")
+    assert "matches planned vN behind flag F" in executor
+    assert "`true` or `\"partial\"`" in executor
+    assert "--agent-run <your agent run id>" in executor
+    assert "matches planned vN behind flag F" in triage
+    assert "**test needs change**, not a" in triage
