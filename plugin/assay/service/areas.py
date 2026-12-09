@@ -41,22 +41,22 @@ def _suggestion(r) -> AreaSuggestion:
 
 class AreasMixin(ServiceBase):
     def _area_row(self, conn, key: str, lock: bool = False):
-        area = conn.execute("select * from areas where key = %s" + (" for update" if lock else ""), (key,)).fetchone()
-        if not area:
-            raise NotFound(f"area {key} does not exist")
+        area = self._resolve_key(conn, "area", key, missing=f"area {key} does not exist", lock=lock)
         row = conn.execute(AREA_SELECT + " where r.area_id = %s" + LATEST, (area["id"],)).fetchone()
         return area, row
 
-    def _live_area_key(self, conn, key: str) -> str:
+    def _live_area_key(self, conn, key: str, project_id=None) -> str:
         """Follow `merged_into` from a merged area to the area that holds its content. An unknown key, or a retired
         area that was not merged, comes back unchanged for the caller to judge."""
         for _ in range(50):
-            area = conn.execute("select id from areas where key = %s", (key,)).fetchone()
-            if not area:
+            try:
+                area = self._resolve_key(conn, "area", key, project_id)
+            except NotFound:
                 return key
+            project_id = area["project_id"]  # a merged_key names an area of the same project
             cur = conn.execute(AREA_SELECT + " where r.area_id = %s" + LATEST, (area["id"],)).fetchone()
             if cur["status"] != "retired" or not cur["merged_key"]:
-                return key
+                return area["key"]
             key = cur["merged_key"]
         raise Invalid(f"area {key} sits in a merge chain that is too long or loops")
 
@@ -68,12 +68,10 @@ class AreasMixin(ServiceBase):
         """The id of a live parent area. A merged parent resolves to its target; a retired one is refused."""
         if not parent:
             return None
-        parent = self._live_area_key(conn, parent)
-        row = conn.execute("select id, project_id from areas where key = %s", (parent,)).fetchone()
-        if not row:
-            raise NotFound(f"parent area {parent} does not exist")
-        if row["project_id"] != project_id:
-            raise Invalid(f"parent area {parent} belongs to another project")
+        parent = self._live_area_key(conn, parent, project_id)
+        row = self._resolve_in_project(conn, "area", parent, project_id, f"parent area {parent} does not exist",
+                                       f"parent area {parent} belongs to another project")
+        parent = row["key"]
         self._refuse_retired(conn, parent, "parent area")
         return row["id"]
 

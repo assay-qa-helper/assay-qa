@@ -74,11 +74,10 @@ class CredentialsMixin(ServiceBase):
 
     def missing_credentials(self, session_ref: str, project: str | None = None) -> list[str]:
         """Aliases named by missing_prerequisite steps of this session's runs that are still not set here."""
-        from assay.service.sessions import resolve_session
 
         prov = secrets.provider()
         with self.db.connect() as conn:
-            s = resolve_session(conn, session_ref, project)
+            s = self._session_row(conn, session_ref, project)
             aliases = [r["credential_alias"] for r in conn.execute(
                 """select distinct rs.credential_alias from run_steps rs join runs r on r.id = rs.run_id
                    where r.session_id = %s and rs.status = 'missing_prerequisite'

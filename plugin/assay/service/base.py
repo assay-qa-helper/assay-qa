@@ -7,11 +7,45 @@ from assay.errors import Invalid, NotFound
 from assay.models import User
 from assay.storage.db import Database
 
+# Key kind -> table. The kinds are the ones `key_aliases.kind` allows.
+KIND_TABLE: dict[str, str] = {
+    "test": "tests", "area": "areas", "execution": "executions", "test_set": "test_sets",
+    "test_plan": "test_plans", "bug": "bugs", "trial_round": "trial_rounds", "session": "sessions",
+}
+
+
+def resolve_key_row(conn, kind: str, key: str, project_id: UUID | None = None,
+                    missing: str | None = None, lock: bool = False) -> tuple[dict, bool]:
+    """The row of `KIND_TABLE[kind]` that `key` names, and whether it was found through `key_aliases`.
+
+    Keys carry their project prefix, so: an exact key match in any project (more than one is ambiguous); if there is
+    none, `key_aliases.old_key` (same rule); else NotFound. With `project_id`, both lookups stay in that project.
+    `missing` replaces the default NotFound message; `lock` selects the row `for update`."""
+    table = KIND_TABLE[kind]
+    suffix = " for update" if lock else ""
+    scope, args = ("", [key]) if project_id is None else (" and project_id = %s", [key, project_id])
+    rows = conn.execute(f"select * from {table} where key = %s{scope} limit 2{suffix}", args).fetchall()
+    if len(rows) > 1:
+        raise Invalid(f"ambiguous key {key}: it exists in more than one project; pass --project")
+    if rows:
+        return rows[0], False
+    aliases = conn.execute(f"select project_id, new_key from key_aliases where kind = %s and old_key = %s{scope} "
+                           "limit 2", [kind, *args]).fetchall()
+    if len(aliases) > 1:
+        raise Invalid(f"ambiguous key {key}: it is an old key in more than one project; pass --project")
+    if aliases:
+        row = conn.execute(f"select * from {table} where project_id = %s and key = %s{suffix}",
+                           (aliases[0]["project_id"], aliases[0]["new_key"])).fetchone()
+        if row:
+            return row, True
+    raise NotFound(missing or f"{kind.replace('_', ' ')} '{key}' not found")
+
 
 class ServiceBase:
     def __init__(self, db: Database, actor: User):
         self.db = db
         self.actor = actor
+        self.alias_hits: list[tuple[str, str]] = []  # (old key, new key) for every key resolved through an alias
 
     @staticmethod
     def _uuid(value, what: str = "id") -> UUID:
@@ -25,4 +59,23 @@ class ServiceBase:
         row = conn.execute("select * from projects where key = %s", (key,)).fetchone()
         if not row:
             raise NotFound(f"project '{key}' does not exist; create it with: assay project create {key} --name ...")
+        return row
+
+    def _resolve_in_project(self, conn, kind: str, key: str, project_id: UUID, missing: str, elsewhere: str) -> dict:
+        """`_resolve_key` inside one project; a key that only exists in another project is refused with `elsewhere`."""
+        try:
+            return self._resolve_key(conn, kind, key, project_id, missing)
+        except NotFound:
+            try:
+                self._resolve_key(conn, kind, key)
+            except NotFound:
+                raise NotFound(missing) from None
+            raise Invalid(elsewhere) from None
+
+    def _resolve_key(self, conn, kind: str, key: str, project_id: UUID | None = None,
+                     missing: str | None = None, lock: bool = False) -> dict:
+        """The row `key` names (see `resolve_key_row`); an alias hit is recorded in `self.alias_hits`."""
+        row, via_alias = resolve_key_row(conn, kind, key, project_id, missing, lock)
+        if via_alias and (key, row["key"]) not in self.alias_hits:
+            self.alias_hits.append((key, row["key"]))
         return row

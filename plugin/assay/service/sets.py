@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import re
 
-from assay.errors import Invalid, NotFound
+from assay.errors import Invalid
 from assay.models import TestPlan, TestSet
 from assay.service.base import ServiceBase
 from assay.service.executions import FINAL_VERDICT, ITEM_VERDICT
@@ -26,10 +26,9 @@ class SetsPlansMixin(ServiceBase):
                        row["author"], row["created_at"], row["archived_at"] is not None)
 
     def _set_row(self, conn, key: str, lock: bool = False):
-        row = conn.execute(SET_SELECT + " where s.key = %s" + (" for update of s" if lock else ""), (key,)).fetchone()
-        if not row:
-            raise NotFound(f"set {key} does not exist")
-        return row
+        s = self._resolve_key(conn, "test_set", key, missing=f"set {key} does not exist")
+        return conn.execute(SET_SELECT + " where s.id = %s" + (" for update of s" if lock else ""),
+                            (s["id"],)).fetchone()
 
     def create_set(self, project: str, name: str, description: str = "", area: str | None = None) -> TestSet:
         with self.db.connect() as conn:
@@ -41,11 +40,8 @@ class SetsPlansMixin(ServiceBase):
         p = self._project_row(conn, project)
         area_id = None
         if area:
-            a = conn.execute("select id, project_id from areas where key = %s", (area,)).fetchone()
-            if not a:
-                raise NotFound(f"area {area} does not exist")
-            if a["project_id"] != p["id"]:
-                raise Invalid(f"area {area} belongs to another project")
+            a = self._resolve_in_project(conn, "area", area, p["id"], f"area {area} does not exist",
+                                         f"area {area} belongs to another project")
             area_id = a["id"]
         conn.execute("select id from projects where id = %s for update", (p["id"],))
         seq = conn.execute("select coalesce(max(seq), 0) + 1 as n from test_sets where project_id = %s",
@@ -68,12 +64,8 @@ class SetsPlansMixin(ServiceBase):
         """Resolve the tests, checking all of them before anything is changed."""
         rows = []
         for key in dict.fromkeys(test_keys):
-            t = conn.execute("select id, key, project_id from tests where key = %s", (key,)).fetchone()
-            if not t:
-                raise NotFound(f"test {key} does not exist")
-            if t["project_id"] != s["project_id"]:
-                raise Invalid(f"test {key} belongs to another project than set {s['key']}")
-            rows.append(t)
+            rows.append(self._resolve_in_project(conn, "test", key, s["project_id"], f"test {key} does not exist",
+                                                 f"test {key} belongs to another project than set {s['key']}"))
         return rows
 
     def add_to_set(self, set_key: str, test_keys: list[str]) -> TestSet:
@@ -175,11 +167,9 @@ class SetsPlansMixin(ServiceBase):
                         row["author"], row["created_at"], row["archived_at"] is not None)
 
     def _plan_row(self, conn, key: str, lock: bool = False):
-        row = conn.execute(PLAN_SELECT + " where pl.key = %s" + (" for update of pl" if lock else ""),
-                           (key,)).fetchone()
-        if not row:
-            raise NotFound(f"plan {key} does not exist")
-        return row
+        pl = self._resolve_key(conn, "test_plan", key, missing=f"plan {key} does not exist")
+        return conn.execute(PLAN_SELECT + " where pl.id = %s" + (" for update of pl" if lock else ""),
+                            (pl["id"],)).fetchone()
 
     def create_plan(self, project: str, name: str, description: str = "",
                     links: list[tuple[str, str]] = ()) -> TestPlan:
@@ -224,16 +214,11 @@ class SetsPlansMixin(ServiceBase):
             if m.group(1) == "S":
                 if not allow_sets:
                     raise Invalid(f"{key} is a set: plans hold tests; remove the tests")
-                row = conn.execute("select id, key from test_sets where key = %s", (key,)).fetchone()
-                if not row:
-                    raise NotFound(f"set {key} does not exist")
+                row = self._resolve_key(conn, "test_set", key, plan["project_id"], f"set {key} does not exist")
                 out.extend(conn.execute("""select t.id, t.key from test_set_members m join tests t on t.id = m.test_id
                                            where m.set_id = %s order by t.seq""", (row["id"],)).fetchall())
             else:
-                row = conn.execute("select id, key from tests where key = %s", (key,)).fetchone()
-                if not row:
-                    raise NotFound(f"test {key} does not exist")
-                out.append(row)
+                out.append(self._resolve_key(conn, "test", key, plan["project_id"], f"test {key} does not exist"))
         return out
 
     def add_to_plan(self, plan_key: str, keys: list[str]) -> TestPlan:

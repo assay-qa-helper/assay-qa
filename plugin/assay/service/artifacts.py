@@ -14,7 +14,6 @@ from assay.errors import Invalid, NotFound
 from assay.models import Artifact, ArtifactVersion, RefTarget, parse_ref
 from assay.secrets import known_values, scrub
 from assay.service.base import ServiceBase
-from assay.service.sessions import resolve_session
 
 KINDS = ("analysis", "grooming", "test_design", "review", "coverage", "pr_check", "handoff_spec",
          "execution_report", "exploration_report", "note", "kb_check")
@@ -89,7 +88,7 @@ class ArtifactsMixin(ServiceBase):
             if not isinstance(texts, list) or not all(isinstance(t, str) for t in texts):
                 raise Invalid(f"data.findings[{i}].refs must be a list of strings")
             for text in texts:
-                target, rel = parse_ref(text, lambda kind, key: self._resolve_key(conn, project_id, kind, key))
+                target, rel = parse_ref(text, lambda kind, key: self._resolve_ref_key(conn, project_id, kind, key))
                 out.append((target, rel, f"finding:{finding.get('id', i)}"))
         return out
 
@@ -128,7 +127,7 @@ class ArtifactsMixin(ServiceBase):
                 art_id, version, key = row["id"], row["version"] + 1, row["key"]
             else:
                 if session:
-                    session_id = resolve_session(conn, session, project)["id"]
+                    session_id = self._session_row(conn, session, project)["id"]
                 else:
                     session_id = run_session
                     if session_id is None:
@@ -201,7 +200,7 @@ class ArtifactsMixin(ServiceBase):
             where, params = ["a.project_id = %s"], [p["id"]]
             if session:
                 where.append("a.session_id = %s")
-                params.append(resolve_session(conn, session, project)["id"])
+                params.append(self._session_row(conn, session, project)["id"])
             if kind:
                 where.append("a.kind = %s")
                 params.append(kind)
@@ -326,7 +325,7 @@ class ArtifactsMixin(ServiceBase):
 
     def _draft_imported(self, session: str, project: str, digest: str) -> str | None:
         with self.db.connect() as conn:
-            sid = resolve_session(conn, session, project)["id"]
+            sid = self._session_row(conn, session, project)["id"]
             row = conn.execute("""select a.key from artifacts a join artifact_versions v on v.artifact_id = a.id
                                   where a.session_id = %s and a.kind = 'pr_check'
                                     and (v.data->>'sha256' = %s

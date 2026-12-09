@@ -12,8 +12,13 @@ from assay.errors import Invalid
 PROJECT_ARG = arg("--project", default=None, help="project key (default: active project)")
 
 
+BACKENDS: list = []  # the services this command created; the CLI reads their alias_hits after the handler runs
+
+
 def backend():
-    return get_backend(config.load())
+    svc = get_backend(config.load())
+    BACKENDS.append(svc)
+    return svc
 
 
 def project_key(args) -> str:

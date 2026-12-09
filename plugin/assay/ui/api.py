@@ -108,10 +108,14 @@ def _filters(query: dict) -> dict:
 # ---- reads ----
 
 def _test_detail(svc, key: str) -> dict:
+    with svc.db.connect() as conn:
+        redirect = queries.alias_redirect(conn, "test", key)
+    if redirect:  # an old key: the page follows to the test's new key
+        return redirect
     latest = svc.get_test(key)
     versions = [{"version": v.version, "status": v.status} for v in svc.test_history(key)]
     with svc.db.connect() as conn:
-        tid = conn.execute("select id from tests where key = %s", (key,)).fetchone()["id"]
+        tid = queries.resolve_key(conn, "test", key)["id"]
         sets = queries._memberships(conn, "test_set_members", "set_id", "test_id", "test_sets", [tid]).get(tid, [])
         plans = queries._memberships(conn, "test_plan_entries", "plan_id", "ref_id", "test_plans", [tid]).get(tid, [])
         areas = svc._areas_of(conn, tid)
@@ -138,21 +142,23 @@ def _summary(svc, key: str) -> dict:
 def _plan(svc, key: str) -> dict:
     """The plan, its tests (with when each was added), where it stands, and its rounds; each round lists its reruns
     (sub-executions)."""
-    history = _plain(svc.plan_history(key))
+    plan = svc.get_plan(key)  # an old key resolves to the plan's new one
+    history = _plain(svc.plan_history(plan.key))
     with svc.db.connect() as conn:
+        pid = queries.resolve_key(conn, "test_plan", plan.key, svc._project_row(conn, plan.project_key)["id"])
         added = {r["key"]: r["added_at"] for r in conn.execute(
             """select t.key, e.added_at from test_plan_entries e join tests t on t.id = e.ref_id
-               join test_plans pl on pl.id = e.plan_id where pl.key = %s""", (key,))}
+               where e.plan_id = %s""", (pid["id"],))}
         rows = conn.execute("""select pe.key as parent, e.key from executions e
                                join executions pe on pe.id = e.parent_execution_id
-                               where pe.key = any(%s) order by e.created_at, e.seq""",
-                            ([r["execution"] for r in history],)).fetchall()
+                               where pe.key = any(%s) and pe.project_id = %s order by e.created_at, e.seq""",
+                            ([r["execution"] for r in history], pid["project_id"])).fetchall()
     reruns: dict[str, list[str]] = {}
     for r in rows:
         reruns.setdefault(r["parent"], []).append(r["key"])
     for r in history:
         r["reruns"] = reruns.get(r["execution"], [])
-    return {"plan": svc.get_plan(key).to_dict(), "tests": svc.plan_tests(key), "standing": svc.plan_standing(key),
+    return {"plan": plan.to_dict(), "tests": svc.plan_tests(plan.key), "standing": svc.plan_standing(plan.key),
             "history": history, "added": _plain(added)}
 
 
@@ -167,8 +173,9 @@ def _execution(svc, key: str) -> dict:
                                where run_id = any(%s::uuid[]) order by created_at, id""", (run_ids,)).fetchall()
         titles = {r["key"]: r["title"] for r in conn.execute(
             """select distinct on (v.test_id) t.key, v.title from test_versions v join tests t on t.id = v.test_id
-               where t.key = any(%s) order by v.test_id, v.version desc""",
-            (list({i.test_key for i in execution.items}),))}
+               where t.key = any(%s) and t.project_id = (select id from projects where key = %s)
+               order by v.test_id, v.version desc""",
+            (list({i.test_key for i in execution.items}), execution.project_key))}
         bugs = queries._bugs_by_run(conn, run_ids)
         summaries = queries.run_summaries(svc, conn, run_ids)
     evidence: dict[str, list[dict]] = {}

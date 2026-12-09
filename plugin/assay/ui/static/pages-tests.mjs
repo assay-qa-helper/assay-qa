@@ -285,7 +285,12 @@ export function TestDetailPage({ project, testKey }) {
   const [tab, setTab] = useState("steps");
   const [busy, setBusy] = useState(false);
   const d = state.data;
-  if (!d) return html`<${Loading} state=${state} />`;
+  // An old key (merged away) answers {redirect: new_key}; follow it to the test's page, in whichever project it lives.
+  const redirect = d && d.redirect;
+  useEffect(() => {
+    if (redirect) location.replace(`#/p/${enc(redirect.replace(/-T\d+$/, ""))}/tests/${enc(redirect)}`);
+  }, [redirect]);
+  if (!d || redirect) return html`<${Loading} state=${state} />`;
   const t = d.test;
   const marks = d.marks || {};
   const executions = execs.data ? execs.data.executions : [];

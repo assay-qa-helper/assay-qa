@@ -29,13 +29,13 @@ class TrialsMixin(ServiceBase):
                 exp_id, goal = e["id"], goal or e["goal"]
             tests = []
             for k in keys:
-                t = conn.execute("""select t.id, t.project_id, v.status from tests t
-                                    join test_versions v on v.test_id = t.id where t.key = %s
-                                    order by v.version desc limit 1""", (k,)).fetchone()
-                if not t or t["project_id"] != p["id"]:
+                t = self._resolve_key(conn, "test", k, p["id"], f"test {k} does not exist in {project}")
+                status = conn.execute("select status from test_versions where test_id = %s order by version desc limit 1",
+                                      (t["id"],)).fetchone()
+                if not status:
                     raise NotFound(f"test {k} does not exist in {project}")
-                if t["status"] != "draft":
-                    raise Invalid(f"{k} is {t['status']}; a trial round tries drafts only")
+                if status["status"] != "draft":
+                    raise Invalid(f"{k} is {status['status']}; a trial round tries drafts only")
                 tests.append(t["id"])
             conn.execute("select id from projects where id = %s for update", (p["id"],))
             seq = conn.execute("select coalesce(max(seq), 0) + 1 as n from trial_rounds where project_id = %s",
@@ -53,9 +53,7 @@ class TrialsMixin(ServiceBase):
 
     def finish_trial_round(self, key: str) -> dict:
         with self.db.connect() as conn:
-            r = conn.execute("select id, status from trial_rounds where key = %s for update", (key,)).fetchone()
-            if not r:
-                raise NotFound(f"trial round {key} does not exist")
+            r = self._resolve_key(conn, "trial_round", key, missing=f"trial round {key} does not exist", lock=True)
             if r["status"] == "finished":
                 raise Conflict(f"{key} is already finished")
             conn.execute("update trial_rounds set status = 'finished', finished_at = now() where id = %s", (r["id"],))
@@ -66,11 +64,10 @@ class TrialsMixin(ServiceBase):
             return self._trial_round(conn, key)
 
     def _trial_round(self, conn, key: str) -> dict:
+        found = self._resolve_key(conn, "trial_round", key, missing=f"trial round {key} does not exist")
         r = conn.execute("""select r.*, p.key as project_key, u.name as started_by_name from trial_rounds r
                             join projects p on p.id = r.project_id join users u on u.id = r.started_by
-                            where r.key = %s""", (key,)).fetchone()
-        if not r:
-            raise NotFound(f"trial round {key} does not exist")
+                            where r.id = %s""", (found["id"],)).fetchone()
         tests = [x["key"] for x in conn.execute(
             """select t.key from trial_round_tests rt join tests t on t.id = rt.test_id
                where rt.round_id = %s order by rt.position""", (r["id"],))]
@@ -84,15 +81,15 @@ class TrialsMixin(ServiceBase):
                        "finished_at": r["finished_at"], "test_keys": tests, "run_ids": runs})
 
     def _round_for_run(self, conn, key: str, test_key: str, environment: str):
-        r = conn.execute("select id, status, environment from trial_rounds where key = %s for share",
-                         (key,)).fetchone()
-        if not r:
-            raise NotFound(f"trial round {key} does not exist")
+        found = self._resolve_key(conn, "trial_round", key, missing=f"trial round {key} does not exist")
+        r = conn.execute("select id, status, environment, project_id from trial_rounds where id = %s for share",
+                         (found["id"],)).fetchone()
         if r["status"] != "open":
             raise Conflict(f"{key} is finished; start a new trial round")
         if r["environment"] != environment:
             raise Invalid(f"{key} runs on {r['environment']}, not {environment}")
         if not conn.execute("""select 1 from trial_round_tests rt join tests t on t.id = rt.test_id
-                               where rt.round_id = %s and t.key = %s""", (r["id"], test_key)).fetchone():
+                               where rt.round_id = %s and t.key = %s and t.project_id = %s""",
+                            (r["id"], test_key, r["project_id"])).fetchone():
             raise Invalid(f"{test_key} is not one of {key}'s drafts")
         return r["id"]

@@ -8,7 +8,7 @@ from psycopg.types.json import Jsonb
 
 from assay.errors import Conflict, Invalid, NotFound
 from assay.models import GateApproval, Session
-from assay.service.base import ServiceBase
+from assay.service.base import ServiceBase, resolve_key_row
 
 GATE_RE = re.compile(r"^[a-z][a-z0-9_]{1,40}$")
 KEY_RE = re.compile(r"^[A-Z][A-Z0-9_]*-W\d+$")
@@ -75,9 +75,15 @@ def resolve_session(conn, ref: str, project: str | None = None, lock: bool = Fal
     if project:
         where, params = " and p.key = %s", [ref, project]
     if KEY_RE.match(ref):
-        row = conn.execute(S_SELECT + " where s.key = %s" + where, params).fetchone()
-        if not row:
+        prow = conn.execute("select id from projects where key = %s", (project,)).fetchone() if project else None
+        if project and not prow:
             raise _not_found(ref)
+        pid = prow["id"] if prow else None
+        try:
+            found, _ = resolve_key_row(conn, "session", ref, pid)
+        except NotFound:
+            raise _not_found(ref) from None
+        row = conn.execute(S_SELECT + " where s.id = %s", (found["id"],)).fetchone()
     else:
         rows = conn.execute(S_SELECT + " where s.subject_ref = %s" + where
                             + " order by (s.lifecycle = 'open') desc, s.created_at desc, s.seq desc", params).fetchall()
@@ -96,6 +102,13 @@ def resolve_session(conn, ref: str, project: str | None = None, lock: bool = Fal
 
 
 class SessionsMixin(ServiceBase):
+    def _session_row(self, conn, ref: str, project: str | None = None, lock: bool = False):
+        """`resolve_session`, noting in `alias_hits` a session key that was an old one."""
+        row = resolve_session(conn, ref, project, lock)
+        if KEY_RE.match(ref) and row["key"] != ref and (ref, row["key"]) not in self.alias_hits:
+            self.alias_hits.append((ref, row["key"]))
+        return row
+
     def open_session(self, project: str, subject_ref: str, flow: str, mode: str, *, subject_kind: str = "story",
                      new: bool = False, title: str | None = None) -> Session:
         state = {"flow": flow, "mode": mode, "status": "active", "agents": {}, "artifacts": {}}
@@ -145,7 +158,7 @@ class SessionsMixin(ServiceBase):
             raise Invalid(f"unknown phase '{phase}'; phases: {', '.join(PHASES)}")
         with self.db.connect() as conn:
             try:
-                s = resolve_session(conn, ref, project)
+                s = self._session_row(conn, ref, project)
             except NotFound:
                 if implicit:
                     return None
@@ -184,7 +197,7 @@ class SessionsMixin(ServiceBase):
 
     def update_session(self, ref: str, base_version: int, changes: dict, project: str | None = None) -> Session:
         with self.db.connect() as conn:
-            row = resolve_session(conn, ref, project, lock=True)
+            row = self._session_row(conn, ref, project, lock=True)
             if row["version"] != base_version:
                 raise Conflict(f"session {ref} is at version {row['version']}, not {base_version}",
                                current=_session(row).to_dict())
@@ -194,14 +207,14 @@ class SessionsMixin(ServiceBase):
 
     def get_session(self, ref: str, project: str | None = None) -> Session:
         with self.db.connect() as conn:
-            return _session(resolve_session(conn, ref, project))
+            return _session(self._session_row(conn, ref, project))
 
     def close_session(self, ref: str, project: str | None = None, cancel: bool = False,
                       aborted: list | None = None) -> Session:
         """Close or cancel a session. Cancelling aborts its running agent runs; their ids are appended to
         `aborted` when a list is given, so the caller can remove the runs' agent bindings."""
         with self.db.connect() as conn:
-            row = resolve_session(conn, ref, project, lock=True)
+            row = self._session_row(conn, ref, project, lock=True)
             if row["lifecycle"] != "open":
                 raise Invalid(f"session {row['key']} is already {row['lifecycle']}")
             conn.execute("""update sessions set lifecycle = %s, closed_at = now(), updated_by = %s, updated_at = now()
@@ -240,14 +253,14 @@ class SessionsMixin(ServiceBase):
         if not GATE_RE.match(gate or ""):
             raise Invalid("gate names are lower-case letters, digits and underscores")
         with self.db.connect() as conn:
-            s = resolve_session(conn, ref, project)
+            s = self._session_row(conn, ref, project)
             row = conn.execute("""insert into gate_approvals (session_id, gate, approver_id, note) values (%s,%s,%s,%s)
                                   returning created_at""", (s["id"], gate, self.actor.id, note)).fetchone()
         return GateApproval(gate, self.actor.name, note, row["created_at"])
 
     def gate_status(self, ref: str, project: str | None = None) -> dict[str, GateApproval]:
         with self.db.connect() as conn:
-            s = resolve_session(conn, ref, project)
+            s = self._session_row(conn, ref, project)
             rows = conn.execute("""select g.*, u.name from gate_approvals g join users u on u.id = g.approver_id
                                    where g.session_id = %s and g.cleared_at is null order by g.created_at""",
                                 (s["id"],)).fetchall()
@@ -255,7 +268,7 @@ class SessionsMixin(ServiceBase):
 
     def clear_gate(self, ref: str, gate: str, project: str | None = None) -> bool:
         with self.db.connect() as conn:
-            s = resolve_session(conn, ref, project)
+            s = self._session_row(conn, ref, project)
             n = conn.execute("""update gate_approvals set cleared_at = now()
                                 where session_id = %s and gate = %s and cleared_at is null""", (s["id"], gate)).rowcount
         return n > 0

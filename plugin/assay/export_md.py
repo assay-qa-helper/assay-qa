@@ -131,7 +131,7 @@ class _Refs:
         if _is_uuid(ident):
             return ident
         with self.svc.db.connect() as conn:
-            return str(self.svc._resolve_key(conn, self.svc._project_row(conn, self.project)["id"], kind, ident))
+            return str(self.svc._resolve_ref_key(conn, self.svc._project_row(conn, self.project)["id"], kind, ident))
 
     def _describe(self, row) -> tuple[str, str]:
         title = row["title"] or ""

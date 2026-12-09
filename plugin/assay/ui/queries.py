@@ -11,6 +11,7 @@ from datetime import datetime, timedelta, timezone
 
 from assay.errors import Invalid, NotFound
 from assay.models import REF_KINDS, _plain
+from assay.service.base import resolve_key_row
 from assay.service.runs import RUN_SELECT
 
 PAGE_SIZES = (50, 100, 200)
@@ -79,6 +80,17 @@ def _key_number(project: str, text: str) -> int | None:
         return None
     n = int(m.group(2))
     return n if n <= 2**31 - 1 else None  # beyond a Postgres integer no test can have it
+
+
+def resolve_key(conn, kind: str, key: str, project_id=None, missing: str | None = None) -> dict:
+    """The row `key` names, by the service's rule (exact key, else `key_aliases`); NotFound otherwise."""
+    return resolve_key_row(conn, kind, key, project_id, missing)[0]
+
+
+def alias_redirect(conn, kind: str, key: str) -> dict | None:
+    """{"redirect": new_key} when `key` is an old key that now names another record, else None (the page loads it)."""
+    row, via_alias = resolve_key_row(conn, kind, key)
+    return {"redirect": row["key"]} if via_alias else None
 
 
 def _project(conn, key):
@@ -282,11 +294,11 @@ def bulk(svc, project: str, action: str, selection: dict, target=None, note: str
         keys = _resolve(conn, project, selection)
         if action in ("remove_area", "move_area"):  # tests not directly in the area (e.g. only in a sub-area) are skipped
             source = target if action == "remove_area" else target["from"]
+            pid = conn.execute("select id from projects where key = %s", (project,)).fetchone()["id"]
+            src = resolve_key(conn, "area", source, pid, f"area {source} does not exist")
             members = {r["key"] for r in conn.execute(
-                """select t.key from test_areas ta join tests t on t.id = ta.test_id join areas a on a.id = ta.area_id
-                   where a.key = %s and t.key = any(%s)""", (source, keys))}
-            if not conn.execute("select 1 from areas where key = %s", (source,)).fetchone():
-                raise NotFound(f"area {source} does not exist")
+                """select t.key from test_areas ta join tests t on t.id = ta.test_id
+                   where ta.area_id = %s and t.project_id = %s and t.key = any(%s)""", (src["id"], pid, keys))}
             skipped = [k for k in keys if k not in members]
             keys = [k for k in keys if k in members]
         if keys:
@@ -550,7 +562,7 @@ def area_detail(svc, key: str) -> dict:
                      a.key as area_key
               from knowledge_current r join knowledge_items i on i.id = r.item_id join areas a on a.id = i.area_id
               where i.area_id in ({_SUB_AREAS})) x
-            order by lower(title), item_id""", {"gkey": key, "project": area.project_key}).fetchall()
+            order by lower(title), item_id""", {"gkey": area.key, "project": area.project_key}).fetchall()
         no_area_knowledge = conn.execute("""
             select count(*) as n from knowledge_items i join projects p on p.id = i.project_id
             where p.key = %s and i.area_id is null""", (area.project_key,)).fetchone()["n"]
@@ -739,8 +751,8 @@ def knowledge_detail(svc, item_id: str) -> dict:
             order by lt.seq""", (latest.item_id,)).fetchall()
         area_name = None
         if latest.area_key:
-            row = conn.execute("""select ar.name from area_revisions ar join areas a on a.id = ar.area_id
-                                  where a.key = %s order by ar.version desc limit 1""", (latest.area_key,)).fetchone()
+            row = conn.execute("""select ar.name from knowledge_items i join area_revisions ar on ar.area_id = i.area_id
+                                  where i.id = %s order by ar.version desc limit 1""", (latest.item_id,)).fetchone()
             area_name = row["name"] if row else None
         unresolved = bool(conn.execute(
             """select 1 from refs_all ra join questions qq on qq.id = ra.from_id
@@ -1077,7 +1089,8 @@ def bug_detail(svc, key: str) -> dict:
     with svc.db.connect() as conn:
         tests = conn.execute("""
             select distinct on (t.seq) t.key, v.title from tests t join test_versions v on v.test_id = t.id
-            where t.key = any(%s) order by t.seq, v.version desc""", (bug.test_keys,)).fetchall()
+            where t.key = any(%s) and t.project_id = (select id from projects where key = %s)
+            order by t.seq, v.version desc""", (bug.test_keys, bug.project_key)).fetchall()
         runs = conn.execute("""
             select r.id, t.key as test_key, v.version as test_version, r.kind, r.verdict, r.environment, r.created_at
             from runs r join test_versions v on v.id = r.test_version_id join tests t on t.id = v.test_id

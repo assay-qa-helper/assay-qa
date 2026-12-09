@@ -268,9 +268,7 @@ class FrontierMixin(ServiceBase):
 
     def mark_area_stale(self, area_key: str) -> int:
         with self.db.connect() as conn:
-            a = conn.execute("select id from areas where key = %s", (area_key,)).fetchone()
-            if not a:
-                raise NotFound(f"area {area_key} does not exist")
+            a = self._resolve_key(conn, "area", area_key, missing=f"area {area_key} does not exist")
             return conn.execute("update frontier_entries set status = 'stale' where area_id = %s and status = 'explored'",
                                 (a["id"],)).rowcount
 

@@ -144,9 +144,8 @@ class KnowledgeMixin(ServiceBase):
                                where i.id = %s""", (item_id,)).fetchone()
         run_id, session_id = self._provenance(conn, item["project_id"], agent_run_id)
         if session_id is None and session:
-            from assay.service.sessions import resolve_session
 
-            session_id = resolve_session(conn, session, item["key"])["id"]
+            session_id = self._session_row(conn, session, item["key"])["id"]
         basis = self._derive_basis(conn, citations, basis)
         actor = self.actor.id if decided else None
         rid = conn.execute("""insert into knowledge_revisions (item_id, version, title, body, status, author_id, supersedes,
@@ -162,7 +161,7 @@ class KnowledgeMixin(ServiceBase):
             conn.execute("insert into citations (revision_id, source_id, quote) values (%s,%s,%s)",
                          (rid, self._uuid(c.source_id), c.quote))
         for text in derived_from:
-            target, _ = parse_ref(text, lambda kind, key: self._resolve_key(conn, item["project_id"], kind, key))
+            target, _ = parse_ref(text, lambda kind, key: self._resolve_ref_key(conn, item["project_id"], kind, key))
             self._insert_ref(conn, item["project_id"], RefTarget("knowledge", item_id, version), "derived_from", target)
         return self._revision(conn, conn.execute(REV_SELECT + " where r.id = %s", (rid,)).fetchone())
 
