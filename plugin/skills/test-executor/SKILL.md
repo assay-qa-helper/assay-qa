@@ -89,7 +89,7 @@ main session does that.
 6. Capture the network details and run `assay run network <run_id> --dir <folder>` (driver
    reference). Never read the raw network files. Stop the video. Attach it when the verdict is not `pass`/`runnable`, or when `evidence.video` is
    `always`. A failed run without evidence is not finished.
-   **Wrong test data** (check this before choosing a verdict). When the data does not fit the test (a
+7. **Wrong test data** (check this before choosing a verdict). When the data does not fit the test (a
    precondition is not met, the wrong account or record, an expired license):
    1. Look for data that fits: `assay kb list --type test_data`, then the app's own lists and search within the
       test's preconditions. Never create or change data unless the area's action policy allows it.
@@ -97,8 +97,7 @@ main session does that.
       `assay kb propose --type test_data` with the data that worked.
    3. If not found: record the step with `--status data_issue --reason "<what was wrong; what was searched>"`,
       and finish `--verdict data_issue`. A data issue is not a failure and not a bug.
-
-7. Finish:
+8. Finish:
    - every step matched and nothing was observed → `pass`;
    - an expected result did not match → `fail`, with each difference as `--observation`;
    - the test could not be carried out (environment down, precondition missing, step blocked)
@@ -112,7 +111,7 @@ main session does that.
 
    Write what actually happened to a file and run
    `assay run finish <run_id> --verdict pass|fail|blocked|data_issue --actual-file <file> [--observation "…"]…`.
-8. Close the browser after the last test (driver reference).
+9. Close the browser after the last test (driver reference).
 
 ## Return
 
