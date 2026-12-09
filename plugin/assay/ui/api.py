@@ -218,8 +218,11 @@ def _sessions(svc, project: str, q: dict) -> dict:
         raise Invalid(f"status must be some of {list(STATUSES)}")
     rows = svc.list_sessions(project, days=_int_param(q, "days", 90), statuses=statuses,
                              subject_kind=_one(q, "kind"), person=_one(q, "person"))
+    with svc.db.connect() as conn:
+        now = queries.sessions_now(conn, [s.id for s in rows])  # one batch, not one lookup per session
     return {"sessions": [{"key": s.key, "subject_kind": s.subject_kind, "subject_ref": s.subject_ref, "title": s.title,
                           "display_status": s.display_status, "waiting": s.waiting, "running_agents": s.running_agents,
+                          "now": _plain(now[s.id]),
                           "created_by": s.created_by, "last_activity": _plain(s.updated_at)} for s in rows]}
 
 

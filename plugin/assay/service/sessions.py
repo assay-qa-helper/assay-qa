@@ -31,9 +31,11 @@ S_SELECT = """select s.*, p.key as project_key, u.name as updated_by_name, cu.na
                                            and kc.status = 'proposed')
                                         + (select count(*) from knowledge_revisions kp
                                            where kp.session_id = s.id and kp.pending and kp.decided_at is null) as n) k on true
-              left join lateral (select jsonb_agg(jsonb_build_object('agent', agent, 'item', item, 'id', id)
-                                                  order by started_at) as runs
-                                 from agent_runs where session_id = s.id and status = 'running') a on true
+              left join lateral (select jsonb_agg(jsonb_build_object('agent', r.agent, 'item', r.item, 'id', r.id,
+                                                                     'started_by', su.name)
+                                                  order by r.started_at) as runs
+                                 from agent_runs r left join users su on su.id = r.started_by
+                                 where r.session_id = s.id and r.status = 'running') a on true
               left join lateral (select jsonb_object_agg(kind, key) as by_kind
                                  from (select distinct on (kind) kind, key from artifacts
                                        where session_id = s.id order by kind, seq desc) newest) ar on true"""

@@ -1001,3 +1001,78 @@ def test_knowledge_list_row_has_pending_count(svc, project):
     svc.revise_knowledge(iid, 2, body="one")
     svc.revise_knowledge(iid, 2, body="two")
     assert q.knowledge_list(svc, "ACME")["knowledge"][0]["pending_count"] == 2
+
+
+# ---- session phases: the Now line, phase events in the timeline, who started a running agent ----
+
+def _alex(db):
+    from assay.service import Service
+
+    return Service.for_local_user(db, "alex")
+
+
+def _backdate(db, sid, who, **delta):
+    with db.connect() as conn:
+        conn.execute("""update session_events set created_at = now() - make_interval(hours => %s, mins => %s)
+                        where session_id = %s and kind = 'phase'
+                          and actor_id = (select id from users where name = %s)""",
+                     (delta.get("hours", 0), delta.get("mins", 0), sid, who))
+
+
+def test_session_now_line(svc, project, db):
+    s = svc.open_session("ACME", "ACME-12", "A", "analysis")
+    alex = _alex(db)
+    svc.log_phase("ACME-12", "grooming", step="challenging the story", project="ACME")
+    alex.log_phase("ACME-12", "exploration", project="ACME")
+    _backdate(db, s.id, "tester", mins=12)
+    page = q.session_page(svc, s.key)
+    assert [n["who"] for n in page["now"]] == ["alex", "tester"]  # newest first
+    assert page["now"][1]["phase"] == "grooming" and page["now"][1]["step"] == "challenging the story"
+    assert not any(n["stale"] for n in page["now"])
+    assert q.NOW_STALE_HOURS == 4
+    _backdate(db, s.id, "tester", hours=5)
+    now = {n["who"]: n for n in q.session_page(svc, s.key)["now"]}
+    assert now["tester"]["stale"] is True and now["alex"]["stale"] is False
+
+
+def test_now_running_agent_without_phase_and_once_with(svc, project, db):
+    s = svc.open_session("ACME", "ACME-12", "A", "analysis")
+    alex = _alex(db)
+    r1 = alex.start_agent_run("ACME", "explorer", "ACME-12", "story", s.key, None)
+    alex.start_agent_run("ACME", "analyst", "ACME-12", "story", s.key, None)
+    alex.log_phase("ACME-12", "exploration", agent_run_id=str(r1.id), project="ACME")
+    now = q.session_page(svc, s.key)["now"]
+    by_agent = {n["agent"]: n for n in now}
+    assert len(now) == 2
+    assert by_agent["explorer"]["phase"] == "exploration"
+    assert by_agent["analyst"]["phase"] == "running" and by_agent["analyst"]["who"] == "alex"
+
+
+def test_running_agent_shows_starter(svc, project, db):
+    s = svc.open_session("ACME", "ACME-12", "A", "analysis")
+    _alex(db).start_agent_run("ACME", "explorer", "ACME-12", "story", s.key, None)
+    assert svc.get_session(s.key).running_agents[0]["started_by"] == "alex"
+    assert q.session_page(svc, s.key)["session"]["running_agents"][0]["started_by"] == "alex"
+
+
+def test_timeline_has_phase_events(svc, project, db):
+    s = svc.open_session("ACME", "ACME-12", "A", "analysis")
+    alex = _alex(db)
+    run = alex.start_agent_run("ACME", "explorer", "ACME-12", "story", s.key, None)
+    svc.log_phase("ACME-12", "grooming", step="challenging the story", project="ACME")
+    alex.log_phase("ACME-12", "exploration", agent_run_id=str(run.id), project="ACME")
+    labels = [e["label"] for e in q.session_page(svc, s.key)["timeline"] if e["kind"] == "phase"]
+    assert "tester: grooming (challenging the story)" in labels
+    assert "alex's explorer: exploration" in labels
+
+
+def test_sessions_list_now_is_batched(svc, project, db):
+    from assay.ui import api
+
+    s1 = svc.open_session("ACME", "ACME-12", "A", "analysis")
+    s2 = svc.open_session("ACME", "ACME-13", "A", "analysis")
+    svc.log_phase("ACME-12", "grooming", project="ACME")
+    _alex(db).start_agent_run("ACME", "explorer", "ACME-13", "story", s2.key, None)
+    rows = {r["key"]: r for r in api._sessions(svc, "ACME", {})["sessions"]}
+    assert [n["phase"] for n in rows[s1.key]["now"]] == ["grooming"]
+    assert [(n["who"], n["phase"]) for n in rows[s2.key]["now"]] == [("alex", "running")]

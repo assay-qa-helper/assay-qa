@@ -29,6 +29,27 @@ function waitingLine(w) {
   return parts.join(" · ");
 }
 
+// "12 min ago": relative times are computed here, the server sends timestamps.
+export function ago(iso, nowMs = Date.now()) {
+  const min = Math.floor((nowMs - new Date(iso).getTime()) / 60000);
+  if (!(min >= 1)) return "just now";
+  if (min < 60) return `${min} min ago`;
+  if (min < 48 * 60) return `${Math.floor(min / 60)} h ago`;
+  return `${Math.floor(min / 1440)} d ago`;
+}
+
+// The Now line: what each person (and agent) is doing. An activity signal, not a lock; an old entry reads "last seen".
+// "Diana: grooming (challenging the story), 12 min ago · Alex's explorer: exploration, 3 min ago"
+export function nowText(n) {
+  const who = n.agent ? `${n.who}'s ${n.agent}` : n.who;
+  const phase = words(n.phase) + (n.step ? ` (${n.step})` : "");
+  return n.stale ? `${who}: last seen ${ago(n.at)} (${words(n.phase)})` : `${who}: ${phase}, ${ago(n.at)}`;
+}
+
+function NowLine({ now }) {
+  return now && now.length ? html`<div class="row now-line"><b>Now</b> ${now.map(nowText).join(" · ")}</div>` : null;
+}
+
 export function SessionsPage({ project }) {
   const me = useProject().user;
   const [on, setOn] = useState(DEFAULT_ON);
@@ -55,7 +76,7 @@ export function SessionsPage({ project }) {
         <option value="">Anyone</option>${names.map((n) => html`<option key=${n} value=${n}>${n}</option>`)}</select></label>
     </div>
     ${on.length ? html`<${Loading} state=${state}>${rows.length ? html`<table class="rows">
-      <thead><tr><th>Session</th><th>Subject</th><th>Title</th><th>Status</th><th>Waiting</th><th>Running</th>
+      <thead><tr><th>Session</th><th>Subject</th><th>Title</th><th>Status</th><th>Waiting</th><th>Running</th><th>Now</th>
         <th>Last activity</th></tr></thead>
       <tbody>${rows.map((s) => html`<tr key=${s.key}>
         <td><a href=${`#/p/${enc(project)}/sessions/${enc(s.key)}`}>${s.key}</a></td>
@@ -65,6 +86,7 @@ export function SessionsPage({ project }) {
         <td>${waitingLine(s.waiting) || html`<span class="muted">nothing</span>`}</td>
         <td>${s.running_agents.length ? s.running_agents.map((a) => `${a.agent} on ${a.item}`).join(", ")
           : html`<span class="muted">—</span>`}</td>
+        <td>${s.now && s.now.length ? s.now.map(nowText).join(" · ") : html`<span class="muted">—</span>`}</td>
         <td class="muted">${when(s.last_activity)}</td></tr>`)}</tbody></table>`
       : html`<p class="muted">No sessions match.</p>`}<//>`
       : html`<p class="muted">Choose at least one status.</p>`}
@@ -273,7 +295,8 @@ export function SessionPage({ project, sessionKey }) {
     <div class="muted crumbs"><a href=${`#/p/${enc(project)}/sessions`}>Sessions</a> › ${s.key}</div>
     <div class="headline"><h1>${s.title || s.subject_ref}</h1><${StatusPill} status=${s.display_status} /></div>
     <div class="row muted">${s.key} · ${s.subject_kind} ${s.subject_ref} · started by ${s.created_by}, ${when(s.created_at)}
-      ${s.running_agents.length ? ` · running: ${s.running_agents.map((a) => `${a.agent} on ${a.item}`).join(", ")}` : ""}</div>
+      ${s.running_agents.length ? ` · running: ${s.running_agents.map((a) => `${a.agent} on ${a.item}${a.started_by ? ` (started by ${a.started_by})` : ""}`).join(", ")}` : ""}</div>
+    <${NowLine} now=${d.now} />
     <div class="actions">
       <${ExportButton} kind="session" id=${s.key} label="Export session .md" />
       <${ExportButton} kind="questions" id=${s.key} label="Export questions .md" />

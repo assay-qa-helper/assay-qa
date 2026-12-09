@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import re
+from datetime import datetime, timedelta, timezone
 
 from assay.errors import Invalid, NotFound
 from assay.models import REF_KINDS, _plain
@@ -1235,6 +1236,39 @@ def refs_of(svc, kind: str, id) -> dict:
 KNOWN_GATES = ["analysis", "exploration", "execution", "tracker_write"]
 
 
+NOW_STALE_HOURS = 4  # a person last seen longer ago than this is shown as "last seen", not as working now
+
+
+def sessions_now(conn, session_ids) -> dict:
+    """The Now line of each session, in two queries however many sessions: each person's (actor and agent run)
+    latest phase, plus running agent runs that have not logged a phase (phase "running"). Newest first; an entry
+    older than NOW_STALE_HOURS is `stale`. Entries: {who, agent, phase, step, done, at, stale}."""
+    ids = list(session_ids)
+    out = {i: [] for i in ids}
+    if not ids:
+        return out
+    for r in conn.execute("""select distinct on (e.session_id, e.actor_id, e.agent_run_id) e.session_id,
+                                    u.name as who, r.agent, e.phase, e.step, e.done, e.created_at as at
+                             from session_events e join users u on u.id = e.actor_id
+                             left join agent_runs r on r.id = e.agent_run_id
+                             where e.session_id = any(%s) and e.kind = 'phase'
+                             order by e.session_id, e.actor_id, e.agent_run_id, e.created_at desc, e.id desc""", (ids,)):
+        out[r["session_id"]].append({k: r[k] for k in ("who", "agent", "phase", "step", "done", "at")})
+    for r in conn.execute("""select r.session_id, u.name as who, r.agent, r.started_at as at from agent_runs r
+                             join users u on u.id = r.started_by
+                             where r.session_id = any(%s) and r.status = 'running'
+                               and not exists (select 1 from session_events e where e.agent_run_id = r.id
+                                               and e.kind = 'phase')""", (ids,)):
+        out[r["session_id"]].append({"who": r["who"], "agent": r["agent"], "phase": "running", "step": None,
+                                     "done": False, "at": r["at"]})
+    cutoff = datetime.now(timezone.utc) - timedelta(hours=NOW_STALE_HOURS)
+    for entries in out.values():
+        entries.sort(key=lambda n: n["at"], reverse=True)
+        for n in entries:
+            n["stale"] = n["at"] < cutoff
+    return out
+
+
 def _timeline(conn, sid) -> list[dict]:
     """What happened in a session, newest first: one query per kind of entity."""
     out = []
@@ -1258,9 +1292,16 @@ def _timeline(conn, sid) -> list[dict]:
                              join executions e on e.id = ei.execution_id where r.session_id = %s
                              group by e.id""", (sid,)):
         out.append({"at": r["at"], "kind": "execution", "label": r["title"] or r["key"], "key": r["key"]})
-    for r in conn.execute("""select e.kind, e.created_at, u.name from session_events e join users u on u.id = e.actor_id
+    for r in conn.execute("""select e.kind, e.created_at, e.phase, e.step, u.name, r.agent
+                             from session_events e join users u on u.id = e.actor_id
+                             left join agent_runs r on r.id = e.agent_run_id
                              where e.session_id = %s""", (sid,)):
-        out.append({"at": r["created_at"], "kind": r["kind"], "label": f"{r['kind']} by {r['name']}"})
+        if r["kind"] == "phase":
+            who = f"{r['name']}'s {r['agent']}" if r["agent"] else r["name"]
+            label = f"{who}: {r['phase']}" + (f" ({r['step']})" if r["step"] else "")
+        else:
+            label = f"{r['kind']} by {r['name']}"
+        out.append({"at": r["created_at"], "kind": r["kind"], "label": label})
     out.sort(key=lambda e: e["at"], reverse=True)
     return out
 
@@ -1310,6 +1351,7 @@ def session_page(svc, key: str) -> dict:
                                 order by created_at""", (session.id,)).fetchall()
         proposals = _proposals(conn, session.id)
         timeline = _timeline(conn, session.id)
+        now = sessions_now(conn, [session.id])[session.id]
         pr_checks = _pr_checks(conn, session.id) if session.subject_kind == "story" else None
     questions = []
     all_refs = refs_of_many(svc, "question", [q["id"] for q in qrows])  # one batch, not one lookup per question
@@ -1319,7 +1361,7 @@ def session_page(svc, key: str) -> dict:
                           "refs": refs["from"] + refs["to"]})
     page = {"session": session.to_dict(), "gates": {g: a.to_dict() for g, a in gates.items()},
             "known_gates": KNOWN_GATES, "artifacts": artifacts, "questions": questions,
-            "proposals": [dict(p) for p in proposals], "timeline": timeline}
+            "proposals": [dict(p) for p in proposals], "timeline": timeline, "now": now}
     if pr_checks is not None:
         page["pr_checks"] = pr_checks
     page.update(_session_output(svc, session))

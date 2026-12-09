@@ -1883,3 +1883,22 @@ def test_knowledge_evolution_pending_visible_outside_the_item_page(evolving, svc
     assert "No session" in sessions and "Delivery fee" in sessions
     assert "proposed change beside the current rule" in approvals and "Review" in approvals
     assert "Also changes its citations, basis" in detail
+
+
+def test_session_phases_now_line_rendered(session_world, svc):
+    from assay.service import Service
+
+    w = session_world
+    alex = Service.for_local_user(svc.db, "alex")
+    svc.log_phase("ACME-7", "grooming", step="challenging the story", project="ACME")
+    alex.log_phase("ACME-7", "exploration", project="ACME")
+    alex.start_agent_run("ACME", "explorer", "ACME-7", "story", w["session"], None)
+    with svc.db.connect() as conn:
+        conn.execute("""update session_events set created_at = now() - interval '5 hours'
+                        where kind = 'phase' and actor_id = (select id from users where name = 'tester')""")
+    result = _render(w, [{"hash": f"#/p/ACME/sessions/{w['session']}"}, {"hash": "#/p/ACME/sessions"}])
+    page, listing = result["steps"]
+    for want in ("Now", "tester: last seen 5 h ago (grooming)", "alex: exploration", "grooming (challenging the story)"):
+        assert want in page["text"], want
+    assert "started by alex" in page["text"]
+    assert "alex: exploration" in listing["text"] and "last seen 5 h ago (grooming)" in listing["text"]
