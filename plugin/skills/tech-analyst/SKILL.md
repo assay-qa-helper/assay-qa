@@ -142,18 +142,23 @@ Fill **Searched** for every question that involved a search, even one with no hi
 2. **Existing behaviour first.** For each repo, pin the default branch and read the feature area.
    In a delta, an unchanged SHA need not be re-read, but every carried-forward mechanism finding is
    still checked against Rule 11.
-2b. **Forecast — when `assay story changes KEY` lists no branch or pull request.** There is no diff
+2b. **Forecast — when `assay story changes KEY` succeeded and lists no branch or pull request.** If it
+   reports `search_failed`, say the search failed and forecast only if the user agrees. There is no diff
    yet, so do not write steps 4–4b. Write a **forecast** instead (the same impact mode, a branch of
    it), after steps 0–2 (prior analysis, criteria, repos, existing behaviour). Per acceptance
    criterion give:
    - **the code that will likely change**, cited `repo@ref:file:line`;
    - **dependents**: callers, shared components, APIs, data and migrations, flags, other screens;
    - **the existing dev tests** covering those places (file and test name, or `no test`);
+   - **known defects** in the area: the story's linked bugs that concern it (read as in step 3, a light
+     pass), each labelled **Forecast:**;
    - **the test implications**: what testing must cover because of it.
    Every claim starts with **Forecast:** — it is a prediction from reading existing code, never a
    finding about a change. Save it as a code source:
    `assay source add --kind code --title "Impact forecast KEY" --origin code-forecast:KEY --content-file <file>`
-   then return the summary (criteria with the likeliest-affected areas first) and stop; steps 3 onward
+   A re-run with still no change reads the newest forecast first (`assay source find --origin
+   code-forecast:KEY`) and reports what moved since it (a forecast delta: refs that moved, items added,
+   dropped or now stale), like step 0 does for the analysis. Then return the summary (criteria with the likeliest-affected areas first) and stop; steps 3 onward
    need a change. Template:
    ```
    # Impact forecast: {KEY}
@@ -162,6 +167,7 @@ Fill **Searched** for every question that involved a search, even one with no hi
    ### {n}. {criterion verbatim}
    - **Forecast:** likely code to change — repo@ref:file:line
    - **Forecast:** dependents — callers, shared components, APIs, data and migrations, flags, other screens
+   - **Forecast:** known defects in the area
    - **Forecast:** existing dev tests covering them
    - **Forecast:** test implications
    ## Open questions

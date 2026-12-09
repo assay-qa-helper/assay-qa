@@ -75,8 +75,17 @@ def test_forecast_mode_documented():
 
 def test_feature_analyst_dispatches_forecast_when_repos_configured():
     text = _skill("feature-analyst")
-    assert "forecast" in text.lower()
-    assert "settings.code.repos" in text or "repos are configured" in text
+    assert "code-forecast:KEY" in text
+    assert "settings.code.repos" in text
+    assert "grooming" in text
+
+
+def test_forecast_guards_search_failure_reads_defects_and_deltas():
+    text = _skill("tech-analyst")
+    assert "succeeded and lists no branch or pull request" in text
+    assert "forecast only if the user agrees" in text
+    assert "known defects" in text
+    assert "forecast delta" in text
 
 
 def test_find_prior_forecast(run_cli, tmp_path):
