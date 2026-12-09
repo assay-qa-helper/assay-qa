@@ -245,3 +245,21 @@ def test_compare_columns_leave_out_key_and_bookkeeping(db):
         assert registry.compare_columns(conn, "bug_runs") == ["step", "note", "manual", "linked_by", "linked_at"]
         assert "tsv" not in registry.compare_columns(conn, "knowledge_revisions")
         assert "tsv" not in registry.compare_columns(conn, "sources")
+
+
+def test_lifecycle_columns_are_real_and_only_on_append_only(db):
+    with db.connect() as conn:
+        for name, t in registry.TABLES.items():
+            cols = {r["column_name"] for r in conn.execute(
+                "select column_name from information_schema.columns where table_schema='public' and table_name=%s",
+                (name,))}
+            for c in t.lifecycle:
+                assert c in cols, f"{name}.lifecycle lists {c}, which is not a column"
+                assert c not in t.ignore, f"{name}.{c} is both lifecycle and ignored"
+                assert c not in t.key, f"{name}.{c} is a key column"
+            if t.lifecycle:
+                assert t.merge == "append_only", f"{name} has lifecycle columns but is {t.merge}"
+        assert set(registry.lifecycle_columns("runs")) >= {"status", "verdict", "voided_at", "replaced_by"}
+        content = registry.content_columns(conn, "knowledge_revisions")
+        assert "body" in content and "title" in content and "status" not in content and "decided_at" not in content
+        assert registry.content_columns(conn, "sources") == registry.compare_columns(conn, "sources")

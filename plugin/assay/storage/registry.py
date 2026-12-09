@@ -36,6 +36,10 @@ class Table:
     # link: insert if missing. `ignore` lists bookkeeping columns left out of content hashes.
     merge: MergePolicy | None = None
     ignore: tuple[str, ...] = ()
+    # append_only tables only: the columns the service updates in place after insert (a status, a decision, a
+    # finish). Same key, content columns (compare_columns minus lifecycle) differ -> refuse the import. Content equal
+    # but lifecycle differs -> a conflict needing a decision, and `take_incoming` overwrites the lifecycle columns only.
+    lifecycle: tuple[str, ...] = ()
 
 
 _P = "project_id = ANY(%(pids)s)"
@@ -175,8 +179,8 @@ EXCLUDED: frozenset[str] = frozenset({"schema_migrations", "assay_meta", "refs_a
 
 # ---- merge policy and bookkeeping columns, per project table -------------------------------------------------------
 # (policy, columns left out of hashes). Classified from the columns and from how the service writes each table:
-# a table the service updates in place after insert (status changes, upserts) is `mutable` even where the addendum's
-# first list called it append-only (knowledge_revisions, test_versions, runs, run_steps, artifact_versions).
+# an append_only table the service still updates in place (knowledge_revisions, test_versions, runs, run_steps,
+# artifact_versions) lists those columns as `lifecycle`, below.
 _A, _M, _L = "append_only", "mutable", "link"
 _MERGE: dict[str, tuple[MergePolicy, tuple[str, ...]]] = {
     "projects": (_M, ("uid", "settings_version", "archived_at", "archived_by", "archive_note")),
@@ -203,13 +207,13 @@ _MERGE: dict[str, tuple[MergePolicy, tuple[str, ...]]] = {
     "flag_states": (_M, ()),
     "evidence": (_A, ("path",)),  # path is where this machine keeps the file; sha256 identifies the bytes
     "area_revisions": (_A, ()),
-    "knowledge_revisions": (_M, ("tsv",)),
+    "knowledge_revisions": (_A, ("tsv",)),
     "citations": (_A, ()),
     "question_links": (_L, ()),
-    "test_versions": (_M, ()),
+    "test_versions": (_A, ()),
     "test_version_knowledge": (_L, ()),
-    "runs": (_M, ()),
-    "run_steps": (_M, ()),
+    "runs": (_A, ()),
+    "run_steps": (_A, ()),
     "bug_runs": (_L, ()),
     "bug_tests": (_L, ()),
     "test_areas": (_L, ()),
@@ -222,15 +226,30 @@ _MERGE: dict[str, tuple[MergePolicy, tuple[str, ...]]] = {
     "trial_round_tests": (_L, ()),
     "frontier_sources": (_L, ()),
     "session_events": (_A, ()),
-    "artifact_versions": (_M, ()),
+    "artifact_versions": (_A, ()),
     "artifact_posts": (_A, ()),
     "approvals": (_A, ()),
     "gate_approvals": (_M, ()),
     "evidence_blobs": (_A, ("created_at",)),
     "evidence_blob_chunks": (_A, ()),
 }
+# Lifecycle columns of append_only tables, from the UPDATE statements in assay/service (file:line):
+_LIFECYCLE: dict[str, tuple[str, ...]] = {
+    # knowledge.py:372 (confirm), :381 (accept a proposal), :405 (dispute): status, decided_by, decided_at, decision_note
+    "knowledge_revisions": ("status", "decided_by", "decided_at", "decision_note"),
+    # tests.py:350 (approve) sets status; tests.py:331 (attach to a session) sets session_id and provenance
+    "test_versions": ("status", "session_id", "provenance"),
+    # artifacts.py:223 and :225 set status (superseded / approved)
+    "artifact_versions": ("status",),
+    # runs.py:283 video, video_reason; :575 status, actual, verdict, observations, finished_at;
+    # :611 voided_at, void_reason, replaced_by
+    "runs": ("video", "video_reason", "status", "actual", "verdict", "observations", "finished_at",
+             "voided_at", "void_reason", "replaced_by"),
+    # runs.py:243 upserts (on conflict do update) every result column and recorded_at
+    "run_steps": ("status", "action", "expected", "actual", "reason", "credential_alias", "data_note", "recorded_at"),
+}
 for _name, (_policy, _ignore) in _MERGE.items():
-    TABLES[_name] = replace(TABLES[_name], merge=_policy, ignore=_ignore)
+    TABLES[_name] = replace(TABLES[_name], merge=_policy, ignore=_ignore, lifecycle=_LIFECYCLE.get(_name, ()))
 del _name, _policy, _ignore
 
 
@@ -242,6 +261,16 @@ def compare_columns(conn, table: str) -> list[str]:
     rows = conn.execute("select column_name from information_schema.columns "
                         "where table_schema = 'public' and table_name = %s order by ordinal_position", (table,))
     return [r["column_name"] for r in rows if r["column_name"] not in skip]
+
+
+def content_columns(conn, table: str) -> list[str]:
+    """compare_columns minus the lifecycle columns: what must be identical for the same key on an append_only table."""
+    life = set(TABLES[table].lifecycle)
+    return [c for c in compare_columns(conn, table) if c not in life]
+
+
+def lifecycle_columns(table: str) -> list[str]:
+    return list(TABLES[table].lifecycle)
 
 
 def restore_order() -> list[str]:
