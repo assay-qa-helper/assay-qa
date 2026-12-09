@@ -100,7 +100,8 @@ globalThis.cancelAnimationFrame = (id) => clearTimeout(id);
 Object.defineProperty(globalThis, "navigator", { value: { clipboard: { writeText: async () => {} } } });
 
 const store = new Map();  // localStorage, kept for the whole run
-globalThis.localStorage = { getItem: (k) => (store.has(k) ? store.get(k) : null), setItem: (k, v) => { store.set(k, String(v)); },
+const boom = () => { throw new Error("storage is blocked"); };  // fixtures.storage_throws: a private window or blocked site data
+globalThis.localStorage = fixtures.storage_throws ? { getItem: boom, setItem: boom, removeItem: boom } : { getItem: (k) => (store.has(k) ? store.get(k) : null), setItem: (k, v) => { store.set(k, String(v)); },
                             removeItem: (k) => { store.delete(k); } };
 
 const calls = [];

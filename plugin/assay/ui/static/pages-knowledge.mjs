@@ -297,7 +297,7 @@ export function FromSessions({ project }) {
   const [busy, guard] = useGuard();
   const d = state.data;
   const keyOf = (p) => `${p.item_id}:${p.version}`;
-  const chosen = d ? d.sessions.flatMap((s) => s.proposals).filter((p) => picked[keyOf(p)]) : [];
+  const chosen = d ? d.sessions.flatMap((s) => s.proposals).filter((p) => picked[keyOf(p)] && p.batchable && !p.stale) : [];  // a pick that stopped being batchable is not sent
   const toggle = (p) => setPicked({ ...picked, [keyOf(p)]: !picked[keyOf(p)] });
   const confirmSelected = guard(async () => {
     await post(`/api/p/${enc(project)}/knowledge/confirm-many`,

@@ -214,13 +214,13 @@ def test_page_writes_answer(seeded):
     assert _call(port, "GET", "/api/projects")[0].status == 401  # no cookie: the page shows "Assay UI stopped or signed out"
 
 
-def _render(seeded, steps, canned=None):
+def _render(seeded, steps, canned=None, storage_throws=False):
     """Render the page in node (fake DOM, no network); the canned API answers come from the real server here."""
     node = shutil.which("node")
     if not node:
         pytest.skip("node is not installed")
     port, cookie = seeded["port"], seeded["cookie"]
-    fixtures = {"responses": dict(canned or {}), "steps": steps}
+    fixtures = {"responses": dict(canned or {}), "steps": steps, "storage_throws": storage_throws}
     harness = Path(__file__).parent / "ui_render" / "render.mjs"
     for _ in range(6):
         path = Path(seeded["tmp"]) / "fixtures.json"
@@ -1734,7 +1734,9 @@ def test_knowledge_evolution_accept_from_page(evolving, svc):
     for want in (f"Proposed change from {w['session']}", "A price is positive and below 10000", "A price is positive",
                  "Accept", "Reject", "Assumption"):
         assert want in shown["text"], want
-    assert "wait for a decision" not in shown["text"]
+    # the history row of the proposed v3 shows its label and that it waits (its status "proposed" is not shown as text)
+    history = shown["text"].split("Revisions and decisions", 1)[1]
+    assert "v3Assumption" in history and "waiting for a decision" in history
     assert result["posts"] == [{"path": f"{path}/proposals/3/accept", "body": {"note": "looks right"},
                                 "headers": HEADERS}]
     text = accepted["after"]
@@ -1816,8 +1818,40 @@ def test_knowledge_evolution_planned_approve_then_activate(evolving, svc):
     assert "Planned for ACME-12 (flag free_items)" in shown["text"]
     assert "Approve as planned" in shown["buttons"] and "Reject" in shown["buttons"]
     assert "Activate (shipped)" not in shown["buttons"] and "Accept" not in shown["buttons"]
-    assert "Activate (shipped)" in approved["after"] or "Activate (shipped)" in approved["buttons"]
+    assert "Activate (shipped)" in approved["buttons"]
     assert "Approved, planned for ACME-12" in approved["after"]
     n = planned.version
     assert [p["path"] for p in result["posts"]] == [f"{path}/proposals/{n}/accept", f"{path}/proposals/{n}/activate"]
     assert result["posts"][0]["body"] == {"planned": True}
+
+
+def test_knowledge_evolution_batch_drops_picks_that_stopped_being_batchable(evolving, svc):
+    w = evolving
+    other = svc.propose_knowledge("ACME", "domain_rule", "Delivery fee", "Fee is 5", [])
+    svc.revise_knowledge(other.item_id, 1, status="confirmed")
+    svc.revise_knowledge(other.item_id, 2, body="Fee is 7", session=w["session"])
+    path = "/api/p/ACME/knowledge/from-sessions"
+    before = _get(w, path)
+    after = json.loads(json.dumps(before))
+    for s in after["sessions"]:  # meanwhile Prices v3 went stale
+        for p in s["proposals"]:
+            if p["title"] == "Prices":
+                p["stale"], p["batchable"] = True, False
+    refused = {"__status": 409, "body": {"ok": False, "error": {"code": "conflict", "message": "Prices v3 is stale"}}}
+    result = _render(w, [
+        {"hash": "#/p/ACME/knowledge/from-sessions"},
+        {"actions": [{"check": "Select Prices v3"}, {"wait": 100}, {"click": "Confirm selected"}, {"wait": 200}]},
+        {"actions": [{"check": "Select Delivery fee v3"}, {"wait": 100}, {"click": "Confirm selected"}, {"wait": 200}]},
+    ], canned={f"GET {path}": {"__before": before, "__after": after},
+               "POST /api/p/ACME/knowledge/confirm-many": refused})
+    first, second = result["steps"][1], result["steps"][2]
+    assert "Prices v3 is stale" in first["after"]  # the server's own message, not a generic one
+    posts = [p["body"]["items"] for p in result["posts"]]
+    assert [{"item_id": w["item"], "version": 3}] in posts[:1]
+    assert posts[1] == [{"item_id": str(other.item_id), "version": 3}]  # the stale pick is not sent again
+
+
+def test_knowledge_evolution_page_renders_when_storage_throws(evolving):
+    result = _render(evolving, [{"hash": "#/p/ACME/knowledge"}], storage_throws=True)
+    text = result["steps"][0]["text"]
+    assert "Prices" in text and "Current now means the latest confirmed revision." in text
