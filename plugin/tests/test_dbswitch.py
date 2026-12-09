@@ -170,9 +170,9 @@ def test_remote_to_remote_password_follows_url(local_is_test_db, pg_uri, monkeyp
     seen = []
     real_init = Database.__init__
 
-    def spy(self, uri, password=None, budget_ms=None):
+    def spy(self, uri, password=None, budget_ms=None, connect_timeout=None):
         seen.append((uri, password))
-        real_init(self, uri, password, budget_ms)
+        real_init(self, uri, password, budget_ms, connect_timeout)
 
     monkeypatch.setattr(Database, "__init__", spy)
     b = pg_uri + "&application_name=b"
@@ -201,3 +201,27 @@ def test_unreachable_current_database_is_explained(local_is_test_db, pg_uri):
     assert _snapshot() == before
     r = dbswitch.use("remote", url=pg_uri, allow_missing_evidence=True)
     assert "unreachable" in r["sync_skipped"] and config.load()["database_url"] == pg_uri
+
+
+def test_same_url_with_rotated_password_updates_the_secret(local_is_test_db, pg_uri):
+    config.set_value("database_url", _with_password(pg_uri))
+    assert config.stored_secret(config.DB_PASSWORD_ALIAS) == "s3cr3t-pw"
+    rotated = _with_password(pg_uri).replace("s3cr3t-pw", "rotated-pw")
+    r = dbswitch.use("remote", url=rotated)  # same URL (the password is not part of it), new password
+    assert config.stored_secret(config.DB_PASSWORD_ALIAS) == "rotated-pw" and "rotated" not in str(r)
+    dbswitch.use("remote", url=rotated)  # unchanged: still fine
+    assert config.stored_secret(config.DB_PASSWORD_ALIAS) == "rotated-pw"
+
+
+def test_validation_connections_have_a_connect_timeout(local_is_test_db, pg_uri, monkeypatch):
+    seen = []
+    real_init = Database.__init__
+
+    def spy(self, uri, password=None, budget_ms=None, connect_timeout=None):
+        seen.append((uri, connect_timeout))
+        real_init(self, uri, password, budget_ms, connect_timeout)
+
+    monkeypatch.setattr(Database, "__init__", spy)
+    dbswitch.use("remote", url=pg_uri)
+    dbswitch.validate(pg_uri)
+    assert [t for uri, t in seen if uri == pg_uri] == [10, 10] == [dbswitch.CONNECT_TIMEOUT] * 2

@@ -33,11 +33,14 @@ def attach(args):
          help="Store a file as evidence that belongs to no run (e.g. an explorer screenshot); link it with "
               "`question open --evidence`.",
          args=[arg("file"), arg("--label", required=True), arg("--kind", default=None), PROJECT_ARG,
-               arg("--agent-run", default=None, help="the agent run this evidence comes from (subagents only)")])
+               arg("--agent-run", default=None, help="the agent run this evidence comes from (subagents only)"),
+               arg("--id-only", action="store_true", help="print only the evidence id (for `E=$(assay evidence add …)`)")])
 def add(args):
     from pathlib import Path
     ev = backend().add_loose_evidence(project_key(args), Path(args.file).expanduser(), args.label, args.kind,
                                       agent_run_id=args.agent_run)
+    if args.id_only:
+        return {"_plain": str(ev.id)}
     return {"evidence": ev.to_dict()}
 
 

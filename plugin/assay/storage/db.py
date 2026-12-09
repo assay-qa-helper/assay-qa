@@ -19,8 +19,10 @@ _SETUP_HINT = "run /assay:setup"
 
 
 class Database:
-    def __init__(self, uri: str, password: str | None = None, budget_ms: int | None = None):
+    def __init__(self, uri: str, password: str | None = None, budget_ms: int | None = None,
+                 connect_timeout: int | None = None):
         self.uri = uri
+        self.connect_timeout = connect_timeout  # seconds; for validation connections, without the statement budget
         self._password = password
         # An optional time budget for callers that must never hang (the hook's phase rail): a connect timeout and
         # transaction-local statement and lock timeouts. None (the default) changes nothing. The budget applies to each
@@ -82,6 +84,8 @@ class Database:
             extra = {"password": self._password} if self._password else {}
             if self.budget_ms:
                 extra["connect_timeout"] = max(1, -(-self.budget_ms // 1000))
+            elif self.connect_timeout:
+                extra["connect_timeout"] = self.connect_timeout
             conn = psycopg.connect(self.uri, row_factory=dict_row, **extra)
         except psycopg.OperationalError as exc:
             raise Unavailable(f"database unreachable: {exc}; {_SETUP_HINT}") from exc

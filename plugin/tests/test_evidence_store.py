@@ -49,7 +49,7 @@ def test_0029_backfills_project_without_files(db):
 
 
 def _insert(conn, pid, **kw):
-    cols = {"project_id": pid, "label": "l", "sha256": "x", "path": "p", "size_bytes": 1, "media_type": "text/plain"}
+    cols = {"project_id": pid, "label": "l", "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "path": "p", "size_bytes": 1, "media_type": "text/plain"}
     cols.update(kw)
     conn.execute(f"insert into evidence ({', '.join(cols)}) values ({', '.join(['%s'] * len(cols))})",
                  tuple(cols.values()))
@@ -74,23 +74,26 @@ def test_migration_0029_reruns(db):
         conn.execute(sql)
 
 
+S = "c" * 64
+
+
 def test_blob_chunks_fk_is_deferred(db):
     with db.connect() as conn:
-        conn.execute("insert into evidence_blob_chunks (sha256, seq, data) values ('s', 0, %s)", (b"ab",))
-        conn.execute("insert into evidence_blobs (sha256, size_bytes, chunk_count) values ('s', 2, 1)")
+        conn.execute("insert into evidence_blob_chunks (sha256, seq, data) values (%s, 0, %s)", (S, b"ab"))
+        conn.execute("insert into evidence_blobs (sha256, size_bytes, chunk_count) values (%s, 2, 1)", (S,))
     with db.connect() as conn:
-        conn.execute("delete from evidence_blobs where sha256 = 's'")
+        conn.execute("delete from evidence_blobs where sha256 = %s", (S,))
         assert conn.execute("select count(*) as n from evidence_blob_chunks").fetchone()["n"] == 0
     with pytest.raises(psycopg.errors.ForeignKeyViolation):  # checked at commit, when the connection closes
         with db.connect() as conn:
-            conn.execute("insert into evidence_blob_chunks (sha256, seq, data) values ('orphan', 0, %s)", (b"x",))
+            conn.execute("insert into evidence_blob_chunks (sha256, seq, data) values (%s, 0, %s)", ("b" * 64, b"x"))
 
 
 def _evidence_of(db, project_key):
     with db.connect() as conn:
         pid = conn.execute("select id from projects where key = %s", (project_key,)).fetchone()["id"]
         return conn.execute("insert into evidence (project_id, label, sha256, path, size_bytes, media_type) "
-                            "values (%s, 'l', 'x', 'p', 1, 'text/plain') returning id", (pid,)).fetchone()["id"]
+                            "values (%s, 'l', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 'p', 1, 'text/plain') returning id", (pid,)).fetchone()["id"]
 
 
 def test_ref_to_evidence(svc, db, project):
@@ -315,3 +318,91 @@ def test_question_evidence_other_project_refused(svc, project, run_cli, tmp_path
     with pytest.raises(NotFound):
         svc.open_question("ACME", "x", evidence_ids=[ev["id"]])
     assert svc.list_questions("ACME", "all") == []
+
+
+# ---- final review: hash confinement, state files, --id-only ----
+import re as _re  # noqa: E402
+
+
+@pytest.mark.parametrize("bad", ["/etc/hosts", "../../x", "ab", "A" * 64, "0" * 63 + "/", ""])
+def test_cache_path_refuses_anything_but_a_sha256(bad):
+    with pytest.raises(NotFound):
+        blobs.cache_path(bad)
+    assert blobs.cache_path("ab" * 32) == paths.evidence_dir() / "ab" / ("ab" * 32)
+
+
+@pytest.mark.parametrize("bad", ["/etc/hosts", "../../outside"])
+def test_evidence_with_hostile_sha_is_never_read_or_written(svc, db, run, bad):
+    ev = svc.add_evidence(str(run.id), _file(run, "a.png", b"x"), "a")
+    with db.connect() as conn:
+        conn.execute("alter table evidence drop constraint evidence_sha256_check")  # the test plays a damaged row
+        conn.execute("update evidence set sha256 = %s where id = %s", (bad, ev.id))
+    try:
+        with pytest.raises(NotFound):
+            svc.evidence_file(str(ev.id))
+        out = svc.sync_evidence()
+        assert out["copied"] == 0 and out["missing"][0]["reason"] == "invalid sha256"
+        with db.connect() as conn, pytest.raises(NotFound):
+            blobs.stream_to(conn, bad, paths.evidence_dir() / "zz" / "out")
+    finally:
+        with db.connect() as conn:
+            conn.execute("delete from evidence where id = %s", (ev.id,))
+            conn.execute("alter table evidence add constraint evidence_sha256_check "
+                         "check (sha256 ~ '^[0-9a-f]{64}$') not valid")
+    assert not (paths.evidence_dir().parent / "outside").exists() and not (paths.evidence_dir() / "zz").exists()
+
+
+def test_sha256_check_constraints_refuse_a_bad_hash(svc, db, run):
+    import psycopg
+
+    ev = svc.add_evidence(str(run.id), _file(run, "a.png", b"x"), "a")
+    with db.connect() as conn, pytest.raises(psycopg.errors.CheckViolation):
+        conn.execute("update evidence set sha256 = '../../x' where id = %s", (ev.id,))
+    with db.connect() as conn, pytest.raises(psycopg.errors.CheckViolation):
+        conn.execute("insert into evidence_blobs (sha256, size_bytes, chunk_count) values ('/etc/x', 1, 1)")
+    with db.connect() as conn, pytest.raises(psycopg.errors.CheckViolation):
+        conn.execute("insert into evidence_blob_chunks (sha256, seq, data) values ('/etc/x', 0, 'a')")
+
+
+def test_sync_copies_a_shared_hash_once(svc, db, project, tmp_path):
+    evs = []
+    for name in ("a.png", "b.png"):
+        f = tmp_path / name
+        f.write_bytes(b"same bytes")
+        evs.append(svc.add_loose_evidence("ACME", f, name))
+    assert evs[0].sha256 == evs[1].sha256
+    with db.connect() as conn:
+        conn.execute("delete from evidence_blobs where sha256 = %s", (evs[0].sha256,))
+    assert svc.sync_evidence() == {"copied": 1, "already": 0, "missing": []}
+    assert svc.sync_evidence() == {"copied": 0, "already": 1, "missing": []}
+
+
+def test_evidence_add_id_only_prints_just_the_id(db, project, tmp_path, capsys):
+    from assay import cli, config
+
+    config.set_value("database_url", db.uri)
+    config.set_value("user.name", "tester")
+    f = tmp_path / "s.png"
+    f.write_bytes(b"png")
+    assert cli.main(["evidence", "add", str(f), "--label", "shot", "--project", "ACME", "--id-only"]) == 0
+    out = capsys.readouterr().out
+    assert _re.fullmatch(r"[0-9a-f-]{36}\n", out)
+    with db.connect() as conn:
+        assert str(conn.execute("select id from evidence").fetchone()["id"]) == out.strip()
+    assert cli.main(["evidence", "add", str(tmp_path / "missing.png"), "--label", "x", "--project", "ACME",
+                     "--id-only"]) == 1
+    assert '"ok": false' in capsys.readouterr().out  # errors stay JSON
+
+
+def test_state_and_secrets_files_are_never_evidence(svc, run, project, tmp_path):
+    state = paths.home() / "state" / "browser"
+    state.mkdir(parents=True, exist_ok=True)
+    session = state / "acme-qa.json"
+    session.write_text("{}")
+    paths.secrets_file().parent.mkdir(parents=True, exist_ok=True)
+    paths.secrets_file().write_text("a: b\n")
+    for target in (session, paths.secrets_file()):
+        with pytest.raises(Invalid, match="state or secrets"):
+            svc.add_loose_evidence("ACME", target, "x")
+        with pytest.raises(Invalid, match="state or secrets"):
+            svc.add_evidence(str(run.id), target, "x")

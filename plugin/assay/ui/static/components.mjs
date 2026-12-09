@@ -404,8 +404,8 @@ export function EvidenceStrip({ items, max = 6 }) {
     ${shown.map((ev) => {
       const title = evidenceTitle(ev);
       if (ev.media_type.startsWith("image/")) return html`<${Shot} key=${ev.id} ev=${ev} title=${title} onOpen=${openShot} />`;
-      const href = ev.kind === "page_html" ? `/api/evidence/${enc(ev.id)}/view` : `/api/evidence/${enc(ev.id)}`;
-      return html`<a key=${ev.id} class="chip" href=${fileUrl(href)} target="_blank" rel="noopener" title=${title}>
+      const href = ev.kind === "page_html" ? fileUrl(`/api/evidence/${enc(ev.id)}/view`) : fileUrl(`/api/evidence/${enc(ev.id)}`);
+      return html`<a key=${ev.id} class="chip" href=${href} target="_blank" rel="noopener" title=${title}>
         ${ev.kind === "page_html" ? "Page HTML" : kindOf(ev)}: ${ev.label}</a>`;
     })}
     ${!all && items.length > max ? html`<button type="button" class="chip" onClick=${() => setAll(true)}>+${items.length - max} more</button>` : null}
@@ -502,7 +502,7 @@ export function Shell({ project, tab, children }) {
       </nav>` : null}
       <span class="spacer"></span>
       <${DbBadge} />
-      ${user ? html`<span class="muted">${user} · local</span>` : null}
+      ${user ? html`<span class="muted">${user}</span>` : null}
     </header>
     <main>${sum.error && !sum.data ? html`<p class="error">${sum.error.message}</p>` : children}</main>
     <${NoticeHost} />

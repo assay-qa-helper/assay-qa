@@ -633,6 +633,10 @@ def test_ref_preview_kinds(svc, project, tmp_path):
     assert (p["test_key"], p["step"], p["status"], p["expected"], p["actual"], p["screenshot"], p["href"]) == (
         t.key, 1, "passed", "b", "ok", str(ev.id), f"#/runs/{run.id}/step/1")
     assert q.ref_preview(svc, "run", run.id, step=2)["screenshot"] is None
+    p = q.ref_preview(svc, "evidence", ev.id)
+    assert (p["kind"], p["title"], p["status"], p["id"]) == ("evidence", "shot", "image/png", str(ev.id))
+    with svc.db.connect() as conn:
+        assert q._labels(conn, "evidence", [ev.id]) == {ev.id: {"key": None, "title": "shot", "status": "image/png"}}
 
     svc.open_session("ACME", "ACME-1", "A", "analysis")
     a, _ = svc.save_artifact("ACME", session="ACME-1", kind="note", title="Doc",
@@ -1147,7 +1151,7 @@ def test_sessions_now_query_count_is_constant(svc, project, db):
 def _ev(conn, pid, label, run_id=None, step=None):
     return conn.execute(
         "insert into evidence (project_id, run_id, label, sha256, path, size_bytes, media_type, step, kind) "
-        "values (%s,%s,%s,'x','p',1,'image/png',%s,'screenshot') returning id",
+        "values (%s,%s,%s,'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa','p',1,'image/png',%s,'screenshot') returning id",
         (pid, run_id, label, step)).fetchone()["id"]
 
 

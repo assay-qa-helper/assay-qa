@@ -1378,7 +1378,8 @@ def test_question_from_failed_step_shows_everything_inline(session_world):
     assert "Total shown" in shown and "Total was 0" in shown    # the failed run step: expected and actual
     assert "Evidence" in shown and not any("CLICK FAILED" in c for c in step["clicked"])
     shots = [src for src in step["images"] if src.startswith("/api/evidence/")]
-    assert len(shots) == 1                                      # its screenshot
+    assert shots and len(shots) == len(set(shots))              # the run's evidence strip, no image shown twice
+    assert len(shots) == 4                                      # the run's four screenshots, once each (strip first)
     assert all(a["target"] == "_blank" and a["rel"] == "noopener" for a in step["anchors"]
                if (a["href"] or "").startswith("#/runs/"))
 

@@ -39,3 +39,19 @@ CREATE TABLE IF NOT EXISTS evidence_blob_chunks (
   data bytea NOT NULL,
   PRIMARY KEY (sha256, seq)
 );
+
+-- A hash is only ever 64 lowercase hex digits (it becomes a cache file name). NOT VALID: rows from before this are
+-- not scanned; every new or changed row is checked.
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'evidence_sha256_check') THEN
+    ALTER TABLE evidence ADD CONSTRAINT evidence_sha256_check CHECK (sha256 ~ '^[0-9a-f]{64}$') NOT VALID;
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'evidence_blobs_sha256_check') THEN
+    ALTER TABLE evidence_blobs ADD CONSTRAINT evidence_blobs_sha256_check CHECK (sha256 ~ '^[0-9a-f]{64}$') NOT VALID;
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'evidence_blob_chunks_sha256_check') THEN
+    ALTER TABLE evidence_blob_chunks ADD CONSTRAINT evidence_blob_chunks_sha256_check
+      CHECK (sha256 ~ '^[0-9a-f]{64}$') NOT VALID;
+  END IF;
+END $$;

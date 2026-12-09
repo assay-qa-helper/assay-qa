@@ -66,8 +66,11 @@ commands (the `use` switch is yours to run, not a helper agent's):
   database you are leaving. It never moves or merges data and never falls back to the other database; a lost
   connection is an error. `--allow-missing-evidence` switches even when some evidence has no bytes anywhere.
 - `assay evidence add <file> --label <text>` stores a file as evidence that belongs to no run (for example an
-  explorer's screenshot); link it to a question with `assay question open --evidence`.
+  explorer's screenshot); link it to a question with `assay question open --evidence`. `--id-only` prints just the
+  id, for `E=$(assay evidence add …)`.
 - `assay evidence sync` copies evidence held only in this machine's cache into the database and lists what is lost.
+  `db use remote` runs it for you: the first time, it copies the whole local evidence cache into the database
+  you are leaving, which can take a while and needs that much free disk space there (later runs copy only what is new).
 
 ## Use
 

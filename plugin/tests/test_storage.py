@@ -210,7 +210,7 @@ def test_0018_backfills_evidence_step_and_kind(db):
                            "values (%s, 'qa', 'manual', %s) returning id", (vid, uid)).fetchone()["id"]
         for label, media in rows:
             conn.execute("insert into evidence (run_id, label, sha256, path, size_bytes, media_type) "
-                         "values (%s, %s, 'x', 'p', 1, %s)", (rid, label, media))
+                         "values (%s, %s, 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 'p', 1, %s)", (rid, label, media))
     migrate.apply(db)
     with db.connect() as conn:
         got = {r["label"]: r for r in conn.execute("select * from evidence")}
@@ -253,7 +253,7 @@ def test_0020_backfills_page_html_kind_for_old_html_evidence(db):
         for label, media, kind in [("old page", "text/html", None), ("old shot", "image/png", "screenshot"),
                                    ("old text", "text/plain", None), ("kept kind", "text/html", "console")]:
             conn.execute("insert into evidence (run_id, label, sha256, path, size_bytes, media_type, kind) "
-                         "values (%s, %s, 'x', 'p', 1, %s, %s)", (rid, label, media, kind))
+                         "values (%s, %s, 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 'p', 1, %s, %s)", (rid, label, media, kind))
     migrate.apply(db)
     with db.connect() as conn:
         got = {r["label"]: r["kind"] for r in conn.execute("select label, kind from evidence")}

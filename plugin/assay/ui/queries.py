@@ -1225,6 +1225,7 @@ _SIMPLE_LABELS = {  # kind -> sql giving (id, key, title, status) for ids
                "where id = any(%s)",
     "question": "select id, null::text as key, text as title, status from questions where id = any(%s)",
     "source": "select id, null::text as key, title, kind as status from sources where id = any(%s)",
+    "evidence": "select id, null::text as key, label as title, media_type as status from evidence where id = any(%s)",
     "bug": "select id, key, summary as title, status from bugs where id = any(%s)",
     "execution": "select id, key, title, status from executions where id = any(%s)",
     "area": """select distinct on (a.id) a.id, a.key, r.name as title, r.status from areas a

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 import tempfile
 from pathlib import Path
 
@@ -13,7 +14,14 @@ from assay.errors import Invalid, NotFound
 CHUNK_BYTES = 4 * 1024 * 1024
 
 
+_SHA_RE = re.compile(r"[0-9a-f]{64}")
+
+
 def cache_path(sha256: str) -> Path:
+    """The cache file of a blob. The only place a hash becomes a path, so a hash that is not 64 lowercase hex digits
+    (a damaged or hostile row) can never point outside the evidence store."""
+    if not isinstance(sha256, str) or not _SHA_RE.fullmatch(sha256):
+        raise NotFound("evidence has an invalid sha256; its file cannot be located")
     return paths.evidence_dir() / sha256[:2] / sha256
 
 
@@ -54,6 +62,7 @@ def put(conn, sha256: str, src: Path | bytes) -> bool:
 
 def stream_to(conn, sha256: str, dest: Path) -> None:
     """Write the blob to `dest`, chunk by chunk, verifying size and sha256 before the atomic move."""
+    cache_path(sha256)  # refuses anything that is not a sha256, whatever `dest` is
     blob = conn.execute("select size_bytes, chunk_count from evidence_blobs where sha256 = %s", (sha256,)).fetchone()
     if not blob:
         raise NotFound(f"evidence blob {sha256} does not exist")

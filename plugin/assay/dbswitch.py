@@ -14,6 +14,7 @@ from assay.storage.db import Database
 # PostgreSQL 14 (server_version_num): the floor for gen_random_uuid() in core, DISTINCT ON and the JSON functions in use.
 MIN_SERVER_VERSION = 140000
 PREVIOUS_PASSWORD_ALIAS = "database-previous-password"
+CONNECT_TIMEOUT = 10  # seconds, for validation connections
 
 
 def redact(uri: str | None) -> str:
@@ -99,11 +100,11 @@ def _check(db: Database, mode: str) -> dict:
     return _db_status(db, mode)
 
 
-def validate(url: str, password: str | None = None) -> dict:
+def validate(url: str) -> dict:
     """Open the target without migrating it and check it; returns its status or raises Invalid. The password is the
-    one in the URL or the one given; with neither, libpq falls back to PGPASSWORD or ~/.pgpass."""
+    one in the URL; without one, libpq falls back to PGPASSWORD or ~/.pgpass."""
     clean, pw = config.split_database_password(url)
-    return _check(Database(clean, pw or password), "remote")
+    return _check(Database(clean, pw, connect_timeout=CONNECT_TIMEOUT), "remote")
 
 
 def _current(cfg: dict) -> str:
@@ -145,16 +146,19 @@ def use(target: str, url: str | None = None, allow_missing_evidence: bool = Fals
             raise Invalid(f"{len(missing)} evidence row(s) have no bytes in the current database or this machine's "
                           f"cache: {lines}; pass --allow-missing-evidence to switch anyway")
         # The password follows the URL: only the one that came with the target is used to validate it.
-        after = _check(Database(new, new_pw), "remote")
+        after = _check(Database(new, new_pw, connect_timeout=CONNECT_TIMEOUT), "remote")
     else:
         after = _check(Database.open({**cfg, "database_url": None}), "local")
     result_from = redact(current) if current != "local" else "local"
     if new != current:
-        # Every check passed. Secrets go first, so a crash cannot pair the new URL with the old password.
+        # Every check passed. Secrets go first: a crash between the writes leaves the old URL with the new password
+        # (the next `db status` fails to connect and the switch can be rerun), never a new URL with the old password.
         _put_secret(PREVIOUS_PASSWORD_ALIAS, current_pw)
         _put_secret(config.DB_PASSWORD_ALIAS, new_pw)
         config.set_value("database_previous", current)
         config.set_value("database_url", None if new == "local" else new)
+    elif new_pw and new_pw != current_pw:
+        _put_secret(config.DB_PASSWORD_ALIAS, new_pw)  # same URL, rotated password
     result = {"from": result_from, "to": after}
     if skipped:
         result["sync_skipped"] = skipped

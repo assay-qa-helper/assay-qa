@@ -127,14 +127,14 @@ function Questions({ project, questions, busy, guard }) {
     notify("Answer saved");
   });
   return html`<section><h2>Questions</h2>
-    ${questions.length ? questions.map((q) => html`<div class="card" key=${q.id}>
+    ${questions.length ? questions.map((q) => { const shown = new Set((q.evidence || []).map((e) => e.id)); return html`<div class="card" key=${q.id}>
       <div class="headline"><b>${q.text}</b> <span class=${"pill" + (q.status === "open" ? " warn" : "")}>${q.status}</span>
         ${q.status === "open" ? html`<button type="button" class="btn primary" disabled=${busy}
           onClick=${answer(q)}>Answer</button>` : null}</div>
       ${q.resolution ? html`<p><b>Answer:</b> ${q.resolution}</p>` : null}
       ${q.evidence && q.evidence.length ? html`<${EvidenceStrip} items=${q.evidence} />` : null}
-      <${EvidenceBlock} project=${project} refs=${q.refs.filter((r) => r.from_kind === "question")} />
-    </div>`) : html`<p class="muted">No questions.</p>`}</section>`;
+      <${EvidenceBlock} project=${project} refs=${q.refs.filter((r) => r.from_kind === "question" && !(r.to_kind === "evidence" && shown.has(r.to_id)))} hide=${shown} />
+    </div>`; }) : html`<p class="muted">No questions.</p>`}</section>`;
 }
 
 function Proposals({ project, proposals, busy, guard }) {

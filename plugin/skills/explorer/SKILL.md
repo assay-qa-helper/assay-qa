@@ -64,9 +64,8 @@ Then log the phase: `assay session phase KEY exploration --step "exploring <goal
   (add `--evidence <id>` for each screenshot or page, see below). Never mark it a bug or a pass.
 - **Attach a screenshot.** If a screenshot or page shows the observation or the conflict:
   1. take the screenshot with the driver and save it to a file;
-  2. `assay evidence add <file> --label "<what it shows>" --agent-run <agent run>` prints JSON like
-     `{"evidence": {"id": "…", …}}`; read the id from `evidence.id` of that output
-     (for example `E=$(assay evidence add shot.png --label "<what it shows>" --agent-run <agent run> | python3 -c 'import json,sys; print(json.load(sys.stdin)["evidence"]["id"])')`);
+  2. `E=$(assay evidence add <file> --label "<what it shows>" --agent-run <agent run> --id-only)` stores it and
+     puts just its id in `$E` (without `--id-only` it prints JSON `{"evidence": {"id": "…", …}}`);
   3. for a question, pass it: `assay question open "<what differs>" … --evidence $E` (repeat `--evidence` for more);
      for an observation, link it: `assay ref add source:<observation id> evidence evidence:$E`.
   Never attach a page or screenshot that shows a secret value or a credential form filled in; take another

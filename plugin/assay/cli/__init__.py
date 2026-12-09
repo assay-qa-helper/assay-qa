@@ -1,6 +1,7 @@
 """The `assay` CLI: every command prints exactly one JSON object.
 
 Success: {"ok": true, ...}. Failure: {"ok": false, "error": {"code", "message"}}, exit 1.
+A handler may return {"_plain": text} to print just that text (for shell substitution); errors stay JSON.
 Command groups register handlers with @command(group, name, help=..., args=[...]).
 """
 from __future__ import annotations
@@ -101,5 +102,8 @@ def main(argv: list[str] | None = None) -> int:
     except Exception as exc:  # keep the one-JSON-object contract even on unexpected errors
         _emit({"ok": False, "error": {"code": "error", "message": f"{type(exc).__name__}: {exc}"}})
         return 1
+    if "_plain" in result:
+        sys.stdout.write(str(result["_plain"]) + "\n")
+        return 0
     _emit({"ok": True, **result})
     return 0

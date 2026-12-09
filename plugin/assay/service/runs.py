@@ -384,6 +384,11 @@ class RunsMixin(ServiceBase):
         file = Path(file)
         if not file.is_file():
             raise Invalid(f"evidence file not found: {file}")
+        real = file.resolve()
+        secrets_file = paths.secrets_file().resolve()
+        state_dir = (paths.home() / "state").resolve()
+        if real == secrets_file or state_dir in real.parents:
+            raise Invalid(f"{file} is Assay's own state or secrets file; it is never attached as evidence")
         if kind is not None and kind not in EVIDENCE_KINDS:
             raise Invalid(f"evidence kind must be one of {list(EVIDENCE_KINDS)}, not `{kind}`")
         media = mimetypes.guess_type(file.name)[0] or "application/octet-stream"
@@ -456,8 +461,13 @@ class RunsMixin(ServiceBase):
         for r in rows:
             by_sha.setdefault(r["sha256"], []).append(r)
         for sha, group in by_sha.items():
-            src = blobs.cache_path(sha)
             reason = None
+            try:
+                src = blobs.cache_path(sha)
+            except NotFound:
+                missing += [{"evidence_id": str(r["id"]), "sha256": sha, "path": r["path"],
+                             "reason": "invalid sha256"} for r in group]
+                continue
             try:
                 with self.db.connect() as conn:  # an exception here rolls this blob's chunks back
                     if blobs.has(conn, sha):
@@ -486,6 +496,8 @@ class RunsMixin(ServiceBase):
             size = len(data)
         sha = h.hexdigest()
         dest = blobs.cache_path(sha)
+        # A rollback after this point (a blob failure) leaves the cache file behind: harmless, content-addressed, and
+        # reused by the next attach of the same bytes.
         if not dest.exists():
             dest.parent.mkdir(parents=True, exist_ok=True)
             fd, tmpname = tempfile.mkstemp(dir=dest.parent, suffix=".tmp")
