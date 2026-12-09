@@ -70,7 +70,7 @@ def test_stale_after_14_days(svc, db, project):
     svc.set_flag_state("ACME", FLAG, "staging", "on")
     svc.set_flag_state("ACME", FLAG, "prod", "on")
     with db.connect() as conn:
-        conn.execute("update flag_states set created_at = now() - interval '15 days' where environment = 'prod'")
+        conn.execute("update flag_states set created_at = now() - interval '15 days', effective_at = now() - interval '15 days' where environment = 'prod'")
     got = {f["environment"]: f["stale"] for f in svc.flag_states("ACME")}
     assert got == {"staging": False, "prod": True}
 
@@ -203,7 +203,7 @@ def test_flag_on_everywhere_ignores_stale_states(svc, db, project):
     _run(db, tv, "staging")
     assert [p["signal"] for p in svc.kb_check("ACME")["planned_ready"] if p["signal"] == "flag_on_everywhere"]
     with db.connect() as conn:
-        conn.execute("update flag_states set created_at = now() - interval '15 days'")
+        conn.execute("update flag_states set created_at = now() - interval '15 days', effective_at = now() - interval '15 days'")
     assert not [p for p in svc.kb_check("ACME")["planned_ready"] if p["signal"] == "flag_on_everywhere"]
 
 
@@ -234,3 +234,25 @@ def test_migration_0028_reruns(db):
     with db.connect() as conn:
         conn.execute(sql)
         conn.execute(sql)
+
+
+def test_observed_state_counts_from_its_run(svc, db, project):
+    rule = _item(svc)
+    planned = _plan(svc, rule)
+    run = _run(db, _test(svc, rule), "staging")
+    assert [c["run"] for c in svc.kb_check("ACME")["contradictions"]] == [str(run)]
+    assert _planned_of(svc, run)[0]["applies"] is False
+    svc.set_flag_state("ACME", FLAG, None, "on", observed_run=str(run))
+    assert svc.kb_check("ACME")["contradictions"] == []
+    assert _planned_of(svc, run) == [{"item_id": str(rule.item_id), "version": planned.version, "flag": FLAG,
+                                      "applies": True}]
+
+
+def test_flag_removed_accepts_a_closing_full_stop(svc, project):
+    rule = _item(svc)
+    _plan(svc, rule)
+    for text in ("flag removed: new-sharing.v2", "flag removed: new-sharing-v2"):
+        svc.add_source("ACME", "code", "Impact analysis ACME-12", text, "code-analysis:ACME-12")
+        assert svc.kb_check("ACME")["planned_ready"] == [], text
+    svc.add_source("ACME", "code", "Impact analysis ACME-12", "The flag removed: new-sharing.\nNext line", "code-analysis:ACME-12")
+    assert [p["signal"] for p in svc.kb_check("ACME")["planned_ready"]] == ["flag_removed"]

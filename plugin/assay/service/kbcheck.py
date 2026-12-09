@@ -257,7 +257,7 @@ class KbCheckMixin:
                 if (flag, e) not in states and (flag, e) not in seen_unknown:
                     seen_unknown.add((flag, e))
                     unknown.append({"flag": flag, "environment": e, "item": str(p["item_id"])})
-            needle = re.compile(rf"flag removed:\s*{re.escape(flag)}(?![\w.-])", re.I)
+            needle = re.compile(rf"flag removed:\s*{re.escape(flag)}(?![\w-]|\.[\w-])", re.I)
             origins = [f"code-analysis:{p['planned_for']}", f"code-forecast:{p['planned_for']}"]
             if any(needle.search(s["content"] or "") for s in conn.execute(
                     "select content from sources where project_id = %s and origin = any(%s)", (pid, origins))):

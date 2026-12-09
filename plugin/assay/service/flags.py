@@ -9,10 +9,10 @@ FLAG_STATES = ("on", "off", "partial")
 FLAG_STALE_DAYS = 14
 
 _LATEST = """select distinct on (f.flag, f.environment) f.*, u.name as actor,
-                    (f.created_at < now() - make_interval(days => %(stale)s)) as stale
+                    (f.effective_at < now() - make_interval(days => %(stale)s)) as stale
              from flag_states f left join users u on u.id = f.actor_id
              where f.project_id = %(pid)s and (%(flag)s::text is null or f.flag = %(flag)s)
-             order by f.flag, f.environment, f.created_at desc, f.id"""
+             order by f.flag, f.environment, f.effective_at desc, f.created_at desc, f.id"""
 
 
 def latest_flag_states(conn, pid, flag: str | None = None) -> dict:
@@ -24,7 +24,7 @@ def latest_flag_states(conn, pid, flag: str | None = None) -> dict:
 def flag_state_at(conn, pid, flag: str, environment: str, at) -> str | None:
     """The flag's state in an environment as it was recorded at or before `at` (a run's time), or None."""
     row = conn.execute("""select state from flag_states where project_id = %s and flag = %s and environment = %s
-                          and created_at <= %s order by created_at desc, id limit 1""",
+                          and effective_at <= %s order by effective_at desc, created_at desc, id limit 1""",
                        (pid, flag, environment, at)).fetchone()
     return row["state"] if row else None
 
@@ -40,9 +40,9 @@ class FlagsMixin(ServiceBase):
         environment = (environment or "").strip() or None
         with self.db.connect() as conn:
             pid = self._project_row(conn, project)["id"]
-            run_id = None
+            run_id, effective = None, None
             if observed_run:
-                row = conn.execute("""select r.id, r.environment, r.voided_at, t.project_id from runs r
+                row = conn.execute("""select r.id, r.environment, r.voided_at, r.created_at, t.project_id from runs r
                                       join test_versions v on v.id = r.test_version_id join tests t on t.id = v.test_id
                                       where r.id = %s""", (self._uuid(observed_run, "run id"),)).fetchone()
                 if row and row["voided_at"]:
@@ -51,14 +51,14 @@ class FlagsMixin(ServiceBase):
                     raise Invalid(f"run {observed_run} is not a run of project {project}")
                 if environment and environment != row["environment"]:
                     raise Invalid(f"run {observed_run} ran in {row['environment']}, not {environment}")
-                environment, run_id = row["environment"], row["id"]
+                environment, run_id, effective = row["environment"], row["id"], row["created_at"]
             if not environment:
                 raise Invalid("a flag state needs an environment (--env), or a run that shows it (--observed-run)")
             new = conn.execute("""insert into flag_states (project_id, flag, environment, state, note, basis,
-                                                           evidence_run_id, actor_id)
-                                  values (%s, %s, %s, %s, %s, %s, %s, %s) returning id""",
+                                                           evidence_run_id, actor_id, effective_at)
+                                  values (%s, %s, %s, %s, %s, %s, %s, %s, coalesce(%s, now())) returning id""",
                                (pid, flag, environment, state, (note or "").strip() or None,
-                                "observed" if run_id else "declared", run_id, self.actor.id)).fetchone()["id"]
+                                "observed" if run_id else "declared", run_id, self.actor.id, effective)).fetchone()["id"]
             row = conn.execute("select f.*, u.name as actor, false as stale from flag_states f "
                                "left join users u on u.id = f.actor_id where f.id = %s", (new,)).fetchone()
         return self._flag_dict(row)
@@ -74,4 +74,4 @@ class FlagsMixin(ServiceBase):
     def _flag_dict(r) -> dict:
         return {"flag": r["flag"], "environment": r["environment"], "state": r["state"], "note": r["note"],
                 "basis": r["basis"], "evidence_run": str(r["evidence_run_id"]) if r["evidence_run_id"] else None,
-                "actor": r["actor"], "at": r["created_at"], "stale": bool(r["stale"])}
+                "actor": r["actor"], "at": r["created_at"], "effective_at": r["effective_at"], "stale": bool(r["stale"])}

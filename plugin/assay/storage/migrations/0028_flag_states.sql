@@ -14,4 +14,12 @@ CREATE TABLE IF NOT EXISTS flag_states (
   CHECK (basis <> 'observed' OR evidence_run_id IS NOT NULL)
 );
 
-CREATE INDEX IF NOT EXISTS flag_states_latest ON flag_states (project_id, flag, environment, created_at DESC);
+-- When the state held: the evidence run's time for an observed state, the recording time for a declared one.
+ALTER TABLE flag_states ADD COLUMN IF NOT EXISTS effective_at timestamptz;
+UPDATE flag_states f SET effective_at = coalesce((SELECT r.created_at FROM runs r WHERE r.id = f.evidence_run_id), f.created_at)
+  WHERE f.effective_at IS NULL;
+ALTER TABLE flag_states ALTER COLUMN effective_at SET DEFAULT now();
+ALTER TABLE flag_states ALTER COLUMN effective_at SET NOT NULL;
+
+DROP INDEX IF EXISTS flag_states_latest;
+CREATE INDEX IF NOT EXISTS flag_states_latest_eff ON flag_states (project_id, flag, environment, effective_at DESC);
