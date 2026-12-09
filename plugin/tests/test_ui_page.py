@@ -1892,6 +1892,7 @@ def test_session_phases_now_line_rendered(session_world, svc):
     alex = Service.for_local_user(svc.db, "alex")
     svc.log_phase("ACME-7", "grooming", step="challenging the story", project="ACME")
     alex.log_phase("ACME-7", "exploration", project="ACME")
+    Service.for_local_user(svc.db, "sam").log_phase("ACME-7", "test_design", done=True, project="ACME")
     alex.start_agent_run("ACME", "explorer", "ACME-7", "story", w["session"], None)
     with svc.db.connect() as conn:
         conn.execute("""update session_events set created_at = now() - interval '5 hours'
@@ -1901,4 +1902,5 @@ def test_session_phases_now_line_rendered(session_world, svc):
     for want in ("Now", "tester: last seen 5 h ago (grooming)", "alex: exploration", "grooming (challenging the story)"):
         assert want in page["text"], want
     assert "started by alex" in page["text"]
+    assert "sam: finished test design, just now" in page["text"] or "sam: finished test design," in page["text"]
     assert "alex: exploration" in listing["text"] and "last seen 5 h ago (grooming)" in listing["text"]

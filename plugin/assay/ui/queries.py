@@ -1241,8 +1241,9 @@ NOW_STALE_HOURS = 4  # a person last seen longer ago than this is shown as "last
 
 def sessions_now(conn, session_ids) -> dict:
     """The Now line of each session, in two queries however many sessions: each person's (actor and agent run)
-    latest phase, plus running agent runs that have not logged a phase (phase "running"). Newest first; an entry
-    older than NOW_STALE_HOURS is `stale`. Entries: {who, agent, phase, step, done, at, stale}."""
+    latest phase in the main session, and the running agent runs (their latest phase, else phase "running").
+    Finished agent runs and closed or cancelled sessions show nothing. Newest first; an entry older than
+    NOW_STALE_HOURS is `stale`. Entries: {who, agent, phase, step, done, at, stale}."""
     ids = list(session_ids)
     out = {i: [] for i in ids}
     if not ids:
@@ -1250,12 +1251,15 @@ def sessions_now(conn, session_ids) -> dict:
     for r in conn.execute("""select distinct on (e.session_id, e.actor_id, e.agent_run_id) e.session_id,
                                     u.name as who, r.agent, e.phase, e.step, e.done, e.created_at as at
                              from session_events e join users u on u.id = e.actor_id
+                             join sessions s on s.id = e.session_id and s.lifecycle = 'open'
                              left join agent_runs r on r.id = e.agent_run_id
                              where e.session_id = any(%s) and e.kind = 'phase'
+                               and (e.agent_run_id is null or r.status = 'running')
                              order by e.session_id, e.actor_id, e.agent_run_id, e.created_at desc, e.id desc""", (ids,)):
         out[r["session_id"]].append({k: r[k] for k in ("who", "agent", "phase", "step", "done", "at")})
     for r in conn.execute("""select r.session_id, u.name as who, r.agent, r.started_at as at from agent_runs r
-                             join users u on u.id = r.started_by
+                             join sessions s on s.id = r.session_id and s.lifecycle = 'open'
+                             left join users u on u.id = r.started_by
                              where r.session_id = any(%s) and r.status = 'running'
                                and not exists (select 1 from session_events e where e.agent_run_id = r.id
                                                and e.kind = 'phase')""", (ids,)):
@@ -1292,13 +1296,13 @@ def _timeline(conn, sid) -> list[dict]:
                              join executions e on e.id = ei.execution_id where r.session_id = %s
                              group by e.id""", (sid,)):
         out.append({"at": r["at"], "kind": "execution", "label": r["title"] or r["key"], "key": r["key"]})
-    for r in conn.execute("""select e.kind, e.created_at, e.phase, e.step, u.name, r.agent
+    for r in conn.execute("""select e.kind, e.created_at, e.phase, e.step, e.done, u.name, r.agent
                              from session_events e join users u on u.id = e.actor_id
                              left join agent_runs r on r.id = e.agent_run_id
                              where e.session_id = %s""", (sid,)):
         if r["kind"] == "phase":
             who = f"{r['name']}'s {r['agent']}" if r["agent"] else r["name"]
-            label = f"{who}: {r['phase']}" + (f" ({r['step']})" if r["step"] else "")
+            label = f"{who}: {r['phase']}" + (f" ({r['step']})" if r["step"] else "") + (" (done)" if r["done"] else "")
         else:
             label = f"{r['kind']} by {r['name']}"
         out.append({"at": r["created_at"], "kind": r["kind"], "label": label})

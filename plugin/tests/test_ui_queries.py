@@ -1076,3 +1076,67 @@ def test_sessions_list_now_is_batched(svc, project, db):
     rows = {r["key"]: r for r in api._sessions(svc, "ACME", {})["sessions"]}
     assert [n["phase"] for n in rows[s1.key]["now"]] == ["grooming"]
     assert [(n["who"], n["phase"]) for n in rows[s2.key]["now"]] == [("alex", "running")]
+
+
+def test_now_done_entry_and_timeline_marks_done(svc, project, db):
+    s = svc.open_session("ACME", "ACME-12", "A", "analysis")
+    svc.log_phase("ACME-12", "test_design", done=True, project="ACME")
+    (n,) = q.session_page(svc, s.key)["now"]
+    assert n["done"] is True and n["phase"] == "test_design"
+    labels = [e["label"] for e in q.session_page(svc, s.key)["timeline"] if e["kind"] == "phase"]
+    assert labels == ["tester: test_design (done)"]
+
+
+def test_now_finished_agent_run_leaves_now_but_stays_in_timeline(svc, project, db):
+    s = svc.open_session("ACME", "ACME-12", "A", "analysis")
+    alex = _alex(db)
+    run = alex.start_agent_run("ACME", "explorer", "ACME-12", "story", s.key, None)
+    alex.log_phase("ACME-12", "exploration", agent_run_id=str(run.id), project="ACME")
+    svc.log_phase("ACME-12", "grooming", project="ACME")
+    with db.connect() as conn:
+        conn.execute("update agent_runs set status = 'done' where session_id = %s", (s.id,))
+    page = q.session_page(svc, s.key)
+    assert [n["who"] for n in page["now"]] == ["tester"]
+    assert any(e["label"].startswith("alex's explorer") for e in page["timeline"])
+
+
+def test_now_running_without_phase_stale_cutoff(svc, project, db):
+    s = svc.open_session("ACME", "ACME-12", "A", "analysis")
+    _alex(db).start_agent_run("ACME", "explorer", "ACME-12", "story", s.key, None)
+    (n,) = q.session_page(svc, s.key)["now"]
+    assert n["phase"] == "running" and n["stale"] is False
+    with db.connect() as conn:
+        conn.execute("update agent_runs set started_at = now() - interval '5 hours' where session_id = %s", (s.id,))
+    (n,) = q.session_page(svc, s.key)["now"]
+    assert n["phase"] == "running" and n["stale"] is True
+
+
+def test_now_empty_for_closed_and_cancelled_sessions(svc, project, db):
+    from assay.ui import api
+
+    s = svc.open_session("ACME", "ACME-12", "A", "analysis")
+    c = svc.open_session("ACME", "ACME-13", "A", "analysis")
+    svc.log_phase("ACME-12", "grooming", project="ACME")
+    svc.log_phase("ACME-13", "grooming", project="ACME")
+    svc.close_session("ACME-12")
+    svc.close_session("ACME-13", cancel=True)
+    assert q.session_page(svc, s.key)["now"] == [] and q.session_page(svc, c.key)["now"] == []
+    rows = api._sessions(svc, "ACME", {"status": ["Done,Cancelled"]})["sessions"]
+    assert rows and all(r["now"] == [] for r in rows)
+
+
+def test_sessions_now_query_count_is_constant(svc, project, db):
+    class Counting:
+        def __init__(self, conn):
+            self.conn, self.n = conn, 0
+
+        def execute(self, *a, **k):
+            self.n += 1
+            return self.conn.execute(*a, **k)
+
+    for n in (1, 4):
+        ids = [svc.open_session("ACME", f"ACME-{40 + i}", "A", "analysis", new=True).id for i in range(n)]
+        with db.connect() as conn:
+            c = Counting(conn)
+            q.sessions_now(c, ids)
+        assert c.n == 2

@@ -43,6 +43,7 @@ export function ago(iso, nowMs = Date.now()) {
 export function nowText(n) {
   const who = n.agent ? `${n.who}'s ${n.agent}` : n.who;
   const phase = words(n.phase) + (n.step ? ` (${n.step})` : "");
+  if (n.done && !n.stale) return `${who}: finished ${words(n.phase)}, ${ago(n.at)}`;
   return n.stale ? `${who}: last seen ${ago(n.at)} (${words(n.phase)})` : `${who}: ${phase}, ${ago(n.at)}`;
 }
 
@@ -84,7 +85,7 @@ export function SessionsPage({ project }) {
         <td>${s.title || html`<span class="muted">—</span>`}</td>
         <td><${StatusPill} status=${s.display_status} /></td>
         <td>${waitingLine(s.waiting) || html`<span class="muted">nothing</span>`}</td>
-        <td>${s.running_agents.length ? s.running_agents.map((a) => `${a.agent} on ${a.item}`).join(", ")
+        <td>${s.running_agents.length ? s.running_agents.map((a) => `${a.agent} on ${a.item}${a.started_by ? ` (started by ${a.started_by})` : ""}`).join(", ")
           : html`<span class="muted">—</span>`}</td>
         <td>${s.now && s.now.length ? s.now.map(nowText).join(" · ") : html`<span class="muted">—</span>`}</td>
         <td class="muted">${when(s.last_activity)}</td></tr>`)}</tbody></table>`
