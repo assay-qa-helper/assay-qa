@@ -21,7 +21,9 @@
 """
 from __future__ import annotations
 
+import tempfile
 from dataclasses import asdict
+from datetime import date
 from pathlib import Path
 
 import psycopg
@@ -59,7 +61,23 @@ def _target(plan, project: dict) -> tuple[str, str]:
     return row.target_id, row.detail["key"]
 
 
-def import_bundle(svc, file, mapping: dict[str, str], dry_run: bool = False, decisions_path=None) -> dict:
+def _archive_merged(svc, conn, project: dict, dst: str) -> dict | None:
+    """Same-database merge: the bundle project's own copy in this database (same uid, another project than the one it
+    was imported into) is archived, in the import's transaction. None when there is no such project or it is archived
+    already."""
+    old = conn.execute("""select p.id, p.key, p.archived_at from projects p
+                          where p.uid = %s::uuid and p.key <> %s""", (str(project["uid"]), dst)).fetchone()
+    if old is None or old["archived_at"] is not None:
+        return None
+    note = f"merged into {dst} on {date.today().isoformat()}"
+    conn.execute("""update projects set archived_at = now(), archived_by = %s, archive_note = %s where id = %s""",
+                 (svc.actor.id, note, old["id"]))
+    return {"archived": old["key"], "note": note}
+
+
+def import_bundle(svc, file, mapping: dict[str, str], dry_run: bool = False, decisions_path=None,
+                  archive_merged: bool = True) -> dict:
+    """`archive_merged`: archive the bundle projects' own copies in this database (a same-database merge)."""
     file = Path(file)
     if not file.is_file():
         raise NotFound(f"bundle {file} does not exist")
@@ -152,6 +170,10 @@ def import_bundle(svc, file, mapping: dict[str, str], dry_run: bool = False, dec
                 st = merge_apply.only_project(conn, st, p["key"], renames)
                 plan = build_plan(conn, st, {p["key"]: dst})
                 out = merge_apply.apply_plan(svc, conn, st, plan, decisions, project=p["key"], bundle_file=file)
+                if archive_merged:
+                    arch = _archive_merged(svc, conn, p, out["dst"])
+                    if arch:
+                        out["source_archive"] = arch
                 staging.drop(conn, st)
         except (Invalid, psycopg.errors.Error) as exc:
             if isinstance(exc, psycopg.OperationalError):
@@ -159,6 +181,75 @@ def import_bundle(svc, file, mapping: dict[str, str], dry_run: bool = False, dec
             raise _stopped(exc, p["key"], dst, result) from None
         effective[p["key"]] = out["dst"]
         result["projects"].append({"src": p["key"], "status": "applied", **out})
+    return result
+
+
+def parse_mapping(maps: list[str] | None) -> dict[str, str]:
+    mapping: dict[str, str] = {}
+    for m in maps or []:
+        src, sep, dst = m.partition("=")
+        if not sep or not src.strip() or not dst.strip():
+            raise Invalid(f"--map {m!r} must be SRC=DST (DST an existing project key, or 'new')")
+        if src.strip() in mapping:
+            raise Invalid(f"--map names {src.strip()} twice")
+        mapping[src.strip()] = dst.strip()
+    return mapping
+
+
+def into_mapping(svc, file, into: str) -> dict[str, str]:
+    """`--into-project KEY` for a bundle of exactly one project."""
+    file = Path(file)
+    if not file.is_file():
+        raise NotFound(f"bundle {file} does not exist")
+    with svc.db.connect() as conn:
+        with verify_and_open(conn, file) as (_bundle, m):
+            keys = sorted(str(p["key"]) for p in m["projects"])
+    if len(keys) != 1:
+        raise Invalid(f"--into-project is for a bundle of one project; {file} holds {len(keys)} "
+                      f"({', '.join(keys)}): use --map SRC=DST for each")
+    return {keys[0]: into}
+
+
+def import_from(svc, which: str, mapping: dict[str, str], dry_run: bool = False, decisions_path=None) -> dict:
+    """`assay import --from local|previous`: the mapped projects of the other database are backed up to a temporary
+    bundle, imported, and (not for a dry run) archived there, each in its own transaction. A failure to archive does
+    not undo the import."""
+    from assay import dbswitch
+    from assay.bundle.backup import backup
+    from assay.service import Service
+
+    other = dbswitch.open_other(which)
+    src = Service.for_local_user(other, svc.actor.name)
+    with other.connect() as conn:
+        for key in mapping:
+            r = conn.execute("select archived_at, archive_note from projects where key = %s", (key,)).fetchone()
+            if r is None:
+                raise NotFound(f"project {key} does not exist in the {which} database")
+            if r["archived_at"] is not None:
+                raise Invalid(f"project {key} is archived in the {which} database ({r['archive_note'] or 'no note'}): "
+                              "it was imported already, or was retired")
+    with tempfile.TemporaryDirectory(prefix="assay-import-") as tmp:
+        file = Path(tmp) / "from.assay"
+        backup(src, file, sorted(mapping), False)
+        result = import_bundle(svc, file, mapping, dry_run, decisions_path, archive_merged=False)
+    result["from"] = which
+    if dry_run:
+        return result
+    target = dbswitch.redact(svc.db.uri)
+    today = date.today().isoformat()
+    archived, failed = [], None
+    for p in result["projects"]:
+        if p["status"] != "applied":
+            continue
+        note = f"imported into {target} {p['dst']} on {today}"
+        try:
+            src.archive_project(p["src"], note)
+            archived.append(p["src"])
+        except Exception as exc:  # the import stays applied whatever the source did
+            failed = {"project": p["src"], "failed": str(exc),
+                      "hint": f"assay db use previous && assay project archive {p['src']} --note \"{note}\""}
+            break
+    result["source_archive"] = {"archived": archived, **(failed or {})}
     return result
 
 

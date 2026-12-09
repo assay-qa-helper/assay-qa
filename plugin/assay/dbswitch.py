@@ -165,6 +165,27 @@ def use(target: str, url: str | None = None, allow_missing_evidence: bool = Fals
     return result
 
 
+def open_other(which: str) -> Database:
+    """The database `db use local|previous` would switch to, opened without switching and without migrating it.
+    Refused when it is the database in use."""
+    if which not in ("local", "previous"):
+        raise Invalid("--from must be local or previous")
+    cfg = config.load()
+    current = _current(cfg)
+    if which == "local":
+        new, new_pw = "local", None
+    else:
+        new = cfg.get("database_previous")
+        if not new:
+            raise Invalid("there is no previous database setting to import from")
+        new_pw = config.stored_secret(PREVIOUS_PASSWORD_ALIAS) if new != "local" else None
+    if new == current:
+        raise Invalid(f"--from {which} is the current database ({redact(current)}); nothing to import from it")
+    if new == "local":
+        return Database.open({**cfg, "database_url": None})
+    return Database(new, new_pw, connect_timeout=CONNECT_TIMEOUT)
+
+
 def _put_secret(alias: str, value: str | None) -> None:
     if value:
         config.set_secret(alias, value)
