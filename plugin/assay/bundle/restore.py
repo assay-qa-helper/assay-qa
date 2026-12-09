@@ -72,13 +72,16 @@ def _upgrade(rows, table: str, from_version: int, to_version: int):
 class _Bundle:
     """The reader plus the bundle's schema version: rows come out upgraded to this database's schema."""
 
-    def __init__(self, reader: BundleReader, from_version: int, to_version: int):
+    def __init__(self, reader: BundleReader, from_version: int, to_version: int, renames: dict[str, str] | None = None):
         self.reader = reader
         self.from_version = from_version
         self.to_version = to_version
+        self._old_name = {new: old for old, new in (renames or {}).items()}
 
     def rows(self, table: str):
-        for row in _upgrade(self.reader.rows(table), table, self.from_version, self.to_version):
+        # a table renamed since the bundle was made is read from its old part, and goes on under its new name
+        part = self._old_name.get(table, table)
+        for row in _upgrade(self.reader.rows(part), table, self.from_version, self.to_version):
             if not isinstance(row, dict):
                 raise Invalid(f"bundle table {table} has a row that is not an object")
             yield row
@@ -114,6 +117,21 @@ def _project_counts(conn, pids: list, tables: list[str]) -> dict:
 
 
 # ---- the manifest ----------------------------------------------------------------------------------------------------
+
+
+def _renamed_manifest(m: dict, renames: dict[str, str]) -> dict:
+    """A copy of the manifest with table names mapped old -> new, so it is checked against this Assay's tables."""
+    if not renames or not isinstance(m.get("counts"), dict) or not isinstance(m.get("parts"), dict):
+        return m
+
+    def part(name: str) -> str:
+        if name.startswith("tables/") and name.endswith(".jsonl"):
+            old = name[len("tables/"):-len(".jsonl")]
+            return f"tables/{renames.get(old, old)}.jsonl"
+        return name
+
+    return {**m, "counts": {renames.get(t, t): n for t, n in m["counts"].items()},
+            "parts": {part(n): v for n, v in m["parts"].items()}}
 
 
 def _check_manifest(m: dict, order: list[str]) -> None:
@@ -375,6 +393,15 @@ def _restore(svc, file: Path, dry_run: bool, replace_project: str | None, confir
                           + (f" and {len(bad) - 20} more" if len(bad) > 20 else ""))
         m = reader.manifest
         order = registry.restore_order()
+        renames: dict[str, str] = {}
+        sv = m.get("schema_version")
+        if isinstance(sv, int) and not isinstance(sv, bool):
+            from assay.bundle import transforms
+            with svc.db.connect() as conn:
+                target = _schema_version(conn)
+            if sv <= target:
+                renames = transforms.renamed_tables(sv, target)
+        m = _renamed_manifest(m, renames)
         _check_manifest(m, order)
         try:
             with svc.db.connect() as conn:
@@ -388,7 +415,7 @@ def _restore(svc, file: Path, dry_run: bool, replace_project: str | None, confir
                 conn.execute("set local assay.bypass_guards = 'on'")
                 target_version = _schema_version(conn)
                 _check_upgradable(m["schema_version"], target_version)
-                bundle = _Bundle(reader, m["schema_version"], target_version)
+                bundle = _Bundle(reader, m["schema_version"], target_version, renames)
                 projects = list(bundle.rows("projects"))
                 if not all(isinstance(p, dict) and p.get("id") for p in projects):
                     raise Invalid("a bundle project row has no id")

@@ -95,6 +95,13 @@ questions with `assay question open "<question>" --source <id>`.
   (`Planned for KEY`) is approved with `assay kb accept ITEM --version N --planned`; the current rule stays until
   the user decides to `assay kb activate ITEM --version N`.
 
+- **Marks, retired items.** `kb check` marks pairs that look like duplicates or contradictions; knowledge and test
+  reads show them as `open_marks`. When you rely on an item with an open mark, say so in what you report: name the
+  unresolved duplicate or contradiction and the other item. You may relabel a mark (`assay mark relabel`) when you can
+  tell which kind it is. Never run `assay mark dismiss`, `assay mark close` or `assay mark add`, never retire an item
+  (`assay kb retire`) and never archive a project: those are the user's decisions. A retired item is no longer current
+  knowledge; do not cite it, and mention a test that still cites one (`cites_retired` in `kb check`).
+
 ## 5. Resolve questions
 
 When an answer arrives, revise or confirm the knowledge it settles. Then

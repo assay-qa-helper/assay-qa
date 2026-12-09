@@ -475,3 +475,9 @@ def test_executor_precondition_is_data_issue():
     line = " ".join(text.split("anything observed", 1)[1].split("\n\n")[0].split())
     assert "step-level or run-level" in line and "not a precondition or data problem" in line
     assert "`data_issue`" in text.split("anything observed", 1)[0]  # the data_issue verdict is listed before it
+
+
+def test_knowledge_skill_covers_marks():
+    text = _skill("knowledge")
+    assert "open_marks" in text
+    assert "Never run `assay mark dismiss`" in text

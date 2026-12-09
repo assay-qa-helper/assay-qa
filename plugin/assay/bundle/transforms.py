@@ -24,6 +24,14 @@ NO_TRANSFORM_NEEDED: dict[int, str] = {
 }
 
 
+def renamed_tables(from_version: int, to_version: int) -> dict[str, str]:
+    """{old table name: new table name} for tables renamed between two schema versions; empty today.
+
+    Restore maps the manifest's table names with this before comparing them with this Assay's tables.
+    """
+    return {}
+
+
 def check_supported(from_version: int) -> None:
     if from_version < MIN_BUNDLE_SCHEMA:
         raise Invalid(f"this bundle's schema ({from_version}) predates bundles; back it up again with this Assay")

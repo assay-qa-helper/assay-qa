@@ -132,6 +132,18 @@ Exploration is safe by default: it stays on the app's own address, looks but nev
 sends or invites, refuses production unless you open it, and stops after 20 minutes or 40 pages. Each
 role logs in once; Assay reuses the saved browser session and never sees the password.
 
+Keeping the data tidy (0.6.0). Project keys are per project and can change: when you follow an old key, commands
+still work and print `notices: ["OLD is now NEW"]`. `assay project archive KEY --note "…"` makes a finished project
+read-only for everyone (the database refuses writes; only you, not a helper agent, can do it), `assay project unarchive KEY`
+undoes it, and `assay project list --archived` shows them (the UI has a "Show archived" toggle). `assay kb retire ITEM
+[--into ITEM] --note "…"` takes a knowledge item out of current knowledge (optionally pointing to the item that replaces it);
+`assay kb unretire ITEM` brings it back, and tests that cite a retired item show in `assay kb check` as `cites_retired`.
+`assay kb check` also marks pairs that look like duplicates (within an area, across areas at a stricter similarity, and
+among tests); a mark can say `possible_duplicate` or `possible_contradiction`. `assay mark list|show` review them,
+`assay mark dismiss|close|add` are yours to decide (a dismissed pair is never marked again), and helper agents may only
+relabel a mark. Knowledge and test reads carry their `open_marks`, and agents mention an unresolved mark when they rely on
+the item. In the UI, marked items carry a badge and a side-by-side page offers Dismiss, Close or Retire.
+
 Helper agents can run in parallel, each recorded as its own agent run (`assay dispatch status`); work on a story, bug or exploration is grouped in a session with a key such as `ACME-W1` (`assay session list`).
 
 ## Status

@@ -596,3 +596,27 @@ def test_row_content_round_trip(svc, db, svc_b, tmp_path):
         a = _table_rows(db, table)
         assert a, f"{table} was not populated in the source"
         assert _table_rows(svc_b.db, table) == a, table
+
+
+def test_transform_can_rename_table(svc, db, svc_b, tmp_path, monkeypatch):
+    """A transform may rename a table: the manifest's names are mapped before they are compared with this Assay's."""
+    from assay.bundle import transforms
+
+    out, _, _ = _bundle(svc, db, tmp_path)
+    old = tmp_path / "old.assay"
+    with zipfile.ZipFile(out) as zin, zipfile.ZipFile(old, "w", zipfile.ZIP_DEFLATED) as zout:
+        doc = json.loads(zin.read("manifest.json"))
+        for info in zin.infolist():
+            if info.filename == "manifest.json":
+                continue
+            name = "tables/old_name.jsonl" if info.filename == "tables/tests.jsonl" else info.filename
+            zout.writestr(name, zin.read(info.filename))
+        doc["parts"]["tables/old_name.jsonl"] = doc["parts"].pop("tables/tests.jsonl")
+        doc["counts"]["old_name"] = doc["counts"].pop("tests")
+        zout.writestr("manifest.json", json.dumps(doc))
+    with pytest.raises(QAError):
+        restore(svc_b, old)
+    monkeypatch.setattr(transforms, "renamed_tables", lambda a, b: {"old_name": "tests"})
+    result = restore(svc_b, old)
+    assert result["counts"]["tests"] >= 1
+    assert _counts(svc_b.db, "ACME")["tests"] == _counts(db, "ACME")["tests"]

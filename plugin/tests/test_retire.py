@@ -23,7 +23,7 @@ def test_retired_item_leaves_current(svc, db, project):
     b = _item(svc, "Notebook title length", RULE + " today")
     assert svc.kb_check("ACME")["duplicates"]
     out = svc.retire_knowledge(a.item_id, str(b.item_id), "same rule")
-    assert out == {"item": str(a.item_id), "into": str(b.item_id), "closed_marks": 0}
+    assert out == {"item": str(a.item_id), "into": str(b.item_id), "closed_marks": 1}  # kb_check marked the pair
     assert str(a.item_id) not in _current_ids(db)
     assert [r.item_id for r in svc.list_knowledge("ACME")] == [b.item_id]
     assert svc.kb_check("ACME")["duplicates"] == []
