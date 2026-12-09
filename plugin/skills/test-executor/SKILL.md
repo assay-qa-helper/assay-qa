@@ -89,30 +89,29 @@ main session does that.
 6. Capture the network details and run `assay run network <run_id> --dir <folder>` (driver
    reference). Never read the raw network files. Stop the video. Attach it when the verdict is not `pass`/`runnable`, or when `evidence.video` is
    `always`. A failed run without evidence is not finished.
-7. Finish:
+7. **Wrong test data** (check this before choosing a verdict). When the data does not fit the test (a
+   precondition is not met, the wrong account or record, an expired license):
+   1. Look for data that fits: `assay kb list --type test_data`, then the app's own lists and search within the
+      test's preconditions. Never create or change data unless the area's action policy allows it.
+   2. If found: use it, record the step with `--data-note "used <X> instead of <Y>: <why>"`, and
+      `assay kb propose --type test_data` with the data that worked.
+   3. If not found: record the step with `--status data_issue --reason "<what was wrong; what was searched>"`,
+      and finish `--verdict data_issue`. A data issue is not a failure and not a bug.
+8. Finish:
    - every step matched and nothing was observed → `pass`;
    - an expected result did not match → `fail`, with each difference as `--observation`;
    - the test could not be carried out (environment down, precondition missing, step blocked)
      → `blocked`;
    - the only problem is wrong test data (see **Wrong test data**) → `data_issue`;
-   - anything observed but not clearly a failure → `fail` with the observation; the user decides.
+   - anything observed that is not a precondition or data problem and not clearly a failure (a step-level or
+     run-level finding) → `fail` with the observation; the user decides. An unmet precondition is never `fail`:
+     it is `data_issue` (wrong or stale data) or `blocked` (cannot be set up).
 
    The verdict follows the step results; `assay run finish` refuses one they do not support, and says why.
 
    Write what actually happened to a file and run
    `assay run finish <run_id> --verdict pass|fail|blocked|data_issue --actual-file <file> [--observation "…"]…`.
-8. Close the browser after the last test (driver reference).
-
-## Wrong test data
-
-When the data does not fit the test (a precondition is not met, the wrong account or record):
-
-1. Look for data that fits: `assay kb list --type test_data`, then the app's own lists and search within the
-   test's preconditions. Never create or change data unless the area's action policy allows it.
-2. If found: use it, record the step with `--data-note "used <X> instead of <Y>: <why>"`, and
-   `assay kb propose --type test_data` with the data that worked.
-3. If not found: record the step with `--status data_issue --reason "<what was wrong; what was searched>"`,
-   and finish `--verdict data_issue`. A data issue is not a failure and not a bug.
+9. Close the browser after the last test (driver reference).
 
 ## Return
 

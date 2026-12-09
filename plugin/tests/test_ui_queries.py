@@ -1140,3 +1140,21 @@ def test_sessions_now_query_count_is_constant(svc, project, db):
             c = Counting(conn)
             q.sessions_now(c, ids)
         assert c.n == 2
+
+
+def test_run_page_flags_run_level_only(svc, project):
+    from conftest import pass_step, start_video
+    t = svc.draft_test("ACME", "Two steps lvl", "", [Step("a", "b"), Step("c", "d")])
+    svc.approve_test(t.key, 1)
+    run = svc.start_run(t.key, 1, "local")
+    start_video(svc, run.id)
+    pass_step(svc, run.id, 1)
+    pass_step(svc, run.id, 2)
+    svc.finish_run(run.id, "x", "fail", ["console error: TypeError"])
+    assert q.run_page(svc, run.id)["run_level_only"] is True
+    run2 = svc.start_run(t.key, 1, "local")
+    start_video(svc, run2.id)
+    pass_step(svc, run2.id, 1)
+    svc.record_step(run2.id, 2, "assertion_failed", "bad", reason="differs")
+    svc.finish_run(run2.id, "x", "fail", ["console error: TypeError"])
+    assert q.run_page(svc, run2.id)["run_level_only"] is False

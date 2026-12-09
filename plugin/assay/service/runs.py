@@ -4,6 +4,7 @@ import hashlib
 import json
 import mimetypes
 import os
+import re
 import shutil
 from pathlib import Path
 from uuid import UUID
@@ -465,6 +466,14 @@ class RunsMixin(ServiceBase):
                                   "finish with --verdict fail or blocked")
                 self._fill_not_run(conn, run, vsteps, recorded)
             else:
+                if verdict == "fail" and all(s == "passed" for s in recorded.values()):
+                    named = sorted({int(n) for o in observations for n in re.findall(r"\bstep\s+(\d+)\b", o, re.I)}
+                                   & set(recorded))
+                    if named:
+                        n = named[0]
+                        raise Invalid(f"an observation names step {n}, which passed: if it did not match, record step {n} "
+                                      f"as failed: assay run step {run['id']} {n} --status assertion_failed --actual … "
+                                      "--reason …; otherwise state the observation without a step number")
                 if verdict in ("fail", "blocked") and not observations and "data_issue" in recorded.values() and \
                         all(s in ("passed", "data_issue") for s in recorded.values()):
                     raise Invalid("the only problems are data issues: finish with --verdict data_issue")
