@@ -195,3 +195,132 @@ def test_gates_allow_dry_run_deny_real_import():
     assert decide(bash("assay import b.assay --dry-run --map A=new", **SUB)).allow
     assert not decide(bash(real + "\necho --dry-run", **SUB)).allow
     assert decide(bash(real)).allow  # the main session
+
+
+def test_gates_dry_run_must_be_a_real_token():
+    for cmd in ["assay import b.assay --map A=new # --dry-run",
+                "assay import 'x --dry-run.assay' --map A=new",
+                'assay import "x --dry-run.assay" --map A=new',
+                "assay import b.assay --map A=new -- --dry-run",
+                "assay import b.assay --map A=new --dry-run=false",
+                "assay import b.assay --map A=new $(echo --dry-run)",
+                "assay import b.assay --map A=new `echo --dry-run`",
+                "assay import b.assay --dry-run --map A=new # real\nassay import b.assay --map A=new",
+                "assay import b.assay --dry-run; assay import b.assay --map A=new"]:
+        assert not decide(bash(cmd, **SUB)).allow, cmd
+    for cmd in ["assay import x.assay --map A=B --dry-run", "assay import --dry-run --from previous --map A=B",
+                "assay import x.assay --map A=B --dry-run && echo done"]:
+        assert decide(bash(cmd, **SUB)).allow, cmd
+
+
+# ---- open_other: the other database is really another one -------------------------------------------------------------
+
+
+def _refused(which="previous", match="current database"):
+    import pytest
+
+    from assay.errors import Invalid
+
+    with pytest.raises(Invalid, match=match):
+        dbswitch.open_other(which)
+
+
+def test_open_other_refuses_the_same_server_spelled_differently(db):
+    config.set_value("database_url", "postgresql://u@localhost:5432/x")
+    for prev in ("postgresql://u:other-pw@127.0.0.1:5432/x", "postgresql://u@[::1]:5432/x?connect_timeout=3",
+                 "postgresql://u@localhost/x"):
+        config.set_value("database_previous", prev)
+        _refused()
+    config.set_value("database_previous", "postgresql://u@localhost:5432/y")  # another dbname is another database
+    assert dbswitch.open_other("previous").uri.endswith("/y")
+
+
+def test_open_other_refuses_the_same_database_by_its_uid(db, svc):
+    import re
+
+    from assay.bundle.backup import _db_uid
+
+    _db_uid(svc)
+    config.set_value("database_url", db.uri)
+    # a spelling the URL comparison cannot see through: a trailing slash on the socket directory
+    other = re.sub(r"host=([^&]+)", lambda m: "host=" + m.group(1) + "/", db.uri)
+    assert other != db.uri
+    config.set_value("database_previous", other)
+    _refused(match="same database")
+
+
+# ---- the same-database archive never touches a live destination --------------------------------------------------------
+
+
+def test_same_db_archive_skips_a_project_an_earlier_import_wrote_into(run_cli, db, svc, svc_b, tmp_path):
+    file = make_bundle(svc_b, tmp_path)
+    run_cli("import", str(file), "--map", "ACME=new")  # a copy that keeps the uid
+    _mk(svc, "OTHER")
+    out = run_cli("import", str(file), "--map", "ACME=OTHER")
+    assert out["projects"][0]["status"] == "applied" and "source_archive" not in out["projects"][0]
+    assert _archive(db, "ACME")["archived_at"] is None and _archive(db, "OTHER")["archived_at"] is None
+
+
+def test_same_db_archive_skips_another_bundle_projects_destination(run_cli, db, svc, tmp_path):
+    _mk(svc, "AAA")
+    _mk(svc, "BBB")
+    file = tmp_path / "ab.assay"
+    backup(svc, file, ["AAA", "BBB"], False)
+    out = run_cli("import", str(file), "--map", "AAA=BBB", "--map", "BBB=AAA")
+    assert [p["status"] for p in out["projects"]] == ["applied", "applied"]
+    assert _archive(db, "AAA")["archived_at"] is None and _archive(db, "BBB")["archived_at"] is None
+
+
+# ---- NeedsDecision ----------------------------------------------------------------------------------------------------
+
+
+def test_missing_decisions_raise_the_typed_refusal(db, svc, svc_b, tmp_path):
+    import pytest
+
+    from assay.bundle import importer
+    from assay.bundle.merge_apply import NeedsDecision
+    from tests.test_import_apply import _conflicted
+
+    file, *_ = _conflicted(db, svc, svc_b, tmp_path)
+    with pytest.raises(NeedsDecision):
+        importer.import_bundle(svc, file, {"ACME": "ACME"}, dry_run=False)
+    with pytest.raises(importer.Invalid, match="from cannot carry"):
+        importer.import_bundle(svc, file, {"ACME": "ACME"}, dry_run=False, conflict_hint="--from cannot carry it")
+
+
+# ---- a rerun after a failed source archive ----------------------------------------------------------------------------
+
+
+def _down(monkeypatch):
+    from assay.service import Service
+
+    def down(self, key, note):
+        raise RuntimeError("down")
+
+    real = Service.archive_project
+    monkeypatch.setattr(Service, "archive_project", down)
+    return lambda: monkeypatch.setattr(Service, "archive_project", real)
+
+
+def test_rerun_archives_the_source_of_an_already_imported_project(run_cli, db, db_b, svc_b, tmp_path, monkeypatch):
+    make_bundle(svc_b, tmp_path)
+    config.set_value("database_previous", db_b.uri)
+    restore_archive = _down(monkeypatch)
+    first = run_cli("import", "--from", "previous", "--map", "ACME=new")
+    assert first["source_archive"][0]["project"] == "ACME"
+    assert _archive(db_b, "ACME")["archived_at"] is None
+    restore_archive()
+    again = run_cli("import", "--from", "previous", "--map", "ACME=new")
+    assert again["source_archive"] == []
+    assert _archive(db_b, "ACME")["archived_at"] is not None
+    with db.connect() as conn:
+        assert conn.execute("select count(*) n from projects").fetchone()["n"] == 1
+
+
+def test_rerun_archive_failure_is_reported(run_cli, db, db_b, svc_b, tmp_path, monkeypatch):
+    make_bundle(svc_b, tmp_path)
+    config.set_value("database_previous", db_b.uri)
+    _down(monkeypatch)
+    run_cli("import", "--from", "previous", "--map", "ACME=new")
+    again = run_cli("import", "--from", "previous", "--map", "ACME=new")
+    assert [f["project"] for f in again["source_archive"]] == ["ACME"] and "hint" in again["source_archive"][0]

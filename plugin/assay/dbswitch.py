@@ -179,11 +179,45 @@ def open_other(which: str) -> Database:
         if not new:
             raise Invalid("there is no previous database setting to import from")
         new_pw = config.stored_secret(PREVIOUS_PASSWORD_ALIAS) if new != "local" else None
-    if new == current:
+    if _identity(new) == _identity(current):
         raise Invalid(f"--from {which} is the current database ({redact(current)}); nothing to import from it")
-    if new == "local":
-        return Database.open({**cfg, "database_url": None})
-    return Database(new, new_pw, connect_timeout=CONNECT_TIMEOUT)
+    other = Database.open({**cfg, "database_url": None}) if new == "local" \
+        else Database(new, new_pw, connect_timeout=CONNECT_TIMEOUT)
+    mine, theirs = _db_uid_of(lambda: Database.open(cfg)), _db_uid_of(lambda: other)
+    if mine and mine == theirs:
+        raise Invalid(f"--from {which} is the same database as the current one (same database uid, reached as "
+                      f"{redact(new)}); nothing to import from it")
+    return other
+
+
+_LOOPBACK = {"localhost", "127.0.0.1", "::1"}
+
+
+def _identity(url: str) -> tuple:
+    """(host, port, dbname, user) of a database URL; the password and the options are ignored and loopback names are
+    one host."""
+    if not url or url == "local":
+        return ("local",)
+    try:
+        p = psycopg.conninfo.conninfo_to_dict(url)
+    except Exception:
+        return ("unparsable", url)
+    host = (p.get("host") or p.get("hostaddr") or "localhost").split(",")[0].strip("[]")
+    host = "localhost" if host in _LOOPBACK else host
+    port = (p.get("port") or "5432").split(",")[0]
+    user = p.get("user")
+    return (host, port, p.get("dbname") or user or "postgres", user)
+
+
+def _db_uid_of(open_db) -> str | None:
+    """The database's own uid (`assay_meta.db_uid`, written by the first backup); None when it has none or the
+    database cannot be read."""
+    try:
+        with open_db().connect() as conn:
+            r = conn.execute("select value from assay_meta where key = 'db_uid'").fetchone()
+        return r["value"] if r else None
+    except Exception:
+        return None
 
 
 def _put_secret(alias: str, value: str | None) -> None:

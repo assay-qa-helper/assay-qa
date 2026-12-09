@@ -31,6 +31,10 @@ from assay.bundle.staging import Staging
 from assay.errors import Invalid, NotFound
 from assay.storage import blobs, registry
 
+class NeedsDecision(Invalid):
+    """A real import has conflicts without a decision."""
+
+
 DECISIONS = ("keep_target", "take_incoming")
 _KIND_TABLE = {kind: table for table, (_letter, kind) in _KEYED.items()}
 _WRITES = ("create", "append", "conflict", "renumber", "mark")
@@ -76,7 +80,7 @@ def check_decisions(known: set[str], decisions: dict[str, str], open_rows: list[
         missing = sorted({r.conflict_id for r in open_rows if r.action == "conflict"} - set(decisions))
         if missing:
             more = f" and {len(missing) - _MAX_LISTED} more" if len(missing) > _MAX_LISTED else ""
-            raise Invalid(f"{len(missing)} conflict(s) need a decision before a real import: "
+            raise NeedsDecision(f"{len(missing)} conflict(s) need a decision before a real import: "
                           f"{', '.join(missing[:_MAX_LISTED])}{more}. Write each into --decisions FILE as keep_target "
                           "or take_incoming (a dry run lists them); nothing was imported")
     return unknown

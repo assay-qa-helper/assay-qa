@@ -61,12 +61,14 @@ def _target(plan, project: dict) -> tuple[str, str]:
     return row.target_id, row.detail["key"]
 
 
-def _archive_merged(svc, conn, project: dict, dst: str) -> dict | None:
+def _archive_merged(svc, conn, project: dict, dst: str, destinations) -> dict | None:
     """Same-database merge: the bundle project's own copy in this database (same uid, another project than the one it
-    was imported into) is archived, in the import's transaction. None when there is no such project or it is archived
-    already."""
+    was imported into) is archived, in the import's transaction. Never a project that is a destination of this import
+    or that any import wrote into (a live copy). None when there is no such project or it is archived already."""
     old = conn.execute("""select p.id, p.key, p.archived_at from projects p
-                          where p.uid = %s::uuid and p.key <> %s""", (str(project["uid"]), dst)).fetchone()
+                          where p.uid = %s::uuid and p.key <> all(%s)
+                            and not exists (select 1 from imports i where i.project_id = p.id and not i.carried)""",
+                       (str(project["uid"]), [dst, *destinations])).fetchone()
     if old is None or old["archived_at"] is not None:
         return None
     note = f"merged into {dst} on {date.today().isoformat()}"
@@ -126,8 +128,8 @@ def import_bundle(svc, file, mapping: dict[str, str], dry_run: bool = False, dec
             conn.execute("rollback to savepoint one_project")
         try:
             unknown = merge_apply.check_decisions(known, decisions, open_rows, strict=not done, real=not dry_run)
-        except Invalid as exc:
-            if conflict_hint and "need a decision" in str(exc):
+        except merge_apply.NeedsDecision:
+            if conflict_hint:
                 raise Invalid(conflict_hint) from None
             raise
         conn.rollback()
@@ -178,7 +180,7 @@ def import_bundle(svc, file, mapping: dict[str, str], dry_run: bool = False, dec
                 plan = build_plan(conn, st, {p["key"]: dst})
                 out = merge_apply.apply_plan(svc, conn, st, plan, decisions, project=p["key"], bundle_file=file)
                 if archive_merged:
-                    arch = _archive_merged(svc, conn, p, out["dst"])
+                    arch = _archive_merged(svc, conn, p, out["dst"], list(effective.values()))
                     if arch:
                         out["source_archive"] = arch
                 staging.drop(conn, st)
@@ -239,9 +241,25 @@ def import_from(svc, which: str, mapping: dict[str, str], dry_run: bool = False,
             if r["archived_at"] is not None:
                 raise Invalid(f"project {key} is archived in the {which} database ({r['archive_note'] or 'no note'}): "
                               "it was imported already, or was retired")
+        uids = {r["key"]: r["uid"] for r in conn.execute(
+            "select key, uid from projects where key = any(%s)", (sorted(mapping),)).fetchall()}
+    # a source project this database already took in (an earlier run whose source archive failed): never imported
+    # twice as a new project; only its source is still to be archived
+    prior: dict[str, dict] = {}
+    with svc.db.connect() as conn:
+        for key, uid in uids.items():
+            r = conn.execute("""select p.key, i.applied_at from imports i join projects p on p.id = i.project_id
+                                where i.source_project_uid = %s::uuid and not i.carried
+                                order by i.applied_at limit 1""", (str(uid),)).fetchone()
+            if r and (mapping[key] == NEW or mapping[key] == r["key"]):
+                prior[key] = {"src": key, "dst": r["key"], "status": "already_imported",
+                              "already_imported_at": r["applied_at"].isoformat(),
+                              "detail": f"already imported into {r['key']} on {r['applied_at'].isoformat()}"}
+    todo = {k: v for k, v in mapping.items() if k not in prior}
     with tempfile.TemporaryDirectory(prefix="assay-import-") as tmp:
         file = Path(tmp) / "from.assay"
-        backup(src, file, sorted(mapping), False)
+        if todo:
+            backup(src, file, sorted(todo), False)
         target = dbswitch.redact(svc.db.uri)
         today = date.today().isoformat()
         failures: list[dict] = []
@@ -257,8 +275,13 @@ def import_from(svc, which: str, mapping: dict[str, str], dry_run: bool = False,
                                  "hint": f"assay db use previous && assay project archive {p['src']} --note \"{note}\""})
 
         hint = _file_route(mapping, "conflicts need decisions, which --from cannot carry")
-        result = import_bundle(svc, file, mapping, dry_run, None, archive_merged=False,
-                               after_project=None if dry_run else archive_source, conflict_hint=hint)
+        result = import_bundle(svc, file, todo, dry_run, None, archive_merged=False,
+                               after_project=None if dry_run else archive_source, conflict_hint=hint) if todo \
+            else {"bundle_sha": None, "dry_run": dry_run, "projects": [], "preview_artifacts": []}
+        for p in prior.values():
+            result["projects"].append(p)
+            if not dry_run:
+                archive_source(p)  # its source is unarchived (checked above): a failed archive of the earlier run
     result["from"] = which
     if not dry_run:
         result["source_archive"] = failures
