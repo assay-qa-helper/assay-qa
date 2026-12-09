@@ -70,8 +70,7 @@ def test_unknown_key_not_found(svc, project, db):
             svc._resolve_key(conn, "test", "NOPE-1")
 
 
-_KEY_EQ = re.compile(r"\b(\w+\.)?key\s*=\s*(%s|any\(%s\))")
-_PROJECT_KEY = re.compile(r"\bp\.key\s*=\s*%s|\bprojects\.key\b")
+_KEY_EQ = re.compile(r"\b(\w+\.)?key\s*=\s*(?:%s|%\(\w+\)s|any\(%s\)|any\(%\(\w+\)s\))")
 
 
 def test_no_unscoped_key_sql():
@@ -84,9 +83,14 @@ def test_no_unscoped_key_sql():
             if not (isinstance(node, ast.Constant) and isinstance(node.value, str)):
                 continue
             s = node.value
-            if not _KEY_EQ.search(s) or "project_id" in s or _PROJECT_KEY.search(s):
+            comparisons = [m.group(1) or "" for m in _KEY_EQ.finditer(s)]
+            # projects lookups (alias `p`, or a bare key on the projects table) are not row-key lookups
+            comparisons = [c for c in comparisons if c != "p." and not (
+                c == "" and re.search(r"\bfrom\s+projects\b|\bkey_aliases\b", s))]
+            if not comparisons:
                 continue
-            if re.search(r"\bfrom\s+projects\b|\bkey_aliases\b|\bproject_key\b", s):
+            # scoped: the literal compares a project_id, or the project's key / project_key
+            if re.search(r"\bproject_id\s*=|\bproject_key\s*=|\bp\.key\s*=", s):
                 continue
             hits.append(f"{path.relative_to(ASSAY.parent)}:{node.lineno}: {' '.join(s.split())[:90]}")
     assert hits == [], "unscoped key lookups:\n" + "\n".join(hits)
@@ -99,3 +103,29 @@ def test_ui_test_page_by_alias_redirects(svc, project, db):
         assert queries.resolve_key(conn, "test", "OLD-T1")["key"] == t.key
     assert api._test_detail(svc, "OLD-T1") == {"redirect": t.key}
     assert api._test_detail(svc, t.key)["test"]["key"] == t.key
+
+
+def test_plain_output_sends_alias_notice_to_stderr(svc, project, db, run_cli, monkeypatch, capsys):
+    from assay import cli
+    from assay.cli import _common
+
+    t = svc.draft_test("ACME", "One", "", STEPS)
+    with db.connect() as conn:
+        _alias(conn, _pid(conn, "ACME"), "OLD-T1", t.key)
+    run_cli("test", "show", t.key)  # loads the command groups and sets up the config
+    cmd = cli._REGISTRY[("test", "show")]
+    monkeypatch.setattr(cmd, "handler", lambda args: _plain_show(_common.backend()))
+    assert cli.main(["test", "show", "OLD-T1"]) == 0
+    out = capsys.readouterr()
+    assert out.out == "shown\n" and "OLD-T1 is now " + t.key in out.err
+
+
+def _plain_show(backend):
+    backend.get_test("OLD-T1")
+    return {"_plain": "shown"}
+
+
+def test_ui_handle_does_not_accumulate_alias_hits(svc):
+    svc.alias_hits.append(("A", "B"))
+    api.handle(lambda: svc, "GET", "/api/projects", "", None)
+    assert svc.alias_hits == []

@@ -127,10 +127,11 @@ class FrontierMixin(ServiceBase):
             norm = normalise_locator(locator, env["url"])
             area_id, exclusions = None, []
             if area:
-                area = self._live_area_key(conn, area)
-                a = conn.execute("select id, project_id from areas where key = %s", (area,)).fetchone()
-                if not a or a["project_id"] != exp["project_id"]:
-                    raise Invalid(f"area {area} is not an area of {exp['project_key']}")
+                area = self._live_area_key(conn, area, exp["project_id"])
+                try:
+                    a = self._resolve_key(conn, "area", area, exp["project_id"])
+                except NotFound:
+                    raise Invalid(f"area {area} is not an area of {exp['project_key']}") from None
                 self._refuse_retired(conn, area)  # a retired area that was not merged takes no new places
                 area_id = a["id"]
                 exclusions = list(self._area_row(conn, area)[1]["exclusions"] or [])
@@ -154,10 +155,11 @@ class FrontierMixin(ServiceBase):
         """The ids of the named areas (a merged key resolves to its target) and of every area below them."""
         roots = []
         for key in keys:
-            live = self._live_area_key(conn, key)
-            a = conn.execute("select id, project_id from areas where key = %s", (live,)).fetchone()
-            if not a or a["project_id"] != project_id:
-                raise Invalid(f"area {key} is not an area of this project")
+            live = self._live_area_key(conn, key, project_id)
+            try:
+                a = self._resolve_key(conn, "area", live, project_id)
+            except NotFound:
+                raise Invalid(f"area {key} is not an area of this project") from None
             roots.append(a["id"])
         rows = conn.execute("""
             with recursive latest as (

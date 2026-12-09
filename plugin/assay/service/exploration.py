@@ -128,10 +128,11 @@ class ExplorationMixin(ServiceBase):
             pid = self._project_row(conn, project)["id"]
             area_ids = []
             for key in areas or ():
-                key = self._live_area_key(conn, key)  # a merged area resolves to its target
-                a = conn.execute("select id, project_id from areas where key = %s", (key,)).fetchone()
-                if not a or a["project_id"] != pid:
-                    raise Invalid(f"area {key} is not an area of {project}")
+                key = self._live_area_key(conn, key, pid)  # a merged area resolves to its target
+                try:
+                    a = self._resolve_key(conn, "area", key, pid)
+                except NotFound:
+                    raise Invalid(f"area {key} is not an area of {project}") from None
                 self._refuse_retired(conn, key)
                 if str(a["id"]) not in area_ids:
                     area_ids.append(str(a["id"]))

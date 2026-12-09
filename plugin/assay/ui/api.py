@@ -600,6 +600,7 @@ def handle(svc_factory: Callable[[], Any], method: str, path: str, query_string:
         m = rx.match(path)
         if m:
             svc = svc_factory()
+            getattr(svc, "alias_hits", []).clear()  # only the CLI reads alias_hits; the long-lived UI service must not grow it
             if method == "GET":
                 return fn(svc, parse_qs(query_string, keep_blank_values=True), *m.groups())
             return fn(svc, body or {}, *m.groups())

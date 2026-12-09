@@ -125,12 +125,15 @@ def _group_filter(group, group_key, params, include_sub_areas=False):
             return f"""and exists (select 1 from test_areas ta where ta.test_id = f.test_id
                                    and ta.area_id in ({_SUB_AREAS}))"""
         return """and exists (select 1 from test_areas ta join areas a on a.id = ta.area_id
-                              where ta.test_id = f.test_id and a.key = %(gkey)s)"""
+                              where ta.test_id = f.test_id and a.key = %(gkey)s
+                                and a.project_id = (select id from projects where key = %(project)s))"""
     if group == "set":
         return """and exists (select 1 from test_set_members m join test_sets s on s.id = m.set_id
-                              where m.test_id = f.test_id and s.key = %(gkey)s)"""
+                              where m.test_id = f.test_id and s.key = %(gkey)s
+                                and s.project_id = (select id from projects where key = %(project)s))"""
     return """and exists (select 1 from test_plan_entries m join test_plans s on s.id = m.plan_id
-                          where m.ref_id = f.test_id and s.key = %(gkey)s)"""
+                          where m.ref_id = f.test_id and s.key = %(gkey)s
+                            and s.project_id = (select id from projects where key = %(project)s))"""
 
 
 def _marks(row) -> dict:
@@ -153,7 +156,8 @@ def search_tests(svc, project: str, *, q: str = "", group: str = "area", group_k
     order = "(f.seq is distinct from %(qseq)s::int), f.seq"  # an exact key match first
     if group == "plan" and group_key is not None:  # a plan lists its tests in plan order
         order = ("(f.seq is distinct from %(qseq)s::int), (select m.position from test_plan_entries m join test_plans s on s.id = m.plan_id "
-                 "where m.ref_id = f.test_id and s.key = %(gkey)s), f.seq")
+                 "where m.ref_id = f.test_id and s.key = %(gkey)s "
+                 "and s.project_id = (select id from projects where key = %(project)s)), f.seq")
     with svc.db.connect() as conn:
         _project(conn, project)
         rows = conn.execute(CTE + f"""

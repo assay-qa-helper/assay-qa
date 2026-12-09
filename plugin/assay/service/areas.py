@@ -277,9 +277,7 @@ class AreasMixin(ServiceBase):
         if not (reason or "").strip():
             raise Invalid("a suggestion needs a reason")
         with self.db.connect() as conn:
-            t = conn.execute("select id, project_id from tests where key = %s", (test_key,)).fetchone()
-            if not t:
-                raise NotFound(f"test {test_key} does not exist")
+            t = self._resolve_key(conn, "test", test_key, missing=f"test {test_key} does not exist")
             area_id = None
             if area:
                 area_id = self._project_areas(conn, t["project_id"], [area])[area]

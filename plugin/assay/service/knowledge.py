@@ -173,12 +173,9 @@ class KnowledgeMixin(ServiceBase):
     def _area_id(self, conn, project_id, area: str | None):
         if not area:
             return None
-        area = self._live_area_key(conn, area)  # a merged area's content lives in its target
-        row = conn.execute("select id, project_id from areas where key = %s", (area,)).fetchone()
-        if not row:
-            raise NotFound(f"area {area} does not exist")
-        if row["project_id"] != project_id:
-            raise Invalid(f"area {area} belongs to another project")
+        area = self._live_area_key(conn, area, project_id)  # a merged area's content lives in its target
+        row = self._resolve_in_project(conn, "area", area, project_id, f"area {area} does not exist",
+                                       f"area {area} belongs to another project")
         return row["id"]
 
     def propose_knowledge(self, project: str, type: str, title: str, body: str,
