@@ -148,13 +148,14 @@ def test_search_finds_structured_text(svc, project):
     assert any(h.kind == "knowledge" and h.title == "Notebooks page" for h in hits)
 
 
-def test_structure_change_withdraws_confirmation(svc, project):
+def test_structure_change_to_confirmed_rule_is_pending(svc, project):
     src = _obs(svc)
     rev = svc.propose_knowledge("ACME", "page", "Notebooks page", "b", [Citation(src.id, "New notebook")],
                                 structured={"how_to_reach": "Menu"})
     svc.revise_knowledge(rev.item_id, 1, status="confirmed")
     r3 = svc.revise_knowledge(rev.item_id, 2, structured={"how_to_reach": "Sidebar"})
-    assert r3.status == "proposed" and r3.structured == {"how_to_reach": "Sidebar"}
+    assert r3.status == "proposed" and r3.pending and r3.structured == {"how_to_reach": "Sidebar"}
+    assert svc.list_knowledge("ACME")[0].version == 2
 
 
 def test_kb_cli_area_and_structure(run_cli, tmp_path):

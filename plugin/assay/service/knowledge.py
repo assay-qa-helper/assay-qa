@@ -3,7 +3,7 @@ from __future__ import annotations
 from psycopg.types.json import Jsonb
 
 from assay.errors import Conflict, Invalid, NotFound
-from assay.models import Citation, KnowledgeRevision
+from assay.models import Citation, KnowledgeRevision, RefTarget, parse_ref
 from assay.service.base import ServiceBase
 
 KNOWLEDGE_TYPES = ("heuristic", "flow", "locator", "check", "test_data", "environment", "help_doc", "domain_rule",
@@ -13,6 +13,7 @@ CONTROL_KINDS = ("choice", "dropdown", "toggle", "input", "editable_section", "s
 STRUCTURED_KEYS = {"page": {"how_to_reach", "main_elements", "controls"}, "role": {"can", "cannot"},
                    "entity": {"states", "transitions"}}
 STATUSES = ("proposed", "confirmed", "disputed")
+BASES = ("documented", "answered", "observed", "inferred")
 
 REV_SELECT = """select r.*, i.type, p.key as project_key, u.name as author, a.key as area_key,
                        du.name as decided_by_name, s.key as session_key, ar.agent as agent_name,
@@ -95,24 +96,60 @@ class KnowledgeMixin(ServiceBase):
             if not c.quote or c.quote not in src["content"]:
                 raise Invalid(f"quote not found in source {sid}; cite the exact text")
 
+    def _derive_basis(self, conn, citations, basis: str | None = None) -> str:
+        """How a rule is known: an explicit basis wins; else the strongest kind of source it cites."""
+        if basis is not None:
+            if basis not in BASES:
+                raise Invalid(f"basis must be one of {list(BASES)}")
+            return basis
+        kinds = {r["kind"] for r in conn.execute("select kind from sources where id = any(%s)",
+                                                 ([self._uuid(c.source_id) for c in citations],))} if citations else set()
+        if "interview_answer" in kinds:
+            return "answered"
+        if kinds & {"document", "issue_snapshot", "code"}:
+            return "documented"
+        if "observation" in kinds:
+            return "observed"
+        return "inferred"
+
     def _insert_revision(self, conn, item_id, version, title, body, status, citations, supersedes=None, structured=None,
-                         note=None, agent_run_id=None):
+                         note=None, agent_run_id=None, *, basis=None, pending=False, decided=False, decision_note=None,
+                         session=None, derived_from=(), planned_for=None, planned_when=None, planned_flag=None,
+                         planned_removal=False):
         if status not in STATUSES:
             raise Invalid(f"status must be one of {list(STATUSES)}")
         if not title or body is None:
             raise Invalid("knowledge needs a title and a body")
-        run_id, session_id = self._provenance(
-            conn, conn.execute("select project_id from knowledge_items where id = %s", (item_id,)).fetchone()["project_id"],
-            agent_run_id)
+        item = conn.execute("""select i.project_id, p.key from knowledge_items i join projects p on p.id = i.project_id
+                               where i.id = %s""", (item_id,)).fetchone()
+        run_id, session_id = self._provenance(conn, item["project_id"], agent_run_id)
+        if session_id is None and session:
+            from assay.service.sessions import resolve_session
+
+            session_id = resolve_session(conn, session, item["key"])["id"]
+        basis = self._derive_basis(conn, citations, basis)
+        actor = self.actor.id if decided else None
         rid = conn.execute("""insert into knowledge_revisions (item_id, version, title, body, status, author_id, supersedes,
-                                                                structured, note, session_id, agent_run_id)
-                              values (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) returning id""",
+                                                                structured, note, session_id, agent_run_id, basis, pending,
+                                                                decided_by, decided_at, decision_note, planned_for,
+                                                                planned_when, planned_flag, planned_removal)
+                              values (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,
+                                      case when %s then now() end,%s,%s,%s,%s,%s) returning id""",
                            (item_id, version, title, body, status, self.actor.id, supersedes,
-                            Jsonb(structured or {}), note, session_id, run_id)).fetchone()["id"]
+                            Jsonb(structured or {}), note, session_id, run_id, basis, pending, actor, decided,
+                            decision_note, planned_for, planned_when, planned_flag, planned_removal)).fetchone()["id"]
         for c in citations:
             conn.execute("insert into citations (revision_id, source_id, quote) values (%s,%s,%s)",
                          (rid, self._uuid(c.source_id), c.quote))
+        for text in derived_from:
+            target, _ = parse_ref(text, lambda kind, key: self._resolve_key(conn, item["project_id"], kind, key))
+            self._insert_ref(conn, item["project_id"], RefTarget("knowledge", item_id, version), "derived_from", target)
         return self._revision(conn, conn.execute(REV_SELECT + " where r.id = %s", (rid,)).fetchone())
+
+    def _current_row(self, conn, iid):
+        """The item's current revision (latest that is not pending)."""
+        return conn.execute(REV_SELECT + " where r.id = (select id from knowledge_current where item_id = %s)",
+                            (iid,)).fetchone()
 
     def _area_id(self, conn, project_id, area: str | None):
         if not area:
@@ -127,7 +164,8 @@ class KnowledgeMixin(ServiceBase):
 
     def propose_knowledge(self, project: str, type: str, title: str, body: str,
                           citations: list[Citation], area: str | None = None,
-                          structured: dict | None = None, agent_run_id=None) -> KnowledgeRevision:
+                          structured: dict | None = None, agent_run_id=None, basis: str | None = None,
+                          session: str | None = None, derived_from=()) -> KnowledgeRevision:
         if type not in KNOWLEDGE_TYPES:
             raise Invalid(f"knowledge type must be one of {list(KNOWLEDGE_TYPES)}")
         structured = _check_structured(type, structured)
@@ -138,18 +176,25 @@ class KnowledgeMixin(ServiceBase):
             item_id = conn.execute("insert into knowledge_items (project_id, type, area_id) values (%s,%s,%s) returning id",
                                    (pid, type, area_id)).fetchone()["id"]
             return self._insert_revision(conn, item_id, 1, title, body, "proposed", citations, structured=structured,
-                                         agent_run_id=agent_run_id)
+                                         agent_run_id=agent_run_id, basis=basis, session=session,
+                                         derived_from=derived_from)
 
     def revise_knowledge(self, item_id, base_version: int, *, title=None, body=None, status=None,
                          citations=None, structured=None, area=None, note=None,
-                         agent_run_id=None) -> KnowledgeRevision:
+                         agent_run_id=None, basis=None, session=None, derived_from=(), planned_for=None,
+                         planned_when=None, planned_flag=None, planned_removal=False) -> KnowledgeRevision:
         iid = self._uuid(item_id, "knowledge item id")
+        if planned_flag and not planned_for:
+            raise Invalid("a flag needs the story it is planned for: pass --planned-for KEY")
+        if (planned_when or planned_removal) and not planned_for:
+            raise Invalid("planned_when and planned_removal need the story it is planned for: pass --planned-for KEY")
         with self.db.connect() as conn:
             item = conn.execute("select * from knowledge_items where id = %s for update", (iid,)).fetchone()
             if not item:
                 raise NotFound(f"knowledge item {iid} does not exist")
-            cur = conn.execute(REV_SELECT + " where r.item_id = %s order by r.version desc limit 1", (iid,)).fetchone()
-            current = self._revision(conn, cur)
+            current = self._revision(conn, self._current_row(conn, iid))
+            version = conn.execute("select max(version) as v from knowledge_revisions where item_id = %s",
+                                   (iid,)).fetchone()["v"] + 1
             if current.version != base_version:
                 raise Conflict(f"knowledge item {iid} is at version {current.version}, not {base_version}",
                                current=current.to_dict())
@@ -164,22 +209,120 @@ class KnowledgeMixin(ServiceBase):
                                or (body is not None and body != current.body)
                                or (citations is not None and new_cites != current.citations)
                                or new_structured != current.structured)
-            # Changing what a rule says withdraws its confirmation: only the user re-confirms it.
-            new_status = status if status is not None else ("proposed" if content_changed else current.status)
-            return self._insert_revision(conn, iid, current.version + 1,
+            if citations is not None and new_cites != current.citations:
+                new_basis = self._derive_basis(conn, new_cites, basis)
+            else:
+                new_basis = basis or current.basis
+            extra = dict(basis=new_basis, session=session, derived_from=derived_from)
+            # What a rule says never changes under a confirmed rule: the change waits as a proposal until the user
+            # accepts it. The exception is the user's own edit saved as confirmed.
+            if planned_for:
+                extra.update(pending=True, planned_for=planned_for, planned_when=planned_when,
+                             planned_flag=planned_flag, planned_removal=planned_removal)
+                new_status = "proposed"
+            elif current.status == "confirmed" and content_changed and status in (None, "proposed"):
+                extra.update(pending=True)
+                new_status = "proposed"
+            elif status == "confirmed" and content_changed:
+                extra.update(decided=True)
+                new_status = "confirmed"
+            else:
+                new_status = status if status is not None else ("proposed" if content_changed else current.status)
+            return self._insert_revision(conn, iid, version,
                                          current.title if title is None else title,
                                          current.body if body is None else body,
                                          new_status, new_cites, supersedes=current.id, structured=new_structured,
-                                         note=note, agent_run_id=agent_run_id)
+                                         note=note, agent_run_id=agent_run_id, **extra)
+
+    def _pending_row(self, conn, item_id, version: int, what: str):
+        """The item's revision `version`, which must be a pending proposal nobody decided yet."""
+        iid = self._uuid(item_id, "knowledge item id")
+        if not conn.execute("select 1 from knowledge_items where id = %s for update", (iid,)).fetchone():
+            raise NotFound(f"knowledge item {iid} does not exist")
+        row = conn.execute(REV_SELECT + " where r.item_id = %s and r.version = %s", (iid, version)).fetchone()
+        if not row:
+            raise NotFound(f"knowledge item {iid} has no version {version}")
+        if not row["pending"]:
+            raise Invalid(f"version {version} is not a proposal; only a pending proposal can be {what}")
+        return row
+
+    def _stale_check(self, conn, row) -> None:
+        current = self._current_row(conn, row["item_id"])
+        if row["supersedes_version"] != current["version"]:
+            raise Conflict(f"proposal v{row['version']} is based on v{row['supersedes_version']}, but current is "
+                           f"v{current['version']}: review it again, or reject it",
+                           current=self._revision(conn, current).to_dict())
+
+    def accept_proposal(self, item_id, version: int, note: str | None = None, planned: bool = False) -> KnowledgeRevision:
+        """Accept a pending proposal: a new confirmed revision with its content (or, planned, approve it for later)."""
+        with self.db.connect() as conn:
+            row = self._pending_row(conn, item_id, version, "accepted")
+            if row["decided_at"]:
+                raise Invalid(f"version {version} was already decided")
+            if row["planned_for"] and not planned:
+                raise Invalid(f"planned for {row['planned_for']}: accept --planned, or activate it when it ships")
+            if planned and not row["planned_for"]:
+                raise Invalid(f"version {version} is not a planned revision; accept it without --planned")
+            if planned:
+                conn.execute("""update knowledge_revisions set status = 'confirmed', decided_by = %s, decided_at = now(),
+                                decision_note = %s where id = %s""", (self.actor.id, note, row["id"]))
+                return self._revision(conn, conn.execute(REV_SELECT + " where r.id = %s", (row["id"],)).fetchone())
+            self._stale_check(conn, row)
+            return self._decide_into_current(conn, row, "confirmed", note, note)
+
+    def _decide_into_current(self, conn, row, status, proposal_note, decision_note) -> KnowledgeRevision:
+        """Record the decision on `row` (if still open) and write the new current revision with its content."""
+        if not row["decided_at"]:
+            conn.execute("update knowledge_revisions set decided_by = %s, decided_at = now(), decision_note = %s where id = %s",
+                         (self.actor.id, proposal_note, row["id"]))
+        rev = self._revision(conn, row)
+        version = conn.execute("select max(version) as v from knowledge_revisions where item_id = %s",
+                               (row["item_id"],)).fetchone()["v"] + 1
+        return self._insert_revision(conn, row["item_id"], version, rev.title, rev.body, status, rev.citations,
+                                     supersedes=row["id"], structured=rev.structured, basis=rev.basis, decided=True,
+                                     decision_note=decision_note)
+
+    def reject_proposal(self, item_id, version: int, reason: str) -> KnowledgeRevision:
+        if not reason or not reason.strip():
+            raise Invalid("rejecting a proposal needs a reason")
+        with self.db.connect() as conn:
+            row = self._pending_row(conn, item_id, version, "rejected")
+            if row["decided_at"]:
+                raise Invalid(f"version {version} was already decided")
+            conn.execute("""update knowledge_revisions set status = 'disputed', decided_by = %s, decided_at = now(),
+                            decision_note = %s where id = %s""", (self.actor.id, reason.strip(), row["id"]))
+            return self._revision(conn, conn.execute(REV_SELECT + " where r.id = %s", (row["id"],)).fetchone())
+
+    def activate_planned(self, item_id, version: int, note: str | None = None) -> KnowledgeRevision:
+        """Make an approved planned revision current (the story shipped). A planned removal retires the rule."""
+        with self.db.connect() as conn:
+            row = self._pending_row(conn, item_id, version, "activated")
+            if not (row["planned_for"] and row["decided_at"] and row["status"] == "confirmed"):
+                raise Invalid(f"version {version} is not an approved planned revision: "
+                              f"accept it first with kb accept --planned")
+            self._stale_check(conn, row)
+            if row["planned_removal"]:
+                text = f"retired by {row['planned_for']}" + (f": {note}" if note else "")
+                return self._decide_into_current(conn, row, "disputed", None, text)
+            return self._decide_into_current(conn, row, "confirmed", None, note)
+
+    def open_proposals(self, item_id) -> list[KnowledgeRevision]:
+        """Pending proposals nobody decided yet, oldest first. `supersedes_version` tells whether one is stale."""
+        iid = self._uuid(item_id, "knowledge item id")
+        with self.db.connect() as conn:
+            if not conn.execute("select 1 from knowledge_items where id = %s", (iid,)).fetchone():
+                raise NotFound(f"knowledge item {iid} does not exist")
+            rows = conn.execute(REV_SELECT + " where r.item_id = %s and r.pending and r.decided_at is null "
+                                "order by r.version", (iid,)).fetchall()
+            return [self._revision(conn, r) for r in rows]
 
     def list_knowledge(self, project: str, type: str | None = None, status: str | None = None,
                        area: str | None = None) -> list[KnowledgeRevision]:
         with self.db.connect() as conn:
             self._project_row(conn, project)
-            rows = conn.execute(f"""select * from (select distinct on (r.item_id) x.* from ({REV_SELECT}) x
-                                    join knowledge_revisions r on r.id = x.id
-                                    where x.project_key = %s order by r.item_id, r.version desc) cur
-                                    where (%s::text is null or type = %s) and (%s::text is null or status = %s)
+            rows = conn.execute(f"""select * from ({REV_SELECT} where r.id in (select id from knowledge_current)) cur
+                                    where project_key = %s
+                                      and (%s::text is null or type = %s) and (%s::text is null or status = %s)
                                       and (%s::text is null or area_key = %s)
                                     order by title""", (project, type, type, status, status, area, area)).fetchall()
             return [self._revision(conn, r) for r in rows]

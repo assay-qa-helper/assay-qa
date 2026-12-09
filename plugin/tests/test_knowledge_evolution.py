@@ -185,3 +185,208 @@ def test_revision_carries_new_fields(db, svc, project):
     assert (rev.planned_for, rev.planned_when, rev.planned_flag, rev.planned_removal) == ("ACME-7", "flag x", "x", True)
     assert rev.decided_at is not None and rev.decision == "accepted"
     assert rev.session_key is None and rev.agent is None and rev.supersedes_version is None
+
+
+# ---------------------------------------------------------------- Task 2: the revision state machine
+from assay.errors import Conflict, Invalid  # noqa: E402
+from assay.models import Citation  # noqa: E402
+
+
+def _src(svc, kind="observation", text="Menu shows a New notebook button"):
+    return svc.add_source("ACME", kind, "Notebooks page", text, "https://app.local/notebooks")
+
+
+def _rule(svc, status="confirmed", cite=True, **kw):
+    """An item at v2 (confirmed unless told otherwise)."""
+    src = _src(svc)
+    r1 = svc.propose_knowledge("ACME", "domain_rule", "Rule", "body", [Citation(src.id, "New notebook")] if cite else [], **kw)
+    if status == "confirmed":
+        return svc.revise_knowledge(r1.item_id, 1, status="confirmed")
+    return r1
+
+
+def _agent_run(svc):
+    svc.open_session("ACME", "ACME-1", "A", "analysis")
+    return svc.start_agent_run("ACME", "explorer", "ACME-1", None, "ACME-1", None)
+
+
+def test_agent_revision_of_confirmed_rule_is_pending(svc, project):
+    v2 = _rule(svc)
+    run = _agent_run(svc)
+    v3 = svc.revise_knowledge(v2.item_id, 2, body="new body", agent_run_id=run.id)
+    assert (v3.version, v3.pending, v3.status) == (3, True, "proposed")
+    assert [(k.version, k.pending) for k in svc.list_knowledge("ACME")] == [(2, False)]
+    props = svc.open_proposals(v2.item_id)
+    assert [p.version for p in props] == [3] and props[0].supersedes_version == 2
+
+
+def test_main_revision_of_confirmed_rule_is_pending_too(svc, project):
+    v2 = _rule(svc)
+    v3 = svc.revise_knowledge(v2.item_id, 2, body="new body")
+    assert v3.pending and v3.status == "proposed"
+    assert svc.list_knowledge("ACME")[0].version == 2
+
+
+def test_ui_confirmed_edit_applies_directly(svc, project):
+    v2 = _rule(svc)
+    v3 = svc.revise_knowledge(v2.item_id, 2, body="x", status="confirmed")
+    assert not v3.pending and v3.status == "confirmed" and v3.decided_by == "tester" and v3.decided_at
+    assert svc.list_knowledge("ACME")[0].version == 3
+
+
+def _pending_v3(svc):
+    v2 = _rule(svc)
+    return v2, svc.revise_knowledge(v2.item_id, 2, body="new body")
+
+
+def test_accept_supersedes_both(svc, project):
+    v2, v3 = _pending_v3(svc)
+    v4 = svc.accept_proposal(v2.item_id, 3, note="ok")
+    assert (v4.version, v4.status, v4.pending, v4.body) == (4, "confirmed", False, "new body")
+    assert svc.list_knowledge("ACME")[0].version == 4
+    h = {r.version: r for r in svc.knowledge_history(v2.item_id)}
+    assert h[3].decided_by == "tester" and h[3].decided_at and h[3].decision_note == "ok" and h[3].decision == "accepted"
+    assert h[4].supersedes_version == 3
+    assert svc.open_proposals(v2.item_id) == []
+
+
+def test_reject_marks_disputed_with_reason(svc, project):
+    v2, v3 = _pending_v3(svc)
+    with pytest.raises(Invalid):
+        svc.reject_proposal(v2.item_id, 3, reason="  ")
+    r = svc.reject_proposal(v2.item_id, 3, reason="doc says otherwise")
+    assert (r.status, r.decision, r.decision_note) == ("disputed", "rejected", "doc says otherwise")
+    assert svc.list_knowledge("ACME")[0].version == 2
+    assert svc.open_proposals(v2.item_id) == []
+
+
+def test_second_proposal_goes_stale(svc, project):
+    v2 = _rule(svc)
+    svc.revise_knowledge(v2.item_id, 2, body="one")
+    svc.revise_knowledge(v2.item_id, 2, body="two")
+    svc.accept_proposal(v2.item_id, 3)
+    with pytest.raises(Conflict) as e:
+        svc.accept_proposal(v2.item_id, 4)
+    assert "based on v2" in str(e.value) and "current is v5" in str(e.value)
+    assert svc.reject_proposal(v2.item_id, 4, reason="superseded").status == "disputed"
+
+
+def test_accept_or_reject_non_pending_invalid(svc, project):
+    v2, v3 = _pending_v3(svc)
+    with pytest.raises(Invalid):
+        svc.accept_proposal(v2.item_id, 2)
+    with pytest.raises(Invalid):
+        svc.reject_proposal(v2.item_id, 2, reason="x")
+    svc.accept_proposal(v2.item_id, 3)
+    with pytest.raises(Invalid):  # already decided
+        svc.accept_proposal(v2.item_id, 3)
+    with pytest.raises(Invalid):
+        svc.reject_proposal(v2.item_id, 3, reason="x")
+
+
+def test_basis_derived_from_citations(svc, project):
+    def basis_for(kind, **kw):
+        cites = []
+        if kind:
+            s = _src(svc, kind, text="The rule is stated here.")
+            cites = [Citation(s.id, "rule is stated")]
+        return svc.propose_knowledge("ACME", "domain_rule", "R", "b", cites, **kw).basis
+    assert basis_for("interview_answer") == "answered"
+    assert basis_for("document") == "documented"
+    assert basis_for("observation") == "observed"
+    assert basis_for(None) == "inferred"
+    assert basis_for("observation", basis="documented") == "documented"
+    with pytest.raises(Invalid):
+        basis_for(None, basis="guess")
+
+
+def test_propose_with_session_and_derived_from(svc, project):
+    sess = svc.open_session("ACME", "ACME-7", "A", "analysis")
+    art, _ = svc.save_artifact("ACME", session=sess.key, kind="analysis", title="A", body_md="x")
+    rev = svc.propose_knowledge("ACME", "domain_rule", "R", "b", [], session=sess.key, derived_from=[f"artifact:{art.key}"])
+    assert rev.session_key == sess.key
+    refs = svc.refs_from("knowledge", rev.item_id)
+    assert [(r["rel"], r["to_kind"]) for r in refs] == [("derived_from", "artifact")]
+    r2 = svc.revise_knowledge(rev.item_id, 1, body="c", session=sess.key, derived_from=[f"artifact:{art.key}"])
+    assert r2.session_key == sess.key
+
+
+def test_cli_accept_reject_proposals(run_cli, tmp_path):
+    run_cli("project", "create", "ACME", "--name", "Acme")
+    body = tmp_path / "b.md"
+    body.write_text("one", encoding="utf-8")
+    rev = run_cli("kb", "propose", "--project", "ACME", "--type", "domain_rule", "--title", "R",
+                  "--body-file", body, "--basis", "documented")["revision"]
+    assert rev["basis"] == "documented"
+    item = rev["item_id"]
+    run_cli("kb", "confirm", item, "--base-version", 1)
+    body.write_text("two", encoding="utf-8")
+    run_cli("kb", "revise", item, "--base-version", 2, "--body-file", body)
+    body.write_text("three", encoding="utf-8")
+    run_cli("kb", "revise", item, "--base-version", 2, "--body-file", body)
+    props = run_cli("kb", "proposals", item)["proposals"]
+    assert [p["version"] for p in props] == [3, 4]
+    acc = run_cli("kb", "accept", item, "--version", 3, "--note", "ok")["revision"]
+    assert acc["version"] == 5 and acc["status"] == "confirmed"
+    run_cli("kb", "reject", item, "--version", 4, "--reason", "stale")
+    assert run_cli("kb", "proposals", item)["proposals"] == []
+    run_cli("kb", "accept", item, "--version", 4, ok=False)
+
+
+def test_planned_lifecycle(svc, project):
+    v2 = _rule(svc)
+    v3 = svc.revise_knowledge(v2.item_id, 2, body="planned body", planned_for="ACME-12", planned_when="flag x",
+                              planned_flag="new_ui")
+    assert v3.pending and v3.planned_for == "ACME-12" and v3.planned_flag == "new_ui" and v3.planned_when == "flag x"
+    assert svc.list_knowledge("ACME")[0].version == 2
+    with pytest.raises(Invalid) as e:
+        svc.accept_proposal(v2.item_id, 3)
+    assert "planned for ACME-12" in str(e.value)
+    a = svc.accept_proposal(v2.item_id, 3, planned=True)
+    assert a.version == 3 and a.status == "confirmed" and a.pending and a.decided_at
+    assert svc.list_knowledge("ACME")[0].version == 2
+    act = svc.activate_planned(v2.item_id, 3, note="shipped")
+    assert (act.version, act.status, act.pending, act.body) == (4, "confirmed", False, "planned body")
+    assert svc.list_knowledge("ACME")[0].version == 4
+
+
+def test_planned_flag_needs_planned_for(svc, project):
+    v2 = _rule(svc)
+    with pytest.raises(Invalid):
+        svc.revise_knowledge(v2.item_id, 2, body="x", planned_flag="f")
+
+
+def test_planned_revision_pending_even_when_current_not_confirmed(svc, project):
+    v1 = _rule(svc, status="proposed")
+    v2 = svc.revise_knowledge(v1.item_id, 1, body="x", planned_for="ACME-12")
+    assert v2.pending
+    assert svc.list_knowledge("ACME")[0].version == 1
+
+
+def test_planned_removal_activates_as_disputed(svc, project):
+    v2 = _rule(svc)
+    svc.revise_knowledge(v2.item_id, 2, planned_for="ACME-12", planned_removal=True)
+    svc.accept_proposal(v2.item_id, 3, planned=True)
+    act = svc.activate_planned(v2.item_id, 3)
+    assert act.status == "disputed" and not act.pending and act.decision_note == "retired by ACME-12"
+
+
+def test_two_planned_changes_one_goes_stale(svc, project):
+    v2 = _rule(svc)
+    svc.revise_knowledge(v2.item_id, 2, body="a", planned_for="ACME-12")
+    svc.revise_knowledge(v2.item_id, 2, body="b", planned_for="ACME-13")
+    svc.accept_proposal(v2.item_id, 3, planned=True)
+    svc.accept_proposal(v2.item_id, 4, planned=True)
+    svc.activate_planned(v2.item_id, 3)
+    with pytest.raises(Conflict):
+        svc.activate_planned(v2.item_id, 4)
+
+
+def test_activate_unapproved_planned_invalid(svc, project):
+    v2 = _rule(svc)
+    svc.revise_knowledge(v2.item_id, 2, body="a", planned_for="ACME-12")
+    with pytest.raises(Invalid):
+        svc.activate_planned(v2.item_id, 3)
+    v4 = svc.revise_knowledge(v2.item_id, 2, body="b")
+    with pytest.raises(Invalid):  # pending but not planned
+        svc.activate_planned(v2.item_id, v4.version)

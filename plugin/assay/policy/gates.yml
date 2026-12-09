@@ -53,7 +53,7 @@ tool_groups:
     - mcp__*Claude_Browser__*
 
 bash_patterns:
-  approve: '\bassay["'']?\s+(gate\s+(approve|clear)|session\s+(close|cancel)|test\s+(approve|obsolete|restore|needs-change|origin)|kb\s+(confirm|dispute)|bug\s+(create|link|dismiss|import)|explore\s+approve|area\s+(policy|confirm)|review\s+confirm|artifact\s+(approve|posted|import-drafts)|frontier\s+exclude|role\s+forget|project\s+reset|run\s+void|run\s+bugs\s+(\S+\s+)?(add|remove))\b'
+  approve: '\bassay["'']?\s+(gate\s+(approve|clear)|session\s+(close|cancel)|test\s+(approve|obsolete|restore|needs-change|origin)|kb\s+(confirm|dispute|accept|reject|activate)|bug\s+(create|link|dismiss|import)|explore\s+approve|area\s+(policy|confirm)|review\s+confirm|artifact\s+(approve|posted|import-drafts)|frontier\s+exclude|role\s+forget|project\s+reset|run\s+void|run\s+bugs\s+(\S+\s+)?(add|remove))\b'
   tracker_write: '\bassay["'']?\s+story\s+(comment|tag)\b'
   browser: '\bplaywright-cli\b'
   secret_fill: '\bassay["'']?\s+secret\s+fill\b'
@@ -81,7 +81,7 @@ profiles:
       - '\bassay["'']?\s+execution\s+(start|rerun|finish)\b'
       - '\bassay["'']?\s+trial\s+(start|finish)\b'
       - '\bassay["'']?\s+run\s+start\b(?![^|;&\n]*\s--(execution|trial)\b)'
-      - '\bassay["'']?\s+(project\s+set|config\s+set|kb\s+revise)\b'
+      - '\bassay["'']?\s+(project\s+set|config\s+set)\b'
       - '\bassay["'']?\s+secret\s+(set|forget|env)\b'
       - '\bassay["'']?\s+credential\s+(add|remove)\b'
       - '\bassay["'']?\s+evidence\s+attach\b'

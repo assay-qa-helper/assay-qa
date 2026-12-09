@@ -662,3 +662,15 @@ def test_origin_set_by_user_main_session_only():
     cmd = 'assay test origin ACME-T4 --session ACME-W3'
     assert not decide(bash(cmd, **SUB)).allow
     assert decide(bash(cmd)).allow
+
+
+def test_subagent_may_revise_knowledge():
+    assert decide(bash("assay kb revise X --base-version 2 --body-file f", **SUB)).allow
+
+
+def test_subagent_cannot_decide_knowledge():
+    for cmd in ["assay kb accept X --version 3", "assay kb reject X --version 3 --reason r",
+                "assay kb confirm X --base-version 2", "assay kb dispute X --base-version 2",
+                "assay kb activate X --version 3"]:
+        assert not decide(bash(cmd, **SUB)).allow, cmd
+        assert decide(bash(cmd)).allow, cmd
