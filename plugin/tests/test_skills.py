@@ -453,3 +453,11 @@ def test_failure_matching_planned_knowledge_is_a_test_change_not_a_bug():
     assert "--agent-run <your agent run id>" in executor
     assert "matches planned vN behind flag F" in triage
     assert "**test needs change**, not a" in triage
+
+
+def test_executor_precondition_is_data_issue():
+    text = _skill("test-executor")
+    assert "an unmet precondition is never `fail`" in text.lower()
+    line = " ".join(text.split("anything observed", 1)[1].split("\n\n")[0].split())
+    assert "step-level or run-level" in line and "not a precondition or data problem" in line
+    assert "`data_issue`" in text.split("anything observed", 1)[0]  # the data_issue verdict is listed before it

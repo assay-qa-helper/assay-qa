@@ -98,7 +98,7 @@ def test_runnable_trial_needs_all_passed(svc, project):
 
 def test_fail_fills_unrecorded_as_not_run(svc, run):
     pass_step(svc, run.id, 1)
-    svc.finish_run(run.id, "x", "fail", ["the app crashed after step 1"])
+    svc.finish_run(run.id, "x", "fail", ["the app crashed after the first action"])
     got = svc.get_run(run.id)
     assert [(s.step, s.status) for s in got.steps] == [(1, "passed"), (2, "not_run")]
 
@@ -174,3 +174,19 @@ def test_evidence_label_is_scrubbed(svc, run, tmp_path):
 def test_run_step_refuses_bool(svc, run):
     with pytest.raises(Invalid, match="step must be between"):
         svc.record_step(run.id, True, "passed", "ok")
+
+
+def test_fail_refused_when_observation_names_a_passed_step(svc, run):
+    pass_step(svc, run.id, 1)
+    pass_step(svc, run.id, 2)
+    with pytest.raises(Invalid, match="record step 2 as failed: assay run step"):
+        svc.finish_run(run.id, "x", "fail", ["Step 2: total shows 0"])
+    # a number that is not a recorded step is ignored
+    assert svc.finish_run(run.id, "x", "fail", ["step 3: total shows 0"]).verdict == "fail"
+
+
+def test_fail_allowed_with_run_level_observation(svc, run):
+    pass_step(svc, run.id, 1)
+    pass_step(svc, run.id, 2)
+    got = svc.finish_run(run.id, "x", "fail", ["console error: TypeError: x is undefined"])
+    assert got.verdict == "fail"
