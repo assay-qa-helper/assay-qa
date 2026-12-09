@@ -92,6 +92,7 @@ _add("trial_rounds", _direct("trial_rounds", ("explorations", "users")))
 _add("refs", _direct("refs", ("users",)))  # polymorphic from/to, but the row itself carries project_id
 _add("credentials", _direct("credentials", ("users",), ("project_id", "alias")))  # aliases and names, never values
 _add("artifacts", _direct("artifacts", ("sessions",)))
+_add("key_aliases", _direct("key_aliases"))  # old key -> new key after a merge; the row carries project_id
 _add("flag_states", _direct("flag_states", ("runs", "users")))
 _add("evidence", _direct("evidence", ("runs", "agent_runs")))  # project_id since migration 0029; run_id may be null
 

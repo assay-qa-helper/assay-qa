@@ -134,6 +134,7 @@ def _populate(conn, pid, u, shared_sha, shared_bytes):
     add("flag_states", project_id=pid, state="on", basis="declared")
     add("refs", project_id=pid, rel="about", created_by=u, from_id=uuid.uuid4(), to_id=uuid.uuid4())
     add("credentials", project_id=pid, alias="login-" + str(pid)[:8], type="login", fields=["username"], created_by=u)
+    add("key_aliases", project_id=pid, kind="test", old_key="OLD-1", new_key="NEW-1")
     art = add("artifacts", project_id=pid, kind="note", session_id=session["id"])
     av = add("artifact_versions", artifact_id=art["id"], status="draft", author_id=u)
     add("artifact_posts", artifact_version_id=av["id"], posted_by=u)

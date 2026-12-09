@@ -3,7 +3,7 @@
 `TRANSFORMS[n]` upgrades a row from schema version n to n+1: it receives `(table, row)` and returns the upgraded row
 for n+1 (a transform never drops a row: the manifest's row counts are checked). A version with no entry changes
 nothing, and a migration above MIN_BUNDLE_SCHEMA either has an entry or is listed, with a reason, in
-NO_TRANSFORM_NEEDED. The registry ships empty: no released schema needs one yet. `assay.bundle.restore` is the only caller (through `upgrade`).
+NO_TRANSFORM_NEEDED. TRANSFORMS ships empty: no released schema needs one yet. `assay.bundle.restore` is the only caller (through `upgrade`).
 """
 from __future__ import annotations
 
@@ -17,7 +17,9 @@ MIN_BUNDLE_SCHEMA = 30
 TRANSFORMS: dict[int, Callable[[str, dict], dict]] = {}
 
 # Migration numbers above MIN_BUNDLE_SCHEMA whose rows need no upgrade, each with a one-line reason.
-NO_TRANSFORM_NEEDED: dict[int, str] = {}
+NO_TRANSFORM_NEEDED: dict[int, str] = {
+    31: "constraint and new empty table only; uid backfilled by default",
+}
 
 
 def check_supported(from_version: int) -> None:
