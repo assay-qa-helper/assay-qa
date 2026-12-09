@@ -253,7 +253,7 @@ def test_pages_render_in_node(seeded):
     assert home["hash"] == "#/p/ACME/tests"  # one project: straight to its tests
     text = tests["text"]
     for want in ("Assay", "ACME · Acme Shop", "Tests 2", "Sets 1", "Plans 1", "Executions 0", "Approvals",
-                 "tester · local", "Group by", "All tests", "Sellers", "No area", t1, "Price must be above zero",
+                 "tester", "DB: local", "Group by", "All tests", "Sellers", "No area", t1, "Price must be above zero",
                  "Smoke", "○ not run", "Rows 1–2 of 2", "Add to set ▾", "Add to plan ▾", "Mark obsolete",
                  "Mark needs change…", "Copy run command"):
         assert want in text, want
