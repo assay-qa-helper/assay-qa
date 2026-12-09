@@ -21,11 +21,17 @@ def qa_home(tmp_path, monkeypatch):
 
 
 @pytest.fixture(scope="session")
-def pg_uri(tmp_path_factory):
+def pg_data(tmp_path_factory):
+    """The data directory of the session's Postgres."""
+    return tmp_path_factory.mktemp("pg") / "data"
+
+
+@pytest.fixture(scope="session")
+def pg_uri(pg_data):
     """One real Postgres per test session (pgserver), torn down at the end."""
     import pgserver
 
-    srv = pgserver.get_server(tmp_path_factory.mktemp("pg") / "data", cleanup_mode="stop")
+    srv = pgserver.get_server(pg_data, cleanup_mode="stop")
     yield srv.get_uri()
     srv.cleanup()
 

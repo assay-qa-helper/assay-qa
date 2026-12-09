@@ -838,3 +838,25 @@ def test_budgeted_open_neither_starts_the_server_nor_waits_on_its_lock(tmp_path,
         with pytest.raises(Unavailable):
             Database.open({}, budget_ms=2000)
         assert time.monotonic() - t < 1
+
+
+def test_budgeted_open_attaches_to_a_running_local_server(db, pg_data, monkeypatch):
+    from assay import paths
+    from assay.storage.db import Database
+
+    monkeypatch.setattr(paths, "pg_dir", lambda: pg_data)
+    rail = Database.open({}, budget_ms=2000)
+    with rail.connect() as conn:
+        assert conn.execute("select 1 as one").fetchone()["one"] == 1
+        assert conn.execute("show statement_timeout").fetchone()["statement_timeout"] == "2s"
+
+
+def test_phase_rail_end_to_end_with_the_real_rail_backend(svc, project, db, pg_data, monkeypatch):
+    from assay import paths
+
+    monkeypatch.setattr(paths, "pg_dir", lambda: pg_data)
+    svc.open_session("ACME", "ACME-12", "A", "analysis")
+    for _ in range(2):
+        d = hooks.pre_tool_use(bash("assay test draft ACME-12 --file t.json"), POLICY, lambda: svc, hooks._rail_backend)
+        assert d.allow
+    assert [r["phase"] for r in _phases(db)] == ["test_design"]
