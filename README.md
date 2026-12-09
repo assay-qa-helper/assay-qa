@@ -81,7 +81,48 @@ commands (the `use` switch is yours to run, not a helper agent's):
   touched. `--dry-run` checks the bundle and the target and changes nothing.
 - To move to a shared database: `assay evidence sync`, `assay backup --all --out x.assay`,
   `assay db use remote --url …`, `assay restore x.assay`. `db use`, `backup` and `restore` are for you to run, not a
-  helper agent.
+  helper agent. That path loads one person's whole database into an empty shared one; when two or more people each
+  have their own, use the cut-over below.
+
+### Cut-over: several local databases into one shared database (0.6.1)
+
+You and a colleague each used Assay on your own machine and now share one PostgreSQL. Each of you brings your own
+projects in, one after the other. Nothing is overwritten and nothing is thrown away: what repeats or disagrees becomes a
+mark for you to resolve later.
+
+1. **Safety copy (optional).** `assay backup --all --out mine.assay` while you are still on your own database.
+2. **Switch.** `assay db use remote --url postgresql://…` checks the shared database and switches to it. Nothing is
+   copied. It prints a report: the projects in the shared database, the projects of the database you left (key, name,
+   tests, knowledge), whether your active project exists in the new one (if not, project commands refuse until you run
+   `assay project use KEY`), and one suggested dry run per project: onto the project with the same key, else the
+   same name, else `--map SRC=new`. The UI shows the same summary the first time it sees the new address.
+   `assay db use previous` goes back.
+3. **Dry run.** `assay import --from previous --map SHOP=new --dry-run` (`--map SHOP=ACME` brings it into a project that
+   exists; several sources can map to one project: `--map A=ACME --map B=ACME`). The preview lists, per kind of row,
+   what would be created, what is already there, which areas fold onto the same-key or same-name area (the target's
+   name and policy stay), which keys are renumbered, which pairs would be marked, what is left out and every conflict.
+   The target gets an `import_preview` artifact (the UI shows it as tables); nothing else is written.
+4. **Import.** The same command without `--dry-run`: one transaction per project, in dependency order. A key that is
+   taken is renumbered with an alias, so old keys still work (commands print `OLD is now NEW`, UI pages and text
+   links follow them). Rules that repeat, reword or contradict each other all stay, unchanged and still confirmed, and
+   are marked `possible_duplicate`. Importing the same bundle again changes nothing, and a later import
+   (`--map SHOP=ACME` again) brings only what is new.
+5. **Your local project is archived** right after its own import (note `imported into <address> ACME on <date>`), so
+   work continues in the shared database only; `assay db status` lists such projects with their note. Nothing is
+   deleted: `assay db use previous` shows them, `assay project unarchive SHOP` undoes it. `--map SHOP=new` is refused
+   for a project that was already imported (it names where it went); map it onto that project instead.
+6. **A conflict** (the same row changed on both sides, for instance a session) needs a decision, which `--from`
+   cannot carry. It refuses and shows the route: `assay db use previous`, `assay backup --project SHOP --out SHOP.assay`,
+   `assay db use previous`, then `assay import SHOP.assay --map SHOP=ACME --dry-run`, which lists each conflict with an
+   id. Put your choices in `decisions.json` as `{"bundle_sha": "<from the dry run>", "decisions": {"C-1234abcd":
+   "keep_target"|"take_incoming"}}` and run the import with `--decisions decisions.json`. Archive the source project
+   yourself afterwards (`assay project archive SHOP --note …` on your own database).
+7. **Resolve the marks.** `assay mark list` and `assay mark show ID` (or the Knowledge and test pages in the UI):
+   `assay mark dismiss ID --note …` when two are not the same (the pair is never marked again, not even by
+   `assay kb check`), `assay mark close ID --note …` when you dealt with it, `assay kb retire ITEM --into OTHER --note …` to fold a repeated
+   rule into one. `assay kb check` records the same marks for anything the import did not pair.
+
+`import` is yours to run, not a helper agent's; an agent may only `--dry-run` it.
 
 ## Use
 
