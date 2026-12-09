@@ -78,4 +78,35 @@ def pass_steps(svc, run_id):
     """Record every step of the run's pinned version as passed (a pass or runnable verdict needs that)."""
     run = svc.get_run(run_id)
     for n in range(1, len(svc.get_test(run.test_key, run.test_version).steps) + 1):
-        svc.record_step(run_id, n, "passed", "as expected")
+        if run.method == "manual":  # manual runs are exempt from the proof rails
+            svc.record_step(run_id, n, "passed", "as expected")
+        else:
+            pass_step(svc, run_id, n, "as expected")
+
+
+PNG_1X1 = (b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15\xc4\x89"
+           b"\x00\x00\x00\rIDATx\x9cc\xf8\xff\xff?\x00\x05\xfe\x02\xfe\xa7\x9a\xa0\xa0\x00\x00\x00\x00IEND\xaeB`\x82")
+
+
+def start_video(svc, run_id):
+    """Say the run's video is started (an agent run's steps are refused until the video state is set)."""
+    if svc.get_run(run_id).video is None:
+        svc.set_run_video(run_id, "started")
+
+
+def attach_proof(svc, run_id, n):
+    """Attach a 1x1 PNG screenshot to step n (sets the video state if unset)."""
+    import tempfile
+    from pathlib import Path
+
+    start_video(svc, run_id)
+    with tempfile.TemporaryDirectory() as d:
+        f = Path(d) / f"step-{n}.png"
+        f.write_bytes(PNG_1X1)
+        svc.add_evidence(run_id, f, f"step {n}", n, "screenshot")
+
+
+def pass_step(svc, run_id, n, actual="saw it"):
+    """Attach a screenshot to step n, then record it passed, as an executor must."""
+    attach_proof(svc, run_id, n)
+    return svc.record_step(run_id, n, "passed", actual)

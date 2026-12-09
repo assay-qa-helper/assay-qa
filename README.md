@@ -40,10 +40,20 @@ again, even after a failed first install. If Claude Code already reaches your tr
 server (YouTrack's, or the Atlassian plugin for Jira), Assay uses that and needs no token. Change your
 answers with `/plugin configure assay@assay`.
 
-Tokens stay on your machine (the system keychain and `~/.assay/secrets.yml`, mode 0600) and never
+Tokens stay on your machine (in `~/.assay/secrets.yml`, mode 0600) and never
 enter the chat or the database. To use your own PostgreSQL, enter its URL in the install form
 (`postgresql://user:password@host:5432/db`); Assay keeps the password in `secrets.yml`, not in its
 settings file. A URL without a password uses `PGPASSWORD` or `~/.pgpass`.
+
+## Your data
+
+Everything Assay keeps lives in `~/.assay` (or the folder in `ASSAY_HOME`): the database (`data/pg`), `config.yml`,
+`secrets.yml`, your saved install answers and the evidence files. Uninstalling the plugin never touches it, so
+after a reinstall Assay finds your projects, tests and settings and keeps using them. If your new install answers
+differ from the saved settings (database, browser driver, tracker URL, type or email, environments, active
+project), Assay changes nothing silently: the next session says so, and `/assay:setup` asks whether to keep the
+saved settings (`assay setup reuse --keep`) or replace them (`assay setup reuse --replace`, after copying them
+to `~/.assay/backups/`). Deleting `~/.assay` deletes all of it; there is no other copy.
 
 ## Use
 

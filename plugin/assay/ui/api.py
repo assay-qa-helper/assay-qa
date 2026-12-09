@@ -275,6 +275,40 @@ def _approve(svc, b, t):
     return {"test": tv.to_dict()}
 
 
+def _approve_from_runs(svc, b, p):
+    """Approve many tests at once from the results of an execution or trial round. Each test is approved at the
+    version that ran, only when that version passed, is a draft and is still the test's latest; anything else is
+    skipped with its reason. It is the user's action: each approval carries "via: ui, from <source>"."""
+    source = _text(b, "source")
+    tests = b.get("tests")
+    if not isinstance(tests, list) or not tests or not all(isinstance(k, str) for k in tests):
+        raise Invalid("tests must be a non-empty list of test keys")
+    ran = queries.run_outcomes(svc, p, source)
+    approved, skipped = [], []
+    for key in dict.fromkeys(tests):
+        got = ran.get(key)
+        if got is None:
+            skipped.append({"test": key, "reason": f"not part of {source}"})
+        elif got["outcome"] == "voided":
+            skipped.append({"test": key, "reason": "voided run"})
+        elif got["outcome"] != "passed":
+            skipped.append({"test": key, "reason": "run did not pass"})
+        else:
+            latest = svc.get_test(key).version
+            if svc.get_test(key, got["version"]).status == "approved":
+                skipped.append({"test": key, "reason": "already approved"})
+            elif latest != got["version"]:
+                skipped.append({"test": key, "reason": f"a newer version exists (v{latest})"})
+            else:
+                try:
+                    svc.approve_test(key, got["version"], False, note=f"{UI_APPROVAL_NOTE}, from {source}")
+                except QAError as e:  # e.g. observed steps need the user's explicit accept; never accepted here
+                    skipped.append({"test": key, "reason": str(e)})
+                else:
+                    approved.append({"test": key, "version": got["version"]})
+    return {"approved": approved, "skipped": skipped}
+
+
 def _mark(svc, b, t):
     mark = b.get("mark")
     if mark not in MARKS:
@@ -461,6 +495,7 @@ AREA_POSTS: list[tuple[str, Callable[..., Any]]] = [
 POST_ROUTES: list[tuple[str, Callable[..., Any]]] = [
     (rf"/api/p/{KEY}/bulk", _bulk),
     (rf"/api/tests/{KEY}/approve", _approve),
+    (rf"/api/p/{KEY}/approve-from-runs", _approve_from_runs),
     (rf"/api/tests/{KEY}/mark", _mark),
     (rf"/api/p/{KEY}/sets", lambda svc, b, p: {"set": svc.create_set(
         p, _text(b, "name"), _text(b, "description", required=False) or "").to_dict()}),

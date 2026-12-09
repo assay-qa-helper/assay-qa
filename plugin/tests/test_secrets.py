@@ -8,6 +8,7 @@ import pytest
 
 from assay import cli, config, paths, secrets
 from assay.errors import Invalid
+from conftest import pass_step, start_video
 
 providers = [secrets.FileProvider]
 
@@ -147,7 +148,9 @@ def srun(svc, project):
                                              Step("Share", "Shared", basis="observed")])
     svc.approve_test(t.key, 1, accept_observed=True)
     secrets.provider().set("yt", SECRET)
-    return svc.start_run(t.key, 1, "local")
+    run = svc.start_run(t.key, 1, "local")
+    start_video(svc, run.id)
+    return run
 
 
 def _stored(ev):
@@ -162,7 +165,7 @@ def test_step_actual_scrubbed(svc, srun):
 
 
 def test_finish_actual_and_observations_scrubbed(svc, srun):
-    svc.record_step(srun.id, 1, "passed")
+    pass_step(svc, srun.id, 1)
     r = svc.finish_run(srun.id, f"ended with {SECRET}", "fail", [f"obs {SECRET}", "plain"])
     assert SECRET not in r.actual and "[redacted secret]" in r.actual
     assert r.observations == ["obs [redacted secret]", "plain"]

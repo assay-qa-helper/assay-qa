@@ -21,6 +21,7 @@ KINDS = ("analysis", "grooming", "test_design", "review", "coverage", "pr_check"
 MAX_BODY_BYTES = 1024 * 1024
 KEY_RE = re.compile(r"^(.+)-D(\d+)$")
 PR_REF_RE = re.compile(r"^[^/\s#]+/[^/\s#]+#\d+$")
+ITEM_LINE_RE = re.compile(r"\*\*Item:\*\*\s*([A-Z][A-Z0-9_]*-\d+)")
 A_SELECT = """select a.*, p.key as project_key, s.key as session_key,
                      v.version, v.title, v.body_md, v.data, v.status, v.agent_run_id, v.created_at as v_created_at,
                      u.name as author,
@@ -139,6 +140,8 @@ class ArtifactsMixin(ServiceBase):
                                          values (%s,%s,%s,%s,%s) returning id""",
                                       (p["id"], session_id, kind, key, seq)).fetchone()["id"]
                 version = 1
+                if kind == "pr_check":
+                    self._link_pr_session(conn, p["id"], session_id, data, body_md)
             conn.execute("""insert into artifact_versions (artifact_id, version, title, body_md, data, status, author_id,
                                                            agent_run_id)
                             values (%s,%s,%s,%s,%s,'draft',%s,%s)""",
@@ -149,6 +152,28 @@ class ArtifactsMixin(ServiceBase):
             for target, rel, note in found:
                 self._insert_ref(conn, p["id"], source, rel, target, note)
             return _artifact(self._artifact_row(conn, key)), False
+
+    def _link_pr_session(self, conn, project_id, pr_session_id, data: dict, body_md: str) -> None:
+        """A pull-request check that names a story (`data.items`, else the comment's `**Item:**` line) relates its PR
+        session to that story's session, when the story has one. Nothing is created for a story without a session."""
+        pr = conn.execute("select id, subject_kind from sessions where id = %s", (pr_session_id,)).fetchone()
+        if not pr or pr["subject_kind"] != "pr":
+            return
+        items = data.get("items") if isinstance(data.get("items"), list) else []
+        if isinstance(data.get("item"), str):
+            items = [data["item"], *items]
+        if not items and (m := ITEM_LINE_RE.search(body_md)):
+            items = [m.group(1)]
+        for item in dict.fromkeys(i.strip() for i in items if isinstance(i, str) and i.strip()):
+            story = conn.execute("""select id from sessions where project_id = %s and subject_kind = 'story'
+                                    and subject_ref = %s and merged_into is null
+                                    order by (lifecycle = 'open') desc, created_at desc, seq desc limit 1""",
+                                 (project_id, item)).fetchone()
+            if story and not conn.execute("""select 1 from refs where from_kind = 'session' and from_id = %s
+                                             and rel = 'relates_to' and to_kind = 'session' and to_id = %s""",
+                                          (pr_session_id, story["id"])).fetchone():
+                self._insert_ref(conn, project_id, RefTarget("session", pr_session_id, None), "relates_to",
+                                 RefTarget("session", story["id"], None))
 
     def get_artifact(self, key: str, version: int | None = None) -> tuple[Artifact, ArtifactVersion]:
         with self.db.connect() as conn:

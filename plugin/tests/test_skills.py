@@ -197,3 +197,77 @@ def test_handoff_and_reanalysis_save_new_versions_of_the_same_artifact(run_cli, 
                     "--file", str(f2))
     assert (again["artifact"]["key"], again["version"]) == (first, 2)
     assert len(run_cli("artifact", "list", "--project", "ACME", "--kind", "handoff_spec")["artifacts"]) == 1
+
+
+# --- Phase 3.1: the skills follow the rails ---
+
+def test_executor_skill_follows_the_rails():
+    text = _skill("test-executor")
+    for wording in (
+            "Never write a script that records steps or verdicts; record each step yourself after looking at it.",
+            "attach the screenshot with `--step n`", "record the step with `--actual`",
+            "assay kb list --type test_data", "Never create or change data unless the area's action policy allows it.",
+            '--data-note "used <X> instead of <Y>: <why>"', "assay kb propose --type test_data",
+            '--status data_issue --reason "<what was wrong; what was searched>"', "--verdict data_issue",
+            "assay run video <run_id> started", "unavailable --reason",
+            "A run you recorded wrongly: say so; the main session voids it."):
+        assert wording in text, wording
+    for ref in ("driver-cli.md", "driver-mcp.md"):
+        assert "assay run video <run_id> started" in (EXECUTOR / "references" / ref).read_text(encoding="utf-8")
+    # prose rules Python now enforces are gone from the skill
+    assert "steps you did not\n   record are stored as `not_run`" not in text
+
+
+def test_orchestrator_voids_and_reports_data_issues():
+    text = _skill("orchestrator")
+    assert 'assay run void <run> --reason "…" --replaced-by <run>' in text
+    assert 'reported as "data issue: <reason>"' in text and "`test_data` knowledge" in text
+    assert "assay explore start … --story KEY" in text and "pass `--new` only when the user asks" in text
+
+
+@pytest.mark.parametrize("name", ["explorer", "test-designer"])
+def test_drafting_skills_pass_the_agent_run(name):
+    text = _skill(name)
+    assert "--agent-run" in text and "test draft" in text and "test revise" in text
+
+
+def test_bug_triage_says_a_data_issue_is_not_a_bug():
+    assert "`data_issue`" in _skill("bug-triage") and "not a bug" in _skill("bug-triage")
+
+
+def test_documented_executor_commands_run(run_cli, svc, tmp_path):
+    """The command shapes the executor and orchestrator skills document, run for real."""
+    from assay.models import Step
+    from conftest import PNG_1X1
+
+    svc.create_project("ACME", "Acme Notes", {"environments": {"staging": "https://staging.app.local"}, "roles": {"member": {"description": "u"}}})
+    run_cli("project", "use", "ACME")
+    t = svc.approve_test(svc.draft_test("ACME", "Owner shares", "", [Step("Share", "Shared")]).key, 1).key
+    shot, actual = tmp_path / "s.png", tmp_path / "a.txt"
+    shot.write_bytes(PNG_1X1)
+    actual.write_text("what happened")
+
+    def start():
+        run = run_cli("run", "start", t, "--version", 1, "--env", "staging", "--driver", "cli")["run"]["id"]
+        run_cli("run", "video", run, "unavailable", "--reason", "no recorder")
+        return run
+
+    wrong, good, data = start(), start(), start()
+    run_cli("run", "evidence", good, shot, "--label", "step 1", "--step", 1, "--kind", "screenshot")
+    step = run_cli("run", "step", good, 1, "--status", "passed", "--actual", "the dialog listed the recipient",
+                   "--data-note", "used B instead of A: A is locked")["step"]
+    assert step["data_note"] == "used B instead of A: A is locked"
+    run_cli("run", "finish", good, "--verdict", "pass", "--actual-file", actual)
+    run_cli("run", "step", data, 1, "--status", "data_issue", "--reason", "no such account; searched the users list")
+    assert run_cli("run", "finish", data, "--verdict", "data_issue", "--actual-file", actual)["run"]["verdict"] == "data_issue"
+    run_cli("run", "step", wrong, 1, "--status", "blocked", "--reason", "x")
+    run_cli("run", "finish", wrong, "--verdict", "blocked", "--actual-file", actual)
+    out = run_cli("run", "void", wrong, "--reason", "wrong account", "--replaced-by", good)["run"]
+    assert out["void_reason"] == "wrong account"
+
+    spec = tmp_path / "t.json"
+    spec.write_text(json.dumps({"title": "Draft", "steps": [{"action": "a", "expected": "b"}]}))
+    e = svc.start_exploration("ACME", "staging", ["member"], goal="g")
+    ar = svc.start_agent_run("ACME", "explorer", str(e.id), "survey", e.session, None)
+    drafted = run_cli("test", "draft", "--file", spec, "--agent-run", ar.id)["test"]
+    assert run_cli("test", "show", drafted["key"])["test"]["origin_session"] == e.session

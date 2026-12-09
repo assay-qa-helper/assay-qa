@@ -102,9 +102,17 @@ class SessionsMixin(ServiceBase):
             if not p:
                 self._project_row(conn, project)
             if not new:
+                # A story keeps one session for its whole life: its latest one is reused, and reopened when closed
+                # (a cancelled one is not). Other subjects reuse an open session only.
                 row = conn.execute(S_SELECT + """ where s.project_id = %s and s.subject_kind = %s and s.subject_ref = %s
-                                                 and s.lifecycle = 'open' order by s.created_at desc, s.seq desc limit 1""",
-                                   (p["id"], subject_kind, subject_ref)).fetchone()
+                                                 and s.merged_into is null
+                                                 order by (s.lifecycle = 'open') desc, s.created_at desc, s.seq desc
+                                                 limit 1""", (p["id"], subject_kind, subject_ref)).fetchone()
+                if row and (row["lifecycle"] == "cancelled" or (row["lifecycle"] == "closed" and subject_kind != "story")):
+                    row = None
+                if row and row["lifecycle"] == "closed":
+                    self._reopen(conn, row["id"])
+                    row = conn.execute(S_SELECT + " where s.id = %s", (row["id"],)).fetchone()
                 if row:
                     return _session(row)
             sid = conn.execute("""insert into sessions (project_id, story_key, state, updated_by, created_by, seq, key,
@@ -115,6 +123,14 @@ class SessionsMixin(ServiceBase):
                                (p["id"], subject_ref, Jsonb(state), self.actor.id, self.actor.id, project, subject_kind,
                                 subject_ref, title, p["id"])).fetchone()["id"]
             return _session(conn.execute(S_SELECT + " where s.id = %s", (sid,)).fetchone())
+
+    def _reopen(self, conn, session_id) -> None:
+        """Open a closed session again; the timeline shows who did it."""
+        conn.execute("""update sessions set lifecycle = 'open', closed_at = null, updated_by = %s, updated_at = now(),
+                        version = version + 1, state = jsonb_set(state, '{status}', '"active"')
+                        where id = %s""", (self.actor.id, session_id))
+        conn.execute("insert into session_events (session_id, kind, actor_id) values (%s, 'reopened', %s)",
+                     (session_id, self.actor.id))
 
     def update_session(self, ref: str, base_version: int, changes: dict, project: str | None = None) -> Session:
         with self.db.connect() as conn:
@@ -150,14 +166,16 @@ class SessionsMixin(ServiceBase):
 
     def list_sessions(self, project: str, days: int = 14, status: str | None = None,
                       subject_kind: str | None = None, statuses: list[str] | None = None,
-                      person: str | None = None) -> list[Session]:
+                      person: str | None = None, include_merged: bool = False) -> list[Session]:
         """Sessions updated in the last `days`, newest activity first. `status` is one displayed status, `statuses` any
-        of several (both case-insensitive); `person` is the user who started the session."""
+        of several (both case-insensitive); `person` is the user who started the session. Sessions merged into a
+        story's session are left out unless `include_merged`."""
         since = datetime.now(timezone.utc) - timedelta(days=days)
         with self.db.connect() as conn:
             self._project_row(conn, project)
-            rows = conn.execute(S_SELECT + " where p.key = %s and s.updated_at >= %s order by s.updated_at desc",
-                                (project, since)).fetchall()
+            rows = conn.execute(S_SELECT + " where p.key = %s and s.updated_at >= %s"
+                                + ("" if include_merged else " and s.merged_into is null")
+                                + " order by s.updated_at desc", (project, since)).fetchall()
         out = [_session(r) for r in rows]
         wanted = {x.lower() for x in ([status] if status else []) + list(statuses or [])}
         if wanted:

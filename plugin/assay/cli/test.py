@@ -20,7 +20,8 @@ def _load(path):
 @command("test", "draft", help="Draft a new test from a JSON file {title, preconditions, steps:[{action,expected,basis,citation}], "
                               "story_ref, areas:[area keys], knowledge, origin: \"exploration\" (drafted from "
                               "exploration)}",
-         args=[PROJECT_ARG, arg("--file", required=True)])
+         args=[PROJECT_ARG, arg("--file", required=True),
+               arg("--agent-run", help="the agent run drafting this (its id from the dispatch prompt)")])
 def draft(args):
     d = _load(args.file)
     areas = d.get("areas") or []
@@ -29,7 +30,7 @@ def draft(args):
     t = backend().draft_test(project_key(args), d.get("title"), d.get("preconditions", ""), d.get("steps"),
                              d.get("story_ref"), d.get("knowledge_revision_ids", ()), areas=areas,
                              area_ref=d.get("area_ref"),  # legacy single area: one more membership
-                             origin=d["origin"] if "origin" in d else None)
+                             origin=d["origin"] if "origin" in d else None, agent_run_id=args.agent_run)
     return {"test": t.to_dict()}
 
 
@@ -58,9 +59,17 @@ def area_move(args):
 
 
 @command("test", "revise", help="Create a new draft version from a JSON file with the fields to change",
-         args=[arg("key"), arg("--base-version", type=int, required=True), arg("--file", required=True)])
+         args=[arg("key"), arg("--base-version", type=int, required=True), arg("--file", required=True),
+               arg("--agent-run", help="the agent run revising this (its id from the dispatch prompt)")])
 def revise(args):
-    return {"test": backend().revise_test(args.key, args.base_version, **_load(args.file)).to_dict()}
+    return {"test": backend().revise_test(args.key, args.base_version, agent_run_id=args.agent_run,
+                                          **_load(args.file)).to_dict()}
+
+
+@command("test", "origin", help="Say which session a test came from (user decision; fixes a wrong guess)",
+         args=[arg("key"), arg("--session", required=True, help="a session key, e.g. ACME-W3")])
+def origin(args):
+    return {"test": backend().set_test_origin(args.key, args.session).to_dict()}
 
 
 @command("test", "approve", help="Approve the latest version of a test (user approval required)",

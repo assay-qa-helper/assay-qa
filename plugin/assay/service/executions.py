@@ -16,7 +16,7 @@ EXEC_SELECT = """select e.*, p.key as project_key, u.name as author, pe.key as p
 
 def _verdict_of(item: str) -> str:
     """SQL for an item's verdict: its latest finished run's verdict, otherwise not_run."""
-    return f"""coalesce((select r.verdict from runs r where r.execution_item_id = {item}.id and r.status = 'finished'
+    return f"""coalesce((select r.verdict from runs r where r.execution_item_id = {item}.id and r.status = 'finished' and r.voided_at is null
                          order by r.finished_at desc, r.created_at desc limit 1), 'not_run')"""
 
 
@@ -25,11 +25,11 @@ ITEM_VERDICT = _verdict_of("i")
 # otherwise its own. A rerun created but not yet run leaves it unchanged.
 FINAL_VERDICT = f"""coalesce((select r.verdict from execution_items si
                               join executions se on se.id = si.execution_id
-                              join runs r on r.execution_item_id = si.id and r.status = 'finished'
+                              join runs r on r.execution_item_id = si.id and r.status = 'finished' and r.voided_at is null
                               where se.parent_execution_id = i.execution_id and si.test_id = i.test_id
                               order by se.created_at desc, se.seq desc, r.finished_at desc, r.created_at desc
                               limit 1), {ITEM_VERDICT})"""
-RERUN_DEFAULT = ("fail", "blocked")
+RERUN_DEFAULT = ("fail", "blocked", "data_issue")  # a data issue reruns: the data may have been fixed
 ITEM_RUN_IDS = """coalesce((select array_agg(r.id::text order by r.created_at, r.id) from runs r
                              where r.execution_item_id = i.id), '{}')"""
 EXEC_STATUSES = ("open", "finished")

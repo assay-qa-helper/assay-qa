@@ -128,6 +128,9 @@ class TestVersion(Record):
     area_ref: str | None = None  # legacy: the single area old versions carried; never written now
     marks: dict | None = None  # {'obsolete': bool, 'needs_change': {note, at, by} | None}
     areas: list[str] = field(default_factory=list)  # area keys of the test's current membership
+    origin_session: str | None = None  # key of the session the test came from (version 1's)
+    provenance: str | None = None  # how that is known: recorded, exact, story, inferred, unknown, set_by_user
+    agent_run_id: UUID | None = None  # the agent run that wrote this version
 
 
 @dataclass(frozen=True)
@@ -154,6 +157,7 @@ class RunStep(Record):
     reason: str
     credential_alias: str | None
     rule: dict
+    data_note: str | None = None
 
 
 @dataclass(frozen=True)
@@ -189,6 +193,11 @@ class Run(Record):
     execution_key: str | None = None
     steps: list[RunStep] = field(default_factory=list)
     failure_summary: str | None = None
+    voided_at: datetime | None = None
+    void_reason: str | None = None
+    replaced_by: UUID | None = None
+    video: str | None = None
+    video_reason: str | None = None
 
 
 @dataclass(frozen=True)
@@ -273,6 +282,7 @@ class Exploration(Record):
     created_at: datetime
     finished_at: datetime | None
     goal: str | None = None
+    session: str | None = None  # key of the exploration's session
 
 
 @dataclass(frozen=True)
@@ -390,7 +400,8 @@ class AgentRun(Record):
 
 
 REF_KINDS = ("session", "artifact", "question", "knowledge", "source", "test", "run", "execution", "bug", "area")
-REF_RELS = ("about", "evidence", "contradicts", "verifies", "derived_from", "produced_by", "duplicates", "supersedes")
+REF_RELS = ("about", "evidence", "contradicts", "verifies", "derived_from", "produced_by", "duplicates", "supersedes",
+            "relates_to")
 
 
 @dataclass(frozen=True)

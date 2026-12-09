@@ -6,6 +6,7 @@ import { get, post, query } from "./api.mjs";
 import {
   html, enc, plural, useFetch, useGuard, Loading, notify, confirmDialog, nameDialog, openDialog,
 } from "./components.mjs";
+import { KNOWLEDGE_TYPES } from "./pages-knowledge.mjs";
 import { TestList, COLUMNS, AreaChips, bulk, treeOrder, pickArea, areaPath } from "./testlist.mjs";
 
 const POLICIES = [
@@ -201,15 +202,24 @@ function PagesTab({ pages }) {
 // The area's knowledge (with "Include sub-areas", its sub-areas' too, each naming its area); each item opens on the
 // Knowledge page. Items in no area are counted with a link to them, so nothing is out of sight.
 function KnowledgeTab({ project, areaKey, knowledge, subs, noArea, nameOf }) {
-  const rows = subs ? knowledge : knowledge.filter((k) => k.area_key === areaKey);
+  const [type, setType] = useState("");
+  const inArea = subs ? knowledge : knowledge.filter((k) => k.area_key === areaKey);
+  const rows = type ? inArea.filter((k) => k.type === type) : inArea;
   const lead = `${plural(noArea, "knowledge item")} in this project ${noArea === 1 ? "is" : "are"} in no area: `;
   const hint = noArea ? html`<p class="muted small">${lead}<a href=${`#/p/${enc(project)}/knowledge/in/none`}>show
     them</a>.</p>` : null;
-  if (!rows.length) {
+  if (!inArea.length) {
     return html`<div><p class="muted">${subs ? "No knowledge here or in its sub-areas yet."
       : "No knowledge in this area yet."}</p>${hint}</div>`;
   }
-  return html`<div><table class="tbl">
+  const filter = html`<label class="filter">Type <select aria-label="Knowledge type" value=${type}
+    onChange=${(e) => setType(e.target.value)}><option value="">All</option>
+    ${KNOWLEDGE_TYPES.map((t) => html`<option key=${t} value=${t}>${t.replace(/_/g, " ")}</option>`)}</select></label>`;
+  if (!rows.length) {
+    return html`<div>${filter}<p class="muted">No knowledge of this type ${subs ? "here or in its sub-areas." : "here."}</p>
+      ${hint}</div>`;
+  }
+  return html`<div>${filter}<table class="tbl">
     <thead><tr><th>Title</th><th>Type</th>${subs ? html`<th>Area</th>` : null}<th>Status</th></tr></thead>
     <tbody>${rows.map((k) => html`<tr key=${k.item_id}>
       <td><a href=${`#/p/${enc(project)}/knowledge/${enc(k.item_id)}`}>${k.title}</a></td>

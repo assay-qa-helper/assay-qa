@@ -6,6 +6,7 @@ import {
 } from "./components.mjs";
 import { TestList, EMPTY_FILTER, bulk, pickCollection, pickArea, needsChangeNote } from "./testlist.mjs";
 import { TrialRunList } from "./pages-executions.mjs";
+import { DiffersMarker } from "./pages-run.mjs";
 import { BugTable } from "./pages-bugs.mjs";
 import { EvidenceBlock, useRefs } from "./refs.mjs";
 
@@ -90,6 +91,14 @@ function VersionHeader({ test, versions }) {
   const others = versions.filter((v) => v.version !== test.version).sort((a, b) => b.version - a.version);
   return html`<span class="pill">v${test.version} ${test.status}</span>
     ${others.length ? html` <span class="muted">${others.map((v) => `v${v.version} ${v.status}`).join(" · ")}</span>` : null}`;
+}
+
+// Where the test came from: "From S (how it is known)", "probably from S (by time)" or "origin not recorded".
+function Origin({ project, test }) {
+  if (!test.origin_session || test.provenance === "unknown") return "origin not recorded";
+  const link = html`<a href=${`#/p/${enc(project)}/sessions/${enc(test.origin_session)}`}>${test.origin_session}</a>`;
+  if (test.provenance === "inferred") return html`probably from ${link} (by time)`;
+  return html`From ${link} (${test.provenance})`;
 }
 
 function Basis({ step }) {
@@ -179,8 +188,9 @@ function ExecutionsTab({ project, executions }) {
       <td><a href=${`#/p/${enc(project)}/executions/${enc(e.execution)}`}>${e.execution}</a>
         ${e.parent ? html` <span class="muted">rerun of ${e.parent}</span>` : null}</td>
       <td>v${e.version}</td>
-      <td class=${cls[e.verdict] || "muted"}>${e.verdict ? e.verdict.replace("_", " ") : "not run"}</td>
-      <td>${e.run_ids.length}</td>
+      <td><${DiffersMarker} verdict=${e.verdict} /><span class=${cls[e.verdict] || "muted"}>${e.verdict ? e.verdict.replace("_", " ") : "not run"}</span></td>
+      <td>${e.run_ids.length}${e.run_ids.length ? html` <a class="runlink" href=${`#/runs/${enc(e.run_ids[e.run_ids.length - 1])}`} target="_blank"
+        rel="noopener">Open run ↗</a>` : null}</td>
       <td class="muted">${when(e.created_at)}</td></tr>`)}</tbody>
   </table>`;
 }
@@ -366,6 +376,7 @@ export function TestDetailPage({ project, testKey }) {
       <h1>${t.title}</h1>
       <${VersionHeader} test=${t} versions=${d.versions} />
     </div>
+    <div class="row muted"><${Origin} project=${project} test=${t} /></div>
     <div class="actions">
       ${t.status !== "retired" ? html`<button type="button" class="btn" disabled=${busy} onClick=${edit}>Edit…</button>`
         : null}

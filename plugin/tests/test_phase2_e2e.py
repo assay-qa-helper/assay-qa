@@ -7,6 +7,7 @@ import pytest
 from assay import cli, paths
 from assay.models import Step
 
+from conftest import PNG_1X1
 from leakscan import find_in_db, find_in_files
 
 VALUE = "S3cr&t value!"
@@ -25,6 +26,7 @@ def approved(svc, project):
 
 def test_failed_run_explains_itself_without_logs(run_cli, approved, tmp_path):
     run = run_cli("run", "start", approved.key, "--version", 1, "--env", "qa")["run"]
+    _prove(run_cli, run["id"], tmp_path)
     run_cli("run", "step", run["id"], 1, "--status", "passed", "--actual", "ok")
     run_cli("run", "step", run["id"], 2, "--status", "assertion_failed", "--expected", "Shared",
             "--actual", "Share button missing", "--reason", "owner has no share control")
@@ -43,10 +45,18 @@ def test_failed_run_explains_itself_without_logs(run_cli, approved, tmp_path):
 
 def test_pass_with_non_passed_step_refused(run_cli, approved, tmp_path):
     run = run_cli("run", "start", approved.key, "--version", 1, "--env", "qa")["run"]
-    run_cli("run", "step", run["id"], 1, "--status", "passed")
+    _prove(run_cli, run["id"], tmp_path)
+    run_cli("run", "step", run["id"], 1, "--status", "passed", "--actual", "the page opened")
     run_cli("run", "step", run["id"], 2, "--status", "assertion_failed", "--actual", "x", "--reason", "y")
     out = run_cli("run", "finish", run["id"], "--verdict", "pass", "--actual-file", _file(tmp_path), ok=False)
     assert "step 2 is assertion_failed" in out["error"]["message"]
+
+
+def _prove(run_cli, run_id, tmp_path, n=1):
+    run_cli("run", "video", run_id, "started")
+    shot = tmp_path / f"step-{n}.png"
+    shot.write_bytes(PNG_1X1)
+    run_cli("run", "evidence", run_id, shot, "--label", f"step {n}", "--step", n, "--kind", "screenshot")
 
 
 def _file(tmp_path, text="done"):
@@ -84,6 +94,7 @@ def test_no_secret_value_anywhere_after_secret_fill(svc, db, approved, project, 
     ar = svc.start_agent_run("ACME", "test-executor", approved.key, None, s.key, None)
     run = run_cmd("run", "start", approved.key, "--version", 1, "--env", "qa", "--agent-run", ar.id)["run"]
     rid = run["id"]
+    run_cmd("run", "video", rid, "started")
 
     run_cmd("secret", "fill", "paypal_test_account", "--field", "password", "--target", "e12", "--session", "s1",
             "--project", "ACME")

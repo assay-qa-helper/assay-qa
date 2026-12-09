@@ -1,6 +1,6 @@
 import pytest
 
-from conftest import pass_steps
+from conftest import attach_proof, pass_step, pass_steps, start_video
 from assay.errors import Invalid, NotApproved, NotFound
 from assay.models import Step
 
@@ -338,7 +338,7 @@ def test_migration_wraps_existing_official_runs(pg_uri, request):
     assert nxt.key == "ACME-E5"
 
 
-def test_cli_execution_flow(run_cli, tmp_path):
+def test_cli_execution_flow(run_cli, svc, tmp_path):
     import json
 
     run_cli("project", "create", "ACME", "--name", "Acme")
@@ -358,7 +358,8 @@ def test_cli_execution_flow(run_cli, tmp_path):
     assert run["execution_key"] == exec_key
     actual = tmp_path / "actual.md"
     actual.write_text("Shared")
-    run_cli("run", "step", run["id"], 1, "--status", "passed")
+    attach_proof(svc, run["id"], 1)
+    run_cli("run", "step", run["id"], 1, "--status", "passed", "--actual", "the notebook was shared")
     run_cli("run", "finish", run["id"], "--verdict", "pass", "--actual-file", actual)
     shown = run_cli("execution", "show", exec_key)["execution"]
     assert [(i["test_key"], i["verdict"]) for i in shown["items"]] == [(key, "pass")]
@@ -635,3 +636,32 @@ def test_cli_rerun_and_plan_history(run_cli, tmp_path):
     hist = run_cli("plan", "history", plan)["history"]
     assert [(h["execution"], [(i["test_key"], i["first_verdict"]) for i in h["items"]]) for h in hist] == [
         (e1, [(keys[0], "fail"), (keys[1], "not_run")])]
+
+
+def test_data_issue_not_a_failure_in_execution_and_coverage(svc, acme):
+    t = mk(svc)
+    run = svc.start_run(t.key, 1, "staging")
+    start_video(svc, run.id)
+    svc.record_step(run.id, 1, "data_issue", "", "no suitable account")
+    svc.finish_run(run.id, "x", "data_issue")
+    item = svc.get_execution(run.execution_key).items[0]
+    assert item.verdict == "data_issue"
+    from assay.ui import queries
+    assert queries.search_tests(svc, "ACME")["items"][0]["last"] is None  # coverage counts it as not run
+    voided = svc.start_run(t.key, 1, "staging")
+    pass_steps(svc, voided.id)
+    svc.finish_run(voided.id, "x", "pass")
+    assert queries.search_tests(svc, "ACME")["items"][0]["last"]["verdict"] == "pass"
+    svc.void_run(voided.id, "wrong data")
+    assert queries.search_tests(svc, "ACME")["items"][0]["last"] is None
+
+
+def test_rerun_default_includes_data_issue_items(svc, three):
+    e1 = started(svc, ["ACME-T1", "ACME-T2", "ACME-T3"])
+    record(svc, e1.key, "ACME-T3", "pass")
+    run = svc.start_run("ACME-T1", 1, "staging", execution=e1.key)
+    start_video(svc, run.id)
+    svc.record_step(run.id, 1, "data_issue", "", "no suitable account")
+    svc.finish_run(run.id, "x", "data_issue")
+    e2 = svc.rerun_execution(e1.key)["execution"]
+    assert [i.test_key for i in e2.items] == ["ACME-T1"]

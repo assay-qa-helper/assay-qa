@@ -227,6 +227,8 @@ def test_migration_0009_backfills_membership_and_origin(pg_uri, request):
         assert {r["added_by"] for r in conn.execute("select added_by from test_areas")} == {uid}
         for table in ("test_area_events", "area_suggestions"):
             assert conn.execute(f"select to_regclass('{table}') as t").fetchone()["t"] is not None
+    migrate.apply(db)  # the service reads the newest schema
+
     svc = Service.for_local_user(db, "tester")
     assert svc.get_test("ACME-T1").areas == ["ACME-A2"]
     assert [t.key for t in svc.list_tests("ACME", area="ACME-A1")] == ["ACME-T2", "ACME-T3"]

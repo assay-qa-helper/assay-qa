@@ -307,6 +307,7 @@ class BugsMixin(ServiceBase):
                     r = conn.execute("""select r.id from runs r join test_versions v on v.id = r.test_version_id
                                         join tests t on t.id = v.test_id
                                         where t.key = %s and r.verdict in ('fail', 'blocked', 'mismatch', 'not_runnable')
+                                          and r.voided_at is null
                                           and r.created_at <= %s order by r.created_at desc limit 1""",
                                      (k, s["created_at"])).fetchone()
                     if r:

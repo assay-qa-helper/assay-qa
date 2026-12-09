@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from conftest import pass_steps
+from conftest import pass_step, pass_steps, start_video
 from assay.models import Step
 from assay.ui import api
 from assay.ui.server import UIServer
@@ -393,14 +393,14 @@ def full(seeded, svc):
     console = svc.add_evidence(run.id, tmp / "console.txt", "console errors")
     svc.add_evidence(run.id, tmp / "network.json", "network")
     svc.finish_run(run.id, "Price 0 was saved", "fail", ["price 0 saved without a message"])
-    ok = svc.start_run(t3.key, 1, "staging", execution=e1.key)
+    ok = svc.start_run(t3.key, 1, "staging", execution=e1.key, method="manual")
     pass_steps(svc, ok.id)
     svc.finish_run(ok.id, "Home shown", "pass")
     svc.finish_execution(e1.key)
     svc.approve_test(t1, 2, accept_observed=True)
     e2 = svc.rerun_execution(e1.key)["execution"]
     svc.approve_gate(e2.key, "execution")
-    rerun = svc.start_run(t1, 2, "staging", execution=e2.key)
+    rerun = svc.start_run(t1, 2, "staging", execution=e2.key, method="manual")
     pass_steps(svc, rerun.id)
     svc.finish_run(rerun.id, "Refused", "pass")
     svc.finish_execution(e2.key)
@@ -501,7 +501,7 @@ def test_task6_pages_render_in_node(full):
         {"hash": "#/p/ACME/plans"},
         {"hash": f"#/p/ACME/plans/{plan}", "click": ["Rounds 1"]},
         {"hash": "#/p/ACME/executions"},
-        {"hash": f"#/p/ACME/executions/{e1}", "click": ["Open run"]},
+        {"hash": f"#/p/ACME/executions/{e1}", "click": ["Details"]},
         {"hash": f"#/runs/{full['run']}", "actions": [{"wait": 300}]},
         {"hash": "#/p/ACME/approvals", "click": ["Questions 1"]},
     ])
@@ -972,16 +972,16 @@ def test_trial_rounds_on_executions_page_and_test_detail(seeded, svc):
     svc.finish_run(run.id, "The total ignores the coupon", "mismatch")
     result = _render(seeded, [
         {"hash": "#/p/ACME/executions"},
-        {"hash": f"#/p/ACME/executions/trial/{run.id}"},
+        {"hash": f"#/p/ACME/executions/trial/{run.id}", "click": ["Details"]},
         {"hash": f"#/p/ACME/tests/{t2}", "click": ["Trial runs 1"]},
     ])
     page, round_, detail = result["steps"]
     for want in ("Executions 0 · 1 trial", "No executions yet.", "Trial rounds", "Trial ·", "staging", "1 mismatch",
                  "runnable — the draft ran as written"):
         assert want in page["text"], want
-    for want in ("Trial round", "1 mismatch", "1 test", t2, "Cart total", "v1", "mismatch", "1 not run",
-                 "Open run ↗"):
+    for want in ("Trial round", "1 mismatch", "1 test", t2, "Cart total", "v1", "mismatch", "Open run ↗", "differs"):
         assert want in round_["text"], want
+    assert "1 not run" in round_["clicked"][0]
     assert "mismatch" in detail["clicked"][0] and "Open run ↗" in detail["clicked"][0]
     assert result["posts"] == []
 
@@ -1184,7 +1184,7 @@ def failed_run(seeded, svc, tmp_path):
                                                       Step("Confirm", "E-three")])
     svc.approve_test(t.key, 1)
     run = svc.start_run(t.key, 1, "staging")
-    svc.record_step(run.id, 1, "passed", "fine")
+    pass_step(svc, run.id, 1, "fine")
     svc.record_step(run.id, 2, "assertion_failed", "Total was 0", reason="the total ignores the coupon")
     svc.record_step(run.id, 3, "missing_prerequisite", credential_alias="paypal_test_account")
     reqs = [{"step": 2, "method": "GET", "url": "https://x.test/a", "status": 200},
@@ -1222,13 +1222,14 @@ def shot_run(seeded, svc, tmp_path):
     t = svc.draft_test("ACME", "Shots", "", [Step("Open", "E-one"), Step("Pay", "Total shown"), Step("Confirm", "E-three")])
     svc.approve_test(t.key, 1)
     run = svc.start_run(t.key, 1, "staging")
-    svc.record_step(run.id, 1, "passed", "fine")
-    svc.record_step(run.id, 2, "assertion_failed", "Total was 0", reason="coupon ignored")
-    svc.record_step(run.id, 3, "blocked", "stuck", reason="stuck on login")
+    start_video(svc, run.id)
     png = b"\x89PNG\r\n\x1a\n" + b"0" * 20
     for label, step in (("loose-shot", None), ("shot-3", 3), ("shot-1", 1), ("shot-2", 2)):
         (tmp_path / f"{label}.png").write_bytes(png)
         svc.add_evidence(run.id, tmp_path / f"{label}.png", label, step=step)
+    svc.record_step(run.id, 1, "passed", "fine")
+    svc.record_step(run.id, 2, "assertion_failed", "Total was 0", reason="coupon ignored")
+    svc.record_step(run.id, 3, "blocked", "stuck", reason="stuck on login")
     svc.finish_run(run.id, "Total was 0", "fail", ["x"])
     return {**seeded, "run": str(run.id)}
 
@@ -1265,7 +1266,7 @@ def test_run_page_marks_unrecorded_steps_and_scrolls_to_a_step(seeded, svc):
     t = svc.draft_test("ACME", "Two steps", "", [Step("A", "ea"), Step("B", "eb")])
     svc.approve_test(t.key, 1)
     run = svc.start_run(t.key, 1, "staging")
-    svc.record_step(run.id, 1, "passed", "ok")
+    pass_step(svc, run.id, 1, "ok")
     svc.finish_run(run.id, "partial", "blocked", ["stopped early"])
     result = _render(seeded, [{"hash": f"#/runs/{run.id}/step/2"}])
     step = result["steps"][0]
@@ -1296,7 +1297,7 @@ def test_run_page_links_bugs_in_node(failed_run):
 
 
 def test_execution_rows_open_run_in_new_tab(full):
-    result = _render(full, [{"hash": f"#/p/ACME/executions/{full['e1']}", "click": ["Open run", "Open run"]}])
+    result = _render(full, [{"hash": f"#/p/ACME/executions/{full['e1']}", "click": ["Details", "Details"]}])
     step = result["steps"][0]
     assert "1 passed" in step["clicked"][1] and "Open run ↗" in step["clicked"][1]
     links = [a for a in step["anchors"] if a["text"] == "Open run ↗"]
@@ -1461,3 +1462,233 @@ def test_artifact_page_approve_and_version_select_in_node(seeded, svc):
     assert "First" in step["acted"][1] and "Approve v1" in step["acted"][1]
     assert [(p["path"], p["body"]) for p in result["posts"]] == [(f"/api/artifacts/{art.key}/approve", {"version": 1})]
     assert result["downloads"] == [{"href": f"/api/export/artifact/{art.key}?v=1", "download": ""}]
+
+
+def test_run_page_marks_uncertain_request_step(seeded, svc, tmp_path):
+    t = svc.draft_test("ACME", "Gap flow", "", [Step("One", "E1"), Step("Two", "E2")])
+    svc.approve_test(t.key, 1)
+    run = svc.start_run(t.key, 1, "staging")
+    svc.set_run_video(run.id, "started")
+    svc.record_step(run.id, 1, "assertion_failed", "bad", reason="why")
+    svc.record_step(run.id, 2, "assertion_failed", "bad", reason="why")
+    reqs = [{"step": 2, "step_uncertain": True, "possible_steps": [1, 2], "method": "GET",
+             "url": "https://x.test/a", "status": 200}]
+    (tmp_path / "net.json").write_text(json.dumps({"assay_network": 1, "count": 1, "requests": reqs}))
+    svc.add_evidence(run.id, tmp_path / "net.json", "network", kind="network")
+    svc.finish_run(run.id, "bad", "fail", ["x"])
+    result = _render({**seeded}, [{"hash": f"#/runs/{run.id}", "click": ["Requests (1)"]}])
+    assert "step 1–2?" in result["steps"][0]["text"]
+
+
+def test_execution_page_strikes_void_run(seeded, svc):
+    t = svc.draft_test("ACME", "Strike", "", [Step("A", "ea")])
+    svc.approve_test(t.key, 1)
+    run = svc.start_run(t.key, 1, "staging")
+    pass_steps(svc, run.id)
+    svc.finish_run(run.id, "ok", "pass")
+    svc.void_run(run.id, "ran on the wrong account")
+    result = _render(seeded, [{"hash": f"#/p/ACME/executions/{svc.get_run(run.id).execution_key}",
+                               "click": ["Details"]}])
+    text = result["steps"][0]["clicked"][0]
+    assert "void" in text and "ran on the wrong account" in text and "not run" in result["steps"][0]["text"]
+    page = _render(seeded, [{"hash": f"#/runs/{run.id}"}])["steps"][0]["text"]
+    assert "Void: ran on the wrong account" in page
+
+
+def test_data_issue_pill_and_note(seeded, svc):
+    t = svc.draft_test("ACME", "Data", "", [Step("A", "ea")])
+    svc.approve_test(t.key, 1)
+    run = svc.start_run(t.key, 1, "staging")
+    start_video(svc, run.id)
+    svc.record_step(run.id, 1, "data_issue", "", "no unlocked account found", data_note="used user B instead of A: A is locked")
+    svc.finish_run(run.id, "x", "data_issue")
+    ex = svc.get_run(run.id).execution_key
+    detail = _render(seeded, [{"hash": f"#/p/ACME/executions/{ex}", "click": ["Details"]}])["steps"][0]
+    assert "Data issue" in detail["text"] and "Data issue" in detail["clicked"][0]
+    page = _render(seeded, [{"hash": f"#/runs/{run.id}"}])["steps"][0]["text"]
+    assert "Data issue" in page and "Data used: used user B instead of A: A is locked" in page
+
+
+
+# ---- exploration sessions and where a test came from ----
+
+@pytest.fixture
+def explored_world(seeded, svc):
+    """The seeded project plus an exploration that made a test, two knowledge items and a question, with a trial round
+    holding one passed and one failed run. The seeded t1 reads as inferred from it; t2 keeps no origin."""
+    proj = svc.get_project("ACME")
+    svc.update_project_settings("ACME", proj.settings_version,
+                                {**proj.settings, "roles": {"member": {"description": "regular user"}}})
+    e = svc.start_exploration("ACME", "staging", ["member"], goal="Learn sharing")
+    agent = svc.start_agent_run("ACME", "explorer", str(e.id), "survey", e.session, None)
+    made = svc.draft_test("ACME", "Share a list", "", [Step("Open", "Shown", "observed")], agent_run_id=agent.id)
+    svc.propose_knowledge("ACME", "domain_rule", "Sharing rule", "A list can be shared", [], agent_run_id=agent.id)
+    svc.propose_knowledge("ACME", "flow", "Share flow", "Open, press share", [], agent_run_id=agent.id)
+    svc.open_question("ACME", "Who may share?", agent_run_id=agent.id)
+    rnd = svc.start_trial_round("ACME", "staging", [made.key], exploration_id=str(e.id))
+    for verdict in ("runnable", "mismatch"):
+        run = svc.start_run(made.key, 1, "staging", kind="trial", trial_round=rnd["key"])
+        pass_steps(svc, run.id)
+        svc.finish_run(run.id, "tried", verdict)
+    with svc.db.connect() as conn:
+        conn.execute("update test_versions set session_id = (select id from sessions where key = %s), "
+                     "provenance = 'inferred' where version = 1 and test_id = (select id from tests where key = %s)",
+                     (e.session, seeded["t1"]))
+    return {**seeded, "session": e.session, "made": made.key, "round": rnd["key"]}
+
+
+def test_exploration_session_page_render(explored_world):
+    w = explored_world
+    result = _render(w, [{"hash": f"#/p/ACME/sessions/{w['session']}"}])
+    page = result["steps"][0]
+    for want in ("Exploration", "Learn sharing", "staging", "member", "budget used", "Tests created", w["made"],
+                 "Share a list", "v1 · draft", "Knowledge", "Sharing rule", "domain rule", "Share flow", "flow",
+                 "Questions", "Who may share?", "Price must be above zero", "Trial rounds", w["round"], "1 mismatch", "Runs"):  # the round's latest try, as its page counts
+        assert want in page["text"], want
+    assert page["buttons"].count("Export .md") == 2 and "Export tests .md" in page["buttons"]  # a row per test (made and inferred) and all
+    hrefs = [a["href"] for a in page["anchors"]]
+    assert f"#/p/ACME/tests/{w['made']}" in hrefs and f"#/p/ACME/executions/trial/{w['round']}" in hrefs
+    assert sum(h.startswith("#/runs/") for h in hrefs) == 2
+
+
+def test_exploration_session_knowledge_filtered_by_type(explored_world):
+    w = explored_world
+    result = _render(w, [{"hash": f"#/p/ACME/sessions/{w['session']}", "actions": [{"choose": ["Type", "flow"]}, {"wait": 100}]}])
+    after = result["steps"][0]["acted"][-1]
+    assert "Share flowflow" in after and "Sharing ruledomain rule" not in after  # the section; proposals list both
+
+
+def test_test_page_shows_origin(explored_world):
+    w = explored_world
+    result = _render(w, [{"hash": f"#/p/ACME/tests/{w['made']}"}, {"hash": f"#/p/ACME/tests/{w['t1']}"},
+                         {"hash": f"#/p/ACME/tests/{w['t2']}"}])
+    recorded, inferred, unknown = (s["text"] for s in result["steps"])
+    assert f"From {w['session']} (recorded)" in recorded
+    assert f"probably from {w['session']} (by time)" in inferred and "From " not in inferred
+    assert "origin not recorded" in unknown and "From " not in unknown and "probably" not in unknown
+
+
+def test_area_knowledge_type_filter(mapped, svc):
+    """The area page's Knowledge tab filters by type (every type offered, None shown for a type without items)."""
+    m = mapped
+    svc.propose_knowledge("ACME", "domain_rule", "Coupon limit", "One coupon per order", [], area=m["checkout"])
+    svc.propose_knowledge("ACME", "flow", "Pay by card", "Card, then confirm", [], area=m["checkout"])
+    result = _render(m, [
+        {"hash": f"#/p/ACME/areas/{m['checkout']}", "click": ["Knowledge 2"]},
+        {"actions": [{"choose": ["Type", "flow"]}, {"wait": 100}]},
+        {"actions": [{"choose": ["Type", "role"]}, {"wait": 100}]},
+        {"actions": [{"choose": ["Type", ""]}, {"wait": 100}]},
+    ])
+    first, flow, role, everything = result["steps"]
+    opened = first["clicked"][0]
+    assert "Coupon limit" in opened and "Pay by card" in opened and "Type" in opened
+    assert "Pay by card" in flow["after"] and "Coupon limit" not in flow["after"]
+    assert "No knowledge of this type here." in role["after"] and "Pay by card" not in role["after"]
+    assert "Coupon limit" in everything["after"] and "Pay by card" in everything["after"]
+
+
+def test_story_session_page_renders_pr_checks_and_reopened(session_world, svc):
+    w = session_world
+    svc.close_session(w["session"])
+    svc.open_session("ACME", "ACME-7", "A", "analysis")  # reopens it
+    pr = svc.open_session("ACME", "acme/web#7", "pr", "pr", subject_kind="pr")
+    svc.save_artifact("ACME", session=pr.key, kind="pr_check", title="PR check acme/web#7", body_md="ok",
+                      data={"verdict": "Ready with concerns", "items": ["ACME-7"]})
+    result = _render(w, [{"hash": f"#/p/ACME/sessions/{w['session']}"}])
+    page = result["steps"][0]
+    for want in ("PR checks", pr.key, "PR check acme/web#7", "Ready with concerns", "reopened by"):
+        assert want in page["text"], want
+    assert f"#/p/ACME/sessions/{pr.key}" in [a["href"] for a in page["anchors"]]
+
+
+def test_execution_row_links_to_run_in_one_click(full):
+    result = _render(full, [{"hash": f"#/p/ACME/executions/{full['e1']}"}])
+    links = [a for a in result["steps"][0]["anchors"] if a["text"] == "Open run ↗"]
+    assert links and all((a["target"], a["rel"]) == ("_blank", "noopener") and a["href"].startswith("#/runs/")
+                         for a in links)
+
+
+def test_execution_page_filter_passed_and_approve_selected(seeded, svc):
+    """An execution page filters to Passed (ticking them), Approve selected posts the ticked tests with the execution
+    key and lists what was approved and what was skipped, with the reason; the trial round page does the same."""
+    keys = []
+    for title in ("Alpha", "Beta", "Gamma"):
+        keys.append(svc.draft_test("ACME", title, "", [Step("Do", "Done")]).key)
+        svc.approve_test(keys[-1], 1)
+    e = svc.start_execution("ACME", keys, "staging")["execution"]
+    svc.approve_gate(e.key, "execution")
+    for key, verdict in zip(keys, ("pass", "fail", "pass")):
+        run = svc.start_run(key, 1, "staging", execution=e.key, method="manual")
+        if verdict == "pass":
+            pass_steps(svc, run.id)
+            svc.finish_run(run.id, "ok", "pass")
+        else:
+            svc.finish_run(run.id, "bad", "fail", ["x"])
+    drafty = svc.draft_test("ACME", "Delta", "", [Step("Do", "Done")]).key
+    rnd = svc.start_trial_round("ACME", "staging", [drafty])["key"]
+    trial = svc.start_run(drafty, 1, "staging", kind="trial", trial_round=rnd)
+    pass_steps(svc, trial.id)
+    svc.finish_run(trial.id, "ok", "runnable")
+    done = {"ok": True, "approved": [{"test": keys[0], "version": 1}],
+            "skipped": [{"test": keys[2], "reason": "already approved"}]}
+    result = _render(seeded, [
+        {"hash": f"#/p/ACME/executions/{e.key}", "click": ["Passed"]},
+        {"click": ["Approve selected"]},
+        {"hash": f"#/p/ACME/executions/{e.key}", "click": ["Not passed"]},
+        {"hash": f"#/p/ACME/executions/trial/{rnd}", "click": ["Passed", "Approve selected"]},
+    ], canned={"POST /api/p/ACME/approve-from-runs": done})
+    passed, after, failed, trial_page = result["steps"]
+    assert "Approve selected (2)" in passed["clicked"][0]
+    assert keys[0] in passed["clicked"][0] and keys[2] in passed["clicked"][0] and "Beta" not in passed["clicked"][0]
+    for want in ("Approved 1", f"{keys[0]} v1", "Skipped 1", f"{keys[2]}: already approved"):
+        assert want in after["clicked"][0], want
+    assert "Beta" in failed["clicked"][0] and "Alpha" not in failed["clicked"][0]
+    assert "Approve selected (1)" in trial_page["clicked"][0] and "Delta" in trial_page["clicked"][0]
+    assert result["posts"][0]["path"] == "/api/p/ACME/approve-from-runs"
+    assert result["posts"][0]["body"] == {"source": e.key, "tests": [keys[0], keys[2]]}
+    assert result["posts"][1]["body"] == {"source": rnd, "tests": [drafty]}
+
+
+HINT = "Executions run approved versions; drafts are approved from trial rounds."
+
+
+def test_execution_page_hints_where_drafts_are_approved_not_trial_page(seeded, svc):
+    key = svc.draft_test("ACME", "Alpha", "", [Step("Do", "Done")]).key
+    svc.approve_test(key, 1)
+    e = svc.start_execution("ACME", [key], "staging")["execution"]
+    drafty = svc.draft_test("ACME", "Delta", "", [Step("Do", "Done")]).key
+    rnd = svc.start_trial_round("ACME", "staging", [drafty])["key"]
+    result = _render(seeded, [{"hash": f"#/p/ACME/executions/{e.key}"}, {"hash": f"#/p/ACME/executions/trial/{rnd}"}])
+    execution, trial = result["steps"]
+    assert HINT in execution["text"] and HINT not in trial["text"]
+
+
+def test_test_page_marks_a_voided_trial_run_void_without_details(seeded, svc):
+    t = svc.draft_test("ACME", "Coupon expires", "", [Step("A", "ea")])
+    run = svc.start_run(t.key, 1, "staging", kind="trial")
+    pass_steps(svc, run.id)
+    svc.finish_run(run.id, "ok", "runnable")
+    svc.void_run(run.id, "wrong account")
+    page = _render(seeded, [{"hash": f"#/p/ACME/tests/{t.key}", "click": ["Trial runs 1"]}])["steps"][0]["clicked"][0]
+    assert "void" in page.lower() and "Details" in page  # marked in the main row, Details closed
+
+
+def test_execution_row_opens_latest_non_void_run(seeded, svc):
+    key = svc.draft_test("ACME", "Alpha", "", [Step("Do", "Done")]).key
+    svc.approve_test(key, 1)
+    e = svc.start_execution("ACME", [key], "staging")["execution"]
+    svc.approve_gate(e.key, "execution")
+    first = svc.start_run(key, 1, "staging", execution=e.key, method="manual")
+    svc.finish_run(first.id, "bad", "fail", ["x"])
+    second = svc.start_run(key, 1, "staging", execution=e.key, method="manual")
+    svc.finish_run(second.id, "bad", "fail", ["y"])
+    svc.void_run(second.id, "wrong account")
+    page = _render(seeded, [{"hash": f"#/p/ACME/executions/{e.key}"}])["steps"][0]
+    links = [a for a in page["anchors"] if a["text"] == "Open run ↗" and a["class"] == "runlink"]
+    assert [a["href"] for a in links] == [f"#/runs/{first.id}"]
+
+
+def test_test_page_executions_tab_run_link_has_runlink_class(full):
+    page = _render(full, [{"hash": f"#/p/ACME/tests/{full['t1']}", "click": ["Executions"]}])["steps"][0]
+    links = [a for a in page["anchors"] if a["text"] == "Open run ↗"]
+    assert links and all(a["class"] == "runlink" for a in links)

@@ -35,6 +35,7 @@ Failure summary: 1 of 2 steps failed: step 2 assertion failed
 - Status: passed
 - Expected: The form shows
 - Actual: form shown
+- Evidence: step 1 (screenshot)
 
 ### Step 2: Log in
 

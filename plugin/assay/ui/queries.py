@@ -6,6 +6,7 @@ Sets show no results anywhere, so group counts carry no verdicts.
 from __future__ import annotations
 
 import json
+import re
 
 from assay.errors import Invalid, NotFound
 from assay.models import REF_KINDS, _plain
@@ -32,10 +33,11 @@ with cur as (
   join projects p on p.id = t.project_id
   left join execution_items ei on ei.id = r.execution_item_id left join executions e on e.id = ei.execution_id
   where p.key = %(project)s and r.kind = 'official' and r.status = 'finished' and r.verdict is not null
+    and r.voided_at is null and r.verdict <> 'data_issue'
   order by v.test_id, r.finished_at desc, r.created_at desc
 ), f as (
   select cur.*, l.verdict, l.execution,
-         (%(like)s::text is null or cur.title ilike %(like)s
+         (%(like)s::text is null or cur.title ilike %(like)s or cur.key ilike %(like)s
           or exists (select 1 from jsonb_array_elements(cur.steps) s
                      where s->>'action' ilike %(like)s or s->>'expected' ilike %(like)s)) as match
   from cur left join lastrun l on l.test_id = cur.test_id
@@ -65,7 +67,17 @@ def _params(project, q, status, marks, last):
     _check(status, STATUSES, "status")
     _check(marks, MARKS, "marks")
     _check(last, LASTS, "last")
-    return {"project": project, "like": _like(q), "status": status, "marks": marks, "last": last}
+    return {"project": project, "like": _like(q), "status": status, "marks": marks, "last": last,
+            "qseq": _key_number(project, q)}
+
+
+def _key_number(project: str, text: str) -> int | None:
+    """The test number a search text names as a key (`ACME-T94`, `T94` or `94`), else None."""
+    m = re.fullmatch(r"(?:(.+)-)?[Tt]?(\d+)", (text or "").strip())
+    if not m or (m.group(1) is not None and m.group(1).lower() != project.lower()):
+        return None
+    n = int(m.group(2))
+    return n if n <= 2**31 - 1 else None  # beyond a Postgres integer no test can have it
 
 
 def _project(conn, key):
@@ -125,9 +137,9 @@ def search_tests(svc, project: str, *, q: str = "", group: str = "area", group_k
     params = _params(project, q, status, marks, last)
     gfilter = _group_filter(group, group_key, params, include_sub_areas)
     params.update(limit=size, offset=(page - 1) * size)
-    order = "f.seq"
+    order = "(f.seq is distinct from %(qseq)s::int), f.seq"  # an exact key match first
     if group == "plan" and group_key is not None:  # a plan lists its tests in plan order
-        order = ("(select m.position from test_plan_entries m join test_plans s on s.id = m.plan_id "
+        order = ("(f.seq is distinct from %(qseq)s::int), (select m.position from test_plan_entries m join test_plans s on s.id = m.plan_id "
                  "where m.ref_id = f.test_id and s.key = %(gkey)s), f.seq")
     with svc.db.connect() as conn:
         _project(conn, project)
@@ -654,7 +666,7 @@ def _trial_runs(svc, project: str, test_key: str | None = None, limit: int = 200
         _project(conn, project)
         rows = conn.execute("""
             select r.id, t.key as test_key, v.version as test_version, v.title, r.environment, r.status, r.verdict,
-                   r.created_at, r.finished_at, u.name as author,
+                   r.created_at, r.finished_at, u.name as author, r.voided_at is not null as voided, r.void_reason,
                    (select count(*) from evidence e where e.run_id = r.id) as evidence
             from runs r join test_versions v on v.id = r.test_version_id join tests t on t.id = v.test_id
             join projects p on p.id = t.project_id join users u on u.id = r.author_id
@@ -682,7 +694,8 @@ def run_summaries(svc, conn, run_ids) -> dict[str, dict]:
         for st in r.steps:
             counts[st.status] = counts.get(st.status, 0) + 1
         out[str(r.id)] = {"verdict": r.verdict, "status": r.status, "failure_summary": r.failure_summary,
-                          "step_counts": counts}
+                          "step_counts": counts, "voided": r.voided_at is not None,
+                          "void_reason": r.void_reason if r.voided_at else None}
     return out
 
 
@@ -709,14 +722,14 @@ def trial_round(svc, project: str, round_id: str) -> dict:
 # Trial runs carry no round of their own: a round is the project's trial runs on one environment with no gap above
 # this between one run and the next (an "explore and test" pass tries its drafts one after another).
 TRIAL_ROUND_GAP_S = 30 * 60
-TRIAL_VERDICTS = ("runnable", "mismatch", "not_runnable")
+TRIAL_VERDICTS = ("runnable", "mismatch", "not_runnable", "data_issue")
 # Older trial runs (from before trial rounds existed) have no round: they are grouped by environment and time.
 
 
 def _trial_rows(conn, project):
     return conn.execute("""
         select r.id, t.key as test_key, t.seq, v.version as test_version, v.title, r.environment, r.status, r.verdict,
-               r.created_at, r.finished_at, u.name as author,
+               r.created_at, r.finished_at, u.name as author, r.voided_at,
                (select count(*) from evidence e where e.run_id = r.id) as evidence
         from runs r join test_versions v on v.id = r.test_version_id join tests t on t.id = v.test_id
         join projects p on p.id = t.project_id join users u on u.id = r.author_id
@@ -735,16 +748,17 @@ def _rounds(rows) -> list[list[dict]]:
     return rounds
 
 
-def _round_summary(runs) -> dict:
+def _round_summary(all_runs) -> dict:
+    runs = [r for r in all_runs if not r["voided_at"]]  # a void run stays listed but never counts
     latest = {}
     for r in runs:
         latest[r["test_key"]] = r  # runs are in time order: the last one per test wins
     counts = {v: sum(1 for r in latest.values() if r["verdict"] == v) for v in TRIAL_VERDICTS}
     counts["unfinished"] = sum(1 for r in latest.values() if r["verdict"] is None)
-    return _plain({"id": str(runs[0]["id"]), "kind": "grouped", "status": "finished",
-                   "environment": runs[0]["environment"], "author": runs[0]["author"],
-                   "started_at": runs[0]["created_at"], "finished_at": max(r["finished_at"] or r["created_at"]
-                                                                           for r in runs),
+    return _plain({"id": str(all_runs[0]["id"]), "kind": "grouped", "status": "finished",
+                   "environment": all_runs[0]["environment"], "author": all_runs[0]["author"],
+                   "started_at": all_runs[0]["created_at"],
+                   "finished_at": max(r["finished_at"] or r["created_at"] for r in all_runs),
                    "tests": len(latest), "runs": len(runs), "verdicts": counts})
 
 
@@ -777,7 +791,7 @@ _ROUND_ITEMS = """
              u.name as author, (select count(*) from evidence e where e.run_id = r.id) as evidence,
              count(*) over () as tries
       from runs r join test_versions v on v.id = r.test_version_id join users u on u.id = r.author_id
-      where r.trial_round_id = rt.round_id and v.test_id = t.id order by r.created_at desc limit 1) run on true
+      where r.trial_round_id = rt.round_id and r.voided_at is null and v.test_id = t.id order by r.created_at desc limit 1) run on true
     where rt.round_id = %s order by rt.position"""
 
 
@@ -819,7 +833,15 @@ def _trial_round(svc, project: str, round_id: str) -> dict:
         _project(conn, project)
         explicit = next((x for x in _explicit_rounds(conn, project) if x["row"]["key"] == round_id), None)
         if explicit:
-            ids = [i["id"] for i in explicit["items"] if i["id"] is not None]
+            voided = conn.execute("""
+                select r.id, t.key as test_key, v.version as test_version, v.title, r.environment, r.status, r.verdict,
+                       r.created_at, r.finished_at, u.name as author,
+                       (select count(*) from evidence e where e.run_id = r.id) as evidence
+                from runs r join test_versions v on v.id = r.test_version_id join tests t on t.id = v.test_id
+                join users u on u.id = r.author_id
+                where r.trial_round_id = %s and r.voided_at is not null order by r.created_at, r.id""",
+                                   (explicit["row"]["id"],)).fetchall()
+            ids = [i["id"] for i in explicit["items"] if i["id"] is not None] + [v["id"] for v in voided]
             bugs = _bugs_by_run(conn, ids)
             runs = [_plain({"id": i["id"], "test_key": i["test_key"],
                             "test_version": i["test_version"] or i["latest_version"],
@@ -828,6 +850,9 @@ def _trial_round(svc, project: str, round_id: str) -> dict:
                             "verdict": i["verdict"], "created_at": i["created_at"], "finished_at": i["finished_at"],
                             "author": i["author"], "evidence": i["evidence"] or 0, "tries": i["tries"],
                             "bugs": bugs.get(str(i["id"]), []) if i["id"] else []}) for i in explicit["items"]]
+            runs += [_plain({**{k: v[k] for k in ("id", "test_key", "test_version", "title", "environment", "status",
+                                                  "verdict", "created_at", "finished_at", "author", "evidence")},
+                             "tries": 0, "voided": True, "bugs": bugs.get(str(v["id"]), [])}) for v in voided]
             return {"round": explicit["summary"], "runs": runs}
         rounds = _rounds(_trial_rows(conn, project))
         goals = _round_goals(conn, project, rounds)
@@ -838,13 +863,47 @@ def _trial_round(svc, project: str, round_id: str) -> dict:
     tries: dict[str, int] = {}
     latest = {}
     for r in found:
+        if r["voided_at"]:
+            continue  # listed after the live runs, marked void; never a draft's latest run or a try
         tries[r["test_key"]] = tries.get(r["test_key"], 0) + 1
         latest[r["test_key"]] = r
     items = sorted(latest.values(), key=lambda r: r["seq"])
+    voided = [r for r in found if r["voided_at"]]
+    keys = ("id", "test_key", "test_version", "title", "environment", "status", "verdict", "created_at", "finished_at",
+            "author", "evidence")
     return {"round": {**_round_summary(found), "goal": goals.get(round_id)},
-            "runs": [_plain({**{k: r[k] for k in ("id", "test_key", "test_version", "title", "environment", "status",
-                                                  "verdict", "created_at", "finished_at", "author", "evidence")},
-                             "tries": tries[r["test_key"]], "bugs": bugs.get(str(r["id"]), [])}) for r in items]}
+            "runs": [_plain({**{k: r[k] for k in keys}, "tries": tries[r["test_key"]],
+                             "bugs": bugs.get(str(r["id"]), [])}) for r in items]
+            + [_plain({**{k: r[k] for k in keys}, "tries": 0, "voided": True,
+                       "bugs": bugs.get(str(r["id"]), [])}) for r in voided]}
+
+
+def run_outcomes(svc, project: str, source: str) -> dict[str, dict]:
+    """What each test of an execution or a trial round ran: {test key: {version, outcome}}, the outcome `passed`
+    (verdict pass, or runnable for a trial), `voided` (its only runs are void) or `failed` (anything else, or not run).
+    `source` is an execution key or a trial round id."""
+    try:
+        ex = svc.get_execution(source)
+    except NotFound:
+        ex = None
+    if ex is not None and ex.project_key != project:
+        raise NotFound(f"no execution or trial round {source} in {project}")
+    out: dict[str, dict] = {}
+    if ex is not None:
+        with svc.db.connect() as conn:
+            sums = run_summaries(svc, conn, [r for i in ex.items for r in i.run_ids])
+        for i in ex.items:
+            gone = bool(i.run_ids) and all((sums.get(str(r)) or {}).get("voided") for r in i.run_ids)
+            outcome = "passed" if i.verdict == "pass" else "voided" if gone else "failed"
+            out[i.test_key] = {"version": i.version, "outcome": outcome}
+        return out
+    for r in _trial_round(svc, project, source)["runs"]:  # live runs first, then the void ones
+        if r.get("voided"):
+            out.setdefault(r["test_key"], {"version": r["test_version"], "outcome": "voided"})
+        else:
+            out[r["test_key"]] = {"version": r["test_version"],
+                                  "outcome": "passed" if r["verdict"] == "runnable" else "failed"}
+    return out
 
 
 # ---- bugs ----
@@ -1096,8 +1155,27 @@ def _timeline(conn, sid) -> list[dict]:
                              join executions e on e.id = ei.execution_id where r.session_id = %s
                              group by e.id""", (sid,)):
         out.append({"at": r["at"], "kind": "execution", "label": r["title"] or r["key"], "key": r["key"]})
+    for r in conn.execute("""select e.kind, e.created_at, u.name from session_events e join users u on u.id = e.actor_id
+                             where e.session_id = %s""", (sid,)):
+        out.append({"at": r["created_at"], "kind": r["kind"], "label": f"{r['kind']} by {r['name']}"})
     out.sort(key=lambda e: e["at"], reverse=True)
     return out
+
+
+def _pr_checks(conn, sid) -> list[dict]:
+    """The pull-request checks that relate to a story's session: the PR session, its title, the verdict of its newest
+    check and when it was made."""
+    rows = conn.execute("""select s.key, s.subject_ref, s.created_at, a.key as artifact, v.title, v.data, v.created_at as at
+                           from refs r join sessions s on s.id = r.from_id
+                           join lateral (select a.id, a.key from artifacts a
+                                         where a.session_id = s.id and a.kind = 'pr_check'
+                                         order by a.seq desc limit 1) a on true
+                           join lateral (select * from artifact_versions where artifact_id = a.id
+                                         order by version desc limit 1) v on true
+                           where r.from_kind = 'session' and r.rel = 'relates_to' and r.to_kind = 'session'
+                             and r.to_id = %s order by v.created_at desc""", (sid,)).fetchall()
+    return [{"session": r["key"], "pr": r["subject_ref"], "title": r["title"], "artifact": r["artifact"],
+             "verdict": (r["data"] or {}).get("verdict"), "at": r["at"]} for r in rows]
 
 
 def _proposals(conn, sid) -> list[dict]:
@@ -1121,15 +1199,70 @@ def session_page(svc, key: str) -> dict:
                                 order by created_at""", (session.id,)).fetchall()
         proposals = _proposals(conn, session.id)
         timeline = _timeline(conn, session.id)
+        pr_checks = _pr_checks(conn, session.id) if session.subject_kind == "story" else None
     questions = []
     all_refs = refs_of_many(svc, "question", [q["id"] for q in qrows])  # one batch, not one lookup per question
     for q in qrows:
         refs = all_refs[q["id"]]
         questions.append({"id": q["id"], "text": q["text"], "status": q["status"], "resolution": q["resolution"],
                           "refs": refs["from"] + refs["to"]})
-    return _plain({"session": session.to_dict(), "gates": {g: a.to_dict() for g, a in gates.items()},
-                   "known_gates": KNOWN_GATES, "artifacts": artifacts, "questions": questions,
-                   "proposals": [dict(p) for p in proposals], "timeline": timeline})
+    page = {"session": session.to_dict(), "gates": {g: a.to_dict() for g, a in gates.items()},
+            "known_gates": KNOWN_GATES, "artifacts": artifacts, "questions": questions,
+            "proposals": [dict(p) for p in proposals], "timeline": timeline}
+    if pr_checks is not None:
+        page["pr_checks"] = pr_checks
+    page.update(_session_output(svc, session))
+    return _plain(page)
+
+
+def _session_output(svc, session) -> dict:
+    """What any session made: its explorations (a story's session can hold several) with their budget used, the tests
+    created in it (at their latest version), the knowledge it recorded, the trial rounds of its explorations with
+    their verdicts, and the runs of the session."""
+    with svc.db.connect() as conn:
+        exps = conn.execute("select * from explorations where session_id = %s order by created_at, id",
+                            (session.id,)).fetchall()
+        ids = [e["id"] for e in exps]
+        tests = conn.execute("""select t.key, lv.version, lv.title, lv.status, v.provenance
+                                from test_versions v join tests t on t.id = v.test_id
+                                join test_versions lv on lv.test_id = t.id
+                                 and lv.version = (select max(version) from test_versions where test_id = t.id)
+                                where v.session_id = %s and v.version = 1 order by t.seq""", (session.id,)).fetchall()
+        knowledge = conn.execute("""select r.item_id, i.type, r.title, r.version, r.status
+                                    from knowledge_revisions r join knowledge_items i on i.id = r.item_id
+                                    where r.item_id in (select item_id from knowledge_revisions where session_id = %s)
+                                      and r.version = (select max(version) from knowledge_revisions
+                                                       where item_id = r.item_id)
+                                    order by r.created_at""", (session.id,)).fetchall()
+        rounds = []
+        for r in conn.execute("""select r.id, r.key, r.goal, r.environment, r.status, r.created_at
+                                 from trial_rounds r where r.exploration_id = any(%s) order by r.seq""",
+                              (ids,)).fetchall():
+            # As the round page counts: each named test's latest live run; a test never run is "not run".
+            items = conn.execute(_ROUND_ITEMS, (r["id"],)).fetchall()
+            rounds.append({"key": r["key"], "goal": r["goal"], "environment": r["environment"],
+                           "status": r["status"], "created_at": r["created_at"], "tests": len(items),
+                           "verdicts": [("not_run" if i["id"] is None else i["verdict"]) for i in items]})
+        runs = conn.execute("""select r.id, t.key as test_key, v.version, r.verdict, r.status, r.environment,
+                                      r.created_at, tr.key as round_key
+                               from runs r join test_versions v on v.id = r.test_version_id
+                               join tests t on t.id = v.test_id left join trial_rounds tr on tr.id = r.trial_round_id
+                               where (r.session_id = %s or r.trial_round_id in
+                                      (select id from trial_rounds where exploration_id = any(%s)))
+                                 and r.voided_at is null order by r.created_at""",
+                            (session.id, ids)).fetchall()
+    explorations = []
+    for e in exps:
+        left = svc.budget_left(e["id"])
+        explorations.append({"id": e["id"], "goal": e["goal"], "environment": e["environment"], "roles": e["roles"],
+                             "counts": e["counts"], "status": e["status"], "created_at": e["created_at"],
+                             "finished_at": e["finished_at"], "budget_minutes": e["budget_minutes"],
+                             "budget_entries": e["budget_entries"], "entries_used": e["budget_entries"] - left["entries"],
+                             "minutes_left": left["minutes"]})
+    return {"explorations": explorations, "exploration": explorations[0] if explorations else None,
+            "tests_created": [dict(t) for t in tests],
+            "knowledge": [dict(k) for k in knowledge], "trial_rounds": [dict(r) for r in rounds],
+            "runs": [dict(r) for r in runs]}
 
 
 def artifact_page(svc, key: str, version: int | None = None) -> dict:

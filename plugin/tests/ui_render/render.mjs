@@ -162,7 +162,7 @@ function anchors() {
   const out = [];
   const walk = (n) => {
     if (n.localName === "a") {
-      out.push({ href: n.attributes.href, target: n.attributes.target, rel: n.attributes.rel,
+      out.push({ href: n.attributes.href, target: n.attributes.target, rel: n.attributes.rel, class: n.attributes.class,
                  text: n.textContent.replace(/\s+/g, " ").trim() });
     }
     n.childNodes.forEach(walk);

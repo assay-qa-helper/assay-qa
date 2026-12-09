@@ -257,3 +257,137 @@ def test_setup_check_offers_the_tracker_mcp_instead_of_a_token(run_cli, monkeypa
     out = run_cli("setup", "check")
     assert out["tracker"] == "mcp_available"
     assert any("tracker.access mcp" in h for h in out["hints"]) and not any("secret set" in h for h in out["hints"])
+
+
+# --- reinstalling keeps existing data and asks before changing it -----------------------------------
+
+OLD = dict(tracker="youtrack", tracker_url="https://yt.example.test", tracker_token="old-token", project_key="ACME",
+           browser_driver="cli", environments="staging=https://s.example.test", database_url="")
+NEW = dict(tracker="youtrack", tracker_url="https://yt2.example.test", tracker_token="new-token", project_key="BETA",
+           browser_driver="mcp", environments="staging=https://s2.example.test,local=http://localhost:3000")
+
+
+def _old_install(svc):
+    opts = {k: v for k, v in OLD.items() if v}
+    plugin_config.apply(opts, lambda: svc)
+    return opts
+
+
+def test_resolved_pending_changes_drop_the_stashed_token(qa_home, svc):
+    opts = _old_install(svc)
+    plugin_config.apply(NEW, lambda: svc)
+    plugin_config.save_options(NEW)  # the different token is stashed
+    assert config.secret("pending-youtrack-token") == "new-token"
+    assert (qa_home / "state" / "pending-changes.json").exists()
+    plugin_config.apply(opts, lambda: svc)  # the answers match the saved ones again: nothing pending
+    assert not (qa_home / "state" / "pending-changes.json").exists()
+    assert config.secret("pending-youtrack-token") is None
+
+
+def test_check_reports_existing_install(qa_home, svc, run_cli):
+    assert "existing_install" not in run_cli("setup", "check")
+    _old_install(svc)
+    out = run_cli("setup", "check")
+    found = out["existing_install"]
+    assert found["projects"] == [{"key": "ACME", "tests": 0, "runs": 0}]
+    assert found["config_from"] == str(qa_home / "config.yml") and found["database"]
+
+
+def test_apply_does_not_overwrite_differing_settings(qa_home, svc):
+    _old_install(svc)
+    out = plugin_config.apply(NEW, lambda: svc)
+    s = svc.get_project("ACME").settings
+    assert s["tracker"]["base_url"] == "https://yt.example.test" and s["environments"] == {
+        "staging": "https://s.example.test"}
+    cfg = config.load()
+    assert cfg["browser_driver"] == "cli" and cfg["active_project"] == "ACME"
+    assert config.secret("youtrack") == "old-token"
+    assert set(out["pending"]) == {"browser_driver", "tracker_token", "active_project"}
+    # BETA does not exist yet, so it was created with the new answers; ACME's settings were not touched.
+    assert svc.get_project("BETA").settings["tracker"]["base_url"] == "https://yt2.example.test"
+
+
+def test_apply_differing_project_settings_are_pending_not_applied(qa_home, svc):
+    _old_install(svc)
+    out = plugin_config.apply({**NEW, "project_key": "ACME", "tracker_email": "a@b.test"}, lambda: svc)
+    s = svc.get_project("ACME").settings
+    assert s["tracker"]["base_url"] == "https://yt.example.test" and s["tracker"]["email"] == "a@b.test"
+    assert s["environments"] == {"staging": "https://s.example.test", "local": "http://localhost:3000"}
+    assert {"tracker_url", "environments.staging"} <= set(out["pending"])
+    saved = (qa_home / "state" / "pending-changes.json").read_text()
+    assert "old-token" not in saved and "new-token" not in saved and "tracker_url" in saved
+    assert "new-token" not in json.dumps(out)
+
+
+def test_apply_applies_new_and_same(qa_home, svc):
+    opts = _old_install(svc)
+    out = plugin_config.apply({**opts, "browser_driver": "cli", "tracker_email": "a@b.test"}, lambda: svc)
+    assert "pending" not in out and not (qa_home / "state" / "pending-changes.json").exists()
+    assert svc.get_project("ACME").settings["tracker"]["email"] == "a@b.test"
+
+
+def test_reuse_keep_drops_pending(qa_home, svc, run_cli, monkeypatch):
+    _old_install(svc)
+    plugin_config.apply(NEW, lambda: svc)
+    plugin_config.save_options(NEW)  # a different token is stashed, not written over the saved one
+    assert config.secret("youtrack") == "old-token"
+    for k, v in opts_env(**NEW).items():
+        monkeypatch.setenv(k, v)
+    out = run_cli("setup", "reuse", "--keep")
+    assert "tracker_token" in out["kept"]
+    assert not (qa_home / "state" / "pending-changes.json").exists()
+    assert config.secret("youtrack") == "old-token" and config.secret("pending-youtrack-token") is None
+    assert config.load()["browser_driver"] == "cli"
+    assert "pending_changes" not in run_cli("setup", "check")
+
+
+def test_reuse_replace_applies_and_backs_up(qa_home, svc, run_cli, monkeypatch):
+    _old_install(svc)
+    plugin_config.apply(NEW, lambda: svc)
+    plugin_config.save_options(NEW)
+    out = run_cli("setup", "reuse", "--replace")  # no hook environment: the kept answers apply, token from the stash
+    backup = Path(out["backup"])
+    assert backup.parent == qa_home / "backups"
+    assert "old-token" in (backup / "secrets.yml").read_text() and "cli" in (backup / "config.yml").read_text()
+    assert json.loads((backup / "projects.json").read_text())["ACME"]["settings"]["tracker"]["base_url"] == (
+        "https://yt.example.test")
+    assert backup.stat().st_mode & 0o777 == 0o700 and (backup / "secrets.yml").stat().st_mode & 0o777 == 0o600
+    cfg = config.load()
+    assert cfg["browser_driver"] == "mcp" and cfg["active_project"] == "BETA"
+    assert config.secret("youtrack") == "new-token" and config.secret("pending-youtrack-token") is None
+    assert not (qa_home / "state" / "pending-changes.json").exists()
+    assert "new-token" not in json.dumps(out)
+    run_cli("setup", "reuse", "--keep", ok=False)  # nothing pending any more
+    run_cli("setup", "reuse", ok=False)  # one of the two is required
+
+
+def test_replace_keeps_an_environments_exploration_flag(qa_home, svc):
+    svc.create_project("ACME", "Acme", {"environments": {"staging": {"url": "https://s.example.test",
+                                                                      "exploration": "allowed"}}})
+    plugin_config.apply({"project_key": "ACME", "tracker_access": "mcp",
+                         "environments": "staging=https://s2.example.test"}, lambda: svc, replace=True)
+    assert svc.get_project("ACME").settings["environments"]["staging"] == {
+        "url": "https://s2.example.test", "exploration": "allowed"}
+
+
+def test_session_start_message_when_pending(qa_home, svc, monkeypatch):
+    monkeypatch.setattr(plugin_config, "bootstrap_needed", lambda: False)
+    monkeypatch.setattr(hooks, "_default_backend", lambda: svc)
+    _old_install(svc)
+    msg = hooks.session_start(env={})
+    assert "found your existing data" not in msg
+    msg = hooks.session_start(env=opts_env(**NEW))
+    assert ("Assay found your existing data (2 project(s): ACME, BETA). Some install answers differ from your saved "
+            "settings; run /assay:setup to keep or replace them.") in msg
+    assert "new-token" not in msg
+
+
+def test_fresh_install_unchanged(qa_home, svc, monkeypatch):
+    monkeypatch.setattr(plugin_config, "bootstrap_needed", lambda: False)
+    monkeypatch.setattr(hooks, "_default_backend", lambda: svc)
+    env = opts_env(**{k: v for k, v in OLD.items() if v})
+    msg = hooks.session_start(env=env)
+    assert msg.startswith("Assay: project ACME, browser driver cli, database ok") and "existing data" not in msg
+    assert config.secret("youtrack") == "old-token" and config.load()["browser_driver"] == "cli"
+    assert not (qa_home / "state" / "pending-changes.json").exists()
+    assert svc.get_project("ACME").settings["environments"] == {"staging": "https://s.example.test"}

@@ -12,6 +12,7 @@ import pytest
 from assay import paths
 from assay.models import Step
 from assay.ui.server import UIServer
+from conftest import pass_step, pass_steps, start_video
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
 
@@ -882,7 +883,7 @@ def test_ui_bug_link_routes(ui, svc, project):
     cookie = login(srv, port)
     t = mk(svc)
     run = svc.start_run(t.key, 1, "local")
-    svc.record_step(run.id, 1, "passed", "Shared")
+    pass_step(svc, run.id, 1, "the notebook was shared")
     svc.finish_run(run.id, "Shared", "pass")
     path = f"/api/runs/{run.id}/bugs"
     resp, payload = post(port, path, {"add": ["WEB-1", "https://x.atlassian.net/browse/WEB-2"], "step": 1,
@@ -1034,3 +1035,137 @@ def test_artifact_page_api_versions_and_summary_count(ui, svc, project):
     assert js(get(port, "/api/p/ACME/summary", cookie)[1])["summary"]["sessions"] == 1
     svc.close_session(s.key)
     assert js(get(port, "/api/p/ACME/summary", cookie)[1])["summary"]["sessions"] == 0
+
+
+# ---- approve from an execution or a trial round ----
+
+def _staging(svc):
+    p = svc.get_project("ACME")
+    svc.update_project_settings("ACME", p.settings_version, {"environments": {"staging": "https://staging.app.local"}})
+
+
+def _draft_execution(svc, *specs):
+    """An execution of tests, each (title, how): "pass", "fail" or "void". Their versions are made drafts again (an
+    execution pins approved versions; this is the state the approval has to cope with) and run."""
+    _staging(svc)
+    keys = [mk(svc, title).key for title, _ in specs]
+    e = svc.start_execution("ACME", keys, "staging")["execution"]
+    svc.approve_gate(e.key, "execution")
+    for key, (_, how) in zip(keys, specs):
+        r = svc.start_run(key, 1, "staging", execution=e.key)
+        if how == "fail":
+            svc.finish_run(r.id, "bad", "fail", ["x"])
+        else:
+            pass_steps(svc, r.id)
+            svc.finish_run(r.id, "ok", "pass")
+        if how == "void":
+            svc.void_run(r.id, "wrong environment")
+    with svc.db.connect() as conn:
+        conn.execute("delete from approvals where subject_kind = 'test_version' and subject_id in (select v.id "
+                     "from test_versions v join tests t on t.id = v.test_id where t.key = any(%s))", (keys,))
+        conn.execute("update test_versions set status = 'draft' where test_id in "
+                     "(select id from tests where key = any(%s))", (keys,))
+    return e.key, keys
+
+
+def _from_runs(port, cookie, source, keys, **kw):
+    resp, payload = post(port, "/api/p/ACME/approve-from-runs", {"source": source, "tests": keys}, cookie, **kw)
+    return resp.status, js(payload)
+
+
+def test_approve_from_execution_approves_passed_drafts(ui, svc, project):
+    srv, port = ui
+    cookie = login(srv, port)
+    source, (a, b) = _draft_execution(svc, ("Alpha", "pass"), ("Beta", "pass"))
+    status, out = _from_runs(port, cookie, source, [a, b])
+    assert status == 200
+    assert out["approved"] == [{"test": a, "version": 1}, {"test": b, "version": 1}] and out["skipped"] == []
+    assert svc.get_test(a).status == "approved" and svc.get_test(b).status == "approved"
+
+
+def test_approve_skips_newer_version(ui, svc, project):
+    srv, port = ui
+    cookie = login(srv, port)
+    source, (a, b) = _draft_execution(svc, ("Alpha", "pass"), ("Beta", "pass"))
+    svc.revise_test(a, 1, title="Alpha, reworded")
+    status, out = _from_runs(port, cookie, source, [a, b])
+    assert out["skipped"] == [{"test": a, "reason": "a newer version exists (v2)"}]
+    assert out["approved"] == [{"test": b, "version": 1}]
+    assert svc.get_test(a, 1).status == "draft" and svc.get_test(a).status == "draft"
+
+
+def test_approve_skips_failed_and_voided(ui, svc, project):
+    srv, port = ui
+    cookie = login(srv, port)
+    source, (ok, bad, gone) = _draft_execution(svc, ("Alpha", "pass"), ("Beta", "fail"), ("Gamma", "void"))
+    status, out = _from_runs(port, cookie, source, [ok, bad, gone, "ACME-T99"])
+    assert out["approved"] == [{"test": ok, "version": 1}]
+    assert out["skipped"] == [{"test": bad, "reason": "run did not pass"}, {"test": gone, "reason": "voided run"},
+                              {"test": "ACME-T99", "reason": f"not part of {source}"}]
+    assert svc.get_test(bad).status == "draft" and svc.get_test(gone).status == "draft"
+
+
+def test_approve_skips_already_approved(ui, svc, project):
+    srv, port = ui
+    cookie = login(srv, port)
+    source, (a, b) = _draft_execution(svc, ("Alpha", "pass"), ("Beta", "pass"))
+    svc.approve_test(a, 1)
+    status, out = _from_runs(port, cookie, source, [a, b])
+    assert out["skipped"] == [{"test": a, "reason": "already approved"}]
+    assert out["approved"] == [{"test": b, "version": 1}]
+    status, again = _from_runs(port, cookie, source, [b])  # a second click approves nothing twice
+    assert (again["approved"], again["skipped"]) == ([], [{"test": b, "reason": "already approved"}])
+
+
+def test_approve_skips_observed_steps_with_their_message(ui, svc, project):
+    srv, port = ui
+    _staging(svc)
+    cookie = login(srv, port)
+    t = mk(svc, "Seen", basis="observed", approve=False)
+    rnd = svc.start_trial_round("ACME", "staging", [t.key])["key"]
+    r = svc.start_run(t.key, 1, "staging", kind="trial", trial_round=rnd)
+    pass_steps(svc, r.id)
+    svc.finish_run(r.id, "ok", "runnable")
+    status, out = _from_runs(port, cookie, rnd, [t.key])
+    assert out["approved"] == [] and "observed" in out["skipped"][0]["reason"]
+    assert svc.get_test(t.key).status == "draft"
+
+
+def test_approve_from_trial_round_runnable(ui, svc, project):
+    srv, port = ui
+    _staging(svc)
+    cookie = login(srv, port)
+    ok, mismatch, untried = (mk(svc, n, approve=False) for n in ("Alpha", "Beta", "Gamma"))
+    rnd = svc.start_trial_round("ACME", "staging", [ok.key, mismatch.key, untried.key])["key"]
+    r = svc.start_run(ok.key, 1, "staging", kind="trial", trial_round=rnd)
+    pass_steps(svc, r.id)
+    svc.finish_run(r.id, "ok", "runnable")
+    r = svc.start_run(mismatch.key, 1, "staging", kind="trial", trial_round=rnd)
+    svc.finish_run(r.id, "other", "mismatch")
+    status, out = _from_runs(port, cookie, rnd, [ok.key, mismatch.key, untried.key])
+    assert status == 200 and out["approved"] == [{"test": ok.key, "version": 1}]
+    assert out["skipped"] == [{"test": mismatch.key, "reason": "run did not pass"},
+                              {"test": untried.key, "reason": "run did not pass"}]
+    assert _approval_note(svc, ok.key, 1) == f"via: ui, from {rnd}"
+
+
+def test_approve_note_names_source(ui, svc, project):
+    srv, port = ui
+    cookie = login(srv, port)
+    source, (a,) = _draft_execution(svc, ("Alpha", "pass"))
+    _from_runs(port, cookie, source, [a])
+    assert _approval_note(svc, a, 1) == f"via: ui, from {source}"
+
+
+def test_approve_from_runs_needs_x_assay(ui, svc, project):
+    srv, port = ui
+    cookie = login(srv, port)
+    source, (a,) = _draft_execution(svc, ("Alpha", "pass"))
+    body = {"source": source, "tests": [a]}
+    resp, _ = call(port, "POST", "/api/p/ACME/approve-from-runs", body, cookie=cookie, origin=f"http://127.0.0.1:{port}")
+    assert resp.status == 403
+    assert _from_runs(port, cookie, source, [a], xassay="0")[0] == 403
+    assert _from_runs(port, cookie, source, [a], origin="http://evil.example")[0] == 403
+    assert svc.get_test(a).status == "draft"
+    assert _from_runs(port, cookie, source, [])[0] == 400
+    assert _from_runs(port, cookie, "ACME-E99", [a])[0] == 404

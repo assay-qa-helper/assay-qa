@@ -63,7 +63,9 @@ Verified with `@playwright/cli` (`video-start`, `video-chapter`, `video-show-act
   `playwright-cli -s=<session> video-start ~/.assay/tmp/<run_id>/run.webm` and
   `playwright-cli -s=<session> video-show-actions` (each action is labelled on screen). Before each step,
   `playwright-cli -s=<session> video-chapter "Step <n>: <action>"`. After the last step,
-  `playwright-cli -s=<session> video-stop`.
+  `playwright-cli -s=<session> video-stop`. Right after `video-start`, tell Assay:
+  `assay run video <run_id> started`; when it cannot start, `assay run video <run_id> unavailable --reason "<why>"`.
+  Step records are refused until one of the two is set (unless `evidence.video` is `off`).
 - **Network, every run** (project setting `evidence.network`: `full` by default, or `off`). Never print
   these files or read them: they hold secrets until Assay redacts them. `N` = `~/.assay/tmp/<run_id>/net`.
   - After each step: `playwright-cli -s=<session> requests --all > N/step-<NN>.txt` (NN = 01, 02, …; the

@@ -4,6 +4,7 @@ import json
 import pytest
 
 from assay import cli, config, secrets
+from conftest import start_video
 from assay.errors import Conflict, Invalid
 from assay.models import Step
 from assay.storage import migrate
@@ -97,6 +98,7 @@ def agent_run(svc, project):
 def test_session_show_needs_credentials(run_cli, svc, agent_run, monkeypatch, capsys):
     test_key, session_key, ar_id = agent_run
     run = run_cli("run", "start", test_key, "--version", 1, "--env", "qa", "--agent-run", ar_id)["run"]
+    run_cli("run", "video", run["id"], "started")
     run_cli("run", "step", run["id"], 1, "--status", "missing_prerequisite", "--credential", "paypal_test_account")
     assert run_cli("session", "show", session_key)["needs_credentials"] == ["paypal_test_account"]
     _set_secret(monkeypatch, capsys, "paypal_test_account.username", "someone@example.com")
@@ -109,6 +111,7 @@ def test_missing_credentials_uses_registered_fields(svc, agent_run):
     test_key, session_key, ar_id = agent_run
     svc.add_credential("ACME", "tok", "api_token")
     run = svc.start_run(test_key, 1, "qa", agent_run_id=ar_id)
+    start_video(svc, run.id)
     svc.record_step(run.id, 1, "missing_prerequisite", credential_alias="tok")
     assert svc.missing_credentials(session_key) == ["tok"]
     secrets.provider().set("tok.token", "abcdef123")

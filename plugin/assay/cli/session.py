@@ -7,7 +7,8 @@ def _project_opt(args):
     return getattr(args, "project", None) or None
 
 
-@command("session", "init", help="Start (or return) the newest open working session for a subject",
+@command("session", "init", help="Start (or return) a subject's working session: a story's latest session (reopened when closed), "
+              "otherwise the newest open one",
          args=[arg("key"), PROJECT_ARG, arg("--flow", required=True), arg("--mode", required=True),
                arg("--kind", default="story", choices=["story", "pr", "exploration", "bug", "adhoc"]),
                arg("--new", action="store_true", help="start another session even if one is open"),

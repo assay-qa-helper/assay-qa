@@ -6,8 +6,7 @@ description: Use (dispatched by assay:orchestrator) to execute approved test ver
 # Test Executor
 
 `assay` means `"${CLAUDE_PLUGIN_ROOT}/bin/assay"`. You are given `environment` and either `execution` (an official run) or `test_keys` (trial mode, below). You
-drive the browser and record what happened. You may fail or block a run on your own; a run with
-any observation can never pass (`assay run finish` refuses it).
+drive the browser and record what happened. You may fail or block a run on your own.
 
 Run the bind command from your prompt first (`assay dispatch bind <agent run>`). Pass `--agent-run <agent run>` to
 `run start`, `question open`, `kb propose` and `source add`. With the CLI driver, `S` in the driver reference is the
@@ -32,18 +31,28 @@ main session does that.
 2. `assay run start <TEST KEY> --version <pinned version> --env <environment> --driver <mcp|cli> --execution <execution>` → `run.id`.
 3. Read the knowledge the test links (`knowledge_revision_ids`) and any `flow`/`locator` items
    for the page: `assay kb list --type flow`, `assay kb list --type locator`.
-4. Preconditions: establish them, or the run is `blocked` with the reason. Start the video now if
+4. Preconditions: establish them, or the run is `blocked` with the reason. Wrong test data (a precondition
+   not met, the wrong account or record) is handled as in **Wrong test data** below. Start the video now if
    `assay project show` → `settings.evidence.video` is not `off` (default `failures`), following the
-   driver reference's **Video and failure evidence** section.
-5. For each step: announce `▶ Step n/total: <action>`, add a video chapter, act, verify
-   (browser-judgment), compare with the expected result, and attach a screenshot as evidence (driver
+   driver reference's **Video and failure evidence** section, and say so right after starting it:
+   `assay run video <run_id> started`, or `assay run video <run_id> unavailable --reason "<why>"`.
+5. For each step, in this order:
+   1. act;
+   2. attach the screenshot with `--step n`;
+   3. record the step with `--actual` saying what was seen.
+
+   Never write a script that records steps or verdicts; record each step yourself after looking at it.
+   Announce `▶ Step n/total: <action>`, add a video chapter, act, verify
+   (browser-judgment), compare with the expected result, attach a screenshot as evidence (driver
    reference), and save the network list for the step (driver reference, **Network**). **When a step
    fails, mismatches or blocks, attach the failure evidence before anything else** (final screenshot,
    page snapshot, console errors). Write down every
    difference, retry, skipped step or locator drift as an observation, in words a tester can check.
    - **Record the step right after verifying it, before the next one:**
-     `assay run step <run_id> <n> --status passed|assertion_failed|mismatch|error|blocked|skipped [--expected "…"] [--actual "…" | --actual-file <file>] [--reason "…"]`.
+     `assay run step <run_id> <n> --status passed|assertion_failed|mismatch|error|blocked|skipped|data_issue [--expected "…"] [--actual "…" | --actual-file <file>] [--reason "…"] [--data-note "…"]`.
      `assertion_failed` and `mismatch` need `--actual`; every failing status needs `--reason`.
+     The rails (evidence at the step, `--actual`, video state, data issues) are enforced by `assay`: read the
+     refusal message when one comes, and fix what it names instead of working around it.
    - **Attach evidence to its step:** `assay run evidence <run_id> <file> --label "…" --step <n> --kind screenshot|a11y|console|video|page_html`.
    - **Page HTML after each step** (driver reference, **Page HTML**): save it under `~/.assay/tmp/<run_id>/step-NN.html`
      and attach it with `--step <n> --kind page_html`. Never read that file; Assay redacts it on attach, and it
@@ -61,22 +70,30 @@ main session does that.
    - an expected result did not match → `fail`, with each difference as `--observation`;
    - the test could not be carried out (environment down, precondition missing, step blocked)
      → `blocked`;
+   - the only problem is wrong test data (see **Wrong test data**) → `data_issue`;
    - anything observed but not clearly a failure → `fail` with the observation; the user decides.
 
-   The verdict follows the step results: `pass` (and `runnable` in trial mode) needs every step recorded
-   as `passed`, and `assay run finish` refuses it otherwise. With any other verdict, steps you did not
-   record are stored as `not_run`. `fail` and `blocked` need at least one recorded step that did not pass
-   (`assay run step <run_id> <n> --status … --reason …`) or at least one `--observation`;
-   `assay run finish` refuses them otherwise.
+   The verdict follows the step results; `assay run finish` refuses one they do not support, and says why.
 
    Write what actually happened to a file and run
-   `assay run finish <run_id> --verdict pass|fail|blocked --actual-file <file> [--observation "…"]…`.
+   `assay run finish <run_id> --verdict pass|fail|blocked|data_issue --actual-file <file> [--observation "…"]…`.
 8. Close the browser after the last test (driver reference).
+
+## Wrong test data
+
+When the data does not fit the test (a precondition is not met, the wrong account or record):
+
+1. Look for data that fits: `assay kb list --type test_data`, then the app's own lists and search within the
+   test's preconditions. Never create or change data unless the area's action policy allows it.
+2. If found: use it, record the step with `--data-note "used <X> instead of <Y>: <why>"`, and
+   `assay kb propose --type test_data` with the data that worked.
+3. If not found: record the step with `--status data_issue --reason "<what was wrong; what was searched>"`,
+   and finish `--verdict data_issue`. A data issue is not a failure and not a bug.
 
 ## Return
 
 A table: `Test | Version | Run id | Verdict | Observations | Evidence count`, then each
-observation in full. Do not open questions, change tests, or write to the tracker; the main
+observation in full. A run you recorded wrongly: say so; the main session voids it. Do not open questions, change tests, or write to the tracker; the main
 session does that with the user.
 
 ## Rules

@@ -89,12 +89,77 @@ def test_init_reuses_newest_open(svc, project):
     assert svc.open_session("ACME", "ACME-12", "A", "analysis").id == s2.id
 
 
-def test_init_after_close_creates_new(svc, project):
+def test_init_reopens_closed_story_session(svc, project):
     s1 = svc.open_session("ACME", "ACME-12", "A", "analysis")
     closed = svc.close_session("ACME-12")
     assert (closed.id, closed.lifecycle) == (s1.id, "closed")
     s2 = svc.open_session("ACME", "ACME-12", "A", "analysis")
+    assert (s2.id, s2.key, s2.lifecycle) == (s1.id, "ACME-W1", "open")
+    assert len(svc.list_sessions("ACME")) == 1
+
+
+def test_init_new_flag_makes_second_session(svc, project):
+    s1 = svc.open_session("ACME", "ACME-12", "A", "analysis")
+    svc.close_session("ACME-12")
+    s2 = svc.open_session("ACME", "ACME-12", "A", "analysis", new=True)
     assert s2.id != s1.id and s2.key == "ACME-W2"
+    assert svc.get_session("ACME-W1").lifecycle == "closed"
+    assert svc.open_session("ACME", "ACME-12", "A", "analysis").id == s2.id
+
+
+def test_reopen_recorded_in_timeline(svc, project):
+    from assay.ui import queries
+    svc.open_session("ACME", "ACME-12", "A", "analysis")
+    svc.close_session("ACME-12")
+    assert not [e for e in queries.session_page(svc, "ACME-W1")["timeline"] if e["kind"] == "reopened"]
+    svc.open_session("ACME", "ACME-12", "A", "grooming")
+    events = [e for e in queries.session_page(svc, "ACME-W1")["timeline"] if e["kind"] == "reopened"]
+    assert [e["label"] for e in events] == ["reopened by tester"]
+    svc.open_session("ACME", "ACME-12", "A", "grooming")  # already open: nothing more is recorded
+    assert len([e for e in queries.session_page(svc, "ACME-W1")["timeline"] if e["kind"] == "reopened"]) == 1
+
+
+def test_cancelled_story_session_is_not_reopened(svc, project):
+    s1 = svc.open_session("ACME", "ACME-12", "A", "analysis")
+    svc.close_session("ACME-12", cancel=True)
+    s2 = svc.open_session("ACME", "ACME-12", "A", "analysis")
+    assert s2.id != s1.id
+
+
+def test_pr_check_links_story_session(svc, project):
+    story = svc.open_session("ACME", "ACME-12", "A", "analysis")
+    pr = svc.open_session("ACME", "acme/web#7", "pr", "pr", subject_kind="pr")
+    svc.save_artifact("ACME", session=pr.key, kind="pr_check", title="PR check acme/web#7", body_md="ok",
+                      data={"verdict": "Ready with concerns", "items": ["ACME-12"]})
+    refs = [r for r in svc.refs_from("session", pr.id) if r["rel"] == "relates_to"]
+    assert [(r["to_kind"], str(r["to_id"])) for r in refs] == [("session", str(story.id))]
+    # a second check of the same PR does not add the link twice
+    svc.save_artifact("ACME", session=pr.key, kind="pr_check", title="PR check again", body_md="ok2",
+                      data={"verdict": "Ready", "items": ["ACME-12"]})
+    assert len([r for r in svc.refs_from("session", pr.id) if r["rel"] == "relates_to"]) == 1
+
+
+def test_pr_check_names_story_in_body_and_ignores_unknown(svc, project):
+    story = svc.open_session("ACME", "ACME-12", "A", "analysis")
+    pr = svc.open_session("ACME", "acme/web#8", "pr", "pr", subject_kind="pr")
+    svc.save_artifact("ACME", session=pr.key, kind="pr_check", title="PR check",
+                      body_md="## Assay PR check: Ready\n\n**Item:** ACME-12 - Share (feature)\n",
+                      data={"verdict": "Ready"})
+    assert [str(r["to_id"]) for r in svc.refs_from("session", pr.id) if r["rel"] == "relates_to"] == [str(story.id)]
+    pr2 = svc.open_session("ACME", "acme/web#9", "pr", "pr", subject_kind="pr")
+    svc.save_artifact("ACME", session=pr2.key, kind="pr_check", title="PR check", body_md="x",
+                      data={"items": ["ACME-99"]})  # no story session: nothing is created
+    assert not svc.refs_from("session", pr2.id)
+
+
+def test_merged_session_hidden_by_default(svc, project, db):
+    a = svc.open_session("ACME", "ACME-12", "A", "analysis")
+    b = svc.open_session("ACME", "ACME-13", "A", "analysis")
+    with db.connect() as conn:
+        conn.execute("update sessions set merged_into = %s where id = %s", (a.id, b.id))
+    assert [s.key for s in svc.list_sessions("ACME")] == [a.key]
+    assert {s.key for s in svc.list_sessions("ACME", include_merged=True)} == {a.key, b.key}
+    assert svc.get_session(b.key).key == b.key  # still reachable by key
 
 
 def test_session_by_key_or_subject(svc, project):
@@ -139,7 +204,7 @@ def test_display_status(svc, project, db):
     assert svc.get_session("ACME-12").display_status == "Ongoing"
     svc.close_session("ACME-12")
     assert svc.get_session("ACME-W1").display_status == "Done"
-    s2 = svc.open_session("ACME", "ACME-12", "A", "analysis")
+    s2 = svc.open_session("ACME", "ACME-12", "A", "analysis", new=True)
     svc.close_session("ACME-12", cancel=True)
     assert svc.get_session(s2.key).display_status == "Cancelled"
     assert [x.key for x in svc.list_sessions("ACME", status="Cancelled")] == [s2.key]

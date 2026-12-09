@@ -84,7 +84,7 @@ before writing steps.
 
 For each approved row, write a JSON file and save it:
 `assay test draft --file test.json` (new) or `assay test revise TEST --base-version N --file test.json`
-(update). Format:
+(update). When you were dispatched with an agent run, pass `--agent-run <agent run>` to both: the test then records which session and agent run it came from. Format:
 
 ```json
 {"title": "Member cannot share a notebook", "preconditions": "Notebook owned by owner@…; member has read access",

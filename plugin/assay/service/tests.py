@@ -8,8 +8,11 @@ from assay.service.base import ServiceBase
 
 TV_SELECT = """select v.*, t.key, p.key as project_key, u.name as author,
                  ap.approver as approved_by, ap.created_at as approved_at
+               , os.key as origin_session, v1.provenance as origin_provenance
                from test_versions v join tests t on t.id = v.test_id join projects p on p.id = t.project_id
                join users u on u.id = v.author_id
+               left join test_versions v1 on v1.test_id = v.test_id and v1.version = 1
+               left join sessions os on os.id = v1.session_id
                left join lateral (select au.name as approver, a.created_at from approvals a join users au on au.id = a.approver_id
                                   where a.subject_kind = 'test_version' and a.subject_id = v.id
                                   order by a.created_at limit 1) ap on true"""
@@ -38,7 +41,8 @@ class TestsMixin(ServiceBase):
         return TestVersion(r["id"], r["key"], r["project_key"], r["version"], r["title"], r["preconditions"],
                            [Step(**s) for s in r["steps"]], r["story_ref"], r["status"], kids, r["author"],
                            r["approved_by"], r["approved_at"], r["created_at"], r.get("area_ref"), self._marks(conn, r["test_id"]),
-                           [a["key"] for a in self._areas_of(conn, r["test_id"])])
+                           [a["key"] for a in self._areas_of(conn, r["test_id"])],
+                           r.get("origin_session"), r.get("origin_provenance"), r.get("agent_run_id"))
 
     # ---- areas: a membership beside the test; changing it makes no new version and needs no approval ----
 
@@ -213,7 +217,8 @@ class TestsMixin(ServiceBase):
         conn.execute("update tests set needs_change_note = null, needs_change_at = null, needs_change_by = null "
                      "where id = %s", (test_id,))
 
-    def _insert_version(self, conn, test_id, version, title, preconditions, steps, story_ref, knowledge_ids, status="draft"):
+    def _insert_version(self, conn, test_id, version, title, preconditions, steps, story_ref, knowledge_ids, status="draft",
+                        agent_run_id=None):
         if not title or not title.strip():
             raise Invalid("a test needs a title")
         steps = _steps(steps)
@@ -233,10 +238,22 @@ class TestsMixin(ServiceBase):
                 cites.append(Citation(sid.strip(), quote))
         if cites:
             self._check_citations(conn, project_id, cites)
-        vid = conn.execute("""insert into test_versions (test_id, version, title, preconditions, steps, story_ref, status, author_id)
-                              values (%s,%s,%s,%s,%s,%s,%s,%s) returning id""",
+        run_id, session_id = self._provenance(conn, project_id, agent_run_id)
+        # Version 1 always says where the test came from; a later version only when an agent run wrote it.
+        provenance = "recorded" if run_id else ("unknown" if version == 1 else None)
+        if not run_id and version == 1 and story_ref:
+            # No agent run (the designer runs inline): the story's own session, as the 0024 backfill would say.
+            srow = conn.execute("""select id from sessions where project_id = %s and subject_kind = 'story'
+                                   and subject_ref = %s and merged_into is null and lifecycle <> 'cancelled'
+                                   order by (lifecycle = 'open') desc, created_at desc, seq desc limit 1""",
+                                (project_id, story_ref)).fetchone()
+            if srow:
+                session_id, provenance = srow["id"], "story"
+        vid = conn.execute("""insert into test_versions (test_id, version, title, preconditions, steps, story_ref, status,
+                                                         author_id, session_id, agent_run_id, provenance)
+                              values (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) returning id""",
                            (test_id, version, title, preconditions or "", Jsonb([s.to_dict() for s in steps]),
-                            story_ref, status, self.actor.id)).fetchone()["id"]
+                            story_ref, status, self.actor.id, session_id, run_id, provenance)).fetchone()["id"]
         for kid in knowledge_ids or []:
             kid = self._uuid(kid, "knowledge revision id")
             if not conn.execute("select 1 from knowledge_revisions where id = %s", (kid,)).fetchone():
@@ -252,7 +269,7 @@ class TestsMixin(ServiceBase):
         return t, row
 
     def draft_test(self, project: str, title: str, preconditions: str, steps, story_ref=None,
-                   knowledge_revision_ids=(), areas=(), area_ref=None, origin=None) -> TestVersion:
+                   knowledge_revision_ids=(), areas=(), area_ref=None, origin=None, agent_run_id=None) -> TestVersion:
         """`areas` become the test's memberships; a legacy `area_ref` is one more area. A test drafted with areas and
         no story came from exploration (`origin`), which is what the run rule reads. `origin="exploration"` says so
         for a draft with no areas (only the stricter value can be asked for)."""
@@ -275,13 +292,14 @@ class TestsMixin(ServiceBase):
             key = f"{project}-T{seq}"
             tid = conn.execute("insert into tests (project_id, key, seq, origin) values (%s,%s,%s,%s) returning id",
                                (proj["id"], key, seq, origin)).fetchone()["id"]
-            tv = self._insert_version(conn, tid, 1, title, preconditions, steps, story_ref, knowledge_revision_ids)
+            tv = self._insert_version(conn, tid, 1, title, preconditions, steps, story_ref, knowledge_revision_ids,
+                                      agent_run_id=agent_run_id)
             if area_keys:
                 self._add_test_areas(conn, key, area_keys)
                 tv = self._tv(conn, conn.execute(TV_SELECT + " where v.id = %s", (tv.id,)).fetchone())
             return tv
 
-    def revise_test(self, key: str, base_version: int, **fields) -> TestVersion:
+    def revise_test(self, key: str, base_version: int, agent_run_id=None, **fields) -> TestVersion:
         if {"areas", "area_ref"} & set(fields):
             raise Invalid("areas are not part of a test version; change them with assay test area-add, area-remove "
                           "or area-move")
@@ -296,7 +314,20 @@ class TestsMixin(ServiceBase):
             merged = {f: getattr(current, f) for f in FIELDS}
             merged.update({k: v for k, v in fields.items() if v is not None})
             return self._insert_version(conn, t["id"], current.version + 1, merged["title"], merged["preconditions"],
-                                        merged["steps"], merged["story_ref"], merged["knowledge_revision_ids"])
+                                        merged["steps"], merged["story_ref"], merged["knowledge_revision_ids"],
+                                        agent_run_id=agent_run_id)
+
+    def set_test_origin(self, key: str, session_ref: str) -> TestVersion:
+        """The user's correction of where a test came from: version 1's session, provenance `set_by_user`."""
+        from assay.service.sessions import resolve_session
+
+        with self.db.connect() as conn:
+            t, _ = self._latest(conn, key, lock=True)
+            project = conn.execute("select key from projects where id = %s", (t["project_id"],)).fetchone()["key"]
+            session = resolve_session(conn, session_ref, project)
+            conn.execute("update test_versions set session_id = %s, provenance = 'set_by_user' "
+                         "where test_id = %s and version = 1", (session["id"], t["id"]))
+        return self.get_test(key)
 
     def approve_test(self, key: str, version: int, accept_observed: bool = False,
                      note: str | None = None) -> TestVersion:

@@ -7,6 +7,7 @@ import pytest
 from assay import connectors, hooks
 from assay.errors import Conflict, Invalid, NotFound
 from assay.models import Step
+from conftest import pass_step, start_video
 
 
 @pytest.fixture
@@ -211,7 +212,7 @@ def test_bug_create_refuses_kind_null_html_evidence(run_cli, svc, acme, tmp_path
 def passed(svc, acme):
     svc.approve_test(acme["other"], 1)
     run = svc.start_run(acme["other"], 1, "staging")
-    svc.record_step(run.id, 1, "passed", "Home shown")
+    pass_step(svc, run.id, 1, "Home shown")
     svc.finish_run(run.id, "Home shown", "pass")
     return str(run.id)
 

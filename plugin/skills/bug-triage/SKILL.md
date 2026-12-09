@@ -45,6 +45,9 @@ Show the failure (step, actual, expected, evidence labels) and ask:
 A → continue. B → hand back to the orchestrator to revise the test (`assay test revise`). C → record
 it in the triage notes and stop for this failure. A user describing a bug has already validated it.
 
+A run with verdict `data_issue` (or a step with status `data_issue`) is not a bug and not a failure: the test
+data was wrong. Do not draft a bug for it; hand back to the orchestrator, which reports it as a data issue.
+
 **Rendering and text bugs:** verify the underlying value before diagnosing from a screenshot.
 
 ## 3. Duplicate search

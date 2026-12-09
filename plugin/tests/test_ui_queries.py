@@ -1,6 +1,6 @@
 import pytest
 
-from conftest import pass_steps
+from conftest import pass_step, pass_steps, start_video
 from assay.errors import Invalid, NotFound
 from assay.models import Citation, Step
 from assay.ui import queries as q
@@ -469,7 +469,7 @@ def test_trial_runs_list_drafts_tried_outside_executions(svc, project):
     d = q.trial_runs(svc, "ACME")
     assert d["total"] == 2
     assert [(r["test_key"], r["title"], r["test_version"], r["verdict"], r["evidence"]) for r in d["runs"]] == [
-        (other.key, "Coupon expires", 1, "mismatch", 0), (draft.key, "Coupon applies", 1, "runnable", 0)]
+        (other.key, "Coupon expires", 1, "mismatch", 0), (draft.key, "Coupon applies", 1, "runnable", 1)]
     assert [r["test_key"] for r in q.trial_runs(svc, "ACME", draft.key)["runs"]] == [draft.key]
     assert q.trial_runs(svc, "ACME", limit=1)["total"] == 2 and len(q.trial_runs(svc, "ACME", limit=1)["runs"]) == 1
     with pytest.raises(NotFound):
@@ -495,7 +495,8 @@ def test_trial_rounds_group_runs_by_environment_and_time(svc, project):
                                                                          ("staging", 2, 3)]
     first = rounds[-1]
     assert first["id"] == str(runs[0].id)
-    assert first["verdicts"] == {"runnable": 2, "mismatch": 0, "not_runnable": 0, "unfinished": 0}  # latest per test
+    assert first["verdicts"] == {"runnable": 2, "mismatch": 0, "not_runnable": 0, "data_issue": 0,
+                               "unfinished": 0}  # latest per test
     assert rounds[0]["verdicts"]["unfinished"] == 1
     d = q.trial_round(svc, "ACME", first["id"])
     assert [(r["test_key"], r["verdict"], r["tries"]) for r in d["runs"]] == [(a.key, "runnable", 2),
@@ -535,8 +536,8 @@ def test_real_rounds_keep_their_author_and_drafts_while_older_runs_are_grouped(s
     rounds = {r["id"]: r for r in q.trial_rounds(svc, "ACME")["rounds"]}
     assert (rounds["ACME-R1"]["kind"], rounds["ACME-R1"]["author"], rounds["ACME-R1"]["goal"]) == (
         "round", "tester", "cart")
-    assert rounds["ACME-R1"]["verdicts"] == {"runnable": 0, "mismatch": 1, "not_runnable": 0, "unfinished": 0,
-                                             "not_run": 1}
+    assert rounds["ACME-R1"]["verdicts"] == {"runnable": 0, "mismatch": 1, "not_runnable": 0, "data_issue": 0,
+                                             "unfinished": 0, "not_run": 1}
     assert (rounds["ACME-R2"]["author"], rounds["ACME-R2"]["tests"]) == ("second-tester", 1)
     grouped = [r for r in rounds.values() if r["kind"] == "grouped"]
     assert len(grouped) == 1 and grouped[0]["runs"] == 1  # only the old run is grouped by time
@@ -595,7 +596,7 @@ def test_execution_step_counts(svc, project):
     t = svc.draft_test("ACME", "Two steps", "", [Step("a", "b"), Step("c", "d")])
     svc.approve_test(t.key, 1)
     run = svc.start_run(t.key, 1, "local")
-    svc.record_step(run.id, 1, "passed", "ok")
+    pass_step(svc, run.id, 1, "ok")
     svc.record_step(run.id, 2, "assertion_failed", "bad", "why")
     out = api._execution(svc, run.execution_key)
     summary = out["run_summaries"][str(run.id)]
@@ -623,10 +624,11 @@ def test_ref_preview_kinds(svc, project, tmp_path):
     assert (p["key"], p["version"], p["highlight"], len(p["steps"])) == (t.key, 1, 2, 2)
 
     run = svc.start_run(t.key, 1, "local")
-    svc.record_step(run.id, 1, "passed", "ok")
+    start_video(svc, run.id)
     shot = tmp_path / "s.png"
     shot.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 16)
     ev = svc.add_evidence(run.id, shot, "shot", step=1, kind="screenshot")
+    svc.record_step(run.id, 1, "passed", "ok")
     p = q.ref_preview(svc, "run", run.id, step=1)
     assert (p["test_key"], p["step"], p["status"], p["expected"], p["actual"], p["screenshot"], p["href"]) == (
         t.key, 1, "passed", "b", "ok", str(ev.id), f"#/runs/{run.id}/step/1")
@@ -704,3 +706,150 @@ def test_session_page_lists_artifacts_questions_proposals(svc, project, db):
     assert [e["at"] for e in page["timeline"]] == sorted((e["at"] for e in page["timeline"]), reverse=True)
     svc.revise_knowledge(str(kb.item_id), 1, status="confirmed")
     assert q.session_page(svc, s.key)["proposals"] == []
+
+
+def test_trial_round_ignores_void_runs_and_counts_data_issue(svc, project):
+    a = svc.draft_test("ACME", "A", "", [Step("a", "b")]).key
+    b = svc.draft_test("ACME", "B", "", [Step("a", "b")]).key
+    c = svc.draft_test("ACME", "C", "", [Step("a", "b")]).key
+    rnd = svc.start_trial_round("ACME", "staging", [a, b, c], goal="cart")
+    ra = svc.start_run(a, 1, "staging", kind="trial", trial_round=rnd["key"])
+    pass_steps(svc, ra.id)
+    svc.finish_run(ra.id, "ok", "runnable")
+    rb = svc.start_run(b, 1, "staging", kind="trial", trial_round=rnd["key"])
+    start_video(svc, rb.id)
+    svc.record_step(rb.id, 1, "data_issue", "", "no account with a coupon; searched all users")
+    svc.finish_run(rb.id, "x", "data_issue")
+    rc = svc.start_run(c, 1, "staging", kind="trial", trial_round=rnd["key"])
+    svc.finish_run(rc.id, "bad", "mismatch")
+    svc.void_run(rc.id, "wrong account")
+    d = q.trial_round(svc, "ACME", rnd["key"])
+    assert d["round"]["verdicts"] == {"runnable": 1, "mismatch": 0, "not_runnable": 0, "data_issue": 1,
+                                      "unfinished": 0, "not_run": 1}
+    # the item whose only run was voided shows not run; the void run is still listed, marked void
+    assert [(r["test_key"], r["verdict"], r.get("voided", False)) for r in d["runs"]] == [
+        (a, "runnable", False), (b, "data_issue", False), (c, None, False), (c, "mismatch", True)]
+    assert d["runs"][2]["status"] == "not_run" and d["runs"][2]["tries"] == 0
+    assert q.trial_runs(svc, "ACME")["total"] == 3  # listed, but never counted in the round
+    with svc.db.connect() as conn:
+        sums = q.run_summaries(svc, conn, [d["runs"][3]["id"]])
+    assert list(sums.values())[0]["voided"] is True
+
+
+def test_grouped_round_lists_void_run_but_counts_only_real(svc, project):
+    a = svc.draft_test("ACME", "A", "", [Step("a", "b")]).key
+    r1 = svc.start_run(a, 1, "staging", kind="trial")
+    pass_steps(svc, r1.id)
+    svc.finish_run(r1.id, "ok", "runnable")
+    r2 = svc.start_run(a, 1, "staging", kind="trial")
+    svc.finish_run(r2.id, "bad", "mismatch")
+    svc.void_run(r2.id, "wrong data")
+    [rnd] = q.trial_rounds(svc, "ACME")["rounds"]
+    assert (rnd["tests"], rnd["runs"]) == (1, 1)
+    assert rnd["verdicts"]["runnable"] == 1 and rnd["verdicts"]["mismatch"] == 0
+    d = q.trial_round(svc, "ACME", rnd["id"])
+    assert [(r["verdict"], r.get("voided", False), r["tries"]) for r in d["runs"]] == [
+        ("runnable", False, 1), ("mismatch", True, 0)]
+
+
+def test_run_page_void_banner(svc, project):
+    t = mk(svc)
+    first = svc.start_run(t.key, 1, "staging")
+    pass_steps(svc, first.id)
+    svc.finish_run(first.id, "ok", "pass")
+    second = svc.start_run(t.key, 1, "staging")
+    pass_steps(svc, second.id)
+    svc.finish_run(second.id, "ok", "pass")
+    svc.void_run(first.id, "wrong account", replaced_by=second.id)
+    run = q.run_page(svc, first.id)["run"]
+    assert (run["void_reason"], run["replaced_by"]) == ("wrong account", str(second.id)) and run["voided_at"]
+    assert q.run_page(svc, second.id)["run"]["voided_at"] is None
+    with svc.db.connect() as conn:
+        sums = q.run_summaries(svc, conn, [first.id, second.id])
+    assert (sums[str(first.id)]["voided"], sums[str(first.id)]["void_reason"]) == (True, "wrong account")
+    assert sums[str(second.id)]["voided"] is False
+
+
+def test_search_full_key(svc, project):
+    for n in range(1, 4):
+        mk(svc, title=f"Case {n}")
+    assert keys(q.search_tests(svc, "ACME", q="ACME-T2")) == ["ACME-T2"]
+    assert keys(q.search_tests(svc, "ACME", q="acme-t3")) == ["ACME-T3"]
+
+
+def test_search_short_key(svc, project):
+    for n in range(1, 4):
+        mk(svc, title=f"Case {n}")
+    assert keys(q.search_tests(svc, "ACME", q="T2")) == ["ACME-T2"]
+    assert keys(q.search_tests(svc, "ACME", q=" t3 ")) == ["ACME-T3"]
+
+
+def test_search_number_exact_first(svc, project):
+    for n in range(1, 13):
+        mk(svc, title="Share after 2 days" if n == 3 else f"Case {n}")
+    # "2": the test numbered 2 comes first, then the other matches (T3's title, T12's key) in test order
+    assert keys(q.search_tests(svc, "ACME", q="2")) == ["ACME-T2", "ACME-T3", "ACME-T12"]
+    assert keys(q.search_tests(svc, "ACME", q="T12"))[0] == "ACME-T12"
+    assert keys(q.search_tests(svc, "ACME", q="OTHER-T2")) == []  # another project's key names no test here
+
+
+def test_story_session_page_lists_pr_checks(svc, project):
+    story = svc.open_session("ACME", "ACME-12", "A", "analysis")
+    pr = svc.open_session("ACME", "acme/web#7", "pr", "pr", subject_kind="pr")
+    svc.save_artifact("ACME", session=pr.key, kind="pr_check", title="PR check acme/web#7", body_md="ok",
+                      data={"verdict": "Needs QA or changes", "items": ["ACME-12"]})
+    other = svc.open_session("ACME", "acme/web#8", "pr", "pr", subject_kind="pr")
+    svc.save_artifact("ACME", session=other.key, kind="pr_check", title="PR check acme/web#8", body_md="ok")
+    page = q.session_page(svc, story.key)
+    assert [(c["session"], c["title"], c["verdict"], c["pr"]) for c in page["pr_checks"]] == [
+        (pr.key, "PR check acme/web#7", "Needs QA or changes", "acme/web#7")]
+    assert page["pr_checks"][0]["at"]
+    assert "pr_checks" not in q.session_page(svc, pr.key)
+
+
+def test_key_number_beyond_integer_range_is_ignored():
+    assert q._key_number("ACME", "T94") == 94
+    assert q._key_number("ACME", "12345678901") is None
+
+
+def test_trial_round_marks_mismatch_item(svc, project):
+    a = svc.draft_test("ACME", "A", "", [Step("a", "b")]).key
+    b = svc.draft_test("ACME", "B", "", [Step("a", "b")]).key
+    rnd = svc.start_trial_round("ACME", "staging", [a, b], goal="marks")
+    ra = svc.start_run(a, 1, "staging", kind="trial", trial_round=rnd["key"])
+    svc.finish_run(ra.id, "button missing", "mismatch")
+    rb = svc.start_run(b, 1, "staging", kind="trial", trial_round=rnd["key"])
+    pass_steps(svc, rb.id)
+    svc.finish_run(rb.id, "ok", "runnable")
+    d = q.trial_round(svc, "ACME", rnd["key"])
+    by = {r["test_key"]: r["summary"] for r in d["runs"]}
+    assert by[a]["verdict"] == "mismatch" and by[a]["failure_summary"] == "mismatch: button missing"
+    assert by[b]["failure_summary"] is None
+
+
+def test_run_outcomes_of_an_execution_and_a_trial_round(svc, project):
+    """What each test ran in a source: the pinned version and passed, failed (also not run) or voided."""
+    a, b, c = (svc.approve_test(svc.draft_test("ACME", n, "", [Step("a", "b")]).key, 1).key for n in "ABC")
+    e = svc.start_execution("ACME", [a, b, c], "staging")["execution"]
+    svc.approve_gate(e.key, "execution")
+    ra = svc.start_run(a, 1, "staging", execution=e.key)
+    pass_steps(svc, ra.id)
+    svc.finish_run(ra.id, "ok", "pass")
+    rb = svc.start_run(b, 1, "staging", execution=e.key)
+    svc.finish_run(rb.id, "bad", "fail", ["x"])
+    rc = svc.start_run(c, 1, "staging", execution=e.key)
+    pass_steps(svc, rc.id)
+    svc.finish_run(rc.id, "ok", "pass")
+    svc.void_run(rc.id, "wrong environment")
+    assert q.run_outcomes(svc, "ACME", e.key) == {a: {"version": 1, "outcome": "passed"},
+                                                  b: {"version": 1, "outcome": "failed"},
+                                                  c: {"version": 1, "outcome": "voided"}}
+    d = svc.draft_test("ACME", "D", "", [Step("a", "b")]).key
+    rnd = svc.start_trial_round("ACME", "staging", [d])["key"]
+    assert q.run_outcomes(svc, "ACME", rnd) == {d: {"version": 1, "outcome": "failed"}}
+    r = svc.start_run(d, 1, "staging", kind="trial", trial_round=rnd)
+    pass_steps(svc, r.id)
+    svc.finish_run(r.id, "ok", "runnable")
+    assert q.run_outcomes(svc, "ACME", rnd) == {d: {"version": 1, "outcome": "passed"}}
+    with pytest.raises(NotFound):
+        q.run_outcomes(svc, "ACME", "ACME-E99")

@@ -32,20 +32,32 @@ def evidence(args):
 @command("run", "step", help="Record one step's result: status, expected/actual, reason, credential",
          args=[arg("run_id"), arg("n", type=int), arg("--status", required=True), arg("--expected"),
                arg("--actual-file"), arg("--actual", default=""), arg("--reason", default=""),
-               arg("--credential")])
+               arg("--credential"), arg("--data-note", default="")])
 def step_(args):
     actual = read_text(args.actual_file) if args.actual_file else args.actual
     st = backend().record_step(args.run_id, args.n, args.status, actual, args.reason, args.expected,
-                               args.credential)
+                               args.credential, args.data_note)
     return {"step": st.to_dict()}
 
 
-@command("run", "finish", help="Finish a run: pass|fail|blocked (official) or runnable|mismatch|not_runnable (trial)",
+@command("run", "video", help="Say whether the run's video is started or unavailable (needed before step 1)",
+         args=[arg("run_id"), arg("state", choices=("started", "unavailable")), arg("--reason", default="")])
+def video(args):
+    return {"run": backend().set_run_video(args.run_id, args.state, args.reason).to_dict()}
+
+
+@command("run", "finish", help="Finish a run: pass|fail|blocked|data_issue (official) or runnable|mismatch|not_runnable|data_issue (trial)",
          args=[arg("run_id"), arg("--verdict", required=True), arg("--actual-file", required=True),
                arg("--observation", action="append", default=[])])
 def finish(args):
     run = backend().finish_run(args.run_id, read_text(args.actual_file), args.verdict, args.observation)
     return {"run": run.to_dict()}
+
+
+@command("run", "void", help="Void a finished run with a reason: it stops counting but stays visible (main session only)",
+         args=[arg("run_id"), arg("--reason", required=True), arg("--replaced-by")])
+def void(args):
+    return {"run": backend().void_run(args.run_id, args.reason, args.replaced_by).to_dict()}
 
 
 @command("run", "show", help="Show a run with its pinned test version and evidence", args=[arg("run_id")])
@@ -79,15 +91,19 @@ def network_(args):
                                    for row in network.parse_list(f.read_text(encoding="utf-8", errors="replace"))})}
     if args.cli_session:
         network.fetch_with_cli(folder, args.cli_session)
-    data = network.build(folder)
+    svc = backend()
+    run = svc.get_run(args.run_id)
+    data = network.build(folder, total_steps=len(svc.get_test(run.test_key, run.test_version).steps))
+    label = (f"network: {data['count']} requests, {data['failed']} failed"
+             f"{network.missing_label(data['missing_steps'])}")
     with tempfile.TemporaryDirectory() as tmp:
         out = Path(tmp) / "network.json"
         out.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
-        ev = backend().add_evidence(args.run_id, out, f"network: {data['count']} requests, {data['failed']} failed",
-                                  kind="network")
+        ev = svc.add_evidence(args.run_id, out, label, kind="network")
     if not args.keep_raw:
         shutil.rmtree(folder, ignore_errors=True)
-    return {"evidence": ev.to_dict(), "requests": data["count"], "failed": data["failed"]}
+    return {"evidence": ev.to_dict(), "requests": data["count"], "failed": data["failed"],
+            "missing_steps": data["missing_steps"]}
 
 
 @command("run", "bugs", help="Link bugs to a run by hand: add <link-or-key>… [--step n] [--note …] | remove <key> | list "

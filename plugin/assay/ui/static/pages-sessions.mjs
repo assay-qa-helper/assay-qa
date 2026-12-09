@@ -5,15 +5,16 @@ import { useEffect, useState } from "./vendor/htm-preact-standalone.mjs";
 import { post, query } from "./api.mjs";
 import {
   html, enc, when, plural, useFetch, useGuard, useProject, Loading, notify, confirmDialog, openDialog,
-  ExportButton,
+  ExportButton, verdictClass,
 } from "./components.mjs";
 import { EvidenceBlock } from "./refs.mjs";
-import { EditKnowledgeBody } from "./pages-knowledge.mjs";
+import { TrialCounts } from "./pages-executions.mjs";
+import { EditKnowledgeBody, KNOWLEDGE_TYPES } from "./pages-knowledge.mjs";
 
 const STATUSES = ["Ongoing", "Waiting", "Running", "Done", "Cancelled"];
 const DEFAULT_ON = ["Ongoing", "Waiting", "Running"];
 const KINDS = ["story", "pr", "exploration", "bug", "execution", "adhoc"];
-const words = (s) => String(s || "").replace(/_/g, " ");
+const words = (s) => (s === "data_issue" ? "Data issue" : String(s || "").replace(/_/g, " "));
 
 function StatusPill({ status }) {
   const cls = status === "Waiting" ? " warn" : status === "Done" || status === "Cancelled" ? " grey" : "";
@@ -162,6 +163,17 @@ function Artifacts({ project, artifacts }) {
       <${ExportButton} kind="artifact" id=${a.key} /></div>`) : html`<p class="muted">No artifacts yet.</p>`}</section>`;
 }
 
+// A story's session lists the pull-request checks that relate to it.
+function PrChecks({ project, checks }) {
+  return html`<section><h2>PR checks</h2>
+    ${checks.length ? checks.map((c) => html`<div class="row" key=${c.session}>
+      <a href=${`#/p/${enc(project)}/sessions/${enc(c.session)}`}>${c.session}</a> ${c.title}
+      ${c.verdict ? html`<span class="pill">${c.verdict}</span>` : null}
+      <span class="muted">${when(c.at)}</span>
+      <a href=${`#/p/${enc(project)}/artifacts/${enc(c.artifact)}`}>${c.artifact}</a></div>`)
+      : html`<p class="muted">No PR checks yet.</p>`}</section>`;
+}
+
 function link(project, e) {
   if (e.kind === "artifact") return `#/p/${enc(project)}/artifacts/${enc(e.key)}`;
   if (e.kind === "execution") return `#/p/${enc(project)}/executions/${enc(e.key)}`;
@@ -176,6 +188,64 @@ function Timeline({ project, items }) {
         : link(project, e) ? html`<a href=${link(project, e)}>${e.label}${e.version ? ` v${e.version}` : ""}</a>`
         : `${e.label}${e.version ? ` v${e.version}` : ""}`}</li>`)}</ul>`
       : html`<p class="muted">Nothing has happened yet.</p>`}</section>`;
+}
+
+// ---- an exploration session: what the exploration made ----
+
+function ExplorationHeader({ x }) {
+  const status = x.status + (x.finished_at ? `, finished ${when(x.finished_at)}` : "");
+  return html`<section><h2>Exploration</h2>
+    ${x.goal ? html`<p><b>Goal:</b> ${x.goal}</p>` : null}
+    <div class="row muted">Environment ${x.environment} · roles ${(x.roles || []).join(", ") || "none"} · budget used
+      ${x.entries_used} of ${plural(x.budget_entries, "entry", "entries")}, ${x.budget_minutes} min · ${status}</div>
+  </section>`;
+}
+
+function TestsCreated({ project, sessionKey, tests }) {
+  return html`<section><div class="headline"><h2>Tests created</h2>
+      <${ExportButton} kind="tests" id=${sessionKey} label="Export tests .md" disabled=${!tests.length} /></div>
+    ${tests.length ? tests.map((t) => html`<div class="row" key=${t.key}>
+      <a href=${`#/p/${enc(project)}/tests/${enc(t.key)}`}>${t.key}</a> ${t.title}
+      <span class="muted">v${t.version} · ${t.status}</span> <${ExportButton} kind="test" id=${t.key} /></div>`)
+      : html`<p class="muted">No tests created yet.</p>`}</section>`;
+}
+
+function ExplorationKnowledge({ project, items }) {
+  const [type, setType] = useState("");
+  const shown = type ? items.filter((k) => k.type === type) : items;
+  return html`<section><div class="headline"><h2>Knowledge</h2>
+      <label class="filter">Type <select aria-label="Knowledge type" value=${type}
+        onChange=${(e) => setType(e.target.value)}><option value="">All</option>
+        ${KNOWLEDGE_TYPES.map((t) => html`<option key=${t} value=${t}>${words(t)}</option>`)}</select></label></div>
+    ${shown.length ? shown.map((k) => html`<div class="row" key=${k.item_id}>
+      <a href=${`#/p/${enc(project)}/knowledge/${enc(k.item_id)}`}>${k.title}</a>
+      <span class="pill">${words(k.type)}</span> <span class="muted">${k.status} v${k.version}</span></div>`)
+      : html`<p class="muted">${items.length ? "No knowledge of this type." : "No knowledge recorded yet."}</p>`}</section>`;
+}
+
+// { runnable: 1, unfinished: 1 } from a round's run verdicts (a run without a verdict is unfinished).
+function verdictCounts(verdicts) {
+  const n = {};
+  for (const v of verdicts) n[v || "unfinished"] = (n[v || "unfinished"] || 0) + 1;
+  return n;
+}
+
+function TrialRounds({ project, rounds }) {
+  return html`<section><h2>Trial rounds</h2>
+    ${rounds.length ? rounds.map((r) => html`<div class="row" key=${r.key}>
+      <a href=${`#/p/${enc(project)}/executions/trial/${enc(r.key)}`}>${r.key}</a> ${r.goal || ""}
+      <span class="muted">${r.environment} · ${plural(r.tests, "test")} · ${r.status}</span>
+      ${" "}<${TrialCounts} verdicts=${verdictCounts(r.verdicts)} /></div>`)
+      : html`<p class="muted">No trial rounds.</p>`}</section>`;
+}
+
+function Runs({ runs }) {
+  return html`<section><h2>Runs</h2>
+    ${runs.length ? runs.map((r) => html`<div class="row" key=${r.id}>
+      <a href=${`#/runs/${enc(r.id)}`} target="_blank" rel="noopener">${r.test_key} v${r.version}</a>
+      <span class=${verdictClass(r.verdict)}>${r.verdict ? words(r.verdict) : r.status}</span>
+      <span class="muted">${r.environment}${r.round_key ? ` · ${r.round_key}` : ""} · ${when(r.created_at)}</span></div>`)
+      : html`<p class="muted">No runs yet.</p>`}</section>`;
 }
 
 export function SessionPage({ project, sessionKey }) {
@@ -196,6 +266,9 @@ export function SessionPage({ project, sessionKey }) {
     else await post(`/api/sessions/${enc(s.key)}/close`, {});
     notify(`Session ${s.key} ${cancel ? "cancelled" : "closed"}`);
   });
+  // Whatever was made in this session (a story's session keeps its explorations, tests and knowledge too).
+  const made = s.subject_kind === "exploration" || (d.explorations || []).length || (d.tests_created || []).length
+    || (d.knowledge || []).length || (d.trial_rounds || []).length || (d.runs || []).length;
   return html`<div class="detail">
     <div class="muted crumbs"><a href=${`#/p/${enc(project)}/sessions`}>Sessions</a> › ${s.key}</div>
     <div class="headline"><h1>${s.title || s.subject_ref}</h1><${StatusPill} status=${s.display_status} /></div>
@@ -207,10 +280,16 @@ export function SessionPage({ project, sessionKey }) {
       ${open ? html`<button type="button" class="btn" disabled=${busy} onClick=${end("close")}>Close session</button>
         <button type="button" class="btn" disabled=${busy} onClick=${end("cancel")}>Cancel session</button>` : null}
     </div>
+    ${made ? html`${(d.explorations || []).map((x) => html`<${ExplorationHeader} key=${x.id} x=${x} />`)}
+      <${TestsCreated} project=${project} sessionKey=${s.key} tests=${d.tests_created} />
+      <${ExplorationKnowledge} project=${project} items=${d.knowledge} />` : null}
     <${Timeline} project=${project} items=${d.timeline} />
     <${Questions} project=${project} questions=${d.questions} busy=${busy} guard=${guard} />
+    ${made ? html`<${TrialRounds} project=${project} rounds=${d.trial_rounds} />
+      <${Runs} runs=${d.runs} />` : null}
     <${Proposals} proposals=${d.proposals} busy=${busy} guard=${guard} />
     <${Gates} d=${d} sessionKey=${s.key} busy=${busy} guard=${guard} />
     <${Artifacts} project=${project} artifacts=${d.artifacts} />
+    ${d.pr_checks ? html`<${PrChecks} project=${project} checks=${d.pr_checks} />` : null}
   </div>`;
 }
