@@ -140,8 +140,9 @@ def test_dispatch_start_refuses_a_finished_session(run_cli, svc, project, verb, 
     run_cli("session", "init", "ACME-12", "--flow", "A", "--mode", "analysis")
     run_cli("session", verb, "ACME-12")
     out = run_cli("dispatch", "start", "explorer", "ACME-12", ok=False)
-    assert out["error"]["message"].startswith(
-        f"ACME-12's newest session ACME-W1 is {lifecycle}; start a new one with: assay session init ACME-12 --new")
+    how = ("reopen it with: assay session init ACME-12 --flow" if lifecycle == "closed"
+           else "start a new one with: assay session init ACME-12 --new")  # a story's closed session is reopened
+    assert out["error"]["message"].startswith(f"ACME-12's newest session ACME-W1 is {lifecycle}; {how}")
     assert svc.list_agent_runs("ACME", None) == []
     pr = run_cli("dispatch", "start", "tech-analyst", "PR-7", "--mode", "pr", "--param", "change=7")
     assert pr["agent_run_id"]
