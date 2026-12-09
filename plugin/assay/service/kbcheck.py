@@ -80,27 +80,60 @@ def _dup_sql(method: str, left_sql: str, right_sql: str, same_set: bool = True) 
         order by similarity desc, a.item_id, b.item_id limit %(max)s"""
 
 
+def knowledge_floors(method: str) -> tuple[float, float]:
+    """(floor in one area, floor across areas) for knowledge items under `method`."""
+    return (DUP_TRGM, DUP_TRGM_CROSS_AREA) if method == "trgm" else (DUP_LEXEME, DUP_LEXEME_CROSS_AREA)
+
+
+# Active tests of project %(pid)s (not obsolete, latest version not retired): item_id, key, txt (title + steps), type,
+# area_id (the first membership). Unqualified table names: it runs on whichever schema the search_path names.
+TESTS_SQL = """select t.id as item_id, t.key,
+                      v.title || ' ' || coalesce((select string_agg(coalesce(s->>'action', '') || ' '
+                            || coalesce(s->>'expected', ''), ' ' order by o)
+                            from jsonb_array_elements(case when jsonb_typeof(v.steps) = 'array' then v.steps
+                                                          else '[]'::jsonb end) with ordinality as x(s, o)), '') as txt,
+                      'test'::text as type,
+                      (select ta.area_id from test_areas ta where ta.test_id = t.id
+                       order by ta.area_id limit 1) as area_id
+               from tests t join test_versions v on v.test_id = t.id
+               where t.project_id = %(pid)s and t.obsolete_at is null and v.status <> 'retired'
+                     and v.version = (select max(version) from test_versions where test_id = t.id)"""
+
+
+def items_of_tests(tests_sql: str = TESTS_SQL) -> str:
+    """A test set as `dup_candidates` takes it (item_id, txt, lex, type, area_id)."""
+    return f"""select item_id, txt, tsvector_to_array(to_tsvector('simple', txt)) as lex, type, area_id
+               from ({tests_sql}) q"""
+
+
+def dup_candidates(conn, left_sql: str, right_sql: str, method: str, floor_same: float, floor_cross: float,
+                   params: dict | None = None, same_set: bool = True, max_pairs: int = MAX_DUP_PAIRS + 1,
+                   group_limit: int | None = None) -> list[dict]:
+    """Pairs of items with the same type whose text is similar: the shared core of `kb check` (one set against
+    itself, `same_set=True`) and the importer (incoming against target). `method` is "trgm" or "lexeme". The pair
+    dicts hold {a, b, type, area_a, area_b, similarity, method}, most similar first; at most `max_pairs`."""
+    if method == "trgm":
+        conn.execute("select set_config('pg_trgm.similarity_threshold', %s, true)",
+                     (str(min(floor_same, floor_cross)),))
+    sql = _dup_sql(method, left_sql, right_sql, same_set)
+    limit = DUP_GROUP_LIMIT if group_limit is None else group_limit
+    rows = conn.execute(sql, {**(params or {}), "limit": limit, "floor_same": floor_same,
+                              "floor_cross": floor_cross, "max": max_pairs}).fetchall()
+    return [{"a": r["a"], "b": r["b"], "type": r["type"], "area_a": r["area_a"], "area_b": r["area_b"],
+             "similarity": r["similarity"], "method": method} for r in rows]
+
+
 class KbCheckMixin:
     def _dup_candidates(self, conn, left_sql: str, right_sql: str, method: str, floor_same: float, floor_cross: float,
                         params: dict | None = None, same_set: bool = True, max_pairs: int = MAX_DUP_PAIRS + 1,
                         group_limit: int | None = None) -> list[dict]:
-        """Pairs of items with the same type whose text is similar: the shared core of `kb check` (one set against
-        itself, `same_set=True`) and the importer (incoming against target). `method` is "trgm" or "lexeme". The pair
-        dicts hold {a, b, type, area_a, area_b, similarity, method}, most similar first; at most `max_pairs`."""
-        if method == "trgm":
-            conn.execute("select set_config('pg_trgm.similarity_threshold', %s, true)",
-                         (str(min(floor_same, floor_cross)),))
-        sql = _dup_sql(method, left_sql, right_sql, same_set)
-        limit = DUP_GROUP_LIMIT if group_limit is None else group_limit
-        rows = conn.execute(sql, {**(params or {}), "limit": limit, "floor_same": floor_same,
-                                  "floor_cross": floor_cross, "max": max_pairs}).fetchall()
-        return [{"a": r["a"], "b": r["b"], "type": r["type"], "area_a": r["area_a"], "area_b": r["area_b"],
-                 "similarity": r["similarity"], "method": method} for r in rows]
+        """`dup_candidates`, kept as a method for the mixin's callers."""
+        return dup_candidates(conn, left_sql, right_sql, method, floor_same, floor_cross, params, same_set,
+                              max_pairs, group_limit)
 
     def _kb_duplicate_rows(self, conn, pid, method: str):
-        floors = (DUP_TRGM, DUP_TRGM_CROSS_AREA) if method == "trgm" else (DUP_LEXEME, DUP_LEXEME_CROSS_AREA)
-        return self._dup_candidates(conn, _CUR_ITEMS, _CUR_ITEMS, method, *floors, params={"pid": pid},
-                                    max_pairs=MAX_DUP_PAIRS + 1)
+        return self._dup_candidates(conn, _CUR_ITEMS, _CUR_ITEMS, method, *knowledge_floors(method),
+                                    params={"pid": pid}, max_pairs=MAX_DUP_PAIRS + 1)
 
     def _kb_skipped_groups(self, conn, pid) -> list[dict]:
         """(type, area) groups too large to compare pair by pair: they are not checked, and the result says so."""
@@ -144,18 +177,8 @@ class KbCheckMixin:
         TEST_DUP similar: {a, b} test ids, {a_key, b_key}. A test's area is its first membership (none = a group of its
         own); groups of more than DUP_GROUP_LIMIT tests are not compared and are reported, as for knowledge items.
         Pairs across areas are not compared. At most MAX_DUP_PAIRS pairs; `truncated` says more were found."""
-        tests_sql = """select t.id as item_id, t.key,
-                              v.title || ' ' || coalesce((select string_agg(coalesce(s->>'action', '') || ' '
-                                    || coalesce(s->>'expected', ''), ' ' order by o)
-                                    from jsonb_array_elements(v.steps) with ordinality as x(s, o)), '') as txt,
-                              'test'::text as type,
-                              (select ta.area_id from test_areas ta where ta.test_id = t.id
-                               order by ta.area_id limit 1) as area_id
-                       from tests t join test_versions v on v.test_id = t.id
-                       where t.project_id = %(pid)s and t.obsolete_at is null and v.status <> 'retired'
-                             and v.version = (select max(version) from test_versions where test_id = t.id)"""
-        items = f"""select item_id, txt, tsvector_to_array(to_tsvector('simple', txt)) as lex, type, area_id
-                    from ({tests_sql}) q"""
+        tests_sql = TESTS_SQL
+        items = items_of_tests(tests_sql)
         limit = DUP_GROUP_LIMIT
         small = f"""select * from (select q.*, count(*) over (partition by q.area_id) as n from ({tests_sql}) q) x
                     where n <= %(limit)s"""

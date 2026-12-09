@@ -30,7 +30,12 @@ id remap (this module). `rowhash.row_hash` is not used by the planner.
 - `_sources`: same project, origin and content hash -> the target's source (`already_present`, citations follow);
   then one `omitted` row per relation of the manifest's `omitted_refs`.
 
-Later passes (Task 13: `_knowledge`, `_duplicates`) are appended to `_PASSES`.
+- `_knowledge`: new revisions of an item the target has: `append` as they are when the target did not move
+  (fast-forward); otherwise only the incoming head, as a pending proposal after the target's highest version, the
+  rest `omitted` (diverged_chain). No incoming revision becomes current without a decision.
+- `_duplicates`: possible duplicates between created knowledge items / tests and the target's current ones, with
+  kb check's similarity (incoming x target only): `mark` rows, recorded by the apply step. Nothing is written here.
+
 A pass may change a row's action (`plan.row(table, id)` finds it), add rows (`plan.add`), and re-point incoming ids
 onto other ids with `remap(conn, staging, plan, pairs, identities=False)` (references only: the row itself keeps
 its id, e.g. an incoming area folded onto a target area).
@@ -630,4 +635,243 @@ def _omitted_refs(staging: Staging, plan: Plan) -> None:
                          detail={"rel": rel, "count": n}))
 
 
-_PASSES: list[Callable[..., None]] = [_projects, _rows, _areas, _keys, _sources]
+# ---- knowledge chains ----------------------------------------------------------------------------------------------
+
+# rows that point at a knowledge revision and cannot follow an omitted one: they are omitted with it
+_REVISION_LINKS = (("citations", "revision_id"), ("test_version_knowledge", "knowledge_revision_id"))
+
+
+def _knowledge(conn, staging: Staging, plan: Plan) -> None:
+    """New revisions of an item the target project already has (same item UUID): the bundle carries revisions the
+    target does not.
+    - **fast-forward**: the target's highest version (pending ones count: a pending proposal means the target moved)
+      is a revision the bundle holds, and every new revision comes after it: they are `append`ed as they are.
+    - **diverged**: otherwise. Only the incoming head (highest version) comes in, as a pending proposal
+      (status proposed, pending, undecided), numbered after the target's highest version and superseding the
+      target's current revision; staging is rewritten so. The other new revisions are `omitted` (diverged_chain),
+      listed in the head's detail, and the rows that only hang off them (citations, test links) go with them; a
+      question resolved by one points at the head instead. No incoming revision becomes current without a decision.
+    - an item retired in the target takes no new revisions: they are `omitted` (item_retired)."""
+    s = _q(staging.schema)
+    items = [r.target_id for r in plan.rows if r.table == "knowledge_items" and r.action in ("already_present", "conflict")]
+    if not items:
+        return
+    back = {new: old for old, new in plan.id_remap.items()}
+    staged = conn.execute(f"""select id::text as id, item_id::text as item, version, title, body, status
+                              from {s}.knowledge_revisions where item_id = any(%s::uuid[])
+                              order by item_id, version, id""", (items,)).fetchall()
+    new: dict[str, list[dict]] = {}
+    held: dict[str, set[str]] = {}
+    for r in staged:
+        held.setdefault(r["item"], set()).add(r["id"])
+        row = plan.row("knowledge_revisions", back.get(r["id"], r["id"]))
+        if row is not None and row.action == "create":
+            new.setdefault(r["item"], []).append({**r, "row": row})
+    if not new:
+        return
+    target = {str(r["item"]): r for r in conn.execute(
+        """select i.id as item, i.retired_at is not null as retired,
+                  (select id::text from public.knowledge_revisions where item_id = i.id
+                   order by version desc limit 1) as head,
+                  (select max(version) from public.knowledge_revisions where item_id = i.id) as max_version,
+                  (select id::text from public.knowledge_revisions where item_id = i.id and not pending
+                   order by version desc limit 1) as current
+           from public.knowledge_items i where i.id = any(%s::uuid[])""", (list(new),)).fetchall()}
+    repoint: dict[str, str] = {}
+    dropped: dict[str, str] = {}  # omitted revision -> its reason
+    for item, revs in new.items():
+        t = target[item]
+        if t["retired"]:
+            for r in revs:
+                _omit(r["row"], f"revision v{r['version']} not imported: its item is retired here",
+                      {"reason": "item_retired", "item": item})
+                dropped[r["id"]] = "item_retired"
+            continue
+        top = t["max_version"] or 0
+        if t["head"] in held[item] and all(r["version"] > top for r in revs):
+            for r in revs:
+                row = r["row"]
+                row.action, row.conflict_id = "append", None
+                row.summary = f"append revision v{r['version']} of {r['title']!r} (the target did not move)"
+            continue
+        head, rest = revs[-1], revs[:-1]
+        version = top + 1
+        conn.execute(f"""update {s}.knowledge_revisions set version = %s, supersedes = %s, status = 'proposed',
+                         pending = true, decided_by = null, decided_at = null, decision_note = null
+                         where id = %s""", (version, t["current"], head["id"]))
+        row = head["row"]
+        row.action, row.conflict_id = "append", None
+        row.summary = (f"append {head['title']!r} as a pending proposal v{version}: the target changed this rule too "
+                       f"({len(rest)} intermediate revision(s) left out)")
+        row.detail = {**row.detail, "as_pending": True, "version": version, "supersedes": t["current"],
+                      "original": {"version": head["version"], "status": head["status"]},
+                      "skipped": [{"id": r["row"].id, "version": r["version"], "title": r["title"], "body": r["body"]}
+                                  for r in rest]}
+        for r in rest:
+            _omit(r["row"], f"revision v{r['version']} of {r['title']!r} not imported: the chain diverged "
+                            f"(only its head comes in, as a pending proposal)",
+                  {"reason": "diverged_chain", "head": row.id})
+            dropped[r["id"]] = "diverged_chain"
+            repoint[r["id"]] = head["id"]
+    _omit_links(conn, staging, plan, back, dropped)
+    # a question resolved by an omitted revision points at the head that carries the chain on (only this column: the
+    # omitted rows keep their identities, so the apply step can still skip them by id)
+    for old, head_id in repoint.items():
+        for r in conn.execute(f"update {s}.questions set resolved_revision_id = %s where resolved_revision_id = %s "
+                              "returning id::text as id", (head_id, old)).fetchall():
+            row = plan.row("questions", back.get(r["id"], r["id"]))
+            if row is not None:
+                row.detail = {**row.detail, "resolved_revision_repointed": {"from": back.get(old, old), "to": head_id}}
+
+
+def _omit(row: PlanRow, summary: str, detail: dict) -> None:
+    row.action, row.conflict_id, row.summary = "omitted", None, summary
+    row.detail = {**{k: v for k, v in row.detail.items() if k == "fresh_uuid"}, **detail}
+
+
+def _omit_links(conn, staging: Staging, plan: Plan, back: dict[str, str], dropped: dict[str, str]) -> None:
+    """Rows that only hang off an omitted revision (its citations, its test links) are omitted with it."""
+    if not dropped:
+        return
+    s = _q(staging.schema)
+    for table, col in _REVISION_LINKS:
+        keys = ", ".join(f"{_q(k)}::text as {_q('k_' + k)}" for k in _identity(table))
+        for r in conn.execute(f"select {keys}, {_q(col)}::text as rev from {s}.{_q(table)} "
+                              f"where {_q(col)} = any(%s::uuid[])", (list(dropped),)).fetchall():
+            row = plan.row(table, _ident_of(table, r))
+            if row is not None and row.action == "create":
+                _omit(row, f"{table} of an omitted revision not imported", {"reason": dropped[r["rev"]],
+                                                                            "revision": back.get(r["rev"], r["rev"])})
+
+
+# ---- duplicate candidates ------------------------------------------------------------------------------------------
+
+# an incoming knowledge item's current revision, in staging: the latest non-pending revision of a non-retired item
+# (knowledge_current), not disputed; the same columns as kbcheck._CUR_ITEMS gives for the target
+_INCOMING_KNOWLEDGE = """select distinct on (r.item_id) r.item_id, r.title || ' ' || coalesce(r.body, '') as txt,
+                                tsvector_to_array(to_tsvector('simple', r.title || ' ' || r.body)) as lex,
+                                i.type, i.area_id, r.status
+                         from {s}.knowledge_revisions r join {s}.knowledge_items i on i.id = r.item_id
+                         where i.id = any(%(ids)s::uuid[]) and i.project_id = %(pid)s and i.retired_at is null
+                           and not r.pending
+                         order by r.item_id, r.version desc"""
+_DUP_FETCH = 10  # fetch this many times the cap, so pairs dropped as already known do not hide new ones
+
+
+def _duplicates(conn, staging: Staging, plan: Plan) -> None:
+    """Possible duplicates between what the import creates and what the target project has, with kb check's
+    similarity (incoming x target only): each new pair is a `mark` row for the apply step to record. Pairs already
+    marked (any status) or linked by a `duplicates` ref, in the target or in the bundle, are not planned; retired
+    target items and inactive tests are not compared. At most MAX_DUP_PAIRS per kind and project; the rest are
+    reported in one `omitted` row."""
+    from assay.service.kbcheck import _trgm_installed
+
+    method = "trgm" if _trgm_installed(conn) else "lexeme"
+    s = _q(staging.schema)
+    for pid in plan.target_pids():
+        for kind, table in (("knowledge", "knowledge_items"), ("test", "tests")):
+            ids = [r.target_id for r in plan.rows if r.table == table and r.action == "create"]
+            if not ids:
+                continue
+            conn.execute(f"drop table if exists {s}._dup_in")
+            conn.execute(f"create table {s}._dup_in (item_id uuid, txt text, lex text[], type text, area_id uuid)")
+            if kind == "knowledge":
+                conn.execute(f"insert into {s}._dup_in select item_id, txt, lex, type, area_id from "
+                             f"({_INCOMING_KNOWLEDGE.format(s=s)}) c where c.status <> 'disputed'",
+                             {"ids": ids, "pid": pid})
+            else:
+                with _search_path(conn, staging.schema):
+                    conn.execute(f"insert into {s}._dup_in select item_id, txt, lex, type, area_id from "
+                                 f"({_tests_items()}) q where q.item_id = any(%(ids)s::uuid[])",
+                                 {"pid": pid, "ids": ids})
+            pairs = _dup_pairs(conn, staging, kind, method, pid)
+            conn.execute(f"drop table {s}._dup_in")
+            _plan_marks(conn, staging, plan, kind, pid, pairs)
+
+
+def _tests_items() -> str:
+    from assay.service.kbcheck import TESTS_SQL, items_of_tests
+
+    return items_of_tests(TESTS_SQL)
+
+
+def _dup_pairs(conn, staging: Staging, kind: str, method: str, pid: str) -> list[dict]:
+    """(incoming id, target id, score, method) for the staged `_dup_in` set against the target project, as kb check
+    pairs them: knowledge by type within an area and, more strictly, across areas; tests within one area, an exact
+    title + steps match first."""
+    from assay.service import kbcheck
+
+    s = _q(staging.schema)
+    left = f"select item_id, txt, lex, type, area_id from {s}._dup_in"
+    fetch = kbcheck.MAX_DUP_PAIRS * _DUP_FETCH + 1
+    out: dict[tuple[str, str], dict] = {}
+    if kind == "knowledge":
+        right, floors = kbcheck._CUR_ITEMS, kbcheck.knowledge_floors(method)
+    else:
+        right, floors = kbcheck.items_of_tests(), (kbcheck.TEST_DUP, 1.1)  # tests never pair across areas
+        limit = kbcheck.DUP_GROUP_LIMIT
+        small = "select * from (select q.*, count(*) over (partition by q.area_id) as n from ({}) q) x where n <= %(limit)s"
+        for r in conn.execute(f"""select a.item_id::text as a, b.item_id::text as b
+                                  from ({small.format(left)}) a join ({small.format(kbcheck.TESTS_SQL)}) b
+                                    on a.area_id is not distinct from b.area_id and md5(a.txt) = md5(b.txt)
+                                   and a.txt = b.txt
+                                  order by a.item_id, b.item_id limit %(max)s""",
+                              {"pid": pid, "limit": limit, "max": fetch}).fetchall():
+            out[(r["a"], r["b"])] = {"in": r["a"], "tg": r["b"], "score": 1.0, "method": "exact"}
+    for c in kbcheck.dup_candidates(conn, left, right, method, *floors, params={"pid": pid}, same_set=False,
+                                    max_pairs=fetch):
+        key = (str(c["a"]), str(c["b"]))
+        out.setdefault(key, {"in": key[0], "tg": key[1], "score": round(c["similarity"], 3), "method": method})
+    return sorted(out.values(), key=lambda p: (-p["score"], p["in"], p["tg"]))
+
+
+def _plan_marks(conn, staging: Staging, plan: Plan, kind: str, pid: str, pairs: list[dict]) -> None:
+    from assay.service.kbcheck import MAX_DUP_PAIRS
+
+    if not pairs:
+        return
+    s = _q(staging.schema)
+    ids = list({p[k] for p in pairs for k in ("in", "tg")})
+    known: set[frozenset] = set()
+    for schema in ("public", staging.schema):
+        q = _q(schema)
+        for r in conn.execute(f"""select a_id::text as a, b_id::text as b from {q}.pair_marks
+                                  where subject_kind = %(k)s and a_id = any(%(ids)s::uuid[]) and b_id = any(%(ids)s::uuid[])
+                                  union all
+                                  select from_id::text, to_id::text from {q}.refs
+                                  where rel = 'duplicates' and from_kind = %(k)s and to_kind = %(k)s
+                                    and from_id = any(%(ids)s::uuid[]) and to_id = any(%(ids)s::uuid[])""",
+                              {"k": kind, "ids": ids}).fetchall():
+            known.add(frozenset((r["a"], r["b"])))
+    fresh = [p for p in pairs if frozenset((p["in"], p["tg"])) not in known]
+    titles = _titles(conn, s, kind, ids)
+    for p in fresh[:MAX_DUP_PAIRS]:
+        a, b = sorted((p["in"], p["tg"]))
+        plan.add(PlanRow("mark", "pair_marks", f"{kind}:{a}:{b}", None,
+                         f"possible duplicate ({kind}): incoming {titles.get(p['in'])!r} ~ "
+                         f"{titles.get(p['tg'])!r} here ({p['score']}, {p['method']})",
+                         detail={"subject_kind": kind, "a": a, "b": b, "score": p["score"], "method": p["method"],
+                                 "label": "possible_duplicate", "incoming": p["in"], "project_id": pid}))
+    if len(fresh) > MAX_DUP_PAIRS:
+        plan.add(PlanRow("omitted", "pair_marks", f"{kind}:{pid}:over_cap", None,
+                         f"{len(fresh) - MAX_DUP_PAIRS}+ more possible {kind} duplicate(s) found: not marked "
+                         f"(at most {MAX_DUP_PAIRS} per import); run kb check after the import",
+                         detail={"reason": "dup_cap", "subject_kind": kind, "cap": MAX_DUP_PAIRS,
+                                 "more": len(fresh) - MAX_DUP_PAIRS}))
+
+
+def _titles(conn, s: str, kind: str, ids: list[str]) -> dict[str, str]:
+    """A title per item id, from staging or the target (the latest revision / test version)."""
+    out: dict[str, str] = {}
+    for schema in ("public", s):
+        if kind == "knowledge":
+            sql = (f"select distinct on (item_id) item_id::text as id, title from {schema}.knowledge_revisions "
+                   "where item_id = any(%s::uuid[]) order by item_id, pending, version desc")
+        else:
+            sql = (f"select distinct on (test_id) test_id::text as id, title from {schema}.test_versions "
+                   "where test_id = any(%s::uuid[]) order by test_id, version desc")
+        out.update({r["id"]: r["title"] for r in conn.execute(sql, (ids,)).fetchall()})
+    return out
+
+
+_PASSES: list[Callable[..., None]] = [_projects, _rows, _areas, _keys, _sources, _knowledge, _duplicates]
