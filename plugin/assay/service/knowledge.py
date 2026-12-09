@@ -13,6 +13,7 @@ CONTROL_KINDS = ("choice", "dropdown", "toggle", "input", "editable_section", "s
 STRUCTURED_KEYS = {"page": {"how_to_reach", "main_elements", "controls"}, "role": {"can", "cannot"},
                    "entity": {"states", "transitions"}}
 STATUSES = ("proposed", "confirmed", "disputed")
+UI_NOTE = "via: ui"
 BASES = ("documented", "answered", "observed", "inferred")
 
 REV_SELECT = """select r.*, i.type, p.key as project_key, u.name as author, a.key as area_key,
@@ -183,12 +184,23 @@ class KnowledgeMixin(ServiceBase):
                          citations=None, structured=None, area=None, note=None,
                          agent_run_id=None, basis=None, session=None, derived_from=(), planned_for=None,
                          planned_when=None, planned_flag=None, planned_removal=False) -> KnowledgeRevision:
+        with self.db.connect() as conn:
+            return self._revise_in(conn, item_id, base_version, title=title, body=body, status=status,
+                                   citations=citations, structured=structured, area=area, note=note,
+                                   agent_run_id=agent_run_id, basis=basis, session=session, derived_from=derived_from,
+                                   planned_for=planned_for, planned_when=planned_when, planned_flag=planned_flag,
+                                   planned_removal=planned_removal)
+
+    def _revise_in(self, conn, item_id, base_version: int, *, title=None, body=None, status=None, citations=None,
+                   structured=None, area=None, note=None, agent_run_id=None, basis=None, session=None,
+                   derived_from=(), planned_for=None, planned_when=None, planned_flag=None,
+                   planned_removal=False) -> KnowledgeRevision:
         iid = self._uuid(item_id, "knowledge item id")
         if planned_flag and not planned_for:
             raise Invalid("a flag needs the story it is planned for: pass --planned-for KEY")
         if (planned_when or planned_removal) and not planned_for:
             raise Invalid("planned_when and planned_removal need the story it is planned for: pass --planned-for KEY")
-        with self.db.connect() as conn:
+        if True:
             item = conn.execute("select * from knowledge_items where id = %s for update", (iid,)).fetchone()
             if not item:
                 raise NotFound(f"knowledge item {iid} does not exist")
@@ -275,6 +287,10 @@ class KnowledgeMixin(ServiceBase):
     def accept_proposal(self, item_id, version: int, note: str | None = None, planned: bool = False) -> KnowledgeRevision:
         """Accept a pending proposal: a new confirmed revision with its content (or, planned, approve it for later)."""
         with self.db.connect() as conn:
+            return self._accept_in(conn, item_id, version, note, planned)
+
+    def _accept_in(self, conn, item_id, version: int, note: str | None, planned: bool) -> KnowledgeRevision:
+        if True:
             row = self._pending_row(conn, item_id, version, "accepted")
             if row["decided_at"]:
                 raise Invalid(f"version {version} was already decided")
@@ -328,6 +344,36 @@ class KnowledgeMixin(ServiceBase):
                 text = f"retired by {row['planned_for']}" + (f": {note}" if note else "")
                 return self._decide_into_current(conn, row, "disputed", None, text)
             return self._decide_into_current(conn, row, "confirmed", None, note)
+
+    def confirm_many(self, items: list[tuple[str, int]]) -> list[KnowledgeRevision]:
+        """Decide many proposals at once, all or nothing (one transaction; one refusal undoes everything). Each
+        (item, version) is a pending proposal (accepted) or the item's current proposed revision (confirmed).
+        Planned revisions are decided one at a time."""
+        if not items:
+            raise Invalid("nothing to confirm")
+        out = []
+        with self.db.connect() as conn:
+            for item_id, version in items:
+                iid = self._uuid(item_id, "knowledge item id")
+                row = conn.execute(REV_SELECT + " where r.item_id = %s and r.version = %s", (iid, version)).fetchone()
+                if not row:
+                    raise Conflict(f"{iid} has no version {version}")
+                title = row["title"]
+                if row["planned_for"]:
+                    raise Conflict(f"'{title}' is planned for {row['planned_for']}: decide it on its own")
+                if row["pending"]:
+                    if row["decided_at"]:
+                        raise Conflict(f"'{title}' v{version} was already decided")
+                    try:
+                        out.append(self._accept_in(conn, iid, version, UI_NOTE, False))
+                    except Conflict as e:
+                        raise Conflict(f"'{title}': {e}", current=getattr(e, "current", None)) from e
+                    continue
+                current = self._current_row(conn, iid)
+                if current["version"] != version or current["status"] != "proposed":
+                    raise Conflict(f"'{title}' v{version} is not waiting for a decision")
+                out.append(self._revise_in(conn, iid, version, status="confirmed", note=UI_NOTE))
+        return out
 
     def open_proposals(self, item_id) -> list[KnowledgeRevision]:
         """Pending proposals nobody decided yet, oldest first. `supersedes_version` tells whether one is stale."""
