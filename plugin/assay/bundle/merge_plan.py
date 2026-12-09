@@ -61,7 +61,8 @@ from assay.bundle.staging import Staging
 from assay.errors import Invalid
 from assay.storage import registry
 
-Action = Literal["create", "already_present", "append", "renumber", "map", "mark", "conflict", "omitted"]
+Action = Literal["create", "already_present", "append", "renumber", "map", "mark", "conflict", "omitted",
+                 "refused"]  # "refused": provisional, between `_rows` and `_areas`; build_plan raises for any left
 
 NEW = "new"
 _KEY_RE = re.compile(r"^[A-Z][A-Z0-9]{1,15}$")  # service/projects.py KEY_RE
@@ -144,6 +145,8 @@ def build_plan(conn, staging: Staging, mapping: dict[str, str]) -> Plan:
     plan = Plan(rows=[], project_map={}, id_remap={}, bundle_sha=staging.bundle_sha, mapping=dict(mapping))
     for step in _PASSES:
         step(conn, staging, plan)
+        if step is _areas:
+            _refuse([r.detail["note"] for r in plan.rows if r.action == "refused"])
     return plan
 
 
@@ -373,7 +376,10 @@ def _rows(conn, staging: Staging, plan: Plan) -> None:
             row = _judge(table, r, back.get(target, target), refused)
             if row:
                 plan.add(row)
-    _refuse(refused)
+            else:  # a provisional row: a row that points at an incoming area `_areas` folds is judged again there
+                plan.add(PlanRow("refused", table, back.get(target, target), target, f"refused: {table} {target}",
+                                 detail={"note": refused[-1]}))
+    # the refusal itself is raised by `build_plan`, once the folding of areas has had its say
 
 
 def _ident_of(table: str, r: dict) -> str:

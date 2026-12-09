@@ -638,3 +638,24 @@ def test_diverged_confirmed_intermediate_never_current(db, svc, svc_b, tmp_path)
     data = _artifact(db, _pid(db, "ACME"), "import_applied")[0]["data"]
     skipped = [s for r in data["rows"] if r["detail"].get("as_pending") for s in r["detail"]["skipped"]]
     assert [(s["id"], s["body"]) for s in skipped] == [(s2, "Source: two coupons per order.")]
+
+
+def test_reimport_after_an_area_was_folded_is_a_no_op(db, svc, svc_b, tmp_path):
+    """An incoming area folded onto a target area is not in the target; rows that point at it (a test's area event,
+    which is append-only) must still compare equal to what the first import wrote, or a later bundle is refused."""
+    from assay.models import Step
+
+    svc_b.create_project("SHOP", "Shop", {})
+    area = svc_b.create_area("SHOP", "Check  Out")
+    svc_b.draft_test("SHOP", "Pay", "", [Step("pay", "paid")], area_ref=area.key, story_ref="S-1")
+    svc.create_project("WEBSHOP", "Web shop", {})
+    target_area = svc.create_area("WEBSHOP", "check out")
+    first = importer.import_bundle(svc, _file(svc_b, tmp_path, ["SHOP"], "first.assay"), {"SHOP": "WEBSHOP"}, False, None)
+    assert _project(first, "SHOP")["status"] == "applied"
+    svc_b.draft_test("SHOP", "Refund", "", [Step("refund", "refunded")], area_ref=area.key, story_ref="S-1")
+    later = importer.import_bundle(svc, _file(svc_b, tmp_path, ["SHOP"], "later.assay"), {"SHOP": "WEBSHOP"}, False, None)
+    p = _project(later, "SHOP")
+    assert p["status"] == "applied" and p["tables"]["tests"] == {"already_present": 1, "create": 1}
+    assert [t.key for t in svc.list_tests("WEBSHOP", area=target_area.key)] == ["WEBSHOP-T1", "WEBSHOP-T2"]
+    again = importer.import_bundle(svc, _file(svc_b, tmp_path, ["SHOP"], "again.assay"), {"SHOP": "WEBSHOP"}, False, None)
+    assert "create" not in _project(again, "SHOP")["counts"]
