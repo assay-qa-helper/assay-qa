@@ -59,27 +59,26 @@ export function ProposalCard({ item, p }) {
   const [note, setNote] = useState("");
   const [reason, setReason] = useState("");
   const [busy, guard] = useGuard();
-  const base = `/api/knowledge/${enc(item.item_id)}/proposals/${p.version}`;
   const planned = !!p.planned_for;
   const who = p.agent || p.author;
   const heading = planned
     ? `Planned for ${p.planned_for}${p.planned_when ? ` (${p.planned_when})` : ""}`
     : `Proposed change${p.session_key ? ` from ${p.session_key}` : ""} (${who})`;
   const approve = guard(async () => {
-    await post(`${base}/accept`, { planned: true });
+    await post(`/api/knowledge/${enc(item.item_id)}/proposals/${p.version}/accept`, { planned: true });
     notify(`“${p.title}” approved as planned for ${p.planned_for}`);
   });
   const accept = guard(async () => {
-    await post(`${base}/accept`, note.trim() ? { note: note.trim() } : {});
+    await post(`/api/knowledge/${enc(item.item_id)}/proposals/${p.version}/accept`, note.trim() ? { note: note.trim() } : {});
     notify(`“${p.title}” accepted`);
   });
   const activate = guard(async () => {
-    await post(`${base}/activate`, {});
+    await post(`/api/knowledge/${enc(item.item_id)}/proposals/${p.version}/activate`, {});
     notify(`“${p.title}” is now current`);
   });
   const reject = guard(async () => {
     if (!reason.trim()) return;
-    await post(`${base}/reject`, { reason: reason.trim() });
+    await post(`/api/knowledge/${enc(item.item_id)}/proposals/${p.version}/reject`, { reason: reason.trim() });
     notify(`“${p.title}” rejected`);
   });
   return html`<div class="card proposal">

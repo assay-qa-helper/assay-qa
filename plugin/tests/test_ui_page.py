@@ -83,7 +83,7 @@ def test_modules_parse():
 
 def _route_exists(method: str, path: str) -> bool:
     for pattern, _ in (api.GET_ROUTES if method == "GET" else api.POST_ROUTES):
-        loose = (pattern.replace(api.KEY, "([^/]+)").replace(api.ID, "([^/]+)").replace(r"(\d{1,9})", "([^/]+)")
+        loose = (pattern.replace(api.KEY, "([^/]+)").replace(api.ID, "([^/]+)").replace(r"(\d{1,9})", "([^/]+)").replace(r"(\d+)", "([^/]+)")
                  .replace("([a-z][a-z0-9_]*)", "([^/]+)"))  # a gate name
         if re.fullmatch(loose, path):
             return True
