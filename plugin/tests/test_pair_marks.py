@@ -181,3 +181,30 @@ def test_cli_roundtrip(svc, db, project, run_cli):
     c = _item(svc, "Title cap", RULE + " always")
     added = run_cli("mark", "add", "knowledge", str(a.item_id), str(c.item_id), "--project", "ACME", "--note", "alike")
     assert added["mark"]["origin"] == "user"
+
+
+# ---------------------------------------------------------------- 6.0 fix wave
+
+def test_contradiction_mark_without_reason_is_refused_by_the_database(svc, db, project):
+    import psycopg
+
+    a, b = _pair(svc)
+    lo, hi = sorted((a.item_id, b.item_id))
+    with db.connect() as conn:
+        pid = conn.execute("select id from projects where key = 'ACME'").fetchone()["id"]
+        uid = conn.execute("select id from users limit 1").fetchone()["id"]
+        for reason in (None, "  "):
+            with pytest.raises(psycopg.errors.CheckViolation):
+                with conn.transaction():
+                    conn.execute("""insert into pair_marks (project_id, subject_kind, a_id, b_id, label, reason, origin,
+                                    created_by) values (%s, 'knowledge', %s, %s, 'possible_contradiction', %s, 'user', %s)""",
+                                 (pid, lo, hi, reason, uid))
+
+
+def test_no_mark_on_a_retired_knowledge_item(svc, db, project):
+    a, b = _pair(svc)
+    svc.retire_knowledge(b.item_id, None, "obsolete")
+    assert _record(svc, db, a.item_id, b.item_id) is False
+    assert _rows(db) == []
+    with pytest.raises(Invalid, match="retired"):
+        svc.add_pair_mark("ACME", "knowledge", str(a.item_id), str(b.item_id), "look alike")

@@ -248,10 +248,22 @@ class TestsMixin(ServiceBase):
                               values (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) returning id""",
                            (test_id, version, title, preconditions or "", Jsonb([s.to_dict() for s in steps]),
                             story_ref, status, self.actor.id, session_id, run_id, provenance)).fetchone()["id"]
+        # A revision the test already cited stays (carried into a new version or a retire); only a new citation is checked.
+        inherited = {r["knowledge_revision_id"] for r in conn.execute(
+            """select k.knowledge_revision_id from test_version_knowledge k join test_versions v on v.id = k.test_version_id
+               where v.test_id = %s and v.id <> %s""", (test_id, vid))}
         for kid in knowledge_ids or []:
             kid = self._uuid(kid, "knowledge revision id")
-            if not conn.execute("select 1 from knowledge_revisions where id = %s", (kid,)).fetchone():
+            kr = conn.execute("""select i.project_id, i.retired_at from knowledge_revisions r
+                                 join knowledge_items i on i.id = r.item_id where r.id = %s""", (kid,)).fetchone()
+            if not kr:
                 raise Invalid(f"knowledge revision {kid} does not exist")
+            if kid in inherited:
+                pass
+            elif kr["project_id"] != project_id:
+                raise Invalid(f"knowledge revision {kid} belongs to another project")
+            elif kr["retired_at"] is not None:
+                raise Invalid(f"knowledge revision {kid} is of a retired knowledge item; cite its replacement")
             conn.execute("insert into test_version_knowledge values (%s,%s)", (vid, kid))
         return self._tv(conn, conn.execute(TV_SELECT + " where v.id = %s", (vid,)).fetchone())
 

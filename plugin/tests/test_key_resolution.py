@@ -70,7 +70,8 @@ def test_unknown_key_not_found(svc, project, db):
             svc._resolve_key(conn, "test", "NOPE-1")
 
 
-_KEY_EQ = re.compile(r"\b(\w+\.)?key\s*=\s*(?:%s|%\(\w+\)s|any\(%s\)|any\(%\(\w+\)s\))")
+_KEY_EQ = re.compile(
+    r"\b(\w+\.)?key\s*(?:=\s*(?:%s|%\(\w+\)s|any\s*\(\s*(?:%s|%\(\w+\)s))|in\s*\()", re.IGNORECASE)
 
 
 def test_no_unscoped_key_sql():
@@ -90,7 +91,7 @@ def test_no_unscoped_key_sql():
             if not comparisons:
                 continue
             # scoped: the literal compares a project_id, or the project's key / project_key
-            if re.search(r"\bproject_id\s*=|\bproject_key\s*=|\bp\.key\s*=", s):
+            if re.search(r"\bproject_id\s*=|\bproject_key\s*=|\bp\.key\s*=", s, re.IGNORECASE):
                 continue
             hits.append(f"{path.relative_to(ASSAY.parent)}:{node.lineno}: {' '.join(s.split())[:90]}")
     assert hits == [], "unscoped key lookups:\n" + "\n".join(hits)
@@ -129,3 +130,48 @@ def test_ui_handle_does_not_accumulate_alias_hits(svc):
     svc.alias_hits.append(("A", "B"))
     api.handle(lambda: svc, "GET", "/api/projects", "", None)
     assert svc.alias_hits == []
+
+
+def _archived_shop_with_live_alias(svc, db):
+    svc.create_project("SHOP", "Shop", {})
+    old = svc.draft_test("SHOP", "Stale", "", STEPS)
+    new = svc.draft_test("ACME", "One", "", STEPS)
+    svc.archive_project("SHOP", "merged")
+    with db.connect() as conn:
+        _alias(conn, _pid(conn, "ACME"), old.key, new.key)
+    return old, new
+
+
+def test_live_alias_beats_archived_exact(svc, project, db, run_cli):
+    from assay.service.base import resolve_key_row
+    old, new = _archived_shop_with_live_alias(svc, db)
+    with db.connect() as conn:
+        row, via_alias = resolve_key_row(conn, "test", old.key)
+        assert via_alias and row["key"] == new.key
+        assert queries.alias_redirect(conn, "test", old.key) == {"redirect": new.key}
+    assert svc.get_test(old.key).key == new.key
+    assert svc.alias_hits == [(old.key, new.key)]
+    assert run_cli("test", "show", old.key)["notices"] == [f"{old.key} is now {new.key}"]
+
+
+def test_archived_exact_only_still_resolves(svc, project, db):
+    from assay.service.base import resolve_key_row
+    svc.create_project("SHOP", "Shop", {})
+    old = svc.draft_test("SHOP", "Stale", "", STEPS)
+    svc.archive_project("SHOP", "merged")
+    with db.connect() as conn:
+        row, via_alias = resolve_key_row(conn, "test", old.key)
+    assert row["key"] == old.key and not via_alias
+
+
+def test_two_live_exacts_ambiguous_even_with_archived_third(svc, project, db):
+    from assay.service.base import resolve_key_row
+    svc.create_project("OTHER", "Other", {})
+    svc.create_project("OLDP", "Old", {})
+    with db.connect() as conn:
+        for p in ("ACME", "OTHER", "OLDP"):
+            _row(conn, "tests", project_id=_pid(conn, p), key="X-1", origin="story")
+    svc.archive_project("OLDP", "gone")
+    with db.connect() as conn:
+        with pytest.raises(Invalid, match="ambiguous"):
+            resolve_key_row(conn, "test", "X-1")

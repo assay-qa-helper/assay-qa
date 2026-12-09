@@ -423,3 +423,42 @@ def test_archived_project_checks_but_records_nothing(svc, db, project):
     out = svc.kb_check("ACME", use_trgm=False)
     assert len(out["duplicates"]) == 1 and out["marks_recorded"] == 0
     assert _marks_rows(db) == []
+
+
+# ---------------------------------------------------------------- 6.0 fix wave
+
+def _dup_test(svc, r, title):
+    step = {"action": "Save a notebook with a long title", "expected": "Error shown", "basis": "rule"}
+    return svc.draft_test("ACME", title, "", [step], story_ref="ACME-1", knowledge_revision_ids=[r.id])
+
+
+def test_oversized_test_group_is_skipped_and_reported(svc, project, monkeypatch):
+    from assay.service import kbcheck
+
+    monkeypatch.setattr(kbcheck, "DUP_GROUP_LIMIT", 2)
+    r = _item(svc, "Rule", RULE)
+    for i in range(3):
+        _dup_test(svc, r, f"Dup {i}")
+    out = svc.kb_check("ACME", use_trgm=False)
+    assert out["test_duplicates"] == []
+    assert out["test_skipped_groups"] == [{"area": None, "items": 3}]
+    assert out["test_truncated"] is False
+    assert "Not compared: 3 tests in no area" in kbcheck._body({k: v for k, v in out.items() if k != "artifact"})
+
+
+def test_test_duplicates_truncated_flag(svc, project, monkeypatch):
+    from assay.service import kbcheck
+
+    monkeypatch.setattr(kbcheck, "MAX_DUP_PAIRS", 2)
+    r = _item(svc, "Rule", RULE)
+    for i in range(3):
+        _dup_test(svc, r, f"Dup {i}")
+    out = svc.kb_check("ACME", use_trgm=False)
+    assert len(out["test_duplicates"]) == 2 and out["test_truncated"] is True and out["test_skipped_groups"] == []
+
+
+def test_kb_check_on_archived_project_with_session_skips_the_artifact(svc, project):
+    svc.open_session("ACME", "ACME-1", "A", "analysis")
+    svc.archive_project("ACME", "done")
+    out = svc.kb_check("ACME", session="ACME-1", use_trgm=False)
+    assert out["artifact"] is None and out["artifact_skipped"] == "project is archived"

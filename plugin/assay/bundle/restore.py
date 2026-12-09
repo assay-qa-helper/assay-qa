@@ -124,6 +124,12 @@ def _renamed_manifest(m: dict, renames: dict[str, str]) -> dict:
     if not renames or not isinstance(m.get("counts"), dict) or not isinstance(m.get("parts"), dict):
         return m
 
+    for old, new in renames.items():
+        old_present = old in m["counts"] or f"tables/{old}.jsonl" in m["parts"]
+        if old != new and old_present and (new in m["counts"] or f"tables/{new}.jsonl" in m["parts"]):
+            raise Invalid(f"the bundle holds both {old} and {new}, and this Assay maps {old} onto {new}; "
+                          "refusing to merge two tables")
+
     def part(name: str) -> str:
         if name.startswith("tables/") and name.endswith(".jsonl"):
             old = name[len("tables/"):-len(".jsonl")]

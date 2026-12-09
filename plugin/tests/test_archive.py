@@ -183,7 +183,7 @@ def test_gates_deny_archive_for_subagents():
 
 def test_bypass_guards_only_in_allowed_modules():
     """Only these modules may switch the guards off (restore now; merge apply and the importer later)."""
-    allowed = {"bundle/restore.py"}
+    allowed = {"bundle/restore.py", "storage/db.py"}  # db.py only clears the setting on every new connection
     root = Path(__file__).resolve().parents[1] / "assay"
     found = {p.relative_to(root).as_posix() for p in root.rglob("*.py")
              if "assay.bypass_guards" in p.read_text(encoding="utf-8")}
@@ -236,3 +236,10 @@ def test_knowledge_current_excludes_retired(svc, acme):
         assert conn.execute(q, (item,)).fetchone()["n"] == 1
         conn.execute("update knowledge_items set retired_at = now() where id = %s", (item,))
         assert conn.execute(q, (item,)).fetchone()["n"] == 0
+
+
+def test_session_level_bypass_in_the_environment_does_not_carry_into_a_connection(svc, acme, monkeypatch):
+    svc.archive_project("ACME", NOTE)
+    monkeypatch.setenv("PGOPTIONS", "-c assay.bypass_guards=on")
+    with pytest.raises(Invalid, match="is archived"):
+        WRITES["draft_test"](svc, acme)

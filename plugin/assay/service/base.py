@@ -18,18 +18,31 @@ def resolve_key_row(conn, kind: str, key: str, project_id: UUID | None = None,
                     missing: str | None = None, lock: bool = False) -> tuple[dict, bool]:
     """The row of `KIND_TABLE[kind]` that `key` names, and whether it was found through `key_aliases`.
 
-    Keys carry their project prefix, so: an exact key match in any project (more than one is ambiguous); if there is
-    none, `key_aliases.old_key` (same rule); else NotFound. With `project_id`, both lookups stay in that project.
-    `missing` replaces the default NotFound message; `lock` selects the row `for update`."""
+    Keys carry their project prefix. With `project_id`: an exact match in that project, else its `key_aliases`
+    entry. Without one, the first of these that has a hit (more than one hit within it is ambiguous): an exact match
+    in a live project, an alias in a live project, an exact match in an archived project (so a merged-away
+    project's old keys follow their aliases). Else NotFound. `missing` replaces the default NotFound message;
+    `lock` selects the row `for update`."""
     table = KIND_TABLE[kind]
     suffix = " for update" if lock else ""
-    scope, args = ("", [key]) if project_id is None else (" and project_id = %s", [key, project_id])
-    rows = conn.execute(f"select * from {table} where key = %s{scope} limit 2{suffix}", args).fetchall()
-    if len(rows) > 1:
-        raise Invalid(f"ambiguous key {key}: it exists in more than one project; pass --project")
-    if rows:
-        return rows[0], False
-    aliases = conn.execute(f"select project_id, new_key from key_aliases where kind = %s and old_key = %s{scope} "
+    if project_id is None:
+        live = " and project_id in (select id from projects where archived_at is null)"
+        archived = " and project_id in (select id from projects where archived_at is not null)"
+        args = [key]
+    else:
+        live = archived = " and project_id = %s"
+        args = [key, project_id]
+
+    def exact(scope):
+        rows = conn.execute(f"select * from {table} where key = %s{scope} limit 2{suffix}", args).fetchall()
+        if len(rows) > 1:
+            raise Invalid(f"ambiguous key {key}: it exists in more than one project; pass --project")
+        return rows[0] if rows else None
+
+    row = exact(live)
+    if row:
+        return row, False
+    aliases = conn.execute(f"select project_id, new_key from key_aliases where kind = %s and old_key = %s{live} "
                            "limit 2", [kind, *args]).fetchall()
     if len(aliases) > 1:
         raise Invalid(f"ambiguous key {key}: it is an old key in more than one project; pass --project")
@@ -38,6 +51,9 @@ def resolve_key_row(conn, kind: str, key: str, project_id: UUID | None = None,
                            (aliases[0]["project_id"], aliases[0]["new_key"])).fetchone()
         if row:
             return row, True
+    row = exact(archived) if project_id is None else None
+    if row:
+        return row, False
     raise NotFound(missing or f"{kind.replace('_', ' ')} '{key}' not found")
 
 

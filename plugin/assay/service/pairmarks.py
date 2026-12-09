@@ -39,7 +39,8 @@ class PairMarksMixin(ServiceBase):
     def _record_pair_mark(self, conn, project_id, subject_kind, a, b, *, label="possible_duplicate", score=None,
                           method=None, origin, import_id=None) -> bool:
         """Record a mark on the pair (a, b) inside the caller's transaction. Orders the pair itself. Returns False and
-        changes nothing when the pair already has a row in any status, or a `duplicates` ref links it."""
+        changes nothing when the pair already has a row in any status, a `duplicates` ref links it, or a knowledge
+        item of it is retired."""
         if subject_kind not in SUBJECT_KINDS:
             raise Invalid(f"a mark is on knowledge or tests, not '{subject_kind}'")
         if label not in LABELS:
@@ -49,6 +50,8 @@ class PairMarksMixin(ServiceBase):
         a, b = sorted((self._uuid(a), self._uuid(b)))
         if a == b:
             raise Invalid("a mark needs two different items, not one item twice")
+        if subject_kind == "knowledge" and self._any_retired(conn, (a, b)):
+            return False
         if conn.execute("""select 1 from refs where project_id = %(p)s and rel = 'duplicates'
                            and from_kind = %(k)s and to_kind = %(k)s
                            and ((from_id = %(a)s and to_id = %(b)s) or (from_id = %(b)s and to_id = %(a)s)) limit 1""",
@@ -61,6 +64,11 @@ class PairMarksMixin(ServiceBase):
                            (project_id, subject_kind, a, b, label, score, method, origin, self.actor.id,
                             import_id)).fetchone()
         return row is not None
+
+    @staticmethod
+    def _any_retired(conn, item_ids) -> bool:
+        return conn.execute("select 1 from knowledge_items where id = any(%s) and retired_at is not null limit 1",
+                            (list(item_ids),)).fetchone() is not None
 
     def _mark_dict(self, conn, r) -> dict:
         def title(i):
@@ -119,6 +127,8 @@ class PairMarksMixin(ServiceBase):
             ia, ib = self._item_id(conn, pid, kind, a), self._item_id(conn, pid, kind, b)
             if ia == ib:
                 raise Invalid("a mark needs two different items, not an item with itself")
+            if kind == "knowledge" and self._any_retired(conn, (ia, ib)):
+                raise Invalid("a retired knowledge item takes no new marks")
             if not self._record_pair_mark(conn, pid, kind, ia, ib, origin="user"):
                 raise Invalid("these two already have a mark or a duplicates link: a pair is marked once")
             lo, hi = sorted((ia, ib))

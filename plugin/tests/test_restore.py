@@ -620,3 +620,14 @@ def test_transform_can_rename_table(svc, db, svc_b, tmp_path, monkeypatch):
     result = restore(svc_b, old)
     assert result["counts"]["tests"] >= 1
     assert _counts(svc_b.db, "ACME")["tests"] == _counts(db, "ACME")["tests"]
+
+
+def test_rename_onto_a_name_already_in_the_manifest_is_refused():
+    from assay.bundle.restore import _renamed_manifest
+    from assay.errors import Invalid
+
+    m = {"counts": {"old_name": 1, "tests": 2}, "parts": {"tables/old_name.jsonl": "x", "tables/tests.jsonl": "y"}}
+    with pytest.raises(Invalid, match="old_name.*tests"):
+        _renamed_manifest(m, {"old_name": "tests"})
+    only_old = {"counts": {"old_name": 1}, "parts": {"tables/old_name.jsonl": "x"}}
+    assert _renamed_manifest(only_old, {"old_name": "tests"})["counts"] == {"tests": 1}

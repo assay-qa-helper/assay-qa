@@ -91,6 +91,11 @@ class Database:
         except psycopg.OperationalError as exc:
             raise Unavailable(f"database unreachable: {exc}; {_SETUP_HINT}") from exc
         try:
+            # A session-level bypass (PGOPTIONS, a role setting) must not reach the guards; only restore's SET LOCAL
+            # inside its own transaction may. Autocommit, so the reset is not inside the caller's transaction.
+            conn.autocommit = True
+            conn.execute("select set_config('assay.bypass_guards', '', false)")
+            conn.autocommit = False
             with conn:
                 if self.budget_ms:
                     conn.execute("select set_config('statement_timeout', %s, true), "
