@@ -105,7 +105,7 @@ class RunsMixin(ServiceBase):
         for e in conn.execute("select * from evidence where run_id = any(%s) order by created_at, ctid", (run_ids,)):
             evidence.setdefault(e["run_id"], []).append(
                 Evidence(e["id"], e["run_id"], e["label"], e["sha256"], e["size_bytes"], e["media_type"], e["path"],
-                         e["step"], e["kind"], e["attached_after_run"]))
+                         e["step"], e["kind"], e["attached_after_run"], e["project_id"], e["agent_run_id"]))
         step_rows: dict = {}
         for x in conn.execute("select * from run_steps where run_id = any(%s) order by step", (run_ids,)):
             step_rows.setdefault(x["run_id"], []).append(x)
@@ -423,12 +423,13 @@ class RunsMixin(ServiceBase):
                 else:
                     tmp.write_bytes(data)
                 os.replace(tmp, dest)
-            row = conn.execute("""insert into evidence (run_id, label, sha256, path, size_bytes, media_type, step, kind,
-                                                        attached_after_run)
-                                  values (%s,%s,%s,%s,%s,%s,%s,%s,%s) returning *""",
-                               (run["id"], scrub(label, known_values()), sha, str(dest), size, media, step, kind,
+            row = conn.execute("""insert into evidence (run_id, project_id, label, sha256, path, size_bytes, media_type, step,
+                                                        kind, attached_after_run)
+                                  values (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) returning *""",
+                               (run["id"], run["project_id"], scrub(label, known_values()), sha, str(dest), size, media, step, kind,
                                 after_run)).fetchone()
-        return Evidence(row["id"], row["run_id"], row["label"], sha, size, media, str(dest), step, kind, after_run)
+        return Evidence(row["id"], row["run_id"], row["label"], sha, size, media, str(dest), step, kind, after_run,
+                        row["project_id"], row["agent_run_id"])
 
     def finish_run(self, run_id, actual: str, verdict: str, observations=()) -> Run:
         if verdict not in VERDICTS + TRIAL_VERDICTS:

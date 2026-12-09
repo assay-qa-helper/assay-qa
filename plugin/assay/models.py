@@ -155,7 +155,7 @@ class TestVersion(Record):
 @dataclass(frozen=True)
 class Evidence(Record):
     id: UUID
-    run_id: UUID
+    run_id: UUID | None
     label: str
     sha256: str
     size_bytes: int
@@ -164,6 +164,8 @@ class Evidence(Record):
     step: int | None = None
     kind: str | None = None
     attached_after_run: bool = False
+    project_id: UUID | None = None
+    agent_run_id: UUID | None = None
 
 
 @dataclass(frozen=True)
@@ -418,7 +420,8 @@ class AgentRun(Record):
     claude_session_id: str | None = None
 
 
-REF_KINDS = ("session", "artifact", "question", "knowledge", "source", "test", "run", "execution", "bug", "area")
+REF_KINDS = ("session", "artifact", "question", "knowledge", "source", "test", "run", "execution", "bug", "area",
+             "evidence")
 REF_RELS = ("about", "evidence", "contradicts", "verifies", "derived_from", "produced_by", "duplicates", "supersedes",
             "relates_to")
 

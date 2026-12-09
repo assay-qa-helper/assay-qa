@@ -18,6 +18,7 @@ _PROJECT_OF = {
     "bug": "select project_id from bugs where id = %s",
     "area": "select project_id from areas where id = %s",
     "artifact": "select project_id from artifacts where id = %s",
+    "evidence": "select project_id from evidence where id = %s",
 }
 _KEY_TABLE = {"test": "tests", "execution": "executions", "bug": "bugs", "area": "areas", "session": "sessions",
               "artifact": "artifacts"}
