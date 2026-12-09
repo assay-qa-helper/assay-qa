@@ -380,11 +380,35 @@ def test_transform_applied_in_order(monkeypatch):
 
     monkeypatch.setitem(transforms.TRANSFORMS, 30, lambda t, r: {("renamed" if k == "old" else k): v
                                                                  for k, v in r.items()})
-    monkeypatch.setitem(transforms.TRANSFORMS, 31, lambda t, r: None if r.get("drop") else r)
-    rows = [{"old": 1}, {"old": 2, "drop": True}, {"old": 3}]
-    assert list(transforms.upgrade(iter(rows), "questions", 30, 32)) == [{"renamed": 1}, {"renamed": 3}]
-    assert list(transforms.upgrade(iter([{"old": 1}]), "questions", 31, 32)) == [{"old": 1}]
+    monkeypatch.setitem(transforms.TRANSFORMS, 31, lambda t, r: {**r, "v": 31})
+    rows = [{"old": 1}, {"old": 2}, {"old": 3}]
+    assert list(transforms.upgrade(iter(rows), "questions", 30, 32)) == [
+        {"renamed": 1, "v": 31}, {"renamed": 2, "v": 31}, {"renamed": 3, "v": 31}]
+    assert list(transforms.upgrade(iter([{"old": 1}]), "questions", 31, 32)) == [{"old": 1, "v": 31}]
     assert list(transforms.upgrade(iter([{"old": 1}]), "questions", 32, 32)) == [{"old": 1}]
+
+
+def test_every_new_migration_has_a_transform_decision():
+    from assay.bundle import transforms
+    from assay.storage import migrate
+
+    undecided = [n for n, _, _ in migrate._migrations() if n > transforms.MIN_BUNDLE_SCHEMA
+                 and n not in transforms.TRANSFORMS and n not in transforms.NO_TRANSFORM_NEEDED]
+    assert not undecided, f"migrations {undecided} need a TRANSFORMS entry or a NO_TRANSFORM_NEEDED reason"
+    assert all(isinstance(why, str) and why for why in transforms.NO_TRANSFORM_NEEDED.values())
+
+
+def test_restore_refuses_bad_blob_part_name(svc, db, svc_b, tmp_path):
+    out, _, _ = _bundle(svc, db, tmp_path)
+
+    def rename(doc):
+        sha = next(n for n in doc["parts"] if n.startswith("blobs/"))
+        doc["parts"]["blobs/../x"] = doc["parts"].pop(sha)
+
+    bad = _rewrite(out, tmp_path / "bad.assay", manifest=rename)
+    with pytest.raises(QAError):
+        restore(svc_b, bad)
+    assert _counts(svc_b.db, "ACME")["projects"] == 0
 
 
 def test_restore_uses_transforms(svc, db, svc_b, tmp_path, monkeypatch):

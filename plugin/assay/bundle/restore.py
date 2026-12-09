@@ -134,6 +134,9 @@ def _check_manifest(m: dict, order: list[str]) -> None:
         raise Invalid(f"bundle has tables this Assay does not restore: {', '.join(unknown)}")
     if not isinstance(m.get("blobs"), dict) or not isinstance(m["blobs"].get("count"), int):
         raise Invalid("bundle manifest has no blobs count")
+    for n in m["parts"]:
+        if n.startswith("blobs/") and not _SHA_RE.fullmatch(n[len("blobs/"):]):
+            raise Invalid(f"bundle has a blob part with a bad name: {n[:80]!r}")
     if sum(1 for n in m["parts"] if n.startswith("blobs/")) != m["blobs"]["count"]:
         raise Invalid("bundle manifest blob count does not match its blob parts")
 
@@ -357,6 +360,8 @@ def restore(svc, file: Path, dry_run: bool = False, replace_project: str | None 
                 _check_upgradable(m["schema_version"], target_version)
                 bundle = _Bundle(reader, m["schema_version"], target_version)
                 projects = list(bundle.rows("projects"))
+                if not all(isinstance(p, dict) and p.get("id") for p in projects):
+                    raise Invalid("a bundle project row has no id")
                 listed = sorted((p["key"], p["uid"]) for p in m["projects"])
                 if sorted((str(p.get("key")), str(p.get("uid"))) for p in projects) != listed:
                     raise Invalid("bundle projects do not match its manifest")
@@ -375,7 +380,7 @@ def restore(svc, file: Path, dry_run: bool = False, replace_project: str | None 
 
                 tables = [n for n in order if n not in _BLOB_TABLES and n != "users"]
                 # other projects' rows, per table (blobs aside: bytes a restore adds can only fill a gap, never remove)
-                others = [r["id"] for r in conn.execute("select id from projects where id <> all(%s)",
+                others = [r["id"] for r in conn.execute("select id from projects where id <> all(%s::uuid[])",
                                                         ([replaced["id"]] if replaced else [],)).fetchall()]
                 others_before = _project_counts(conn, others, tables)
 

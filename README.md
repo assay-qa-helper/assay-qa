@@ -71,6 +71,17 @@ commands (the `use` switch is yours to run, not a helper agent's):
 - `assay evidence sync` copies evidence held only in this machine's cache into the database and lists what is lost.
   `db use remote` runs it for you: the first time, it copies the whole local evidence cache into the database
   you are leaving, which can take a while and needs that much free disk space there (later runs copy only what is new).
+- `assay backup --project KEY` (repeatable) or `--all`, with `--out file.assay`, writes whole projects into one
+  bundle: their rows, the users they reference (name and email only) and their evidence bytes. A bundle never
+  contains secrets (`secrets.yml`, tokens, passwords) or this machine's config; `assay backup` is refused if a stored
+  secret value appears in any row. Rows that point outside the chosen projects are left out and counted.
+- `assay restore file.assay` loads a bundle into the current database in one transaction, checks row counts and
+  every evidence hash, and rolls back on any mismatch. It is refused when a bundled project already exists there.
+  To replace one project: `--replace-project KEY --confirm KEY` (the same key twice); other projects are never
+  touched. `--dry-run` checks the bundle and the target and changes nothing.
+- To move to a shared database: `assay evidence sync`, `assay backup --all --out x.assay`,
+  `assay db use remote --url …`, `assay restore x.assay`. `db use`, `backup` and `restore` are for you to run, not a
+  helper agent.
 
 ## Use
 

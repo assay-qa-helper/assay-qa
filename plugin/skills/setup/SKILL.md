@@ -102,4 +102,19 @@ settings already saved (see step 0).
    thinking effort the same way, and the value `none` removes an override. If the account may not
    use a model, Claude Code or Assay falls back to an allowed one.
 
+## Moving to a shared database
+
+Only when the user wants to move from the local database to a shared PostgreSQL. These commands are for the main
+session only; never hand them to a helper agent. Walk the user through them in order:
+
+1. `assay evidence sync` copies evidence held only in this machine's cache into the database and lists what is lost.
+2. `assay backup --all --out <file>.assay` writes every project, its rows and its evidence bytes into one bundle.
+   It is refused if a stored secret value appears in any row.
+3. `assay db use remote --url <postgresql://…>` switches to the shared database (it runs the evidence sync first).
+4. `assay restore <file>.assay` loads the bundle into the now-empty shared database, all or nothing, and verifies
+   row counts and evidence hashes. A project that already exists there is refused unless the user replaces that one
+   project with `--replace-project KEY --confirm KEY`; `--dry-run` checks first and changes nothing.
+
+Switching databases never moves data by itself; the backup and restore do. `assay db use previous` goes back.
+
 Finish with one line: project, tracker, browser driver and database status.
