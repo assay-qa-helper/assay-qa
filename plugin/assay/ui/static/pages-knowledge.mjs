@@ -4,7 +4,7 @@
 import { useEffect, useState } from "./vendor/htm-preact-standalone.mjs";
 import { post } from "./api.mjs";
 import {
-  html, enc, when, plural, useFetch, useGuard, Loading, notify, confirmDialog, openDialog,
+  html, enc, when, plural, useFetch, useGuard, Loading, notify, confirmDialog, openDialog, PairMarkBadges, markLabel,
 } from "./components.mjs";
 import { pickArea } from "./testlist.mjs";
 import { EvidenceBlock, ReferencedBy, useRefs, refHref } from "./refs.mjs";
@@ -166,6 +166,8 @@ function KnowledgeList({ project, area: area0 }) {
           <tbody>${d.knowledge.map((k) => html`<tr key=${k.item_id}>
             <td><a href=${`#/p/${enc(project)}/knowledge/${enc(k.item_id)}`}>${k.title}</a>${k.pending_count
               ? html` <span class="pill warn small">${k.pending_count === 1 ? "1 proposal waiting" : `${k.pending_count} proposals waiting`}</span>`
+              : null}${k.open_marks
+              ? html` <span class="pill warn small">${k.open_marks === 1 ? "1 open mark" : `${k.open_marks} open marks`}</span>`
               : null}</td>
             <td>${words(k.type)}</td><td><${AreaCell} project=${project} k=${k} /></td>
             <td><${StatusPill} k=${k} /></td><td>${k.tests || "—"}</td>
@@ -247,6 +249,7 @@ function KnowledgeDetail({ project, itemId }) {
         It takes no new revisions; its history is kept.</div>` : null}
     <div class="headline"><h1>${k.title}</h1><span class="pill">${words(k.type)}</span><${StatusPill} k=${k} /></div>
     <div class="row muted">Area: <${AreaCell} project=${project} k=${k} /> · by ${k.author} · ${when(k.created_at)}</div>
+    <${PairMarkBadges} project=${project} kind="knowledge" marks=${k.open_marks} />
     <div class="actions">
       <button type="button" class="btn" disabled=${busy} onClick=${edit}>Edit…</button>
       ${k.status !== "confirmed" ? html`<button type="button" class="btn primary" disabled=${busy}
@@ -332,6 +335,81 @@ export function FromSessions({ project }) {
       <div class="actions"><button type="button" class="btn primary" disabled=${busy || !chosen.length}
         onClick=${confirmSelected}>Confirm selected</button></div></div>`
       : html`<p class="muted">No session left a proposal waiting.</p>`) : null}<//>
+  </div>`;
+}
+
+// ---- a pair mark: the two items side by side ----
+
+function MarkSide({ project, side, letter }) {
+  const isTest = side.kind === "test";
+  const href = isTest ? `#/p/${enc(project)}/tests/${enc(side.key)}` : `#/p/${enc(project)}/knowledge/${enc(side.id)}`;
+  return html`<div class="card mark-side" aria-label=${`Item ${letter}`}>
+    <div class="headline"><b>${letter}</b> <a href=${href}>${isTest ? `${side.key} · ` : ""}${side.title}</a>
+      <span class="pill">${isTest ? `v${side.version} ${side.status}` : `${words(side.type)} · ${side.label || side.status} v${side.version}`}</span></div>
+    ${side.retired_at ? html`<p class="warn">Retired${side.retired_into ? " (merged into another item)" : ""}.</p>` : null}
+    ${isTest ? html`<div class="muted small">Areas: ${(side.areas || []).map((a) => a.name || a.key).join(", ") || "none"}</div>
+        ${side.preconditions ? html`<p class="body">${side.preconditions}</p>` : null}
+        <ol>${side.steps.map((s, i) => html`<li key=${i}>${s.action} → <span class="muted">${s.expected}</span></li>`)}</ol>`
+      : html`<div class="muted small">Area: ${side.area_name || side.area_key || "none"}</div>
+        <p class="body">${side.body}</p><${Structured} value=${side.structured} />
+        <div class="muted small">${side.tests.length
+          ? `Cited by ${side.tests.map((t) => `${t.key} (v${t.cites_version})`).join(", ")}` : "No test cites it."}</div>`}
+    <div class="actions"><a href=${href}>${isTest ? "Open to revise" : "Open to revise…"}</a></div>
+  </div>`;
+}
+
+export function MarkPage({ project, markId }) {
+  const state = useFetch(`/api/marks/${enc(markId)}`);
+  const [note, setNote] = useState("");
+  const [busy, guard] = useGuard();
+  const d = state.data;
+  if (!d) return html`<${Loading} state=${state} />`;
+  const m = d.mark;
+  const [a, b] = d.items;
+  const open = m.status === "open";
+  const ok = !!note.trim();
+  const dismiss = guard(async () => {
+    if (!ok) return;
+    await post(`/api/marks/${enc(m.id)}/dismiss`, { note: note.trim() });
+    notify("Mark dismissed: not the same");
+  });
+  const close = guard(async () => {
+    if (!ok) return;
+    await post(`/api/marks/${enc(m.id)}/close`, { note: note.trim() });
+    notify("Mark closed");
+  });
+  const retire = (from, into, letter) => guard(async () => {
+    if (!ok) return;
+    await post(`/api/knowledge/${enc(from.id)}/retire`, { into: into.id, note: note.trim() });
+    notify(`“${from.title}” retired into “${into.title}”`);
+  });
+  const canRetire = open && d.kind === "knowledge";
+  return html`<div class="detail">
+    <div class="muted crumbs"><a href=${`#/p/${enc(project)}/${d.kind === "test" ? "tests" : "knowledge"}`}>${
+      d.kind === "test" ? "Tests" : "Knowledge"}</a> › Pair mark</div>
+    <div class="headline"><h1>${markLabel(m.label).replace(/^./, (c) => c.toUpperCase())}</h1>
+      <span class=${"pill" + (open ? " warn" : " grey")}>${m.status}</span></div>
+    <div class="muted">${m.reason || "No reason recorded."}${m.score != null ? ` · score ${m.score}` : ""}${
+      m.method ? ` · ${m.method}` : ""} · raised by ${m.origin} · ${when(m.created_at)}</div>
+    ${!open && m.decision_note ? html`<p>Decision: ${m.decision_note}</p>` : null}
+    <div class="pair">
+      <${MarkSide} project=${project} side=${a} letter="A" />
+      <${MarkSide} project=${project} side=${b} letter="B" />
+    </div>
+    ${open ? html`<div class="card">
+      <label class="field">Note (needed to decide)
+        <input aria-label="Note" value=${note} onInput=${(e) => setNote(e.target.value)} /></label>
+      <div class="actions">
+        <button type="button" class="btn" disabled=${busy || !ok} onClick=${dismiss}>Dismiss</button>
+        <button type="button" class="btn" disabled=${busy || !ok} onClick=${close}>Close</button>
+        ${canRetire ? html`<button type="button" class="btn" disabled=${busy || !ok || !!a.retired_at || !!b.retired_at}
+          onClick=${retire(a, b, "A")}>Retire A into B</button>
+        <button type="button" class="btn" disabled=${busy || !ok || !!a.retired_at || !!b.retired_at}
+          onClick=${retire(b, a, "B")}>Retire B into A</button>` : null}
+      </div>
+      <p class="muted small">Dismiss: they are not the same (the pair is never raised again). Close: dealt with by other
+        means, such as a revision. Retiring keeps the item's history and closes its other marks.</p>
+    </div>` : null}
   </div>`;
 }
 

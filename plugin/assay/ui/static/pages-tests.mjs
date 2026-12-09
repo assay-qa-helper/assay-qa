@@ -2,7 +2,7 @@
 import { useEffect, useState } from "./vendor/htm-preact-standalone.mjs";
 import { post } from "./api.mjs";
 import {
-  html, enc, when, useFetch, useProject, Loading, Marks, attempt, notify, confirmDialog, copyRunCommand, openDialog,
+  html, enc, when, useFetch, useProject, Loading, Marks, PairMarkBadges, attempt, notify, confirmDialog, copyRunCommand, openDialog,
 } from "./components.mjs";
 import { TestList, EMPTY_FILTER, bulk, pickCollection, pickArea, needsChangeNote } from "./testlist.mjs";
 import { TrialRunList } from "./pages-executions.mjs";
@@ -13,18 +13,24 @@ import { EvidenceBlock, useRefs } from "./refs.mjs";
 // ---- #/ home ----
 
 export function HomePage() {
-  const state = useFetch(`/api/projects`);
+  const [archived, setArchived] = useState(false);
+  const state = useFetch(`/api/projects?archived=${archived ? 1 : 0}`);
   const projects = state.data ? state.data.projects : [];
+  const hidden = state.data ? state.data.archived_count || 0 : 0;
   useEffect(() => {
-    if (projects.length === 1) location.replace(`#/p/${enc(projects[0].key)}/tests`);
-  }, [projects.length]);
+    // one project and nothing archived to show: straight to it (archived ones keep the picker, with its toggle)
+    if (projects.length === 1 && !archived && !hidden) location.replace(`#/p/${enc(projects[0].key)}/tests`);
+  }, [projects.length, archived, hidden]);
   return html`<${Loading} state=${state}>
-    <h1>Projects</h1>
+    <div class="headline"><h1>Projects</h1>
+      ${hidden || archived ? html`<button type="button" class="btn" aria-pressed=${archived}
+        onClick=${() => setArchived(!archived)}>${archived ? "Hide archived" : "Show archived"}</button>` : null}</div>
     ${projects.length ? html`<table class="tbl">
       <thead><tr><th>Project</th><th>Tests</th><th>Open executions</th><th>Waiting approvals</th>
         <th>Last activity</th></tr></thead>
       <tbody>${projects.map((p) => html`<tr key=${p.key}>
-        <td><a href=${`#/p/${enc(p.key)}/tests`}><b>${p.key}</b> · ${p.name}</a></td>
+        <td><a href=${`#/p/${enc(p.key)}/tests`}><b>${p.key}</b> · ${p.name}</a>${p.archived
+          ? html` <span class="pill grey small" title=${p.archive_note || ""}>archived</span>` : null}</td>
         <td>${p.tests}</td>
         <td>${p.open_executions ? html`<span class="warn">${p.open_executions}</span>` : 0}</td>
         <td>${p.approvals ? html`<span class="badge-red">${p.approvals}</span>` : 0}</td>
@@ -425,6 +431,7 @@ export function TestDetailPage({ project, testKey }) {
     ${marks.obsolete || marks.needs_change ? html`<div class="marks-line"><${Marks} marks=${marks} />
       ${marks.needs_change ? html` <span class="muted">· marked by ${marks.needs_change.by || "someone"}
         ${when(marks.needs_change.at)}</span>` : null}</div>` : null}
+    <${PairMarkBadges} project=${project} kind="test" marks=${t.open_marks} />
     <div class="tabbar" role="tablist">
       ${tabs.map(([id, label]) => html`<button type="button" role="tab" key=${id} aria-selected=${tab === id}
           class=${"btn" + (tab === id ? " on" : "")} onClick=${() => setTab(id)}>${label}</button>`)}

@@ -598,10 +598,11 @@ def edit_test_areas(svc, key: str, add=None, remove=None) -> list[dict]:
         return _plain(svc._areas_of(conn, t["id"]))
 
 
-def projects_overview(svc) -> list[dict]:
+def projects_overview(svc, include_archived: bool = False) -> list[dict]:
+    """The project picker. Archived projects are left out unless `include_archived`; each row says whether it is one."""
     with svc.db.connect() as conn:
         rows = conn.execute(f"""
-            select p.key, p.name,
+            select p.key, p.name, p.archived_at is not null as archived, p.archive_note,
               (select count(*) from tests t where t.project_id = p.id) as tests,
               (select count(*) from executions e where e.project_id = p.id and e.status = 'open') as open_executions,
               (select count(*) from (select distinct on (v.test_id) v.status from test_versions v
@@ -623,7 +624,7 @@ def projects_overview(svc) -> list[dict]:
                    where i.project_id = p.id
                  union all select max(qs.created_at) from questions qs where qs.project_id = p.id
                  union all select max(s.created_at) from sources s where s.project_id = p.id) a) as last_activity
-            from projects p order by p.key""").fetchall()
+            from projects p {'' if include_archived else 'where p.archived_at is null'} order by p.key""").fetchall()
     return [_plain(dict(r)) for r in rows]
 
 
@@ -651,7 +652,9 @@ select cur.*,
                and not exists (select 1 from knowledge_revisions n where n.supersedes = pr.id)))) as pending_count,
        exists (select 1 from refs_all ra join questions qq on qq.id = ra.from_id
                where ra.from_kind = 'question' and ra.rel = 'about' and ra.to_kind = 'knowledge'
-                 and ra.to_id = cur.item_id and qq.status = 'open') as unresolved
+                 and ra.to_id = cur.item_id and qq.status = 'open') as unresolved,
+       (select count(*) from pair_marks pm where pm.subject_kind = 'knowledge' and pm.status = 'open'
+          and (pm.a_id = cur.item_id or pm.b_id = cur.item_id)) as open_marks
 from cur where true
 """
 
@@ -689,7 +692,8 @@ def knowledge_list(svc, project: str, *, q: str = "", type: str | None = None, s
     for s in KB_STATUSES:
         counts[s] = sum(1 for r in all_rows if r["status"] == s)
     items = [_plain({**{k: r[k] for k in ("item_id", "version", "title", "type", "status", "area_key", "area_name",
-                                          "author", "created_at", "tests", "basis", "pending_count")},
+                                          "author", "created_at", "tests", "basis", "pending_count",
+                                          "open_marks")},
                      "label": knowledge_label(r["status"], r["basis"], r["unresolved"])}) for r in rows]
     return {"knowledge": items, "counts": counts}
 
@@ -770,6 +774,7 @@ def knowledge_detail(svc, item_id: str) -> dict:
         item["retired_into_title"] = next((h.title for h in reversed(svc.knowledge_history(latest.retired_into))
                                            if not h.pending), None)
     item["label"] = knowledge_label(latest.status, latest.basis, unresolved)
+    item["open_marks"] = mark_badges(svc, "knowledge", item.get("open_marks") or [])
     item["citations"] = [{**c, "source_title": (titles.get(str(c["source_id"])) or {}).get("title"),
                           "source_kind": (titles.get(str(c["source_id"])) or {}).get("kind")}
                          for c in item["citations"]]
@@ -779,6 +784,55 @@ def knowledge_detail(svc, item_id: str) -> dict:
             "origins": origins,
             "tests": [_plain({k: r[k] for k in ("key", "version", "title", "status", "cites_version")})
                       for r in tests]}
+
+
+def mark_badges(svc, kind: str, marks: list[dict]) -> list[dict]:
+    """Open marks of an item ([{id, label, other, reason}]) with the other item's title (and, for a test, its key), for
+    the badge on the item's page."""
+    from assay.service.pairmarks import _TITLE_SQL
+
+    out = []
+    with svc.db.connect() as conn:
+        for m in marks:
+            row = conn.execute(_TITLE_SQL[kind], (m["other"],)).fetchone()
+            extra = {}
+            if kind == "test":
+                t = conn.execute("select key from tests where id = %s", (m["other"],)).fetchone()
+                extra["other_key"] = t["key"] if t else None
+            out.append({**m, "other_title": row["title"] if row else None, **extra})
+    return out
+
+
+def _mark_side(svc, kind: str, item_id: str) -> dict:
+    """One side of a mark: the item as it reads now, with its area, status and the tests that cite it."""
+    if kind == "knowledge":
+        d = knowledge_detail(svc, item_id)
+        k = d["item"]
+        return {"id": str(k["item_id"]), "kind": kind, "title": k["title"], "body": k["body"], "type": k["type"],
+                "status": k["status"], "label": k["label"], "version": k["version"], "structured": k["structured"],
+                "area_key": k["area_key"], "area_name": k["area_name"], "retired_at": k["retired_at"],
+                "retired_into": k["retired_into"], "tests": d["tests"]}
+    with svc.db.connect() as conn:
+        row = conn.execute("select key from tests where id = %s", (item_id,)).fetchone()
+        if not row:
+            raise NotFound(f"test {item_id} does not exist")
+        key = row["key"]
+        areas = svc._areas_of(conn, item_id)
+    t = svc.get_test(key).to_dict()
+    return _plain({"id": str(item_id), "kind": kind, "key": key, "title": t["title"], "version": t["version"],
+                   "status": t["status"], "preconditions": t.get("preconditions") or "", "steps": t["steps"],
+                   "areas": areas, "marks": t.get("marks")})
+
+
+def pair_mark_view(svc, mark_id: str) -> dict:
+    """A pair mark and both items side by side: each one's current text, area, status and the tests citing it
+    (a test's own steps and areas, for a pair of tests)."""
+    mark = svc.show_pair_mark(mark_id)
+    with svc.db.connect() as conn:
+        project = conn.execute("""select p.key from pair_marks m join projects p on p.id = m.project_id
+                                  where m.id = %s""", (mark["id"],)).fetchone()["key"]
+    return _plain({"mark": mark, "project": project, "kind": mark["kind"],
+                   "items": [_mark_side(svc, mark["kind"], mark["a"]), _mark_side(svc, mark["kind"], mark["b"])]})
 
 
 def knowledge_from_sessions(svc, project: str) -> dict:

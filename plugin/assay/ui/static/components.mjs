@@ -479,7 +479,10 @@ export function Shell({ project, tab, children }) {
     environments: sum.data ? sum.data.environments : [],
     summary,
     user,
+    archived: !!(sum.data && sum.data.project.archived_at),
   }), [project, sum.data, user]);
+  const archived = ctx.archived;
+  const archiveNote = sum.data ? sum.data.project.archive_note : null;
   const onSwitch = (e) => {
     const key = e.target.value;
     location.hash = key ? `#/p/${enc(key)}/tests` : "#/";
@@ -494,6 +497,8 @@ export function Shell({ project, tab, children }) {
       <select class="switcher" aria-label="Project" value=${project || ""} onChange=${onSwitch}>
         <option value="">All projects</option>
         ${list.map((p) => html`<option key=${p.key} value=${p.key}>${p.key} · ${p.name}</option>`)}
+        ${project && archived && !list.some((p) => p.key === project)
+          ? html`<option value=${project}>${project} · ${ctx.name} (archived)</option>` : null}
       </select>
       ${project ? html`<nav class="tabs">
         ${TABS.map(([id, label]) => html`<a key=${id} href=${`#/p/${enc(project)}/${id}`}
@@ -504,7 +509,10 @@ export function Shell({ project, tab, children }) {
       <${DbBadge} />
       ${user ? html`<span class="muted">${user}</span>` : null}
     </header>
-    <main>${sum.error && !sum.data ? html`<p class="error">${sum.error.message}</p>` : children}</main>
+    ${archived ? html`<div class="banner archived" role="note"><b>Archived, read-only.</b>
+      ${archiveNote ? ` ${archiveNote}` : ""} Unarchive it in Claude Code to change anything.</div>` : null}
+    <main>${sum.error && !sum.data ? html`<p class="error">${sum.error.message}</p>`
+      : archived ? html`<fieldset class="readonly" disabled>${children}</fieldset>` : children}</main>
     <${NoticeHost} />
     <${DialogHost} />
   <//>`;
@@ -551,6 +559,19 @@ export function useGuard() {
     }
   };
   return [busy, guard];
+}
+
+export const markLabel = (label) => String(label || "").replace(/_/g, " ");
+
+// The open pair marks on an item (a test or a knowledge item): what the other one is, why, and a way to the mark page.
+export function PairMarkBadges({ project, kind, marks }) {
+  if (!marks || !marks.length) return null;
+  return html`<div class="pair-marks">${marks.map((m) => html`<div class="card mark-badge" key=${m.id}>
+    <span class="pill warn">${markLabel(m.label)}</span> with
+    <a href=${kind === "test" ? `#/p/${enc(project)}/tests/${enc(m.other_key || "")}`
+      : `#/p/${enc(project)}/knowledge/${enc(m.other)}`}>${m.other_title || m.other_key || m.other}</a>
+    ${m.reason ? html`<span class="muted"> · ${m.reason}</span>` : null}
+    <a href=${`#/p/${enc(project)}/marks/${enc(m.id)}`}> Review the pair</a></div>`)}</div>`;
 }
 
 export function Marks({ marks }) {

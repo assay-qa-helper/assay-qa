@@ -216,3 +216,10 @@ ul.plain{list-style:none;padding:0}ul.plain li{margin:4px 0}
 .evidence-strip .shot{margin:0;max-width:120px}.evidence-strip .shot img{max-width:120px;max-height:80px}
 .evidence-strip a.chip{text-decoration:none;max-width:240px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .db-badge{font-size:12px}
+
+/* Archived projects are read-only: the page's fieldset disables every write control inside it. */
+.banner.archived{background:var(--panel,#eee);color:var(--fg,#222);border-bottom:1px solid var(--warn,#b60);font-weight:400}
+fieldset.readonly{border:0;margin:0;padding:0;min-width:0}
+.pair{display:grid;grid-template-columns:1fr 1fr;gap:12px;align-items:start}
+@media (max-width:800px){.pair{grid-template-columns:1fr}}
+.mark-badge{border-left:3px solid var(--warn);padding-left:8px}

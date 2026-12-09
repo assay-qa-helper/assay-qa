@@ -1268,3 +1268,59 @@ def test_api_db_status(ui, project):
     body = js(payload)
     assert resp.status == 200 and body["mode"] == "local" and body["size_bytes"] > 0
     assert "password" not in payload.decode().lower()
+
+
+def _kb_marked(svc):
+    svc.create_project("ACME", "Acme", {})
+    a = svc.propose_knowledge("ACME", "domain_rule", "Price positive", "A price is positive", [])
+    b = svc.propose_knowledge("ACME", "domain_rule", "Price above zero", "A price is above zero", [])
+    return a, b, svc.add_pair_mark("ACME", "knowledge", a.item_id, b.item_id, "same rule")
+
+
+def test_dismiss_route_requires_header(ui, svc):
+    srv, port = ui
+    _, _, mark = _kb_marked(svc)
+    cookie = login(srv, port)
+    for route in ("dismiss", "close"):
+        resp, _ = post(port, f"/api/marks/{mark['id']}/{route}", {"note": "x"}, cookie, xassay="")
+        assert resp.status == 403
+        resp, _ = post(port, f"/api/marks/{mark['id']}/{route}", {"note": "x"}, cookie, origin="http://evil.invalid")
+        assert resp.status == 403
+    assert svc.show_pair_mark(mark["id"])["status"] == "open"
+    resp, payload = get(port, f"/api/marks/{mark['id']}", cookie)
+    assert resp.status == 200 and js(payload)["mark"]["status"] == "open"
+    resp, _ = post(port, f"/api/marks/{mark['id']}/dismiss", {"note": ""}, cookie)
+    assert resp.status == 400  # a decision needs its note
+    resp, payload = post(port, f"/api/marks/{mark['id']}/dismiss", {"note": "different rules"}, cookie)
+    assert resp.status == 200 and js(payload)["mark"]["status"] == "dismissed"
+    resp, _ = post(port, f"/api/marks/{mark['id']}/close", {"note": "again"}, cookie)
+    assert resp.status == 400  # no longer open
+
+
+def test_retire_route_closes_marks(ui, svc):
+    srv, port = ui
+    a, b, mark = _kb_marked(svc)
+    cookie = login(srv, port)
+    resp, _ = post(port, f"/api/knowledge/{a.item_id}/retire", {"into": str(b.item_id), "note": "dup"}, cookie,
+                   xassay="")
+    assert resp.status == 403
+    resp, payload = post(port, f"/api/knowledge/{a.item_id}/retire", {"into": str(b.item_id), "note": "dup"}, cookie)
+    assert resp.status == 200
+    body = js(payload)
+    assert body["closed_marks"] == 1 and body["into"] == str(b.item_id)
+    assert svc.show_pair_mark(mark["id"])["status"] == "closed"
+    resp, payload = get(port, f"/api/knowledge/{a.item_id}", cookie)
+    assert js(payload)["item"]["retired_into"] == str(b.item_id)
+
+
+def test_projects_archived_toggle_route(ui, svc):
+    srv, port = ui
+    svc.create_project("ACME", "Acme", {})
+    svc.create_project("OLD", "Old", {})
+    svc.archive_project("OLD", "done")
+    cookie = login(srv, port)
+    assert [p["key"] for p in js(get(port, "/api/projects", cookie)[1])["projects"]] == ["ACME"]
+    shown = js(get(port, "/api/projects?archived=1", cookie)[1])["projects"]
+    assert [p["key"] for p in shown] == ["ACME", "OLD"]
+    summary = js(get(port, "/api/p/OLD/summary", cookie)[1])["project"]
+    assert summary["archived_at"] and summary["archive_note"] == "done"

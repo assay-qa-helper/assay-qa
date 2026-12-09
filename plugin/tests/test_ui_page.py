@@ -162,7 +162,7 @@ def test_routes_render_against_seeded_db(seeded):
 
     summary = get("/api/p/ACME/summary")
     assert {"tests", "sets", "plans", "executions", "open_executions", "approvals"} <= set(summary["summary"])
-    assert summary["project"] == {"key": "ACME", "name": "Acme Shop"}
+    assert summary["project"] == {"key": "ACME", "name": "Acme Shop", "archived_at": None, "archive_note": None}
     assert summary["environments"] == ["local", "staging"]
 
     tests = get("/api/p/ACME/tests?q=price&group=area&page=1&size=50")
@@ -1957,3 +1957,48 @@ def test_db_badge(seeded):
     down = _render(seeded, [{"hash": "#/"}], {"GET /api/db": {"__status": 500, "body": {"ok": False, "error": {
         "code": "unavailable", "message": "no database"}}}})
     assert "DB: unavailable" in down["steps"][0]["text"]
+
+
+def test_mark_page_renders(seeded, svc):
+    """Badges on the Knowledge list, the item page and the test page; the mark page shows both items side by side
+    with Dismiss, Close and the two retire buttons, all sending the note."""
+    kb = seeded["kb"]
+    other = svc.propose_knowledge("ACME", "domain_rule", "Prices above zero", "A price is above zero", [])
+    mark = svc.add_pair_mark("ACME", "knowledge", kb.item_id, other.item_id, "same rule")
+    t_mark = svc.add_pair_mark("ACME", "test", seeded["t1"], seeded["t2"], "look alike")
+    mid, a, b = mark["id"], mark["a"], mark["b"]
+    result = _render(seeded, [
+        {"hash": "#/p/ACME/knowledge"},
+        {"hash": f"#/p/ACME/knowledge/{kb.item_id}"},
+        {"hash": f"#/p/ACME/tests/{seeded['t1']}"},
+        {"hash": f"#/p/ACME/marks/{mid}",
+         "actions": [{"type": ["Note", "same thing"]}, {"wait": 50}, {"click": "Retire A into B"}, {"wait": 150},
+                     {"click": "Dismiss"}, {"wait": 150}]},
+        {"hash": f"#/p/ACME/marks/{t_mark['id']}"},
+    ], canned={f"POST /api/knowledge/{a}/retire": {"ok": True, "item": a, "into": b, "closed_marks": 1},
+               f"POST /api/marks/{mid}/dismiss": {"ok": True, "mark": {}}})
+    listing, item, test, page, test_page = result["steps"]
+    assert "1 open mark" in listing["text"]
+    assert "possible duplicate" in item["text"] and "Prices above zero" in item["text"]
+    assert "possible duplicate" in test["text"]
+    for want in ("Possible duplicate", "same rule", "Prices", "Prices above zero", "A price is positive",
+                 "A price is above zero", "Dismiss", "Close", "Retire A into B", "Retire B into A", "Note"):
+        assert want in page["text"], want
+    assert "Retire A into B" not in test_page["text"] and "Dismiss" in test_page["text"]
+    assert result["posts"][0]["path"] == f"/api/knowledge/{a}/retire"
+    assert result["posts"][0]["body"] == {"into": b, "note": "same thing"}
+    assert result["posts"][1]["path"] == f"/api/marks/{mid}/dismiss"
+    assert result["posts"][1]["body"] == {"note": "same thing"}
+
+
+def test_archived_project_is_read_only_and_picker_toggle(seeded, svc):
+    svc.create_project("OLD", "Old Shop", {})
+    svc.archive_project("OLD", "shipped and done")
+    result = _render(seeded, [
+        {"hash": "#/", "click": ["Show archived"]},
+        {"hash": "#/p/OLD/tests"},
+    ])
+    home, old = result["steps"]
+    assert "Show archived" in home["text"]
+    assert "GET /api/projects?archived=1" in result["calls"]
+    assert "archived" in old["text"].lower() and "shipped and done" in old["text"]

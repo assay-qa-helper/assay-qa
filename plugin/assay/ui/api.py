@@ -125,6 +125,7 @@ def _test_detail(svc, key: str) -> dict:
                                     where r.id = any(%s) order by r.title""",
                                  (list(latest.knowledge_revision_ids),)).fetchall()
     test = latest.to_dict()
+    test["open_marks"] = queries.mark_badges(svc, "test", test.get("open_marks") or [])
     return {"test": test, "test_id": str(tid), "versions": sorted(versions, key=lambda v: v["version"]),
             "sets": sets, "plans": plans,
             "marks": test.get("marks"), "areas": areas, "area_changes": area_changes,
@@ -135,7 +136,9 @@ def _summary(svc, key: str) -> dict:
     summary = queries.project_summary(svc, key)
     project = svc.get_project(key)
     envs = (project.settings or {}).get("environments") or {}
-    return {"summary": summary, "project": {"key": project.key, "name": project.name},
+    return {"summary": summary, "project": {"key": project.key, "name": project.name,
+                                                      "archived_at": _plain(project.archived_at),
+                                                      "archive_note": project.archive_note},
             "environments": sorted(envs) if isinstance(envs, dict) else []}
 
 
@@ -241,7 +244,10 @@ def _db_status(svc) -> dict:
 
 
 GET_ROUTES: list[tuple[str, Callable[..., Any]]] = [
-    (r"/api/projects", lambda svc, q: {"projects": queries.projects_overview(svc), "user": svc.actor.name}),
+    (r"/api/projects", lambda svc, q: {"projects": queries.projects_overview(svc, _flag(q, "archived")),
+                                       "archived_count": len(svc.list_projects(True)) - len(svc.list_projects()),
+                                       "user": svc.actor.name}),
+    (rf"/api/marks/{ID}", lambda svc, q, i: queries.pair_mark_view(svc, i)),
     (r"/api/db", lambda svc, q: _db_status(svc)),
     (rf"/api/p/{KEY}/summary", lambda svc, q, p: _summary(svc, p)),
     (rf"/api/p/{KEY}/tests", lambda svc, q, p: _search(svc, p, q)),
@@ -561,6 +567,10 @@ POST_ROUTES: list[tuple[str, Callable[..., Any]]] = [
     (rf"/api/plans/{KEY}/link", lambda svc, b, p: {"plan": svc.link_plan(
         p, _text(b, "key"), _text(b, "kind", required=False) or "story").to_dict()}),
     (rf"/api/plans/{KEY}/unlink", lambda svc, b, p: {"plan": svc.unlink_plan(p, _text(b, "key")).to_dict()}),
+    (rf"/api/marks/{ID}/dismiss", lambda svc, b, i: {"mark": svc.dismiss_pair_mark(i, _text(b, "note"))}),
+    (rf"/api/marks/{ID}/close", lambda svc, b, i: {"mark": svc.close_pair_mark(i, _text(b, "note"))}),
+    (rf"/api/knowledge/{ID}/retire", lambda svc, b, i: svc.retire_knowledge(
+        i, _text(b, "into", required=False) or None, _text(b, "note"))),
     (rf"/api/knowledge/{ID}/confirm", _knowledge("confirmed")),
     (rf"/api/knowledge/{ID}/dispute", _knowledge("disputed")),
     (rf"/api/knowledge/{ID}/area", _knowledge_area),
