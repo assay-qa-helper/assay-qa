@@ -344,10 +344,12 @@ def test_evidence_outside_store_refused(ui, svc, project, tmp_path):
     f = tmp_path / "shot.png"
     f.write_bytes(PNG)
     ev = svc.add_evidence(run.id, f, "after share")
-    with svc.db.connect() as conn:  # a tampered row never makes the server read outside the evidence store
-        conn.execute("update evidence set path = %s where id = %s", (str(f), ev.id))
-    resp, _ = get(port, f"/api/evidence/{ev.id}", cookie)
-    assert resp.status == 404
+    outside = tmp_path / "outside.png"
+    outside.write_bytes(b"SECRET")
+    with svc.db.connect() as conn:  # the stored path is never read for serving
+        conn.execute("update evidence set path = %s where id = %s", (str(outside), ev.id))
+    resp, body = get(port, f"/api/evidence/{ev.id}", cookie)
+    assert resp.status == 200 and body != b"SECRET" and body == PNG
 
 
 def test_agent_written_evidence_cannot_script_the_ui(ui, svc, project, tmp_path):
@@ -1257,3 +1259,12 @@ def test_confirm_many_refuses_other_project(ui, svc, project):
     resp, _ = post(port, "/api/p/OTHER/knowledge/confirm-many", {"items": items}, cookie)
     assert resp.status == 400
     assert svc.knowledge_history(iid)[-1].version == 3 and svc.knowledge_history(iid)[-1].decided_at is None
+
+
+def test_api_db_status(ui, project):
+    srv, port = ui
+    cookie = login(srv, port)
+    resp, payload = get(port, "/api/db", cookie)
+    body = js(payload)
+    assert resp.status == 200 and body["mode"] == "local" and body["size_bytes"] > 0
+    assert "password" not in payload.decode().lower()

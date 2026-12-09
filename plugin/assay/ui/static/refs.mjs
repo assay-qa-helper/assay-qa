@@ -6,7 +6,7 @@ import { fileUrl } from "./api.mjs";
 import { html, enc, useFetch, Loading } from "./components.mjs";
 
 const ICON = { knowledge: "§", test: "✓", run: "▶", artifact: "▤", session: "◷", question: "?", source: "❝",
-               bug: "✱", execution: "⚑", area: "◫" };
+               bug: "✱", execution: "⚑", area: "◫", evidence: "▣" };
 
 // Where a ref leads: a page of its own, or null when the kind only has a preview (source, question).
 export function refHref(project, kind, idOrKey, step) {
@@ -41,16 +41,16 @@ function words(s) {
   return String(s || "").replace(/_/g, " ");
 }
 
-function Preview({ project, r }) {
+function Preview({ project, r, hide }) {
   const q = [r.version != null ? `v=${r.version}` : null, r.step != null ? `step=${r.step}` : null]
     .filter(Boolean).join("&");
   const suffix = q ? `?${q}` : "";
   const state = useFetch(`/api/refs/preview/${enc(r.kind)}/${enc(r.id)}${suffix}`);
   return html`<div class="ref-preview"><${Loading} state=${state}>${state.data
-    ? html`<${PreviewBody} project=${project} p=${state.data.preview} />` : null}<//></div>`;
+    ? html`<${PreviewBody} project=${project} p=${state.data.preview} hide=${hide} />` : null}<//></div>`;
 }
 
-function PreviewBody({ project, p }) {
+function PreviewBody({ project, p, hide }) {
   if (p.kind === "knowledge") {
     return html`<div>
       ${p.newer_exists ? html`<p class="warn small">A newer version exists: v${p.current_version}.</p>` : null}
@@ -65,7 +65,8 @@ function PreviewBody({ project, p }) {
       <div class="small muted">${p.test_key}${p.step ? ` · step ${p.step}` : ""} · ${words(p.status)}</div>
       ${p.expected ? html`<p><b>Expected:</b> ${p.expected}</p>` : null}
       ${p.actual ? html`<p><b>Actual:</b> ${p.actual}</p>` : null}
-      ${p.screenshot ? html`<img class="thumb" alt="screenshot" src=${fileUrl(`/api/evidence/${enc(p.screenshot)}`)} />`
+      ${p.screenshot && hide && hide.has(p.screenshot) ? html`<p class="muted small">Screenshot shown above.</p>`
+        : p.screenshot ? html`<img class="thumb" alt="screenshot" src=${fileUrl(`/api/evidence/${enc(p.screenshot)}`)} />`
         : null}
       <p><a href=${p.href} target="_blank" rel="noopener">${p.step ? `Open at step ${p.step}` : "Open the run"}</a></p>
     </div>`;
@@ -74,10 +75,15 @@ function PreviewBody({ project, p }) {
     return html`<div><div class="small muted">${p.key} v${p.version} · ${p.status}</div>
       <p class="body">${p.excerpt}</p></div>`;
   }
+  if (p.kind === "evidence" && String(p.status).startsWith("image/")) {
+    return html`<div><div class="small muted">${p.title}</div>
+      <img class="thumb" alt=${p.title} src=${fileUrl(`/api/evidence/${enc(p.id)}`)} /></div>`;
+  }
   return html`<div class="small muted">${words(p.kind)} · ${p.title} · ${words(p.status)}</div>`;
 }
 
-export function RefChip({ project, r }) {
+// `hide`: ids of evidence already on screen next to the chip; a preview does not show them a second time.
+export function RefChip({ project, r, hide }) {
   const [open, setOpen] = useState(false);
   const href = refHref(project, r.kind, r.kind === "knowledge" || r.kind === "run" || r.kind === "question"
     ? r.id : (r.key || r.id), r.step);
@@ -90,11 +96,11 @@ export function RefChip({ project, r }) {
     <button type="button" class="ref-toggle" aria-expanded=${open} title="Preview"
       onClick=${() => setOpen(!open)}>${open ? "▾" : "▸"}</button>
     ${href ? html`<a href=${href} target="_blank" rel="noopener">${body}</a>` : html`<span>${body}</span>`}
-  </span>${open ? html`<${Preview} project=${project} r=${r} />` : null}</span>`;
+  </span>${open ? html`<${Preview} project=${project} r=${r} hide=${hide} />` : null}</span>`;
 }
 
 // `refs`: the rows leaving the record (the `from` list of /api/refs), grouped by rel.
-export function EvidenceBlock({ project, refs }) {
+export function EvidenceBlock({ project, refs, hide }) {
   const groups = new Map();
   for (const row of refs || []) {
     if (!groups.has(row.rel)) groups.set(row.rel, []);
@@ -103,7 +109,7 @@ export function EvidenceBlock({ project, refs }) {
   return html`<div class="ref-block"><h3>Evidence</h3>
     ${groups.size ? [...groups].map(([rel, items]) => html`<div class="ref-group" key=${rel}>
         <div class="muted small">${words(rel)}</div>
-        ${items.map((r, i) => html`<${RefChip} key=${i} project=${project} r=${r} />`)}</div>`)
+        ${items.map((r, i) => html`<${RefChip} key=${i} project=${project} r=${r} hide=${hide} />`)}</div>`)
       : html`<p class="muted">Nothing linked as evidence.</p>`}</div>`;
 }
 

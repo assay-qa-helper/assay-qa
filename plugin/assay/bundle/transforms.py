@@ -1,0 +1,35 @@
+"""Transforms that upgrade an older bundle's rows, one schema version at a time.
+
+`TRANSFORMS[n]` upgrades a row from schema version n to n+1: it receives `(table, row)` and returns the upgraded row
+for n+1 (a transform never drops a row: the manifest's row counts are checked). A version with no entry changes
+nothing, and a migration above MIN_BUNDLE_SCHEMA either has an entry or is listed, with a reason, in
+NO_TRANSFORM_NEEDED. The registry ships empty: no released schema needs one yet. `assay.bundle.restore` is the only caller (through `upgrade`).
+"""
+from __future__ import annotations
+
+from typing import Callable, Iterator
+
+from assay.errors import Invalid
+
+# Bundles exist only from Assay 0.5.1, which is schema 30.
+MIN_BUNDLE_SCHEMA = 30
+
+TRANSFORMS: dict[int, Callable[[str, dict], dict]] = {}
+
+# Migration numbers above MIN_BUNDLE_SCHEMA whose rows need no upgrade, each with a one-line reason.
+NO_TRANSFORM_NEEDED: dict[int, str] = {}
+
+
+def check_supported(from_version: int) -> None:
+    if from_version < MIN_BUNDLE_SCHEMA:
+        raise Invalid(f"this bundle's schema ({from_version}) predates bundles; back it up again with this Assay")
+
+
+def upgrade(rows: Iterator[dict], table: str, from_version: int, to_version: int) -> Iterator[dict]:
+    """Apply every transform from `from_version` up to `to_version`, in order, to each row."""
+    check_supported(from_version)
+    steps = [TRANSFORMS[v] for v in range(from_version, to_version) if v in TRANSFORMS]
+    for row in rows:
+        for step in steps:
+            row = step(table, row)
+        yield row

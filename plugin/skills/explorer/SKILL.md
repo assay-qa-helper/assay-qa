@@ -20,7 +20,8 @@ you never revise a confirmed rule. If what you found contradicts a confirmed rul
 `assay question open "<what conflicts>" --agent-run <agent run>`, then
 `assay ref add question:<id> contradicts knowledge:<item>` and
 `assay ref add question:<id> evidence <run:ID|test:KEY|source:ID>`. `kb revise` is for your own earlier
-proposals and unconfirmed items only.
+proposals and unconfirmed items only. When a screenshot or page shows the conflict, attach it to the
+question (see "Attach a screenshot" in §3) so the person who answers sees it.
 
 Then log the phase: `assay session phase KEY exploration --step "exploring <goal>" --agent-run <agent run>`; at your return, the same with `--done`. The phase call is an activity signal: skip it when there is no story session, and continue if it fails. In survey mode without a story, skip it.
 
@@ -36,7 +37,7 @@ Then log the phase: `assay session phase KEY exploration --step "exploring <goal
 - Tests marked as needing a change: `assay test list --marks needs_change` (filtered to the story, or to the areas of the pages you see). For each
   marked test, explore what changed, draft a revision with `assay test revise` (the mark's note says what
   to look at), and open a question (`assay question open`) for anything unclear. Never approve; the draft
-  goes to the user. A revision keeps its areas: if a revised test's areas no longer fit its steps, file
+  goes to the user (attach a screenshot to such a question as in §3 when one shows the issue). A revision keeps its areas: if a revised test's areas no longer fit its steps, file
   `assay area suggest KEY <area> --reason "<the step>"` instead. A new draft you create lists every area
   its steps touch in `"areas": ["<key>", …]` and sets `"origin": "exploration"` (it came from what you saw, so it
   keeps the exploration run rule even with no area).
@@ -59,8 +60,16 @@ Then log the phase: `assay session phase KEY exploration --step "exploring <goal
 - Each meaningful observation (a screen, a message, a behaviour) becomes a source: write it to a
   file and run `assay source add --kind observation --title "<what>" --origin "<url> (<environment>, <date>)" --content-file <file>`.
   Include the exact text the app showed.
-- Observation contradicts confirmed knowledge → `assay question open "<what differs>" --source <observation id> --knowledge <item>`.
-  Never mark it a bug or a pass.
+- Observation contradicts confirmed knowledge → `assay question open "<what differs>" --source <observation id> --knowledge <item>`
+  (add `--evidence <id>` for each screenshot or page, see below). Never mark it a bug or a pass.
+- **Attach a screenshot.** If a screenshot or page shows the observation or the conflict:
+  1. take the screenshot with the driver and save it to a file;
+  2. `E=$(assay evidence add <file> --label "<what it shows>" --agent-run <agent run> --id-only)` stores it and
+     puts just its id in `$E` (without `--id-only` it prints JSON `{"evidence": {"id": "…", …}}`);
+  3. for a question, pass it: `assay question open "<what differs>" … --evidence $E` (repeat `--evidence` for more);
+     for an observation, link it: `assay ref add source:<observation id> evidence evidence:$E`.
+  Never attach a page or screenshot that shows a secret value or a credential form filled in; take another
+  view, or describe it in the observation text instead.
 - Something you learned how to do (a flow, a stable locator) → `assay kb propose --type flow|locator …`
   citing the observation with an exact quote. It stays proposed until the user confirms it.
 
@@ -139,7 +148,8 @@ look; it does not limit where you are allowed to go, and each page is judged by 
 6. Where the app contradicts confirmed knowledge or documentation:
    `assay question open "<what differs>" --source <observation id> --knowledge <confirmed item> --knowledge <new item>`
    — link both the contradicted item and anything you proposed from that observation, so neither is
-   confirmed until the question is answered.
+   confirmed until the question is answered. If a screenshot or page shows the difference, attach it as in §3
+   (`assay evidence add …`, then `--evidence <id>`); never one that shows a secret or a filled credential form.
 
 ## Safety (never break)
 

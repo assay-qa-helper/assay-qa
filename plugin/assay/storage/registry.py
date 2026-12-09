@@ -1,0 +1,189 @@
+"""The table registry: every table in the schema classified, so a bundle can never silently drop one.
+
+Scopes:
+- "project":  rows belong to one project; `project_sql` selects the key columns of a project's rows;
+- "global":   rows belong to no project (users); a bundle carries only those it references;
+- "excluded": never bundled (schema_migrations).
+
+`project_sql` takes one parameter, `%(pids)s`, a uuid[] of project ids. It selects the table's key columns (`key`),
+`id` for most tables. `parents` lists the tables that must be restored first: every foreign key to another registry
+table, plus the targets of polymorphic references (approvals.subject_id). `restore_order()` sorts by them.
+
+Foreign keys that point back to the same table are self-references (executions.parent_execution_id,
+knowledge_revisions.supersedes, runs.replaced_by, sessions.merged_into): they are not in `parents`, a restore inserts
+such a table in dependency order itself or defers the constraint. There are no other cycles.
+
+Adding a table: add it here (the guard test fails until you do), with the SQL that selects its project's rows.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Literal
+
+Scope = Literal["project", "global", "excluded"]
+
+
+@dataclass(frozen=True)
+class Table:
+    scope: Scope
+    project_sql: str | None = None
+    parents: tuple[str, ...] = ()
+    key: tuple[str, ...] = ("id",)
+
+
+_P = "project_id = ANY(%(pids)s)"
+
+
+def _select(table: str, where: str, key: tuple[str, ...] = ("id",)) -> str:
+    return f"SELECT {', '.join(key)} FROM {table} WHERE {where}"
+
+
+def _direct(table: str, parents: tuple[str, ...] = (), key: tuple[str, ...] = ("id",)) -> Table:
+    """A table with its own project_id column."""
+    return Table("project", _select(table, _P, key), ("projects", *parents), key)
+
+
+def _via(table: str, parent: str, fk: str, parent_key: str = "id", *extra_parents: str,
+         key: tuple[str, ...] = ("id",)) -> Table:
+    """A child table: its rows are those whose `fk` points at a row of `parent` (itself selected by project)."""
+    sub = _PROJECT_SQL[parent]
+    inner = f"SELECT {parent_key} FROM ({sub}) AS p"
+    return Table("project", _select(table, f"{fk} IN ({inner})", key), (parent, *extra_parents), key)
+
+
+# The SQL that selects each parent's rows, reused by its children. (Parents with a project_id column first.)
+_PROJECT_SQL: dict[str, str] = {}
+
+
+def _reg(name: str, table: Table) -> Table:
+    _PROJECT_SQL[name] = table.project_sql  # type: ignore[assignment]
+    return table
+
+
+TABLES: dict[str, Table] = {}
+
+
+def _add(name: str, table: Table) -> None:
+    TABLES[name] = _reg(name, table)
+
+
+# ---- global and excluded ----------------------------------------------------------------------------------------
+_add("users", Table("global"))  # bundled only when a bundled row references the user
+_add("schema_migrations", Table("excluded", key=("version",)))  # each database has its own schema history
+_add("assay_meta", Table("excluded", key=("key",)))  # per-database facts (db_uid): every database keeps its own
+
+# ---- projects and tables with their own project_id --------------------------------------------------------------
+_add("projects", Table("project", "SELECT id FROM projects WHERE id = ANY(%(pids)s)"))
+_add("sessions", _direct("sessions", ("users",)))  # merged_into is a self-reference
+_add("agent_runs", _direct("agent_runs", ("sessions", "users")))
+_add("sources", _direct("sources", ("users", "sessions", "agent_runs")))
+_add("areas", _direct("areas"))
+_add("knowledge_items", _direct("knowledge_items", ("areas",)))
+_add("questions", _direct("questions", ("users", "knowledge_revisions", "sessions", "agent_runs")))
+_add("tests", _direct("tests", ("users",)))
+_add("explorations", _direct("explorations", ("users", "sessions")))
+_add("frontier_entries", _direct("frontier_entries", ("areas", "explorations")))
+_add("test_sets", _direct("test_sets", ("users", "areas")))
+_add("test_plans", _direct("test_plans", ("users",)))
+_add("executions", _direct("executions", ("users",)))  # parent_execution_id is a self-reference
+_add("area_suggestions", _direct("area_suggestions", ("areas", "tests", "users")))
+_add("bugs", _direct("bugs", ("users", "sessions", "agent_runs")))
+_add("trial_rounds", _direct("trial_rounds", ("explorations", "users")))
+_add("refs", _direct("refs", ("users",)))  # polymorphic from/to, but the row itself carries project_id
+_add("credentials", _direct("credentials", ("users",), ("project_id", "alias")))  # aliases and names, never values
+_add("artifacts", _direct("artifacts", ("sessions",)))
+_add("flag_states", _direct("flag_states", ("runs", "users")))
+_add("evidence", _direct("evidence", ("runs", "agent_runs")))  # project_id since migration 0029; run_id may be null
+
+# ---- children reached through a parent ---------------------------------------------------------------------------
+_add("area_revisions", _via("area_revisions", "areas", "area_id", "id", "users"))
+_add("knowledge_revisions", _via("knowledge_revisions", "knowledge_items", "item_id", "id",
+                                 "users", "sessions", "agent_runs"))  # supersedes is a self-reference
+_add("citations", _via("citations", "knowledge_revisions", "revision_id", "id", "sources",
+                       key=("revision_id", "source_id", "quote")))  # no primary key: the natural key
+_add("question_links", _via("question_links", "questions", "question_id", "id", "sources", "knowledge_items",
+                            key=("question_id", "source_id", "knowledge_item_id")))  # no primary key; the two targets
+#                                                                                    are alternatives and may be null
+_add("test_versions", _via("test_versions", "tests", "test_id", "id", "users", "sessions", "agent_runs"))
+_add("test_version_knowledge", _via("test_version_knowledge", "test_versions", "test_version_id", "id",
+                                    "knowledge_revisions",
+                                    key=("test_version_id", "knowledge_revision_id")))
+# runs have no project_id: test_versions -> tests
+_add("runs", _via("runs", "test_versions", "test_version_id", "id", "users", "execution_items", "trial_rounds",
+                  "sessions", "agent_runs"))  # replaced_by is a self-reference; execution_items hold no run reference
+_add("run_steps", _via("run_steps", "runs", "run_id", "id", key=("run_id", "step")))
+_add("bug_runs", _via("bug_runs", "bugs", "bug_id", "id", "runs", "users", key=("bug_id", "run_id")))
+_add("bug_tests", _via("bug_tests", "bugs", "bug_id", "id", "tests", key=("bug_id", "test_id")))
+_add("test_areas", _via("test_areas", "tests", "test_id", "id", "areas", "users", key=("test_id", "area_id")))
+_add("test_area_events", _via("test_area_events", "tests", "test_id", "id", "areas", "users"))
+_add("test_set_members", _via("test_set_members", "test_sets", "set_id", "id", "tests", "users",
+                              key=("set_id", "test_id")))
+_add("test_plan_entries", _via("test_plan_entries", "test_plans", "plan_id", "id", "users",
+                               key=("plan_id", "kind", "ref_id")))
+_add("test_plan_links", _via("test_plan_links", "test_plans", "plan_id", "id", key=("plan_id", "tracker_key")))
+_add("execution_items", _via("execution_items", "executions", "execution_id", "id", "tests", "test_versions",
+                             "test_plans"))
+_add("execution_plans", _via("execution_plans", "executions", "execution_id", "id", "test_plans",
+                             key=("execution_id", "plan_id")))
+_add("trial_round_tests", _via("trial_round_tests", "trial_rounds", "round_id", "id", "tests",
+                               key=("round_id", "test_id")))
+_add("frontier_sources", _via("frontier_sources", "frontier_entries", "entry_id", "id", "sources",
+                              key=("entry_id", "source_id")))
+_add("session_events", _via("session_events", "sessions", "session_id", "id", "users", "agent_runs"))
+_add("artifact_versions", _via("artifact_versions", "artifacts", "artifact_id", "id", "users", "agent_runs"))
+_add("artifact_posts", _via("artifact_posts", "artifact_versions", "artifact_version_id", "id", "users"))
+
+# Polymorphic and doubly-keyed tables.
+# approvals.subject_id has no foreign key; the kinds written are 'test_version' (a test_versions id) and
+# 'area_action_policy' / 'area_review' (an areas id).
+_add("approvals", Table(
+    "project",
+    "SELECT id FROM approvals WHERE subject_id IN ("
+    f"SELECT id FROM test_versions WHERE test_id IN ({_PROJECT_SQL['tests']}) "
+    f"UNION SELECT id FROM areas WHERE {_P})",
+    ("users", "test_versions", "areas")))
+# gate_approvals hang off a session or an exploration (either may be null).
+_add("gate_approvals", Table(
+    "project",
+    f"SELECT id FROM gate_approvals WHERE session_id IN ({_PROJECT_SQL['sessions']}) "
+    f"OR exploration_id IN ({_PROJECT_SQL['explorations']})",
+    ("sessions", "explorations", "users")))
+
+# ---- evidence bytes: through evidence.sha256; a blob shared by two projects goes into both bundles -------------------
+_add("evidence_blobs", Table(
+    "project",
+    "SELECT sha256 FROM evidence_blobs WHERE sha256 IN (SELECT sha256 FROM evidence WHERE project_id = ANY(%(pids)s))",
+    ("evidence",), ("sha256",)))  # no foreign key to evidence, but the bytes are restored with its rows
+_add("evidence_blob_chunks", Table(
+    "project",
+    "SELECT sha256, seq FROM evidence_blob_chunks WHERE sha256 IN "
+    "(SELECT sha256 FROM evidence WHERE project_id = ANY(%(pids)s))",
+    ("evidence_blobs",), ("sha256", "seq")))
+
+# schema_migrations is a table; the views are derived and rebuilt by the migrations.
+EXCLUDED: frozenset[str] = frozenset({"schema_migrations", "assay_meta", "refs_all", "knowledge_current"})
+
+
+def restore_order() -> list[str]:
+    """Every bundled table (not excluded) after all of its parents; ties broken by name, so the order is stable."""
+    names = sorted(n for n, t in TABLES.items() if t.scope != "excluded")
+    done: list[str] = []
+    seen: set[str] = set()
+    visiting: set[str] = set()
+
+    def visit(n: str) -> None:
+        if n in seen:
+            return
+        if n in visiting:
+            raise ValueError(f"table registry has a parent cycle at {n}")
+        visiting.add(n)
+        for p in sorted(TABLES[n].parents):
+            if TABLES[p].scope != "excluded":
+                visit(p)
+        visiting.discard(n)
+        seen.add(n)
+        done.append(n)
+
+    for n in names:
+        visit(n)
+    return done

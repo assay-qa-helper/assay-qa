@@ -1,6 +1,6 @@
 from assay import evidence_sweep
 from assay.cli import arg, command
-from assay.cli._common import backend
+from assay.cli._common import PROJECT_ARG, backend, project_key
 
 
 @command("evidence", "sweep",
@@ -27,3 +27,25 @@ def attach(args):
         raise Invalid("pass exactly one of a file or --network")
     return late_attach.attach(backend(), args.run_id, Path(args.file).expanduser() if args.file else None,
                               args.step, args.kind, args.label, network=args.network)
+
+
+@command("evidence", "add",
+         help="Store a file as evidence that belongs to no run (e.g. an explorer screenshot); link it with "
+              "`question open --evidence`.",
+         args=[arg("file"), arg("--label", required=True), arg("--kind", default=None), PROJECT_ARG,
+               arg("--agent-run", default=None, help="the agent run this evidence comes from (subagents only)"),
+               arg("--id-only", action="store_true", help="print only the evidence id (for `E=$(assay evidence add …)`)")])
+def add(args):
+    from pathlib import Path
+    ev = backend().add_loose_evidence(project_key(args), Path(args.file).expanduser(), args.label, args.kind,
+                                      agent_run_id=args.agent_run)
+    if args.id_only:
+        return {"_plain": str(ev.id)}
+    return {"evidence": ev.to_dict()}
+
+
+@command("evidence", "sync",
+         help="Copy evidence bytes held only in this machine's cache into the database; lists what is lost.",
+         args=[PROJECT_ARG])
+def sync(args):
+    return backend().sync_evidence(getattr(args, "project", None))

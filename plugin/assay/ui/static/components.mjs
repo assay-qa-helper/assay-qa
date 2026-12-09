@@ -340,6 +340,97 @@ export function copyRunCommand(subject, environments) {
   return openDialog(RunCommandBody, { subject, environments: environments || [] });
 }
 
+// ---- evidence: thumbnails, the strip under a question and its viewer (shared with the run page) ----
+
+export function kindOf(ev) {
+  if (ev.media_type.startsWith("image/")) return "image";
+  if (ev.media_type.startsWith("video/")) return "video";
+  if (/console/i.test(ev.label)) return "console";
+  if (/network|har\b|requests/i.test(ev.label)) return "network";
+  return "file";
+}
+
+// A screenshot thumbnail; it opens the viewer at this image.
+export function Shot({ ev, onOpen, title }) {
+  const src = fileUrl(`/api/evidence/${enc(ev.id)}`);
+  return html`<figure class="shot"><button type="button" class="shot-btn" title=${title || ev.label}
+      onClick=${() => onOpen && onOpen(ev)}>
+    <img src=${src} alt=${ev.label} loading="lazy" /><span class="muted small">${ev.label}</span></button></figure>`;
+}
+
+// The title of an evidence item: its label, plus "step N" when it belongs to a step.
+export function evidenceTitle(ev) {
+  return ev.step !== null && ev.step !== undefined ? `${ev.label} (step ${ev.step})` : ev.label;
+}
+
+// A plain full-screen viewer over images: previous/next, Esc closes.
+export function EvidenceViewer({ items, start, onClose }) {
+  const [at, setAt] = useState(Math.min(Math.max(start || 0, 0), items.length - 1));
+  const go = (d) => setAt((i) => Math.min(Math.max(i + d, 0), items.length - 1));
+  useEffect(() => {
+    const onKey = (e) => {
+      if (e.key === "ArrowRight") go(1);
+      else if (e.key === "ArrowLeft") go(-1);
+      else if (e.key === "Escape") onClose();
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, []);
+  const ev = items[at];
+  if (!ev) return null;
+  return html`<div class="carousel" role="dialog" aria-modal="true" aria-label="Evidence">
+    <div class="carousel-bar"><span class="muted small">Evidence ${at + 1} of ${items.length}</span>
+      <button type="button" class="btn" onClick=${onClose}>Close</button></div>
+    <div class="carousel-stage">
+      <button type="button" class="btn" aria-label="Previous evidence" disabled=${at === 0} onClick=${() => go(-1)}>‹</button>
+      <img src=${fileUrl(`/api/evidence/${enc(ev.id)}`)} alt=${ev.label} />
+      <button type="button" class="btn" aria-label="Next evidence" disabled=${at === items.length - 1}
+        onClick=${() => go(1)}>›</button>
+    </div>
+    <div class="carousel-caption"><b>${evidenceTitle(ev)}</b></div>
+  </div>`;
+}
+
+// The evidence behind a question: images as thumbnails, other kinds as labelled chips (page HTML opens the sandboxed
+// view in a tab of its own, never through /api/evidence), "+N more" expands the rest.
+export function EvidenceStrip({ items, max = 6 }) {
+  const [all, setAll] = useState(false);
+  const [viewer, setViewer] = useState(null);
+  if (!items || !items.length) return null;
+  const shown = all ? items : items.slice(0, max);
+  const images = items.filter((e) => e.media_type.startsWith("image/"));
+  const openShot = (ev) => setViewer(Math.max(0, images.findIndex((i) => i.id === ev.id)));
+  return html`<div class="evidence-strip">
+    ${shown.map((ev) => {
+      const title = evidenceTitle(ev);
+      if (ev.media_type.startsWith("image/")) return html`<${Shot} key=${ev.id} ev=${ev} title=${title} onOpen=${openShot} />`;
+      const href = ev.kind === "page_html" ? fileUrl(`/api/evidence/${enc(ev.id)}/view`) : fileUrl(`/api/evidence/${enc(ev.id)}`);
+      return html`<a key=${ev.id} class="chip" href=${href} target="_blank" rel="noopener" title=${title}>
+        ${ev.kind === "page_html" ? "Page HTML" : kindOf(ev)}: ${ev.label}</a>`;
+    })}
+    ${!all && items.length > max ? html`<button type="button" class="chip" onClick=${() => setAll(true)}>+${items.length - max} more</button>` : null}
+    ${viewer !== null ? html`<${EvidenceViewer} items=${images} start=${viewer} onClose=${() => setViewer(null)} />` : null}
+  </div>`;
+}
+
+// ---- the database badge in the top bar ----
+
+export function dbHost(url) {
+  const rest = String(url || "").replace(/^[a-z+]+:\/\//i, "").replace(/^[^@/]*@/, "");
+  return rest.split(/[:/]/)[0];
+}
+
+function DbBadge() {
+  const db = useFetch(`/api/db`);
+  if (db.error && !db.data) return html`<span class="error" title=${db.error.message}>DB: unavailable</span>`;
+  if (!db.data) return null;
+  const d = db.data;
+  const mb = (n) => `${(n / (1024 * 1024)).toFixed(1)} MB`;
+  const tip = `schema ${d.schema_version}${d.latest_schema !== undefined ? ` of ${d.latest_schema}` : ""} · ${mb(d.size_bytes || 0)}`
+    + (d.blob_bytes ? ` (evidence ${mb(d.blob_bytes)})` : "");
+  return html`<span class="muted db-badge" title=${tip}>${d.mode === "remote" ? `DB: remote · ${dbHost(d.url)}` : "DB: local"}</span>`;
+}
+
 // ---- the project context the shell provides ----
 
 export const ProjectCtx = createContext({ key: null, name: null, environments: [], summary: null, user: null });
@@ -410,7 +501,8 @@ export function Shell({ project, tab, children }) {
             <b>${label}</b> <${TabCount} id=${id} summary=${summary} /></a>`)}
       </nav>` : null}
       <span class="spacer"></span>
-      ${user ? html`<span class="muted">${user} · local</span>` : null}
+      <${DbBadge} />
+      ${user ? html`<span class="muted">${user}</span>` : null}
     </header>
     <main>${sum.error && !sum.data ? html`<p class="error">${sum.error.message}</p>` : children}</main>
     <${NoticeHost} />

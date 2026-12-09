@@ -1,0 +1,172 @@
+"""Which database Assay uses: status, and switching between local and a remote Postgres.
+
+Mode is `remote` when `database_url` is set, else `local`. Switching validates the target first, never moves data and
+never falls back to the other database; `database_previous` remembers the previous setting (a URL, or "local")."""
+from __future__ import annotations
+
+import psycopg
+
+from assay import config
+from assay.errors import Invalid, Unavailable
+from assay.storage import migrate
+from assay.storage.db import Database
+
+# PostgreSQL 14 (server_version_num): the floor for gen_random_uuid() in core, DISTINCT ON and the JSON functions in use.
+MIN_SERVER_VERSION = 140000
+PREVIOUS_PASSWORD_ALIAS = "database-previous-password"
+CONNECT_TIMEOUT = 10  # seconds, for validation connections
+
+
+def redact(uri: str | None) -> str:
+    """user@host:port/db, never a password."""
+    if not uri:
+        return "local"
+    try:
+        p = psycopg.conninfo.conninfo_to_dict(uri)
+    except Exception:
+        return "(unparsable database url)"
+    host = (p.get("host") or "localhost").split(",")[0]
+    if host.startswith("/"):
+        host = "localhost"  # a unix socket directory
+    user = p.get("user")
+    port = (p.get("port") or "5432").split(",")[0]
+    return f"{user + '@' if user else ''}{host}:{port}/{p.get('dbname') or user or 'postgres'}"
+
+
+def _db_status(db: Database, mode: str) -> dict:
+    with db.connect() as conn:
+        version = conn.execute("show server_version").fetchone()["server_version"]
+        has = lambda t: conn.execute("select to_regclass(%s) as r", (t,)).fetchone()["r"] is not None  # noqa: E731
+        schema = conn.execute("select coalesce(max(version), 0) as v from schema_migrations").fetchone()["v"] \
+            if has("schema_migrations") else 0
+        projects = conn.execute("select count(*) as n from projects").fetchone()["n"] if has("projects") else 0
+        size = conn.execute("select pg_database_size(current_database()) as n").fetchone()["n"]
+        blob = conn.execute("select coalesce(sum(size_bytes), 0)::bigint as n from evidence_blobs").fetchone()["n"] \
+            if has("evidence_blobs") else 0
+    return {"mode": mode, "url": redact(db.uri), "server_version": version, "schema_version": int(schema),
+            "latest_schema": migrate._migrations()[-1][0], "projects": int(projects), "size_bytes": int(size),
+            "blob_bytes": int(blob)}
+
+
+def status(cfg: dict, db: Database | None = None) -> dict:
+    """The status of the configured database; with `db`, of that already-open one (the UI's own connection)."""
+    if db is None:
+        return _db_status(Database.open(cfg), "remote" if cfg.get("database_url") else "local")
+    # The mode describes the database actually read, whatever the config says now.
+    return _db_status(db, "local" if _is_local_uri(db.uri) else "remote")
+
+
+def _is_local_uri(uri: str) -> bool:
+    """True for the local pgserver, which listens on a unix socket only (`postgresql://…@/db?host=/socket/dir`; the
+    socket directory is not always the data directory). Any URL with a network host is remote."""
+    from urllib.parse import parse_qs, urlsplit
+
+    parts = urlsplit(uri)
+    host = (parse_qs(parts.query).get("host") or [""])[0]
+    return not parts.hostname and host.startswith("/")
+
+
+def _check(db: Database, mode: str) -> dict:
+    """The checks a target must pass; raises Invalid naming the failing one. No migration, nothing left behind."""
+    step = "connect"
+    try:
+        conn_cm = db.connect()
+        conn = conn_cm.__enter__()
+    except Unavailable as exc:
+        raise Invalid(f"check 'connect' failed for {redact(db.uri)}: {exc}") from exc
+    try:
+        try:
+            step = "server version"
+            num = int(conn.execute("select current_setting('server_version_num') as v").fetchone()["v"])
+            if num < MIN_SERVER_VERSION:
+                raise Invalid(f"check 'server version' failed: PostgreSQL {num} is older than the required "
+                              f"{MIN_SERVER_VERSION} (PostgreSQL {MIN_SERVER_VERSION // 10000})")
+            step = "schema version"
+            has = conn.execute("select to_regclass('schema_migrations') as r").fetchone()["r"] is not None
+            newest = conn.execute("select coalesce(max(version), 0) as v from schema_migrations").fetchone()["v"] \
+                if has else 0
+            latest = migrate._migrations()[-1][0]
+            if newest > latest:
+                raise Invalid(f"check 'schema version' failed: this database (schema {newest}) is newer than this "
+                              f"Assay (schema {latest}); update Assay")
+            step = "create temp table"
+            conn.execute("create temp table assay_probe (x int)")
+            conn.rollback()
+        except psycopg.Error as exc:
+            conn.rollback()
+            raise Invalid(f"check '{step}' failed: {exc}") from exc
+    finally:
+        conn_cm.__exit__(None, None, None)
+    return _db_status(db, mode)
+
+
+def validate(url: str) -> dict:
+    """Open the target without migrating it and check it; returns its status or raises Invalid. The password is the
+    one in the URL; without one, libpq falls back to PGPASSWORD or ~/.pgpass."""
+    clean, pw = config.split_database_password(url)
+    return _check(Database(clean, pw, connect_timeout=CONNECT_TIMEOUT), "remote")
+
+
+def _current(cfg: dict) -> str:
+    return cfg.get("database_url") or "local"
+
+
+def use(target: str, url: str | None = None, allow_missing_evidence: bool = False) -> dict:
+    if target not in ("local", "remote", "previous"):
+        raise Invalid("target must be local, remote or previous")
+    cfg = config.load()
+    current = _current(cfg)
+    current_pw = config.stored_secret(config.DB_PASSWORD_ALIAS) if cfg.get("database_url") else None
+    if target == "remote":
+        if not url:
+            raise Invalid("db use remote needs --url")
+        new, new_pw = config.split_database_password(url)
+    elif target == "local":
+        new, new_pw = "local", None
+    else:
+        new = cfg.get("database_previous")
+        if not new:
+            raise Invalid("there is no previous database setting to return to")
+        new_pw = config.stored_secret(PREVIOUS_PASSWORD_ALIAS) if new != "local" else None
+    skipped = None
+    if new != "local":
+        # Decision 8: leave the old database holding every evidence blob this machine has cached.
+        from assay.backend import get_backend
+
+        try:
+            missing = get_backend(cfg).sync_evidence()["missing"]
+        except Unavailable as exc:
+            if not allow_missing_evidence:
+                raise Invalid("the current database is unreachable, so its evidence cannot be synced; run `assay db "
+                              "use local` first, or pass --allow-missing-evidence to switch anyway (evidence that "
+                              f"exists only in the unreachable database stays there): {exc}") from exc
+            missing, skipped = [], f"the current database is unreachable: {exc}"
+        if missing and not allow_missing_evidence:
+            lines = ", ".join(f"{m['evidence_id']} ({m['path']})" for m in missing[:10])
+            raise Invalid(f"{len(missing)} evidence row(s) have no bytes in the current database or this machine's "
+                          f"cache: {lines}; pass --allow-missing-evidence to switch anyway")
+        # The password follows the URL: only the one that came with the target is used to validate it.
+        after = _check(Database(new, new_pw, connect_timeout=CONNECT_TIMEOUT), "remote")
+    else:
+        after = _check(Database.open({**cfg, "database_url": None}), "local")
+    result_from = redact(current) if current != "local" else "local"
+    if new != current:
+        # Every check passed. Secrets go first: a crash between the writes leaves the old URL with the new password
+        # (the next `db status` fails to connect and the switch can be rerun), never a new URL with the old password.
+        _put_secret(PREVIOUS_PASSWORD_ALIAS, current_pw)
+        _put_secret(config.DB_PASSWORD_ALIAS, new_pw)
+        config.set_value("database_previous", current)
+        config.set_value("database_url", None if new == "local" else new)
+    elif new_pw and new_pw != current_pw:
+        _put_secret(config.DB_PASSWORD_ALIAS, new_pw)  # same URL, rotated password
+    result = {"from": result_from, "to": after}
+    if skipped:
+        result["sync_skipped"] = skipped
+    return result
+
+
+def _put_secret(alias: str, value: str | None) -> None:
+    if value:
+        config.set_secret(alias, value)
+    else:
+        config.delete_secret(alias)

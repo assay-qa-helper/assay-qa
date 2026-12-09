@@ -366,6 +366,53 @@ def project_summary(svc, project: str) -> dict:
         }
 
 
+_QUESTION_EVIDENCE = """
+    with qs as (select id, project_id from questions where id = any(%(ids)s::uuid[])),
+    found as (
+      select qs.id as qid, 'question' as via, e.id as eid, null::integer as ref_step
+      from qs join refs_all ra on ra.from_kind = 'question' and ra.from_id = qs.id and ra.to_kind = 'evidence'
+      join evidence e on e.id = ra.to_id
+      where e.project_id = qs.project_id
+      union all
+      select qs.id, 'run', e.id, ra.to_step
+      from qs join refs_all ra on ra.from_kind = 'question' and ra.from_id = qs.id and ra.to_kind = 'run'
+      join evidence e on e.run_id = ra.to_id
+      where e.project_id = qs.project_id
+      union all
+      select qs.id, 'source', e.id, null::integer
+      from qs join refs_all ql on ql.from_kind = 'question' and ql.from_id = qs.id and ql.to_kind = 'source'
+      join refs_all se on se.from_kind = 'source' and se.from_id = ql.to_id and se.to_kind = 'evidence'
+      join evidence e on e.id = se.to_id
+      where e.project_id = qs.project_id
+    )
+    select f.qid, f.via, e.id, e.label, e.media_type, e.kind, e.step, e.run_id
+    from found f join evidence e on e.id = f.eid
+    order by f.qid,
+             case f.via when 'question' then 0 when 'run' then 1 else 2 end,
+             coalesce(e.step = f.ref_step, false) desc, e.step nulls last, e.created_at, e.id"""
+
+
+def question_evidence(conn, question_ids) -> dict:
+    """{question id: [{id, label, media_type, kind, step, run_id, via}]} for many questions in one query. Evidence
+    reached three ways: the question refs it (`question`), the question refs its run (`run`: the evidence at the
+    ref's step first, then by step), or the question is about a source that refs it (`source`). Each evidence shows
+    once, under the first way; only evidence of the question's own project counts."""
+    ids = [str(i) for i in question_ids]
+    out = {i: [] for i in ids}
+    if not ids:
+        return out
+    seen = set()
+    for r in conn.execute(_QUESTION_EVIDENCE, {"ids": ids}):
+        key = (str(r["qid"]), r["id"])
+        if key in seen:
+            continue
+        seen.add(key)
+        out[str(r["qid"])].append({"id": str(r["id"]), "label": r["label"], "media_type": r["media_type"],
+                                   "kind": r["kind"], "step": r["step"],
+                                   "run_id": str(r["run_id"]) if r["run_id"] else None, "via": r["via"]})
+    return out
+
+
 def approvals(svc, project: str) -> dict:
     with svc.db.connect() as conn:
         _project(conn, project)
@@ -386,6 +433,7 @@ def approvals(svc, project: str) -> dict:
             select qs.id, qs.text, qs.created_at, u.name as author
             from questions qs join projects p on p.id = qs.project_id join users u on u.id = qs.author_id
             where p.key = %s and qs.status = 'open' order by qs.created_at""", (project,)).fetchall()
+        q_evidence = question_evidence(conn, [r["id"] for r in questions])
         areas = conn.execute("""
             select * from (
               select distinct on (r.area_id) a.key, a.seq, r.version, r.name, r.description, pa.key as parent,
@@ -402,7 +450,8 @@ def approvals(svc, project: str) -> dict:
             where p.key = %s and b.status = 'draft' order by b.seq""", (project,)).fetchall()
     def clean(rows, drop=()):
         return [_plain({k: v for k, v in r.items() if k not in drop}) for r in rows]
-    return {"tests": clean(tests, ("seq", "status")), "knowledge": clean(knowledge), "questions": clean(questions),
+    return {"tests": clean(tests, ("seq", "status")), "knowledge": clean(knowledge),
+            "questions": [{**q, "evidence": q_evidence[str(q["id"])]} for q in clean(questions)],
             "areas": clean(areas, ("seq", "status")), "area_suggestions": suggestions, "bugs": clean(bugs)}
 
 
@@ -1181,6 +1230,7 @@ _SIMPLE_LABELS = {  # kind -> sql giving (id, key, title, status) for ids
                "where id = any(%s)",
     "question": "select id, null::text as key, text as title, status from questions where id = any(%s)",
     "source": "select id, null::text as key, title, kind as status from sources where id = any(%s)",
+    "evidence": "select id, null::text as key, label as title, media_type as status from evidence where id = any(%s)",
     "bug": "select id, key, summary as title, status from bugs where id = any(%s)",
     "execution": "select id, key, title, status from executions where id = any(%s)",
     "area": """select distinct on (a.id) a.id, a.key, r.name as title, r.status from areas a
@@ -1358,6 +1408,7 @@ def session_page(svc, key: str) -> dict:
     with svc.db.connect() as conn:
         qrows = conn.execute("""select id, text, status, resolution from questions where session_id = %s
                                 order by created_at""", (session.id,)).fetchall()
+        q_evidence = question_evidence(conn, [q["id"] for q in qrows])
         proposals = _proposals(conn, session.id)
         timeline = _timeline(conn, session.id)
         now = sessions_now(conn, [session.id])[session.id]
@@ -1367,7 +1418,7 @@ def session_page(svc, key: str) -> dict:
     for q in qrows:
         refs = all_refs[q["id"]]
         questions.append({"id": q["id"], "text": q["text"], "status": q["status"], "resolution": q["resolution"],
-                          "refs": refs["from"] + refs["to"]})
+                          "refs": refs["from"] + refs["to"], "evidence": q_evidence[str(q["id"])]})
     page = {"session": session.to_dict(), "gates": {g: a.to_dict() for g, a in gates.items()},
             "known_gates": KNOWN_GATES, "artifacts": artifacts, "questions": questions,
             "proposals": [dict(p) for p in proposals], "timeline": timeline, "now": now}

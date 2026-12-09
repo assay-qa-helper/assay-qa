@@ -226,8 +226,16 @@ def _sessions(svc, project: str, q: dict) -> dict:
                           "created_by": s.created_by, "last_activity": _plain(s.updated_at)} for s in rows]}
 
 
+def _db_status(svc) -> dict:
+    """The database this UI is reading: mode, URL (redacted) and figures all from its own connection."""
+    from assay import config, dbswitch
+
+    return dbswitch.status(config.load(), svc.db)
+
+
 GET_ROUTES: list[tuple[str, Callable[..., Any]]] = [
     (r"/api/projects", lambda svc, q: {"projects": queries.projects_overview(svc), "user": svc.actor.name}),
+    (r"/api/db", lambda svc, q: _db_status(svc)),
     (rf"/api/p/{KEY}/summary", lambda svc, q, p: _summary(svc, p)),
     (rf"/api/p/{KEY}/tests", lambda svc, q, p: _search(svc, p, q)),
     (rf"/api/p/{KEY}/groups", lambda svc, q, p: {"groups": queries.group_counts(

@@ -36,6 +36,35 @@ def pg_uri(pg_data):
     srv.cleanup()
 
 
+@pytest.fixture(scope="session")
+def pg_uri_b(tmp_path_factory):
+    """A second, independent Postgres (its own data dir): the 'remote' of the acceptance tests."""
+    import pgserver
+
+    srv = pgserver.get_server(tmp_path_factory.mktemp("pg_b") / "data", cleanup_mode="stop")
+    yield srv.get_uri()
+    srv.cleanup()
+
+
+@pytest.fixture
+def db_b(pg_uri_b):
+    """Server B's database, emptied before and after the test (server A's `db` fixture never touches it)."""
+    from assay.storage.db import Database
+
+    def wipe():
+        with Database.open({"database_url": pg_uri_b}).connect() as conn:
+            tables = [r["tablename"] for r in conn.execute(
+                "select tablename from pg_tables where schemaname='public' "
+                "and tablename not in ('schema_migrations', 'assay_meta')")]
+            if tables:
+                conn.execute("truncate " + ", ".join(tables) + " cascade")
+
+    wipe()
+    database = Database.open({"database_url": pg_uri_b})
+    yield database
+    wipe()
+
+
 @pytest.fixture
 def db(pg_uri):
     from assay.storage.db import Database

@@ -6,7 +6,7 @@ import { useEffect, useRef, useState } from "./vendor/htm-preact-standalone.mjs"
 import { getText, fileUrl, post } from "./api.mjs";
 import {
   html, enc, when, plural, useFetch, useGuard, Loading, Shell, openDialog, notify, verdictClass,
-  ExportButton,
+  ExportButton, kindOf, Shot,
 } from "./components.mjs";
 import { BugChip } from "./pages-bugs.mjs";
 import { RefChip } from "./refs.mjs";
@@ -19,13 +19,7 @@ export function words(s) {
   return String(s || "").replace(/_/g, " ");
 }
 
-export function kindOf(ev) {
-  if (ev.media_type.startsWith("image/")) return "image";
-  if (ev.media_type.startsWith("video/")) return "video";
-  if (/console/i.test(ev.label)) return "console";
-  if (/network|har\b|requests/i.test(ev.label)) return "network";
-  return "file";
-}
+export { kindOf, Shot };
 
 function stepClass(status) {
   if (status === "passed") return "ok";
@@ -35,12 +29,7 @@ function stepClass(status) {
 
 // ---- evidence ----
 
-// A screenshot thumbnail; it opens the carousel at this image.
-export function Shot({ ev, onOpen }) {
-  const src = fileUrl(`/api/evidence/${enc(ev.id)}`);
-  return html`<figure class="shot"><button type="button" class="shot-btn" onClick=${() => onOpen && onOpen(ev)}>
-    <img src=${src} alt=${ev.label} loading="lazy" /><span class="muted small">${ev.label}</span></button></figure>`;
-}
+// (the screenshot thumbnail, `Shot`, and `kindOf` live in components.mjs, shared with the question evidence strips)
 
 // ---- the screenshot carousel ----
 

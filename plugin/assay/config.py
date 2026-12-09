@@ -18,6 +18,7 @@ DEFAULTS: dict[str, Any] = {
     "active_project": None,
     "browser_driver": None,
     "database_url": None,
+    "database_previous": None,
     "secrets": {"provider": "file"},
 }
 ALLOWED: dict[str, tuple | None] = {
@@ -27,6 +28,7 @@ ALLOWED: dict[str, tuple | None] = {
     "active_project": None,
     "browser_driver": ("mcp", "cli", None),
     "database_url": None,
+    "database_previous": None,  # the previous database_url, or the word "local"; written by `assay db use`
     "secrets.provider": ("file",),
     "ui.base_url": None,  # an http(s):// address, or None (checked in set_value)
 }

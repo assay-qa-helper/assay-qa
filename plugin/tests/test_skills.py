@@ -455,6 +455,20 @@ def test_failure_matching_planned_knowledge_is_a_test_change_not_a_bug():
     assert "**test needs change**, not a" in triage
 
 
+def test_explorer_attaches_question_evidence():
+    text = (PLUGIN / "skills/explorer/SKILL.md").read_text(encoding="utf-8")
+    assert "assay evidence add" in text and "--evidence" in text
+    assert "evidence evidence:" in text  # the observation link
+    assert "credential form" in text and "Never attach" in text
+
+
+def test_no_skill_asks_for_an_inline_interpreter():
+    for doc in [*DOCS, *PLUGIN.glob("assay/templates/**/*.md")]:
+        text = doc.read_text(encoding="utf-8")
+        assert "python3 -c" not in text and "python -c" not in text, doc
+    assert "--id-only" in _skill("explorer")
+
+
 def test_executor_precondition_is_data_issue():
     text = _skill("test-executor")
     assert "an unmet precondition is never `fail`" in text.lower()
