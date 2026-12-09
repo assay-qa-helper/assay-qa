@@ -406,3 +406,35 @@ def test_state_and_secrets_files_are_never_evidence(svc, run, project, tmp_path)
             svc.add_loose_evidence("ACME", target, "x")
         with pytest.raises(Invalid, match="state or secrets"):
             svc.add_evidence(str(run.id), target, "x")
+
+
+def test_put_from_a_stream_keeps_chunk_boundaries(db, monkeypatch):
+    """A readable stream (a bundle member) is stored chunk by chunk, with the same boundaries as bytes, and
+    refused when it does not hash to the name."""
+    import hashlib
+    import io
+
+    from assay.errors import Invalid
+    from assay.storage import blobs
+
+    monkeypatch.setattr(blobs, "CHUNK_BYTES", 10)
+
+    class Trickle(io.RawIOBase):  # returns at most 3 bytes per read, like a decompressing stream may
+        def __init__(self, data):
+            self._b = io.BytesIO(data)
+
+        def readable(self):
+            return True
+
+        def read(self, n=-1):
+            return self._b.read(min(n, 3) if n and n > 0 else 3)
+
+    data = bytes(range(25))
+    sha = hashlib.sha256(data).hexdigest()
+    with db.connect() as conn:
+        assert blobs.put(conn, sha, Trickle(data)) is True
+        chunks = [bytes(r["data"]) for r in conn.execute(
+            "select data from evidence_blob_chunks where sha256 = %s order by seq", (sha,))]
+        assert chunks == [data[:10], data[10:20], data[20:]]
+    with pytest.raises(Invalid), db.connect() as conn:
+        blobs.put(conn, hashlib.sha256(b"other").hexdigest(), Trickle(data))

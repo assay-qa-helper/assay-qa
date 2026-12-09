@@ -7,6 +7,7 @@ import os
 import re
 import tempfile
 from pathlib import Path
+from typing import BinaryIO
 
 from assay import paths
 from assay.errors import Invalid, NotFound
@@ -29,20 +30,35 @@ def has(conn, sha256: str) -> bool:
     return conn.execute("select 1 from evidence_blobs where sha256 = %s", (sha256,)).fetchone() is not None
 
 
-def _pieces(src: Path | bytes):
+def _pieces(src: Path | bytes | BinaryIO):
     if isinstance(src, (bytes, bytearray, memoryview)):
         view = memoryview(src)
         for i in range(0, len(view), CHUNK_BYTES):
             yield view[i:i + CHUNK_BYTES]
+        return
+    if hasattr(src, "read"):  # a stream (a bundle member): read one chunk at a time, never the whole
+        while chunk := _read_full(src):
+            yield chunk
         return
     with Path(src).open("rb") as fh:
         while chunk := fh.read(CHUNK_BYTES):
             yield chunk
 
 
-def put(conn, sha256: str, src: Path | bytes) -> bool:
-    """Store the bytes under their sha256. True when new bytes were stored, False when the blob already existed.
-    Chunks go in before the blob row (the chunk FK is deferred to commit)."""
+def _read_full(fh) -> bytes:
+    """Up to CHUNK_BYTES from a stream, so chunks have the same boundaries whatever the stream's read sizes."""
+    buf = bytearray()
+    while len(buf) < CHUNK_BYTES:
+        part = fh.read(CHUNK_BYTES - len(buf))
+        if not part:
+            break
+        buf += part
+    return bytes(buf)
+
+
+def put(conn, sha256: str, src: Path | bytes | BinaryIO) -> bool:
+    """Store the bytes under their sha256 (from a path, bytes or a readable stream). True when new bytes were stored,
+    False when the blob already existed. Chunks go in before the blob row (the chunk FK is deferred to commit)."""
     if has(conn, sha256):
         return False
     seq = size = 0

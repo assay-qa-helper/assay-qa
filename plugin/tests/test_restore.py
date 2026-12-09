@@ -1,0 +1,375 @@
+"""assay restore: verify the bundle, guard the schema and the target, restore in one transaction, verify, roll back."""
+from __future__ import annotations
+
+import hashlib
+import json
+import shutil
+import zipfile
+
+import psycopg
+import pytest
+
+from assay import paths
+from assay.bundle.backup import backup
+from assay.bundle.restore import restore
+from assay.errors import QAError
+from assay.storage import blobs, registry
+from assay.storage.db import Database
+from test_phase5_e2e import PNG_A, _other_database
+
+_B = "assay_restore_b"
+
+
+@pytest.fixture(scope="module")
+def db_b_uri(pg_uri):
+    with psycopg.connect(pg_uri, autocommit=True) as admin:
+        admin.execute(f"drop database if exists {_B} with (force)")
+        admin.execute(f"create database {_B}")
+    uri = _other_database(pg_uri, _B)
+    yield uri
+    with psycopg.connect(pg_uri, autocommit=True) as admin:
+        admin.execute(f"drop database if exists {_B} with (force)")
+
+
+@pytest.fixture
+def svc_b(db_b_uri):
+    from assay.service import Service
+
+    database = Database.open({"database_url": db_b_uri})
+    with database.connect() as conn:
+        tables = [r["tablename"] for r in conn.execute(
+            "select tablename from pg_tables where schemaname='public' "
+            "and tablename not in ('schema_migrations', 'assay_meta')")]
+        conn.execute("truncate " + ", ".join(tables) + " cascade")
+    return Service.for_local_user(database, "tester")
+
+
+def _pids(db, *keys):
+    with db.connect() as conn:
+        return [r["id"] for r in conn.execute("select id from projects where key = any(%s)", (list(keys),))]
+
+
+def _counts(db, *keys) -> dict:
+    """Rows per project table for the projects `keys`, by the registry's project_sql."""
+    pids = _pids(db, *keys)
+    with db.connect() as conn:
+        return {name: conn.execute(f"select count(*) n from ({t.project_sql}) s", {"pids": pids}).fetchone()["n"]
+                for name, t in registry.TABLES.items() if t.scope == "project"}
+
+
+def _all_counts(db) -> dict:
+    with db.connect() as conn:
+        return {n: conn.execute(f"select count(*) n from {n}").fetchone()["n"]
+                for n, t in registry.TABLES.items() if n not in registry.EXCLUDED}
+
+
+def _blob_hashes(db) -> dict:
+    with db.connect() as conn:
+        out = {}
+        for b in conn.execute("select sha256, chunk_count from evidence_blobs").fetchall():
+            h = hashlib.sha256()
+            for seq in range(b["chunk_count"]):
+                h.update(conn.execute("select data from evidence_blob_chunks where sha256 = %s and seq = %s",
+                                      (b["sha256"], seq)).fetchone()["data"])
+            out[b["sha256"]] = h.hexdigest()
+        return out
+
+
+def _seed_acme(svc, db, tmp_path):
+    """ACME with a row in every table, plus a real loose evidence file."""
+    from tests.test_registry import _populate
+
+    svc.create_project("ACME", "Acme", {})
+    shared = b"a screenshot"
+    with db.connect() as conn:
+        pid = _pids(db, "ACME")[0]
+        _populate(conn, pid, svc.actor.id, hashlib.sha256(shared).hexdigest(), shared)
+    f = tmp_path / "shot.png"
+    f.write_bytes(PNG_A)
+    return svc.add_loose_evidence("ACME", f, "a shot")
+
+
+def _bundle(svc, db, tmp_path):
+    ev = _seed_acme(svc, db, tmp_path)
+    out = tmp_path / "acme.assay"
+    manifest = backup(svc, out, ["ACME"], False)
+    return out, manifest, ev
+
+
+def _rewrite(src, dst, member=None, manifest=None):
+    """Copy a bundle, transforming one member's bytes (member(name, data) -> data) and the manifest dict."""
+    with zipfile.ZipFile(src) as zin, zipfile.ZipFile(dst, "w", zipfile.ZIP_DEFLATED) as zout:
+        doc = json.loads(zin.read("manifest.json"))
+        for info in zin.infolist():
+            if info.filename == "manifest.json":
+                continue
+            data = zin.read(info.filename)
+            if member:
+                new = member(info.filename, data)
+                if new != data:
+                    doc["parts"][info.filename] = {**doc["parts"][info.filename],
+                                                   "sha256": hashlib.sha256(new).hexdigest(), "bytes": len(new)}
+                    data = new
+            zout.writestr(info.filename, data)
+        if manifest:
+            manifest(doc)
+        zout.writestr("manifest.json", json.dumps(doc))
+    return dst
+
+
+def test_restore_into_empty_db_round_trip(svc, db, svc_b, tmp_path):
+    out, manifest, ev = _bundle(svc, db, tmp_path)
+    result = restore(svc_b, out)
+    assert result["dry_run"] is False and result["replaced"] is None
+    assert [p["key"] for p in result["projects"]] == ["ACME"]
+    assert result["blobs"] == manifest["blobs"]["count"]
+    a, b = _counts(db, "ACME"), _counts(svc_b.db, "ACME")
+    for table, n in manifest["counts"].items():
+        if table != "users":
+            assert b[table] == n == a[table], table
+    assert {s: h for s, h in _blob_hashes(svc_b.db).items()} == {s: s for s in _blob_hashes(svc_b.db)}
+    assert set(_blob_hashes(svc_b.db)) == set(_blob_hashes(db))
+    with db.connect() as conn, svc_b.db.connect() as conn_b:
+        uid_a = conn.execute("select uid from projects where key = 'ACME'").fetchone()["uid"]
+        assert conn_b.execute("select uid from projects where key = 'ACME'").fetchone()["uid"] == uid_a
+    shutil.rmtree(paths.evidence_dir(), ignore_errors=True)
+    path, media = svc_b.evidence_file(ev.id)
+    assert path.read_bytes() == PNG_A
+
+
+def test_restore_refuses_non_empty(svc, db, svc_b, tmp_path):
+    out, _, _ = _bundle(svc, db, tmp_path)
+    restore(svc_b, out)
+    before = _all_counts(svc_b.db)
+    with pytest.raises(QAError, match=r"--replace-project ACME --confirm ACME"):
+        restore(svc_b, out)
+    assert _all_counts(svc_b.db) == before
+    # the same uid, confirmed: replaced in place
+    result = restore(svc_b, out, replace_project="ACME", confirm="ACME")
+    assert result["replaced"] == "ACME" and result.get("replaced_by_key_only") is False
+    assert _all_counts(svc_b.db) == before
+
+
+def test_replace_project_needs_matching_confirm(svc, db, svc_b, tmp_path):
+    out, _, _ = _bundle(svc, db, tmp_path)
+    restore(svc_b, out)
+    before = _all_counts(svc_b.db)
+    with pytest.raises(QAError, match="confirm"):
+        restore(svc_b, out, replace_project="ACME", confirm="ACMEX")
+    with pytest.raises(QAError, match="confirm"):
+        restore(svc_b, out, replace_project="ACME")
+    assert _all_counts(svc_b.db) == before
+
+
+def test_replace_project_leaves_other_projects(svc, db, svc_b, tmp_path):
+    from tests.test_registry import _populate
+
+    out, manifest, _ = _bundle(svc, db, tmp_path)
+    svc_b.create_project("ACME", "Old acme", {})
+    svc_b.open_question("ACME", "an old question")
+    svc_b.create_project("OTHER", "Other", {})
+    shared = b"a screenshot"  # the same bytes ACME's bundle carries: a blob both projects use
+    with svc_b.db.connect() as conn:
+        _populate(conn, _pids(svc_b.db, "OTHER")[0], svc_b.actor.id, hashlib.sha256(shared).hexdigest(), shared)
+    other_before = _counts(svc_b.db, "OTHER")
+    with pytest.raises(QAError, match="already exists"):
+        restore(svc_b, out)
+    result = restore(svc_b, out, replace_project="ACME", confirm="ACME")
+    assert result["replaced"] == "ACME" and result["replaced_by_key_only"] is True
+    assert _counts(svc_b.db, "OTHER") == other_before
+    b = _counts(svc_b.db, "ACME")
+    for table, n in manifest["counts"].items():
+        if table != "users":
+            assert b[table] == n, table
+    with svc_b.db.connect() as conn:
+        assert [r["name"] for r in conn.execute("select name from projects where key = 'ACME'")] == ["Acme"]
+        assert conn.execute("select count(*) n from questions where text = 'an old question'").fetchone()["n"] == 0
+
+
+def test_restore_refuses_newer_bundle(svc, db, svc_b, tmp_path):
+    out, manifest, _ = _bundle(svc, db, tmp_path)
+    newer = _rewrite(out, tmp_path / "newer.assay",
+                     manifest=lambda d: d.update(schema_version=manifest["schema_version"] + 1))
+    with pytest.raises(QAError, match="newer Assay"):
+        restore(svc_b, newer)
+    assert _counts(svc_b.db, "ACME")["projects"] == 0
+
+
+def test_restore_refuses_tampered_parts(svc, db, svc_b, tmp_path):
+    out, _, _ = _bundle(svc, db, tmp_path)
+    bad = tmp_path / "bad.assay"
+    with zipfile.ZipFile(out) as zin, zipfile.ZipFile(bad, "w") as zout:
+        for info in zin.infolist():
+            data = zin.read(info.filename)
+            zout.writestr(info.filename, data + b"\n" if info.filename == "tables/questions.jsonl" else data)
+    with pytest.raises(QAError, match="tables/questions.jsonl"):
+        restore(svc_b, bad)
+
+
+def test_restore_rolls_back_on_hash_mismatch(svc, db, svc_b, tmp_path):
+    out, _, _ = _bundle(svc, db, tmp_path)
+    before = _all_counts(svc_b.db)
+    blobs_before = set(_blob_hashes(svc_b.db))
+
+    def tamper(name, data):
+        return data[:-1] + bytes([data[-1] ^ 1]) if name.startswith("blobs/") else data
+
+    bad = _rewrite(out, tmp_path / "bad.assay", member=tamper)
+    with pytest.raises(QAError):
+        restore(svc_b, bad)
+    assert _counts(svc_b.db, "ACME")["projects"] == 0
+    assert set(_blob_hashes(svc_b.db)) == blobs_before
+    assert _all_counts(svc_b.db) == before
+
+
+def test_restore_refuses_bad_evidence_sha(svc, db, svc_b, tmp_path):
+    out, _, _ = _bundle(svc, db, tmp_path)
+
+    def bad_sha(name, data):
+        if name != "tables/evidence.jsonl":
+            return data
+        rows = [json.loads(line) for line in data.splitlines()]
+        rows[0]["sha256"] = "../../etc/passwd"
+        return b"".join(json.dumps(r).encode() + b"\n" for r in rows)
+
+    bad = _rewrite(out, tmp_path / "bad.assay", member=bad_sha)
+    with pytest.raises(QAError, match="sha256"):
+        restore(svc_b, bad)
+    assert _counts(svc_b.db, "ACME")["projects"] == 0
+
+
+def test_restore_refuses_unknown_column(svc, db, svc_b, tmp_path):
+    out, _, _ = _bundle(svc, db, tmp_path)
+
+    def extra(name, data):
+        if name != "tables/questions.jsonl":
+            return data
+        rows = [json.loads(line) for line in data.splitlines()]
+        rows[0]["evil"] = 1
+        return b"".join(json.dumps(r).encode() + b"\n" for r in rows)
+
+    with pytest.raises(QAError, match="evil"):
+        restore(svc_b, _rewrite(out, tmp_path / "bad.assay", member=extra))
+    assert _counts(svc_b.db, "ACME")["projects"] == 0
+
+
+def test_restore_never_writes_into_another_project(svc, db, svc_b, tmp_path):
+    """A hostile bundle whose question claims another project's id is rolled back."""
+    out, _, _ = _bundle(svc, db, tmp_path)
+    svc_b.create_project("OTHER", "Other", {})
+    other = str(_pids(svc_b.db, "OTHER")[0])
+    other_before = _counts(svc_b.db, "OTHER")
+
+    def move(name, data):
+        if name != "tables/questions.jsonl":
+            return data
+        rows = [json.loads(line) for line in data.splitlines()]
+        rows[0]["project_id"] = other
+        return b"".join(json.dumps(r).encode() + b"\n" for r in rows)
+
+    with pytest.raises(QAError):
+        restore(svc_b, _rewrite(out, tmp_path / "bad.assay", member=move))
+    assert _counts(svc_b.db, "OTHER") == other_before
+    assert _counts(svc_b.db, "ACME")["projects"] == 0
+
+
+def test_users_matched_by_name_or_created(svc, db, svc_b, tmp_path):
+    svc.create_project("ACME", "Acme", {})
+    with db.connect() as conn:
+        alice = conn.execute("insert into users (name, email, is_local) values ('alice', 'a@x.io', false) "
+                             "returning id").fetchone()["id"]
+    q = svc.open_question("ACME", "who wrote this?")
+    with db.connect() as conn:
+        conn.execute("update questions set author_id = %s where id = %s", (alice, q.id))
+    svc.open_question("ACME", "and this?")  # by tester
+    out = tmp_path / "acme.assay"
+    backup(svc, out, ["ACME"], False)
+    tester_b = svc_b.actor.id
+    assert tester_b != svc.actor.id
+    dry = restore(svc_b, out, dry_run=True)
+    assert dry["users"] == {"matched": 1, "created": 1}
+    result = restore(svc_b, out)
+    assert result["users"] == {"matched": 1, "created": 1}
+    with svc_b.db.connect() as conn:
+        rows = {r["text"]: (r["name"], r["email"], r["is_local"], r["uid"]) for r in conn.execute(
+            "select q.text, u.name, u.email, u.is_local, u.id as uid from questions q join users u on u.id = q.author_id")}
+        assert rows["and this?"][3] == tester_b
+        assert rows["who wrote this?"][:3] == ("alice", "a@x.io", False)
+        assert set(conn.execute("select * from users where name = 'alice'").fetchone()) == {
+            "id", "name", "email", "is_local", "created_at"}
+
+
+def test_dry_run_changes_nothing(svc, db, svc_b, tmp_path):
+    out, manifest, _ = _bundle(svc, db, tmp_path)
+    before = _all_counts(svc_b.db)
+    result = restore(svc_b, out, dry_run=True)
+    assert result["dry_run"] is True
+    assert result["counts"] == manifest["counts"]
+    assert [p["key"] for p in result["projects"]] == ["ACME"]
+    assert _all_counts(svc_b.db) == before
+
+
+def test_restore_cli(svc, db, run_cli, tmp_path):
+    """In place, through the CLI: refused without the flags, then ACME is replaced and OTHER untouched."""
+    out, manifest, _ = _bundle(svc, db, tmp_path)
+    svc.create_project("OTHER", "Other", {})
+    svc.open_question("OTHER", "other's question")
+    other_before = _counts(db, "OTHER")
+    acme_before = _counts(db, "ACME")
+    refused = run_cli("restore", out, ok=False)
+    assert "--replace-project ACME --confirm ACME" in json.dumps(refused)
+    dry = run_cli("restore", out, "--dry-run", "--replace-project", "ACME", "--confirm", "ACME")
+    assert dry["dry_run"] is True and dry["replaced"] == "ACME"
+    done = run_cli("restore", out, "--replace-project", "ACME", "--confirm", "ACME")
+    assert done["replaced"] == "ACME" and done["replaced_by_key_only"] is False
+    assert _counts(db, "OTHER") == other_before
+    assert _counts(db, "ACME") == acme_before
+    with db.connect() as conn:
+        for sha in conn.execute("select distinct sha256 from evidence").fetchall():
+            assert blobs.has(conn, sha["sha256"])
+
+
+def test_final_verification_catches_corrupt_stored_blob(svc, db, svc_b, tmp_path, monkeypatch):
+    """Bytes that went in wrong (whatever the cause) are caught by the recomputed hash, and nothing stays."""
+    from assay.bundle import restore as restore_mod
+
+    out, _, _ = _bundle(svc, db, tmp_path)
+    before = _all_counts(svc_b.db)
+    def bad_put(conn, sha, src):  # stores other bytes under the name, as a broken store would
+        conn.execute("insert into evidence_blob_chunks (sha256, seq, data) values (%s, 0, 'not the bytes')", (sha,))
+        conn.execute("insert into evidence_blobs (sha256, size_bytes, chunk_count) values (%s, 13, 1)", (sha,))
+        return True
+
+    monkeypatch.setattr(restore_mod.blobs, "put", bad_put)
+    with pytest.raises(QAError, match="does not hash"):
+        restore(svc_b, out)
+    assert _all_counts(svc_b.db) == before
+
+
+def test_count_mismatch_rolls_back(svc, db, svc_b, tmp_path):
+    out, manifest, _ = _bundle(svc, db, tmp_path)
+    before = _all_counts(svc_b.db)
+    bad = _rewrite(out, tmp_path / "bad.assay",
+                   manifest=lambda d: d["counts"].update(questions=d["counts"]["questions"] + 1))
+    with pytest.raises(QAError, match="verification failed.*questions"):
+        restore(svc_b, bad)
+    assert _all_counts(svc_b.db) == before
+
+
+def test_self_references_inserted_parents_first(svc, db, svc_b, tmp_path, monkeypatch):
+    """One row per statement: an execution whose id sorts first but points at a later one still goes in."""
+    from assay.bundle import restore as restore_mod
+
+    svc.create_project("ACME", "Acme", {})
+    pid = _pids(db, "ACME")[0]
+    with db.connect() as conn:
+        conn.execute("insert into executions (id, project_id, key, seq, title, environment, created_by) values "
+                     "('ffffffff-0000-0000-0000-000000000000', %s, 'ACME-E2', 2, 'p', 'qa', %s)", (pid, svc.actor.id))
+        conn.execute("insert into executions (id, project_id, key, seq, title, environment, created_by, "
+                     "parent_execution_id) values ('00000000-0000-0000-0000-000000000001', %s, 'ACME-E1', 1, 'c', "
+                     "'qa', %s, 'ffffffff-0000-0000-0000-000000000000')", (pid, svc.actor.id))
+    out = tmp_path / "acme.assay"
+    backup(svc, out, ["ACME"], False)
+    monkeypatch.setattr(restore_mod, "BATCH", 1)
+    restore(svc_b, out)
+    assert _counts(svc_b.db, "ACME")["executions"] == 2
