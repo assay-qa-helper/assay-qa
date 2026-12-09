@@ -674,3 +674,10 @@ def test_subagent_cannot_decide_knowledge():
                 "assay kb activate X --version 3"]:
         assert not decide(bash(cmd, **SUB)).allow, cmd
         assert decide(bash(cmd)).allow, cmd
+
+
+def test_subagent_may_log_phase():
+    for cmd in ["assay session phase ACME-12 exploration --step 'survey' --agent-run r1",
+                "assay session phase ACME-12 exploration --done"]:
+        assert decide(bash(cmd, **SUB)).allow, cmd
+    assert not decide(bash("assay session close ACME-12", **SUB)).allow
