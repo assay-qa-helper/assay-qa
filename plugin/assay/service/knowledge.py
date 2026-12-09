@@ -316,10 +316,34 @@ class KnowledgeMixin(ServiceBase):
                                 "order by r.version", (iid,)).fetchall()
             return [self._revision(conn, r) for r in rows]
 
+    def _current_for_story(self, conn, project_id, story_key: str | None) -> dict:
+        """{item_id: REV_SELECT row} of the project's current knowledge, each item's approved planned revision for
+        `story_key` replacing its current revision. Approved planned = pending, planned for the story and confirmed;
+        a planned revision whose `supersedes` is no longer the current revision is stale (or already activated)
+        and is not used."""
+        cur = {r["item_id"]: r for r in conn.execute(
+            REV_SELECT + " where i.project_id = %s and r.id in (select id from knowledge_current)",
+            (project_id,)).fetchall()}
+        if story_key:
+            for p in conn.execute(
+                    REV_SELECT + " where i.project_id = %s and r.pending and r.planned_for = %s and r.status = 'confirmed'"
+                    " order by r.version", (project_id, story_key)).fetchall():
+                c = cur.get(p["item_id"])
+                if c is not None and p["supersedes"] == c["id"]:
+                    cur[p["item_id"]] = p
+        return cur
+
     def list_knowledge(self, project: str, type: str | None = None, status: str | None = None,
-                       area: str | None = None) -> list[KnowledgeRevision]:
+                       area: str | None = None, for_story: str | None = None) -> list[KnowledgeRevision]:
+        """The project's current knowledge. With `for_story`, the planned knowledge approved for that story replaces
+        the current revision of its items (the story's own view of the product)."""
         with self.db.connect() as conn:
-            self._project_row(conn, project)
+            pid = self._project_row(conn, project)["id"]
+            if for_story:
+                rows = [r for r in self._current_for_story(conn, pid, for_story).values()
+                        if (type is None or r["type"] == type) and (status is None or r["status"] == status)
+                        and (area is None or r["area_key"] == area)]
+                return [self._revision(conn, r) for r in sorted(rows, key=lambda r: r["title"])]
             rows = conn.execute(f"""select * from ({REV_SELECT} where r.id in (select id from knowledge_current)) cur
                                     where project_key = %s
                                       and (%s::text is null or type = %s) and (%s::text is null or status = %s)

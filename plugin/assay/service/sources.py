@@ -54,9 +54,9 @@ class SourcesMixin(ServiceBase):
         sql = """
         with q as (select websearch_to_tsquery('simple', %(q)s) as q),
         cur as (
-          select distinct on (r.item_id) r.* from knowledge_revisions r
+          select r.* from knowledge_current r
           join knowledge_items i on i.id = r.item_id join projects p on p.id = i.project_id
-          where p.key = %(p)s order by r.item_id, r.version desc)
+          where p.key = %(p)s)
         select 'source' as kind, s.id, s.title, left(s.content, 200) as snippet, ts_rank(s.tsv, q.q) as rank
           from sources s join projects p on p.id = s.project_id, q
           where p.key = %(p)s and s.tsv @@ q.q

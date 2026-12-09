@@ -24,11 +24,11 @@ S_SELECT = """select s.*, p.key as project_key, u.name as updated_by_name, cu.na
               from sessions s join projects p on p.id = s.project_id
               join users u on u.id = s.updated_by join users cu on cu.id = s.created_by
               left join lateral (select count(*) as n from questions where session_id = s.id and status = 'open') q on true
-              left join lateral (select count(*) as n from knowledge_revisions kr
-                                 where kr.item_id in (select item_id from knowledge_revisions where session_id = s.id)
-                                   and kr.status = 'proposed'
-                                   and kr.version = (select max(version) from knowledge_revisions
-                                                     where item_id = kr.item_id)) k on true
+              left join lateral (select (select count(*) from knowledge_current kc
+                                         where kc.item_id in (select item_id from knowledge_revisions where session_id = s.id)
+                                           and kc.status = 'proposed')
+                                        + (select count(*) from knowledge_revisions kp
+                                           where kp.session_id = s.id and kp.pending and kp.decided_at is null) as n) k on true
               left join lateral (select jsonb_agg(jsonb_build_object('agent', agent, 'item', item, 'id', id)
                                                   order by started_at) as runs
                                  from agent_runs where session_id = s.id and status = 'running') a on true

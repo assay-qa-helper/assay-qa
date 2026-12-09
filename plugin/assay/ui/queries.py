@@ -317,8 +317,8 @@ _DRAFTS = """select count(*) as n from (
                join projects p on p.id = t.project_id where p.key = %s order by v.test_id, v.version desc) x
              where status = 'draft'"""
 _PROPOSED = """select count(*) as n from (
-                 select distinct on (r.item_id) r.status from knowledge_revisions r join knowledge_items i on i.id = r.item_id
-                 join projects p on p.id = i.project_id where p.key = %s order by r.item_id, r.version desc) x
+                 select r.status from knowledge_current r join knowledge_items i on i.id = r.item_id
+                 join projects p on p.id = i.project_id where p.key = %s) x
                where status = 'proposed'"""
 _OPEN_Q = """select count(*) as n from questions qs join projects p on p.id = qs.project_id
              where p.key = %s and qs.status = 'open'"""
@@ -376,11 +376,11 @@ def approvals(svc, project: str) -> dict:
             where status = 'draft' order by seq""", (project,)).fetchall()
         knowledge = conn.execute("""
             select * from (
-              select distinct on (r.item_id) r.id, r.item_id, r.version, r.title, r.body, r.status, r.created_at,
+              select r.id, r.item_id, r.version, r.title, r.body, r.status, r.created_at,
                      i.type, a.key as area, u.name as author
-              from knowledge_revisions r join knowledge_items i on i.id = r.item_id join projects p on p.id = i.project_id
+              from knowledge_current r join knowledge_items i on i.id = r.item_id join projects p on p.id = i.project_id
               join users u on u.id = r.author_id left join areas a on a.id = i.area_id
-              where p.key = %s order by r.item_id, r.version desc) x
+              where p.key = %s) x
             where status = 'proposed' order by created_at""", (project,)).fetchall()
         questions = conn.execute("""
             select qs.id, qs.text, qs.created_at, u.name as author
@@ -497,10 +497,10 @@ def area_detail(svc, key: str) -> dict:
         # and how many of the project's items are in no area at all.
         knowledge = conn.execute(f"""
             select * from (
-              select distinct on (r.item_id) r.item_id, r.version, r.title, r.status, i.type, r.created_at,
+              select r.item_id, r.version, r.title, r.status, i.type, r.created_at,
                      a.key as area_key
-              from knowledge_revisions r join knowledge_items i on i.id = r.item_id join areas a on a.id = i.area_id
-              where i.area_id in ({_SUB_AREAS}) order by r.item_id, r.version desc) x
+              from knowledge_current r join knowledge_items i on i.id = r.item_id join areas a on a.id = i.area_id
+              where i.area_id in ({_SUB_AREAS})) x
             order by lower(title), item_id""", {"gkey": key, "project": area.project_key}).fetchall()
         no_area_knowledge = conn.execute("""
             select count(*) as n from knowledge_items i join projects p on p.id = i.project_id
@@ -542,8 +542,8 @@ def projects_overview(svc) -> list[dict]:
               (select count(*) from (select distinct on (v.test_id) v.status from test_versions v
                  join tests t on t.id = v.test_id where t.project_id = p.id order by v.test_id, v.version desc) x
                  where status = 'draft')
-              + (select count(*) from (select distinct on (r.item_id) r.status from knowledge_revisions r
-                 join knowledge_items i on i.id = r.item_id where i.project_id = p.id order by r.item_id, r.version desc) x
+              + (select count(*) from (select r.status from knowledge_current r
+                 join knowledge_items i on i.id = r.item_id where i.project_id = p.id) x
                  where status = 'proposed')
               + (select count(*) from questions qs where qs.project_id = p.id and qs.status = 'open')
               + (select count(*) from (select distinct on (r.area_id) r.status from area_revisions r
@@ -569,11 +569,11 @@ def projects_overview(svc) -> list[dict]:
 # tests whose latest version cites any revision of it.
 _KNOWLEDGE_CUR = """
 with cur as (
-  select distinct on (r.item_id) r.item_id, r.id, r.version, r.title, r.body, r.status, r.note, r.created_at,
+  select r.item_id, r.id, r.version, r.title, r.body, r.status, r.note, r.created_at,
          i.type, i.area_id, a.key as area_key, u.name as author
-  from knowledge_revisions r join knowledge_items i on i.id = r.item_id join projects p on p.id = i.project_id
+  from knowledge_current r join knowledge_items i on i.id = r.item_id join projects p on p.id = i.project_id
   join users u on u.id = r.author_id left join areas a on a.id = i.area_id
-  where p.key = %(project)s order by r.item_id, r.version desc
+  where p.key = %(project)s
 ), latest_tests as (
   select distinct on (v.test_id) v.id, v.test_id from test_versions v join tests t on t.id = v.test_id
   join projects p on p.id = t.project_id where p.key = %(project)s order by v.test_id, v.version desc
@@ -627,7 +627,8 @@ def knowledge_detail(svc, item_id: str) -> dict:
     """One knowledge item: its latest revision (body, structured part, citations with each source's title), every
     revision (oldest first) and the tests whose latest version cites it (and which revision)."""
     history = svc.knowledge_history(item_id)
-    latest = history[-1]
+    # the current revision is the latest one that is not a pending proposal
+    latest = next((h for h in reversed(history) if not h.pending), history[-1])
     with svc.db.connect() as conn:
         source_ids = list({c.source_id for c in latest.citations})
         titles = {str(r["id"]): r for r in conn.execute(
@@ -1076,8 +1077,8 @@ _SIMPLE_LABELS = {  # kind -> sql giving (id, key, title, status) for ids
     "execution": "select id, key, title, status from executions where id = any(%s)",
     "area": """select distinct on (a.id) a.id, a.key, r.name as title, r.status from areas a
                join area_revisions r on r.area_id = a.id where a.id = any(%s) order by a.id, r.version desc""",
-    "knowledge": """select distinct on (r.item_id) r.item_id as id, null::text as key, r.title, r.status
-                    from knowledge_revisions r where r.item_id = any(%s) order by r.item_id, r.version desc""",
+    "knowledge": """select r.item_id as id, null::text as key, r.title, r.status
+                    from knowledge_current r where r.item_id = any(%s)""",
     "test": """select distinct on (t.id) t.id, t.key, v.title, v.status from tests t
                join test_versions v on v.test_id = t.id where t.id = any(%s) order by t.id, v.version desc""",
     "artifact": """select distinct on (a.id) a.id, a.key, v.title, v.status from artifacts a
@@ -1179,12 +1180,20 @@ def _pr_checks(conn, sid) -> list[dict]:
 
 
 def _proposals(conn, sid) -> list[dict]:
-    """Knowledge items with a revision from this session whose latest revision is still proposed."""
-    return conn.execute("""select r.item_id, r.title, r.version, r.body, r.version as base_version, r.status
-                           from knowledge_revisions r
-                           where r.item_id in (select item_id from knowledge_revisions where session_id = %s)
-                             and r.version = (select max(version) from knowledge_revisions where item_id = r.item_id)
-                             and r.status = 'proposed' order by r.created_at""", (sid,)).fetchall()
+    """What this session left waiting: items it touched whose current revision is still proposed, and its pending
+    proposals nobody decided yet (those carry `pending`)."""
+    return conn.execute("""select * from (
+                             select r.item_id, r.title, r.version, r.body, r.version as base_version, r.status,
+                                    false as pending, r.created_at
+                             from knowledge_current r
+                             where r.item_id in (select item_id from knowledge_revisions where session_id = %s)
+                               and r.status = 'proposed'
+                             union all
+                             select r.item_id, r.title, r.version, r.body, r.version as base_version, r.status,
+                                    true as pending, r.created_at
+                             from knowledge_revisions r
+                             where r.session_id = %s and r.pending and r.decided_at is null) w
+                           order by created_at, version""", (sid, sid)).fetchall()
 
 
 def session_page(svc, key: str) -> dict:
@@ -1229,10 +1238,8 @@ def _session_output(svc, session) -> dict:
                                  and lv.version = (select max(version) from test_versions where test_id = t.id)
                                 where v.session_id = %s and v.version = 1 order by t.seq""", (session.id,)).fetchall()
         knowledge = conn.execute("""select r.item_id, i.type, r.title, r.version, r.status
-                                    from knowledge_revisions r join knowledge_items i on i.id = r.item_id
+                                    from knowledge_current r join knowledge_items i on i.id = r.item_id
                                     where r.item_id in (select item_id from knowledge_revisions where session_id = %s)
-                                      and r.version = (select max(version) from knowledge_revisions
-                                                       where item_id = r.item_id)
                                     order by r.created_at""", (session.id,)).fetchall()
         rounds = []
         for r in conn.execute("""select r.id, r.key, r.goal, r.environment, r.status, r.created_at

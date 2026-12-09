@@ -390,3 +390,92 @@ def test_activate_unapproved_planned_invalid(svc, project):
     v4 = svc.revise_knowledge(v2.item_id, 2, body="b")
     with pytest.raises(Invalid):  # pending but not planned
         svc.activate_planned(v2.item_id, v4.version)
+
+
+# ---------------------------------------------------------------- Task 3: current knowledge everywhere
+from assay.ui import queries  # noqa: E402
+
+
+def test_pending_proposal_invisible_as_current(svc, project):
+    area = svc.propose_area("ACME", "Notebooks")
+    v2 = _rule(svc, area=area.key)
+    run = _agent_run(svc)
+    v3 = svc.revise_knowledge(v2.item_id, 2, body="zorblax body", agent_run_id=run.id)
+    assert v3.pending
+    assert [k.version for k in svc.list_knowledge("ACME", status="confirmed")] == [2]
+    assert svc.list_knowledge("ACME", status="proposed") == []
+    kinds = {h.kind for h in svc.search("ACME", "body")}
+    assert "knowledge" in kinds
+    assert not [h for h in svc.search("ACME", "zorblax") if h.kind == "knowledge"]
+    listed = queries.knowledge_list(svc, "ACME")
+    assert [k["version"] for k in listed["knowledge"]] == [2]
+    assert listed["counts"]["confirmed"] == 1 and listed["counts"]["proposed"] == 0
+    assert queries.knowledge_detail(svc, str(v2.item_id))["item"]["version"] == 2
+    assert svc.get_session("ACME-1").waiting["proposed_knowledge"] == 1
+    props = queries.session_page(svc, "ACME-1")["proposals"]
+    assert [(p["version"], p["pending"]) for p in props] == [(3, True)]
+    # the area review reads current: nothing proposed, nothing blocked
+    r = svc.review_area(area.key)
+    assert r["knowledge"] == {} and r["blocked"] == []
+    svc.reject_proposal(v2.item_id, 3, reason="no")
+    assert svc.get_session("ACME-1").waiting["proposed_knowledge"] == 0
+    assert queries.session_page(svc, "ACME-1")["proposals"] == []
+
+
+def _planned(svc, story="ACME-12"):
+    v2 = _rule(svc)
+    svc.revise_knowledge(v2.item_id, 2, body="planned body", planned_for=story)
+    svc.accept_proposal(v2.item_id, 3, planned=True)
+    return v2
+
+
+def test_planned_overlay_only_in_story_session(svc, project):
+    v2 = _planned(svc)
+    assert [(k.version, k.body) for k in svc.list_knowledge("ACME", for_story="ACME-12")] == [(3, "planned body")]
+    assert [k.version for k in svc.list_knowledge("ACME")] == [2]
+    assert [k.version for k in svc.list_knowledge("ACME", for_story="ACME-13")] == [2]
+    assert [k.version for k in svc.list_knowledge("ACME", status="confirmed", for_story="ACME-12")] == [3]
+    # a planned revision that is not approved yet, or was activated, is not overlaid
+    svc.activate_planned(v2.item_id, 3)
+    assert [k.version for k in svc.list_knowledge("ACME", for_story="ACME-12")] == [4]
+
+
+def test_planned_overlay_goes_stale_when_current_moves(svc, project):
+    v2 = _planned(svc)
+    svc.revise_knowledge(v2.item_id, 2, body="other", status="confirmed")  # v4 current; planned v3 is stale
+    assert [k.version for k in svc.list_knowledge("ACME", for_story="ACME-12")] == [4]
+
+
+def test_unapproved_planned_not_overlaid(svc, project):
+    v2 = _rule(svc)
+    svc.revise_knowledge(v2.item_id, 2, body="planned body", planned_for="ACME-12")
+    assert [k.version for k in svc.list_knowledge("ACME", for_story="ACME-12")] == [2]
+
+
+def test_review_context_uses_overlay_in_story_session(svc, project):
+    area = svc.propose_area("ACME", "Notebooks")
+    r1 = svc.propose_knowledge("ACME", "domain_rule", "Rule", "body", [], area=area.key)  # current v1, proposed
+    svc.revise_knowledge(r1.item_id, 1, body="planned body", planned_for="ACME-12")
+    svc.accept_proposal(r1.item_id, 2, planned=True)
+    s12 = svc.open_session("ACME", "ACME-12", "A", "analysis")
+    s13 = svc.open_session("ACME", "ACME-13", "A", "analysis")
+    # in ACME-12 the approved planned rule is what the reviewer sees: confirmed, nothing waiting
+    assert svc.review_area(area.key, session=s12.key)["knowledge"] == {}
+    seen = svc.review_area(area.key, session=s13.key)["knowledge"]
+    assert [i["version"] for i in seen["domain_rule"]] == [1]
+    assert [i["version"] for i in svc.review_area(area.key)["knowledge"]["domain_rule"]] == [1]
+
+
+def test_bulk_confirm_with_a_pending_revision_beside_the_proposed(svc, project):
+    area = svc.propose_area("ACME", "Notebooks")
+    r1 = svc.propose_knowledge("ACME", "domain_rule", "Rule", "body", [], area=area.key)
+    svc.revise_knowledge(r1.item_id, 1, body="later", planned_for="ACME-12")  # pending v2
+    out = svc.confirm_area_review(area.key, 1)
+    assert out["confirmed"] == [str(r1.item_id)]
+    assert [k.version for k in svc.list_knowledge("ACME")] == [3]
+
+
+def test_cli_kb_list_for_story(run_cli, svc, project):
+    _planned(svc)
+    assert [k["version"] for k in run_cli("kb", "list", "--project", "ACME", "--for-story", "ACME-12")["knowledge"]] == [3]
+    assert [k["version"] for k in run_cli("kb", "list", "--project", "ACME")["knowledge"]] == [2]

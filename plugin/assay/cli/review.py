@@ -2,9 +2,9 @@ from assay.cli import arg, command
 from assay.cli._common import backend
 
 
-@command("review", "area", help="What exploration proposed for an area, grouped for one review", args=[arg("key")])
+@command("review", "area", help="What exploration proposed for an area, grouped for one review", args=[arg("key"), arg("--session", help="a story's session: its approved planned knowledge stands in for current")])
 def area(args):
-    return backend().review_area(args.key)
+    return backend().review_area(args.key, args.session)
 
 
 @command("review", "confirm", help="Confirm an area and its proposed knowledge in one decision (user only)",

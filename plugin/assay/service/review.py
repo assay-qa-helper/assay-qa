@@ -17,9 +17,8 @@ class ReviewMixin(ServiceBase):
     def _review_blocked(self, conn, area_id) -> dict[str, str]:
         """Proposed or disputed items of the area that a bulk confirm must skip, with the reason."""
         blocked = {}
-        for r in conn.execute("""select distinct on (r.item_id) r.item_id, r.status from knowledge_revisions r
-                                 join knowledge_items i on i.id = r.item_id where i.area_id = %s
-                                 order by r.item_id, r.version desc""", (area_id,)):
+        for r in conn.execute("""select r.item_id, r.status from knowledge_current r
+                                 join knowledge_items i on i.id = r.item_id where i.area_id = %s""", (area_id,)):
             if r["status"] == "disputed":
                 blocked[str(r["item_id"])] = "disputed"
         for r in conn.execute("""select distinct ql.knowledge_item_id from question_links ql
@@ -28,17 +27,22 @@ class ReviewMixin(ServiceBase):
             blocked.setdefault(str(r["knowledge_item_id"]), "linked to an open question")
         # An item that cites a source an open question is about rests on contested evidence.
         for r in conn.execute("""select distinct cur.item_id from (
-                                   select distinct on (r.item_id) r.id, r.item_id from knowledge_revisions r
-                                   join knowledge_items i on i.id = r.item_id where i.area_id = %s
-                                   order by r.item_id, r.version desc) cur
+                                   select r.id, r.item_id from knowledge_current r
+                                   join knowledge_items i on i.id = r.item_id where i.area_id = %s) cur
                                  join citations c on c.revision_id = cur.id
                                  join question_links ql on ql.source_id = c.source_id
                                  join questions q on q.id = ql.question_id where q.status = 'open'""", (area_id,)):
             blocked.setdefault(str(r["item_id"]), "cites a source an open question is about")
         return blocked
 
-    def review_area(self, area_key: str) -> dict:
+    def review_area(self, area_key: str, session: str | None = None) -> dict:
+        """The area as a reviewer sees it. In a story's session (`session`), the knowledge planned and approved for
+        that story stands in for the current revisions; anywhere else the review reads plain current knowledge."""
         area = self.get_area(area_key)
+        story = None
+        if session:
+            s = self.get_session(session)
+            story = s.subject_ref if s.subject_kind == "story" else None
         with self.db.connect() as conn:
             reviewed_at = conn.execute("select clock_timestamp() as t").fetchone()["t"]
             area_id = conn.execute("select id from areas where key = %s", (area_key,)).fetchone()["id"]
@@ -52,7 +56,7 @@ class ReviewMixin(ServiceBase):
                 left join frontier_entries f on f.id = fs.entry_id
                 where q.status = 'open' and (i.area_id = %s or f.area_id = %s)""", (area_id, area_id)).fetchall()
         grouped, blocked_items = {}, []
-        for k in self.list_knowledge(area.project_key, area=area_key):
+        for k in self.list_knowledge(area.project_key, area=area_key, for_story=story):
             if k.status == "confirmed":
                 continue
             item = {"id": str(k.item_id), "version": k.version, "title": k.title, "status": k.status,
@@ -89,9 +93,9 @@ class ReviewMixin(ServiceBase):
             if current.status == "retired":
                 raise Invalid(f"area {area_key} is retired; it takes no more changes")
             blocked = self._review_blocked(conn, area_row["id"])
-            items = conn.execute("""select distinct on (r.item_id) r.* from knowledge_revisions r
-                                    join knowledge_items i on i.id = r.item_id where i.area_id = %s
-                                    order by r.item_id, r.version desc""", (area_row["id"],)).fetchall()
+            items = conn.execute("""select r.* from knowledge_current r
+                                    join knowledge_items i on i.id = r.item_id where i.area_id = %s""",
+                                 (area_row["id"],)).fetchall()
             confirmed, skipped = [], []
             for r in sorted(items, key=lambda x: x["created_at"]):
                 iid = str(r["item_id"])
@@ -108,7 +112,9 @@ class ReviewMixin(ServiceBase):
                     continue
                 conn.execute("select id from knowledge_items where id = %s for update", (r["item_id"],))
                 rev = self._revision(conn, conn.execute(REV_SELECT + " where r.id = %s", (r["id"],)).fetchone())
-                self._insert_revision(conn, r["item_id"], rev.version + 1, rev.title, rev.body, "confirmed",
+                top = conn.execute("select max(version) as v from knowledge_revisions where item_id = %s",
+                                   (r["item_id"],)).fetchone()["v"]
+                self._insert_revision(conn, r["item_id"], top + 1, rev.title, rev.body, "confirmed",
                                       rev.citations, supersedes=rev.id, structured=rev.structured)
                 confirmed.append(iid)
             if current.status != "confirmed":

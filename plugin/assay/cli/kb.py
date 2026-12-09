@@ -98,10 +98,12 @@ def proposals(args):
     return {"proposals": [r.to_dict() for r in backend().open_proposals(args.item)]}
 
 
-@command("kb", "list", help="List current knowledge", args=[PROJECT_ARG, arg("--type"), arg("--status"), arg("--area")])
+@command("kb", "list", help="List current knowledge",
+         args=[PROJECT_ARG, arg("--type"), arg("--status"), arg("--area"),
+               arg("--for-story", metavar="KEY", help="show the knowledge planned and approved for this story in place of current")])
 def list_(args):
     return {"knowledge": [r.to_dict() for r in backend().list_knowledge(project_key(args), args.type, args.status,
-                                                                         args.area)]}
+                                                                         args.area, for_story=args.for_story)]}
 
 
 @command("kb", "history", help="All revisions of a knowledge item", args=[arg("item")])
