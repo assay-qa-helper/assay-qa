@@ -5,12 +5,13 @@ from __future__ import annotations
 import re
 from datetime import date
 
-from assay.errors import Invalid
 from assay.service.knowledge import REV_SELECT
-from assay.service.runs import FAILING
 
 DUP_TRGM = 0.6
 DUP_LEXEME = 0.6
+MAX_DUP_PAIRS = 200
+# Step statuses that mean the rule's expectation was not met; blocked, error and the like say nothing about the rule.
+RULE_FAILURE_STATUSES = ("assertion_failed", "mismatch")
 DONE_STATUSES = ("done", "closed", "resolved", "released", "fixed")
 STATUS_LINE = re.compile(r"^Status:\s*(.+?)\s*$", re.M)
 
@@ -32,31 +33,52 @@ def _snapshot_done(src) -> bool:
 
 
 class KbCheckMixin:
-    def _kb_duplicates(self, conn, pid, method: str) -> list[dict]:
+    def _kb_duplicate_rows(self, conn, pid, method: str):
         if method == "trgm":
-            sim, floor = "similarity(a.title || ' ' || a.body, b.title || ' ' || b.body)", DUP_TRGM
+            conn.execute("select set_limit(%s)", (DUP_TRGM,))
+            sim = "similarity(a.txt, b.txt)"
+            pre = "a.txt % b.txt"
+            floor = DUP_TRGM
         else:
             a_, b_ = "tsvector_to_array(a.tsv)", "tsvector_to_array(b.tsv)"
             sim = (f"(cardinality(array(select unnest({a_}) intersect select unnest({b_})))::float8"
                    f" / nullif(cardinality(array(select unnest({a_}) union select unnest({b_}))), 0))")
+            pre = f"{a_} && {b_}"
             floor = DUP_LEXEME
-        rows = conn.execute(f"""
-            with cur as (select c.item_id, c.title, c.body, c.tsv, i.type, i.area_id
+        return conn.execute(f"""
+            with cur as (select c.item_id, c.title || ' ' || coalesce(c.body, '') as txt, c.tsv, i.type, i.area_id
                          from knowledge_current c join knowledge_items i on i.id = c.item_id
                          where i.project_id = %s and c.status <> 'disputed')
             select a.item_id as a, b.item_id as b, a.type, ar.key as area, {sim}::float8 as similarity
             from cur a join cur b on a.item_id < b.item_id and a.type = b.type and a.area_id is not distinct from b.area_id
                  left join areas ar on ar.id = a.area_id
-            where {sim} >= %s order by similarity desc, a.item_id, b.item_id""", (pid, floor)).fetchall()
-        out = []
-        for r in rows:
-            linked = conn.execute("""select 1 from refs where rel = 'duplicates' and from_kind = 'knowledge'
+            where {pre} and {sim} >= %s order by similarity desc, a.item_id, b.item_id limit %s""",
+                            (pid, floor, MAX_DUP_PAIRS + 1)).fetchall()
+
+    def _kb_duplicates(self, conn, pid, method: str) -> tuple[list[dict], bool, str]:
+        """(pairs, truncated, method actually used). A trgm failure falls back to the lexeme method."""
+        rows = None
+        if method == "trgm":
+            try:
+                with conn.transaction():
+                    rows = self._kb_duplicate_rows(conn, pid, "trgm")
+            except Exception:
+                method = "lexeme"
+        if rows is None:
+            rows = self._kb_duplicate_rows(conn, pid, "lexeme")
+        truncated = len(rows) > MAX_DUP_PAIRS
+        rows = rows[:MAX_DUP_PAIRS]
+        linked = set()
+        if rows:
+            ids = list({r[k] for r in rows for k in ("a", "b")})
+            for x in conn.execute("""select from_id, to_id from refs where rel = 'duplicates' and from_kind = 'knowledge'
                                        and to_kind = 'knowledge' and project_id = %s
-                                       and ((from_id = %s and to_id = %s) or (from_id = %s and to_id = %s))""",
-                                  (pid, r["a"], r["b"], r["b"], r["a"])).fetchone()
-            out.append({"a": str(r["a"]), "b": str(r["b"]), "type": r["type"], "area": r["area"],
-                        "similarity": round(r["similarity"], 3), "already_linked": bool(linked)})
-        return out
+                                       and from_id = any(%s) and to_id = any(%s)""", (pid, ids, ids)):
+                linked.add(frozenset((x["from_id"], x["to_id"])))
+        out = [{"a": str(r["a"]), "b": str(r["b"]), "type": r["type"], "area": r["area"],
+                "similarity": round(r["similarity"], 3), "already_linked": frozenset((r["a"], r["b"])) in linked}
+               for r in rows]
+        return out, truncated, method
 
     def _approved_planned(self, conn, pid) -> list[dict]:
         """Approved planned revisions that still matter: pending, planned for a story, confirmed, not stale and not
@@ -77,6 +99,7 @@ class KbCheckMixin:
         the planned change showing: it is returned in the second list instead."""
         runs = conn.execute("""
             select distinct on (t.id) t.id as test_id, t.key as test_key, r.id as run_id, r.verdict, r.session_id,
+                   r.test_version_id,
                    v.steps, s.subject_ref, s.story_key
             from runs r join test_versions v on v.id = r.test_version_id join tests t on t.id = v.test_id
                  left join sessions s on s.id = r.session_id
@@ -94,22 +117,20 @@ class KbCheckMixin:
             bad = []
             for st in conn.execute("select step, status from run_steps where run_id = %s order by step",
                                    (run["run_id"],)):
-                if st["status"] in FAILING and 1 <= st["step"] <= len(steps) \
+                if st["status"] in RULE_FAILURE_STATUSES and 1 <= st["step"] <= len(steps) \
                         and (steps[st["step"] - 1].get("basis") or "rule") == "rule":
                     bad.append(st["step"])
             if not bad:
                 continue
             items = [r["item_id"] for r in conn.execute("""
                 select distinct kr.item_id from test_version_knowledge k
-                  join test_versions tv on tv.id = k.test_version_id
                   join knowledge_revisions kr on kr.id = k.knowledge_revision_id
                   join knowledge_current c on c.item_id = kr.item_id
-                where tv.test_id = %s and c.status <> 'disputed' order by kr.item_id""", (run["test_id"],))]
+                where k.test_version_id = %s and c.status <> 'disputed' order by kr.item_id""",
+                                                         (run["test_version_id"],))]
             stories = {run["subject_ref"], run["story_key"]} - {None}
             for item in items:
                 for step in bad:
-                    entry = {"item": str(item), "kind": "run", "test": run["test_key"], "run": str(run["run_id"]),
-                             "step": step, "ref": None}
                     own = [p for p in plans.get(item, []) if p["planned_for"] in stories]
                     if own:
                         p = own[0]
@@ -117,7 +138,8 @@ class KbCheckMixin:
                                      "flag": p["planned_flag"], "signal": "seen_in_run", "test": run["test_key"],
                                      "run": str(run["run_id"]), "step": step})
                     else:
-                        contradictions.append(entry)
+                        contradictions.append({"item": str(item), "kind": "run", "test": run["test_key"],
+                                               "run": str(run["run_id"]), "step": step, "ref": None})
         return contradictions, seen
 
     def _kb_ref_contradictions(self, conn, pid) -> list[dict]:
@@ -137,7 +159,11 @@ class KbCheckMixin:
                  join sources s on s.id = ci.source_id
                  join sources n on n.project_id = s.project_id and n.origin = s.origin and n.id <> s.id
                                    and n.created_at > s.created_at
-            where i.project_id = %s and c.status = 'confirmed' and s.origin <> ''
+            where i.project_id = %s and c.status = 'confirmed' and coalesce(s.origin, '') <> ''
+              and not exists (select 1 from sources n2 where n2.project_id = n.project_id and n2.origin = n.origin
+                              and n2.created_at > n.created_at)
+              and not exists (select 1 from citations c2 join sources s2 on s2.id = c2.source_id
+                              where c2.revision_id = c.id and s2.origin = s.origin and s2.created_at >= n.created_at)
             order by c.item_id, n.created_at desc, s.created_at""", (pid,)).fetchall()
         flagged = set()
         for r in rows:
@@ -171,15 +197,14 @@ class KbCheckMixin:
         with self.db.connect() as conn:
             pid = self._project_row(conn, project)["id"]
             installed = _trgm_installed(conn)
-            if use_trgm and not installed:
-                raise Invalid("the pg_trgm extension is not installed in this database; run without --trgm")
             method = "trgm" if (installed if use_trgm is None else use_trgm) else "lexeme"
             planned = self._approved_planned(conn, pid)
             run_found, seen = self._kb_run_contradictions(conn, pid, planned)
             planned_ready = [{"item": str(p["item_id"]), "version": p["version"], "planned_for": p["planned_for"],
                               "flag": p["planned_flag"], "signal": "story_done"}
                              for p in planned if self._kb_story_done(conn, pid, p["planned_for"])]
-            result = {"duplicates": self._kb_duplicates(conn, pid, method),
+            dups, truncated, method = self._kb_duplicates(conn, pid, method)
+            result = {"duplicates": dups, "truncated": truncated,
                       "contradictions": run_found + self._kb_ref_contradictions(conn, pid),
                       "outdated": self._kb_outdated(conn, pid),
                       "planned_ready": planned_ready + seen,
@@ -203,6 +228,8 @@ def _body(data: dict) -> str:
              "## Duplicates"]
     parts += lines(data["duplicates"], lambda d: f"- {d['a']} and {d['b']} ({d['type']}, similarity {d['similarity']})"
                    + (" - already linked" if d["already_linked"] else ""))
+    if data.get("truncated"):
+        parts.append(f"- Only the {MAX_DUP_PAIRS} most similar pairs are listed.")
     parts += ["", "## Contradictions"]
     parts += lines(data["contradictions"],
                    lambda c: f"- {c['item']}: failed rule step {c['step']} of {c['test']} (run {c['run']})"

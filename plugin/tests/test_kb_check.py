@@ -183,3 +183,84 @@ def test_cli_check_saves_artifact(run_cli, svc, project):
     assert ver.data["duplicates"] and "artifact" not in ver.data
     for heading in ("## Duplicates", "## Contradictions", "## Outdated"):
         assert heading in ver.body_md
+
+
+def test_blocked_or_error_rule_step_is_not_evidence(svc, db, project):
+    r1 = _item(svc, "Rule one", RULE)
+    t1 = _test(svc, r1)
+    for st in ("blocked", "error", "missing_prerequisite"):
+        _run(db, t1, "fail", {1: st}, created="2026-03-01")
+        assert svc.kb_check("ACME")["contradictions"] == []
+    _run(db, t1, "fail", {1: "mismatch"}, created="2026-04-01")
+    assert [c["step"] for c in svc.kb_check("ACME")["contradictions"]] == [1]
+
+
+def test_contradiction_uses_the_runs_own_test_version(svc, db, project):
+    r1 = _item(svc, "Rule one", RULE)
+    t1 = _test(svc, r1)  # only v1 cites the rule
+    with db.connect() as conn:
+        conn.execute("""insert into test_versions (test_id, version, title, steps, status, author_id)
+                        select test_id, 3, title, steps, status, author_id from test_versions where id = %s""", (t1.id,))
+    v3 = svc.get_test(t1.key, 3)
+    _run(db, v3, "fail", {1: "assertion_failed"})
+    assert svc.kb_check("ACME")["contradictions"] == []
+    _run(db, t1, "fail", {1: "assertion_failed"}, created="2026-05-01")
+    # v1's run is now the newest: flagged through v1's link
+    assert len(svc.kb_check("ACME")["contradictions"]) == 1
+
+
+def test_trial_and_voided_runs_are_not_contradictions(svc, db, project):
+    r1 = _item(svc, "Rule one", RULE)
+    t1 = _test(svc, r1)
+    t2 = _test(svc, r1)
+    with db.connect() as conn:
+        uid = conn.execute("select id from users limit 1").fetchone()["id"]
+        rid = conn.execute("""insert into runs (test_version_id, environment, method, status, verdict, author_id, kind)
+                              values (%s, 'qa', 'manual', 'finished', 'mismatch', %s, 'trial') returning id""",
+                           (t1.id, uid)).fetchone()["id"]
+        conn.execute("insert into run_steps (run_id, step, status, action) values (%s, 1, 'assertion_failed', 'a')", (rid,))
+    voided = _run(db, t2, "fail", {1: "assertion_failed"})
+    with db.connect() as conn:
+        conn.execute("update runs set voided_at = now(), void_reason = 'x' where id = %s", (voided,))
+    assert svc.kb_check("ACME")["contradictions"] == []
+
+
+def test_outdated_not_flagged_when_item_cites_the_newer_source(svc, db, project):
+    old = svc.add_source("ACME", "document", "Spec", "v1 text", "https://wiki/spec")
+    new = svc.add_source("ACME", "document", "Spec", "v2 text", "https://wiki/spec")
+    with db.connect() as conn:
+        conn.execute("update sources set created_at = now() - interval '1 day' where id = %s", (old.id,))
+    _item(svc, "Rule one", RULE, cites=[Citation(old.id, "v1 text"), Citation(new.id, "v2 text")])
+    assert svc.kb_check("ACME")["outdated"] == []
+
+
+def test_outdated_ignores_empty_origin(svc, db, project):
+    old = svc.add_source("ACME", "document", "Spec", "v1 text", "x")
+    svc.add_source("ACME", "document", "Spec", "v2 text", "x")
+    with db.connect() as conn:
+        conn.execute("update sources set created_at = now() - interval '1 day' where id = %s", (old.id,))
+    _item(svc, "Rule one", RULE, cites=[Citation(old.id, "v1 text")])
+    with db.connect() as conn:
+        conn.execute("update sources set origin = ''")
+    assert svc.kb_check("ACME")["outdated"] == []
+
+
+def test_forced_trgm_without_extension_falls_back_to_lexeme(svc, project):
+    _item(svc, "Notebook title length", RULE)
+    _item(svc, "Notebook title limit", RULE)
+    with svc.db.connect() as conn:
+        installed = bool(conn.execute("select 1 from pg_extension where extname = 'pg_trgm'").fetchone())
+    out = svc.kb_check("ACME", use_trgm=True)
+    assert len(out["duplicates"]) == 1
+    assert out["method"] == ("trgm" if installed else "lexeme")
+
+
+def test_duplicate_pairs_are_capped(svc, project, monkeypatch):
+    from assay.service import kbcheck
+
+    monkeypatch.setattr(kbcheck, "MAX_DUP_PAIRS", 2)
+    for i in range(3):
+        _item(svc, f"Notebook title {i}", RULE)
+    out = svc.kb_check("ACME", use_trgm=False)
+    assert len(out["duplicates"]) == 2 and out["truncated"] is True
+    assert svc.kb_check("ACME", use_trgm=False)["duplicates"][0]["similarity"] >= out["duplicates"][1]["similarity"]
