@@ -199,7 +199,8 @@ def test_restore_order_respects_fks(db):
             select c.conrelid::regclass::text as t, a.attname as col from pg_constraint c
             join pg_attribute a on a.attrelid = c.conrelid and a.attnum = any(c.conkey)
             where c.contype = 'f' and c.conrelid = c.confrelid and c.connamespace = 'public'::regnamespace""")}
-    assert selfrefs == {("executions", "parent_execution_id"), ("knowledge_revisions", "supersedes"),
+    assert selfrefs == {("executions", "parent_execution_id"), ("knowledge_items", "retired_into"),
+                        ("knowledge_revisions", "supersedes"),
                         ("runs", "replaced_by"), ("sessions", "merged_into")}, \
         "a self-referencing foreign key changed: note it in assay/storage/registry.py and handle it in restore"
     for fk in fks:

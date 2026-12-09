@@ -36,6 +36,8 @@ class Project(Record):
     name: str
     settings: dict
     settings_version: int
+    archived_at: datetime | None = None
+    archive_note: str | None = None
 
 
 @dataclass(frozen=True)

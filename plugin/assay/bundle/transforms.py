@@ -19,6 +19,7 @@ TRANSFORMS: dict[int, Callable[[str, dict], dict]] = {}
 # Migration numbers above MIN_BUNDLE_SCHEMA whose rows need no upgrade, each with a one-line reason.
 NO_TRANSFORM_NEEDED: dict[int, str] = {
     31: "constraint and new empty table only; uid backfilled by default",
+    32: "new nullable archive and retire columns (absent means not archived / not retired); triggers and a view",
 }
 
 

@@ -10,8 +10,9 @@ Scopes:
 table, plus the targets of polymorphic references (approvals.subject_id). `restore_order()` sorts by them.
 
 Foreign keys that point back to the same table are self-references (executions.parent_execution_id,
-knowledge_revisions.supersedes, runs.replaced_by, sessions.merged_into): they are not in `parents`, a restore inserts
-such a table in dependency order itself or defers the constraint. There are no other cycles.
+knowledge_items.retired_into, knowledge_revisions.supersedes, runs.replaced_by, sessions.merged_into): they are not in
+`parents`, a restore inserts such a table in dependency order itself or defers the constraint. There are no other
+cycles.
 
 Adding a table: add it here (the guard test fails until you do), with the SQL that selects its project's rows.
 """
@@ -73,12 +74,12 @@ _add("schema_migrations", Table("excluded", key=("version",)))  # each database 
 _add("assay_meta", Table("excluded", key=("key",)))  # per-database facts (db_uid): every database keeps its own
 
 # ---- projects and tables with their own project_id --------------------------------------------------------------
-_add("projects", Table("project", "SELECT id FROM projects WHERE id = ANY(%(pids)s)"))
+_add("projects", Table("project", "SELECT id FROM projects WHERE id = ANY(%(pids)s)", ("users",)))  # archived_by
 _add("sessions", _direct("sessions", ("users",)))  # merged_into is a self-reference
 _add("agent_runs", _direct("agent_runs", ("sessions", "users")))
 _add("sources", _direct("sources", ("users", "sessions", "agent_runs")))
 _add("areas", _direct("areas"))
-_add("knowledge_items", _direct("knowledge_items", ("areas",)))
+_add("knowledge_items", _direct("knowledge_items", ("areas", "users")))  # retired_into is a self-reference
 _add("questions", _direct("questions", ("users", "knowledge_revisions", "sessions", "agent_runs")))
 _add("tests", _direct("tests", ("users",)))
 _add("explorations", _direct("explorations", ("users", "sessions")))

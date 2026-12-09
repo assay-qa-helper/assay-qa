@@ -383,6 +383,9 @@ def _restore(svc, file: Path, dry_run: bool, replace_project: str | None, confir
                 conn.isolation_level = psycopg.IsolationLevel.REPEATABLE_READ
                 # One transaction from the guard to the commit; no project can appear or vanish meanwhile.
                 conn.execute("lock table projects in share row exclusive mode")
+                # Restore writes whole projects, archived ones included (rows of an archived project, deleting a
+                # replaced one): the archive and retire triggers stand aside for this transaction only.
+                conn.execute("set local assay.bypass_guards = 'on'")
                 target_version = _schema_version(conn)
                 _check_upgradable(m["schema_version"], target_version)
                 bundle = _Bundle(reader, m["schema_version"], target_version)

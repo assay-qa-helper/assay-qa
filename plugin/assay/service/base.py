@@ -55,8 +55,8 @@ class ServiceBase:
             raise Invalid(f"{what} '{value}' is not a valid id") from exc
 
     @staticmethod
-    def _project_row(conn, key: str) -> dict:
-        row = conn.execute("select * from projects where key = %s", (key,)).fetchone()
+    def _project_row(conn, key: str, lock: bool = False) -> dict:
+        row = conn.execute("select * from projects where key = %s" + (" for update" if lock else ""), (key,)).fetchone()
         if not row:
             raise NotFound(f"project '{key}' does not exist; create it with: assay project create {key} --name ...")
         return row
