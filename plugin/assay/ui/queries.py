@@ -712,7 +712,8 @@ def knowledge_detail(svc, item_id: str) -> dict:
 def knowledge_from_sessions(svc, project: str) -> dict:
     """What sessions left waiting for the user's decision: current `proposed` revisions and undecided pending
     proposals (approved planned ones are decided one at a time and are not listed), grouped by the session that wrote
-    them, newest session first."""
+    them, newest session first. An undecided planned proposal is listed with `batchable: false` (it is decided on its
+    own); every other entry is `batchable: true`."""
     from assay.service.knowledge import REV_SELECT, knowledge_label
 
     with svc.db.connect() as conn:
@@ -738,7 +739,8 @@ def knowledge_from_sessions(svc, project: str) -> dict:
                 "item_id": r["item_id"], "version": r["version"], "title": r["title"], "type": r["type"],
                 "label": knowledge_label(r["status"], r["basis"], False, r["planned_for"], r["pending"]),
                 "pending": r["pending"], "based_on_version": r["supersedes_version"] if r["pending"] else None,
-                "stale": stale, "author": r["author"], "agent": r["agent_name"], "planned_for": r["planned_for"]})
+                "stale": stale, "author": r["author"], "agent": r["agent_name"], "planned_for": r["planned_for"],
+                "batchable": not r["planned_for"]})
     ordered = sorted(groups.values(), key=lambda g: (g["updated_at"], g["key"]), reverse=True)
     return _plain({"sessions": ordered})
 

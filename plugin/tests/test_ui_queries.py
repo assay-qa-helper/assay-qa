@@ -858,7 +858,6 @@ def test_run_outcomes_of_an_execution_and_a_trial_round(svc, project):
 # ---- knowledge evolution: labels, proposals, traceability, From sessions ----
 
 def _kb(svc, title="Share rule", confirmed=True, body="Owners can share"):
-    from assay.errors import Conflict  # noqa: F401
     src = svc.add_source("ACME", "observation", "Notes", "The owner can share notes", "https://app.local")
     rev = svc.propose_knowledge("ACME", "domain_rule", title, body, [Citation(src.id, "owner can share")])
     if confirmed:
@@ -920,20 +919,19 @@ def test_knowledge_from_sessions_groups_and_batch_confirm(svc, project):
     # a stale entry refuses the whole batch and changes nothing
     svc.revise_knowledge(a, 2, body="A other", session="ACME-W1")
     with pytest.raises(Conflict, match="Rule A"):
-        svc.confirm_many([(b, 3), (a, 3), (a, 4)])
+        svc.confirm_many("ACME", [(b, 3), (a, 3), (a, 4)])
     assert svc.knowledge_history(b)[-1].version == 3 and svc.list_knowledge("ACME", status="confirmed")[0].version == 2
     svc.reject_proposal(a, 4, "dup")
     items = [(p["item_id"], p["version"]) for g in q.knowledge_from_sessions(svc, "ACME")["sessions"]
              for p in g["proposals"]]
-    done = svc.confirm_many(items)
+    done = svc.confirm_many("ACME", items)
     assert len(done) == 3 and all(r.status == "confirmed" and not r.pending for r in done)
     assert q.knowledge_from_sessions(svc, "ACME")["sessions"] == []
     with pytest.raises(Conflict):
-        svc.confirm_many([(a, 3)])
+        svc.confirm_many("ACME", [(a, 3)])
 
 
 def test_unresolved_label_from_open_about_question(svc, project):
-    src = svc.add_source("ACME", "observation", "Notes", "The owner can share notes", "https://app.local")
     rev = svc.propose_knowledge("ACME", "domain_rule", "Maybe", "b", [], basis="inferred")
     iid = str(rev.item_id)
     assert q.knowledge_list(svc, "ACME")["knowledge"][0]["label"] == "Assumption"
@@ -942,7 +940,6 @@ def test_unresolved_label_from_open_about_question(svc, project):
     assert q.knowledge_detail(svc, iid)["item"]["label"] == "Unresolved"
     svc.resolve_question(qu.id, "Yes")
     assert q.knowledge_list(svc, "ACME")["knowledge"][0]["label"] == "Assumption"
-    assert src
 
 
 def test_knowledge_origins_list_derived_from(svc, project):
@@ -950,4 +947,14 @@ def test_knowledge_origins_list_derived_from(svc, project):
     src = svc.add_source("ACME", "document", "Doc", "More text", "https://app.local/doc")
     svc.revise_knowledge(iid, 2, body="x", derived_from=[f"source:{src.id}"])
     o = q.knowledge_detail(svc, iid)["origins"]
-    assert o["derived_from"] and o["citations"][0]["quote"] == "owner can share"
+    assert [r["to_id"] for r in o["derived_from"]] == [str(src.id)] and o["derived_from"][0]["from_version"] == 3
+    assert [(c["quote"], c["source_title"]) for c in o["citations"]] == [("owner can share", "Notes")]
+
+
+def test_from_sessions_batchable_flag(svc, project):
+    svc.open_session("ACME", "ACME-1", "A", "analysis")
+    plain, planned = _kb(svc, "Plain"), _kb(svc, "Planned", body="P")
+    svc.revise_knowledge(plain, 2, body="Plain newer", session="ACME-W1")
+    svc.revise_knowledge(planned, 2, body="Planned newer", session="ACME-W1", planned_for="ACME-9")
+    got = {p["title"]: p for p in q.knowledge_from_sessions(svc, "ACME")["sessions"][0]["proposals"]}
+    assert got["Plain"]["batchable"] is True and got["Planned"]["batchable"] is False

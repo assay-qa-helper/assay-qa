@@ -1246,3 +1246,14 @@ def test_from_sessions_and_confirm_many_routes(ui, svc, project):
     resp, payload = post(port, path, {"items": items}, cookie)
     assert resp.status == 200 and js(payload)["confirmed"][0]["status"] == "confirmed"
     assert post(port, path, {"items": items}, cookie)[0].status == 409
+
+
+def test_confirm_many_refuses_other_project(ui, svc, project):
+    srv, port = ui
+    cookie = login(srv, port)
+    svc.create_project("OTHER", "Other", {})
+    iid = _pending(svc)
+    items = [{"item_id": iid, "version": 3}]
+    resp, _ = post(port, "/api/p/OTHER/knowledge/confirm-many", {"items": items}, cookie)
+    assert resp.status == 400
+    assert svc.knowledge_history(iid)[-1].version == 3 and svc.knowledge_history(iid)[-1].decided_at is None

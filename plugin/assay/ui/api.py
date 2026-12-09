@@ -17,11 +17,11 @@ from urllib.parse import parse_qs
 from assay import export_md
 from assay.errors import Invalid, NotApproved, NotFound, QAError
 from assay.models import _plain
+from assay.service.knowledge import UI_APPROVAL_NOTE  # noqa: F401
 from assay.service.sessions import STATUSES
 from assay.ui import queries
 
 STATUS_BY_CODE = {"invalid": 400, "not_found": 404, "conflict": 409, "not_approved": 403, "unavailable": 503}
-UI_APPROVAL_NOTE = "via: ui"
 MARKS = ("obsolete", "restore", "needs_change", "clear_needs_change")
 
 KEY = r"([A-Za-z0-9][A-Za-z0-9_-]*)"
@@ -392,13 +392,7 @@ def _confirm_many(svc, b, p):
                 or not isinstance(it.get("version"), int):
             raise Invalid("each item is {item_id, version}")
         pairs.append((it["item_id"], it["version"]))
-    ids = [svc._uuid(item_id, "knowledge item id") for item_id, _ in pairs]
-    with svc.db.connect() as conn:
-        other = conn.execute("""select i.id from knowledge_items i join projects pr on pr.id = i.project_id
-                                where i.id = any(%s::uuid[]) and pr.key <> %s""", (ids, p)).fetchone()
-    if other:
-        raise Invalid(f"knowledge item {other['id']} is not in project {p}")
-    return {"confirmed": [r.to_dict() for r in svc.confirm_many(pairs)]}
+    return {"confirmed": [r.to_dict() for r in svc.confirm_many(p, pairs)]}
 
 
 STEP_KEYS = ("action", "expected", "basis", "citation")
