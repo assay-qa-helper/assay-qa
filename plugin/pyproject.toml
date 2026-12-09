@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "assay-qa"
-version = "0.4.0"
+version = "0.4.1"
 description = "AI QA assistant: local-first knowledge, versioned tests and runs."
 requires-python = ">=3.11,<3.13"
 license = "FSL-1.1-ALv2"
