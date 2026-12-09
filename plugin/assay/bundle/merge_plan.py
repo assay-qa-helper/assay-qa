@@ -645,13 +645,15 @@ def _knowledge(conn, staging: Staging, plan: Plan) -> None:
     """New revisions of an item the target project already has (same item UUID): the bundle carries revisions the
     target does not.
     - **fast-forward**: the target's highest version (pending ones count: a pending proposal means the target moved)
-      is a revision the bundle holds, and every new revision comes after it: they are `append`ed as they are.
+      is a revision the bundle holds *identically* (its plan row is `already_present`, lifecycle included), and every
+      new revision comes after it: they are `append`ed as they are.
     - **diverged**: otherwise. Only the incoming head (highest version) comes in, as a pending proposal
       (status proposed, pending, undecided), numbered after the target's highest version and superseding the
       target's current revision; staging is rewritten so. The other new revisions are `omitted` (diverged_chain),
-      listed in the head's detail, and the rows that only hang off them (citations, test links) go with them; a
-      question resolved by one points at the head instead. No incoming revision becomes current without a decision.
-    - an item retired in the target takes no new revisions: they are `omitted` (item_retired)."""
+      listed in the head's detail; their citations go with them, while test links and questions resolved by them
+      point at the head instead. No incoming revision becomes current without a decision.
+    - an item retired in the target takes no new revisions: they are `omitted` (item_retired), with their citations
+      and test links; a question they resolved is left unlinked (`detail.unresolved_link`)."""
     s = _q(staging.schema)
     items = [r.target_id for r in plan.rows if r.table == "knowledge_items" and r.action in ("already_present", "conflict")]
     if not items:
@@ -688,7 +690,11 @@ def _knowledge(conn, staging: Staging, plan: Plan) -> None:
                 dropped[r["id"]] = "item_retired"
             continue
         top = t["max_version"] or 0
-        if t["head"] in held[item] and all(r["version"] > top for r in revs):
+        # the target's head must be in the bundle *identical*, lifecycle included: a head decided differently on the
+        # two sides (rejected here, accepted there) is a conflict, and the chain after it diverged
+        head_row = plan.row("knowledge_revisions", back.get(t["head"], t["head"])) if t["head"] else None
+        if (t["head"] in held[item] and head_row is not None and head_row.action == "already_present"
+                and all(r["version"] > top for r in revs)):
             for r in revs:
                 row = r["row"]
                 row.action, row.conflict_id = "append", None
@@ -713,15 +719,54 @@ def _knowledge(conn, staging: Staging, plan: Plan) -> None:
                   {"reason": "diverged_chain", "head": row.id})
             dropped[r["id"]] = "diverged_chain"
             repoint[r["id"]] = head["id"]
+    _repoint_test_links(conn, staging, plan, repoint)
     _omit_links(conn, staging, plan, back, dropped)
-    # a question resolved by an omitted revision points at the head that carries the chain on (only this column: the
-    # omitted rows keep their identities, so the apply step can still skip them by id)
-    for old, head_id in repoint.items():
+    # a question resolved by an omitted revision points at the head that carries the chain on; one resolved by a
+    # revision of a retired item is left unlinked (the revision never arrives). Only this column changes: the omitted
+    # rows keep their identities, so the apply step can still skip them by id.
+    for old, reason in dropped.items():
+        head_id = repoint.get(old)
         for r in conn.execute(f"update {s}.questions set resolved_revision_id = %s where resolved_revision_id = %s "
                               "returning id::text as id", (head_id, old)).fetchall():
             row = plan.row("questions", back.get(r["id"], r["id"]))
-            if row is not None:
+            if row is None:
+                continue
+            if head_id:
                 row.detail = {**row.detail, "resolved_revision_repointed": {"from": back.get(old, old), "to": head_id}}
+            else:
+                row.detail = {**row.detail,
+                              "unresolved_link": f"{back.get(old, old)} ({reason.replace('_', ' ')})"}
+
+
+def _repoint_test_links(conn, staging: Staging, plan: Plan, repoint: dict[str, str]) -> None:
+    """A test version linked to an omitted intermediate is linked to the incoming head instead, so an incoming test
+    never loses its rule link. The plan row keeps its bundle identity and gets the new one as target_id; where the
+    test version already links the head, the moved link is `already_present` and its staged copy is dropped."""
+    if not repoint:
+        return
+    s = _q(staging.schema)
+    table = "test_version_knowledge"
+    rows = conn.execute(f"select test_version_id::text as tv, knowledge_revision_id::text as rev from {s}.{table} "
+                        "where knowledge_revision_id = any(%s::uuid[]) order by 1, 2", (list(repoint),)).fetchall()
+    for r in rows:
+        head = repoint[r["rev"]]
+        row = plan.row(table, f"{r['tv']}:{r['rev']}")
+        if row is None or row.action != "create":
+            continue
+        new = f"{r['tv']}:{head}"
+        exists = conn.execute(f"select 1 from {s}.{table} where test_version_id = %s and knowledge_revision_id = %s",
+                              (r["tv"], head)).fetchone()
+        if exists:
+            conn.execute(f"delete from {s}.{table} where test_version_id = %s and knowledge_revision_id = %s",
+                         (r["tv"], r["rev"]))
+            row.action, row.target_id = "already_present", new
+            row.summary = f"already present: test link moved to the incoming head {head} (same as another bundle row)"
+        else:
+            conn.execute(f"update {s}.{table} set knowledge_revision_id = %s where test_version_id = %s "
+                         "and knowledge_revision_id = %s", (head, r["tv"], r["rev"]))
+            row.target_id = new
+            row.summary = f"create test link to the incoming head {head} (its revision was left out: chain diverged)"
+        row.detail = {**row.detail, "repointed": {"from": r["rev"], "to": head}}
 
 
 def _omit(row: PlanRow, summary: str, detail: dict) -> None:

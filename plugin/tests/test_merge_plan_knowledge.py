@@ -120,6 +120,104 @@ def test_new_revisions_of_a_retired_target_item_are_omitted(db, svc, svc_b, tmp_
     assert row.action == "omitted" and row.detail["reason"] == "item_retired"
 
 
+def test_rejected_on_target_accepted_on_source_arrives_pending(db, svc, svc_b, tmp_path):
+    """Both sides hold the same pending proposal v2; the target rejects it, the source accepts it (a confirmed v3).
+    v2 is a lifecycle conflict, so the target's head is not identical: the chain diverged and v3 must not become
+    current."""
+    src = _mk(svc_b, "ACME")
+    item, r1 = _item(svc_b, src, "Coupons stack", "Two coupons can be combined on one order.")
+    p2 = _rev(svc_b, item, 2, "Coupons stack", "Three coupons.", supersedes=r1, status="proposed", pending=True)
+    restore(svc, _file(svc_b, tmp_path, ["ACME"], "first.assay"))
+    with db.connect() as conn:
+        conn.execute("update knowledge_revisions set decided_by = %s, decided_at = now(), decision_note = 'no' "
+                     "where id = %s", (svc.actor.id, p2))
+        conn.commit()
+    with svc_b.db.connect() as conn:
+        conn.execute("update knowledge_revisions set decided_by = %s, decided_at = now(), decision_note = 'yes' "
+                     "where id = %s", (svc_b.actor.id, p2))
+        conn.commit()
+    s3 = _rev(svc_b, item, 3, "Coupons stack", "Three coupons.", supersedes=r1)
+    plan, staged = _plan(db, _file(svc_b, tmp_path, ["ACME"], "second.assay"), {"ACME": "ACME"})
+    revs = {r.id: r for r in _rows(plan, "knowledge_revisions")}
+    assert revs[p2].action == "conflict"
+    assert revs[s3].action == "append" and revs[s3].detail["as_pending"] is True
+    assert revs[s3].detail["version"] == 3 and revs[s3].detail["supersedes"] == r1
+    h = {str(r["id"]): r for r in staged["knowledge_revisions"]}[s3]
+    assert (h["status"], h["pending"]) == ("proposed", True)
+
+
+def test_same_version_different_ids_is_diverged(db, svc, svc_b, tmp_path):
+    item, r1 = _shared_item(db, svc, svc_b, tmp_path)
+    t2 = _rev(svc, item, 2, "Coupons stack", "Target v2.", supersedes=r1)
+    s2 = _rev(svc_b, item, 2, "Coupons stack", "Source v2.", supersedes=r1)
+    plan, _ = _plan(db, _file(svc_b, tmp_path, ["ACME"], "second.assay"), {"ACME": "ACME"})
+    head = {r.id: r for r in _rows(plan, "knowledge_revisions")}[s2]
+    assert head.action == "append" and head.detail["as_pending"] is True
+    assert (head.detail["version"], head.detail["supersedes"], head.detail["skipped"]) == (3, t2, [])
+
+
+def test_bundle_older_than_target_is_a_no_op(db, svc, svc_b, tmp_path):
+    src = _mk(svc_b, "ACME")
+    item, r1 = _item(svc_b, src, "Coupons stack", "Two coupons can be combined on one order.")
+    file = _file(svc_b, tmp_path, ["ACME"], "first.assay")
+    restore(svc, file)
+    _rev(svc, item, 2, "Coupons stack", "Target moved on.", supersedes=r1)
+    plan, _ = _plan(db, file, {"ACME": "ACME"})
+    assert {r.action for r in _rows(plan, "knowledge_revisions")} == {"already_present"}
+    assert not [r for r in plan.rows if r.action in ("append", "create", "omitted", "mark")]
+
+
+def _question(svc, pid, rev):
+    return str(_insert(svc, "questions", project_id=pid, text="how many coupons?", status="resolved",
+                       resolved_revision_id=rev, author_id=svc.actor.id)["id"])
+
+
+def test_question_resolved_by_retired_items_revision_is_unlinked(db, svc, svc_b, tmp_path):
+    item, r1 = _shared_item(db, svc, svc_b, tmp_path)
+    with db.connect() as conn:
+        conn.execute("update knowledge_items set retired_at = now(), retire_note = 'gone' where id = %s", (item,))
+        conn.commit()
+    s2 = _rev(svc_b, item, 2, "Coupons stack", "Source v2.", supersedes=r1)
+    q = _question(svc_b, _pid_of(svc_b, "ACME"), s2)
+    plan, staged = _plan(db, _file(svc_b, tmp_path, ["ACME"], "second.assay"), {"ACME": "ACME"})
+    assert {str(r["id"]): r for r in staged["questions"]}[q]["resolved_revision_id"] is None
+    row = {r.id: r for r in _rows(plan, "questions")}[q]
+    assert row.action == "create" and row.detail["unresolved_link"] == f"{s2} (item retired)"
+
+
+def test_diverged_intermediate_links_follow_the_head(db, svc, svc_b, tmp_path):
+    """A question resolved by, and test versions linked to, an omitted intermediate point at the incoming head."""
+    item, r1 = _shared_item(db, svc, svc_b, tmp_path)
+    _rev(svc, item, 2, "Coupons stack", "Target: one coupon.", supersedes=r1)
+    s2 = _rev(svc_b, item, 2, "Coupons stack", "Source: two coupons.", supersedes=r1)
+    s3 = _rev(svc_b, item, 3, "Coupons stack", "Source: three coupons.", supersedes=s2)
+    pid = _pid_of(svc_b, "ACME")
+    q = _question(svc_b, pid, s2)
+    t = _test(svc_b, pid, "ACME-T9", 9, "Coupons", [("apply two coupons", "both applied")])
+    t2 = _test(svc_b, pid, "ACME-T10", 10, "Coupons again", [("apply", "applied")])
+    with svc_b.db.connect() as conn:
+        tv = str(conn.execute("select id from test_versions where test_id = %s", (t,)).fetchone()["id"])
+        tv2 = str(conn.execute("select id from test_versions where test_id = %s", (t2,)).fetchone()["id"])
+    _insert(svc_b, "test_version_knowledge", test_version_id=tv, knowledge_revision_id=s2)
+    _insert(svc_b, "test_version_knowledge", test_version_id=tv2, knowledge_revision_id=s2)  # links both: dedupe
+    _insert(svc_b, "test_version_knowledge", test_version_id=tv2, knowledge_revision_id=s3)
+    plan, staged = _plan(db, _file(svc_b, tmp_path, ["ACME"], "second.assay"), {"ACME": "ACME"})
+
+    question = {str(r["id"]): r for r in staged["questions"]}[q]
+    assert str(question["resolved_revision_id"]) == s3
+    qrow = {r.id: r for r in _rows(plan, "questions")}[q]
+    assert qrow.detail["resolved_revision_repointed"] == {"from": s2, "to": s3}
+    tvk = {r.id: r for r in _rows(plan, "test_version_knowledge")}
+    moved = tvk[f"{tv}:{s2}"]
+    assert moved.action == "create" and moved.target_id == f"{tv}:{s3}"
+    dup = tvk[f"{tv2}:{s2}"]
+    assert dup.action == "already_present" and dup.target_id == f"{tv2}:{s3}"
+    assert tvk[f"{tv2}:{s3}"].action == "create"
+    links = sorted((str(r["test_version_id"]), str(r["knowledge_revision_id"])) for r in staged["test_version_knowledge"])
+    assert links == sorted([(tv, s3), (tv2, s3)])  # one staged row per identity
+    assert not [r for r in plan.rows if r.action == "omitted" and r.table == "test_version_knowledge"]
+
+
 def _pid_of(svc, key):
     with svc.db.connect() as conn:
         return conn.execute("select id from projects where key = %s", (key,)).fetchone()["id"]
