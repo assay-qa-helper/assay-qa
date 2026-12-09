@@ -5,6 +5,7 @@ from psycopg.types.json import Jsonb
 from assay.errors import Conflict, Invalid, NotFound
 from assay.models import Citation, KnowledgeRevision, RefTarget, parse_ref
 from assay.service.base import ServiceBase
+from assay.service.pairmarks import close_marks_of_knowledge, open_marks_of
 
 KNOWLEDGE_TYPES = ("heuristic", "flow", "locator", "check", "test_data", "environment", "help_doc", "domain_rule",
                    "page", "role", "entity")
@@ -88,7 +89,8 @@ class KnowledgeMixin(ServiceBase):
                                  row.get("decided_at"), row.get("decision_note"), row.get("session_key"),
                                  row.get("agent_name"), row.get("supersedes_version"), row.get("planned_for"),
                                  row.get("planned_when"), row.get("planned_flag"), bool(row.get("planned_removal")),
-                                 row.get("retired_at"), row.get("retired_into"))
+                                 row.get("retired_at"), row.get("retired_into"),
+                                 open_marks_of(conn, "knowledge", row["item_id"]))
 
     def _check_citations(self, conn, project_id, citations: list[Citation]) -> None:
         for c in citations:
@@ -274,7 +276,8 @@ class KnowledgeMixin(ServiceBase):
 
     def retire_knowledge(self, item_id, into: str | None, note: str) -> dict:
         """Retire an item: it leaves current knowledge and takes no new revision; its history stays readable. `into`
-        names the item that replaces it. Closing the item's open marks comes with the marks (0 for now)."""
+        names the item that replaces it. The item's open pair marks are closed (note "item retired"); their count is
+        returned as `closed_marks`."""
         if not note or not note.strip():
             raise Invalid("retiring a knowledge item needs a note: say why")
         iid = self._uuid(item_id, "knowledge item id")
@@ -298,7 +301,8 @@ class KnowledgeMixin(ServiceBase):
                     raise Invalid(f"knowledge item {into_id} is retired: retire into a live item")
             conn.execute("""update knowledge_items set retired_at = now(), retired_by = %s, retired_into = %s,
                             retire_note = %s where id = %s""", (self.actor.id, into_id, note.strip(), iid))
-            return {"item": str(iid), "into": str(into_id) if into_id else None, "closed_marks": 0}
+            closed = close_marks_of_knowledge(conn, iid, self.actor.id, "item retired")
+            return {"item": str(iid), "into": str(into_id) if into_id else None, "closed_marks": closed}
 
     def unretire_knowledge(self, item_id) -> dict:
         iid = self._uuid(item_id, "knowledge item id")

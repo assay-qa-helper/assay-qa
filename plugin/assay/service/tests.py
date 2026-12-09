@@ -5,6 +5,7 @@ from psycopg.types.json import Jsonb
 from assay.errors import Conflict, Invalid, NotApproved, NotFound
 from assay.models import Citation, Step, TestVersion, _plain
 from assay.service.base import ServiceBase
+from assay.service.pairmarks import open_marks_of
 
 TV_SELECT = """select v.*, t.key, p.key as project_key, u.name as author,
                  ap.approver as approved_by, ap.created_at as approved_at
@@ -42,7 +43,8 @@ class TestsMixin(ServiceBase):
                            [Step(**s) for s in r["steps"]], r["story_ref"], r["status"], kids, r["author"],
                            r["approved_by"], r["approved_at"], r["created_at"], r.get("area_ref"), self._marks(conn, r["test_id"]),
                            [a["key"] for a in self._areas_of(conn, r["test_id"])],
-                           r.get("origin_session"), r.get("origin_provenance"), r.get("agent_run_id"))
+                           r.get("origin_session"), r.get("origin_provenance"), r.get("agent_run_id"),
+                           open_marks_of(conn, "test", r["test_id"]))
 
     # ---- areas: a membership beside the test; changing it makes no new version and needs no approval ----
 

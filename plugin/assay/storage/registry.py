@@ -91,6 +91,7 @@ _add("area_suggestions", _direct("area_suggestions", ("areas", "tests", "users")
 _add("bugs", _direct("bugs", ("users", "sessions", "agent_runs")))
 _add("trial_rounds", _direct("trial_rounds", ("explorations", "users")))
 _add("refs", _direct("refs", ("users",)))  # polymorphic from/to, but the row itself carries project_id
+_add("pair_marks", _direct("pair_marks", ("users", "sessions", "agent_runs")))  # a_id/b_id are polymorphic, no FK
 _add("credentials", _direct("credentials", ("users",), ("project_id", "alias")))  # aliases and names, never values
 _add("artifacts", _direct("artifacts", ("sessions",)))
 _add("key_aliases", _direct("key_aliases"))  # old key -> new key after a merge; the row carries project_id

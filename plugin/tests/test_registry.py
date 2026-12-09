@@ -133,6 +133,9 @@ def _populate(conn, pid, u, shared_sha, shared_bytes):
     add("bug_tests", bug_id=bug["id"], test_id=test["id"])
     add("flag_states", project_id=pid, state="on", basis="declared")
     add("refs", project_id=pid, rel="about", created_by=u, from_id=uuid.uuid4(), to_id=uuid.uuid4())
+    lo, hi = sorted((item["id"], uuid.uuid4()))
+    add("pair_marks", project_id=pid, subject_kind="knowledge", a_id=lo, b_id=hi, label="possible_duplicate",
+        origin="user", created_by=u, session_id=session["id"], agent_run_id=agent["id"])
     add("credentials", project_id=pid, alias="login-" + str(pid)[:8], type="login", fields=["username"], created_by=u)
     add("key_aliases", project_id=pid, kind="test", old_key="OLD-1", new_key="NEW-1")
     art = add("artifacts", project_id=pid, kind="note", session_id=session["id"])

@@ -20,6 +20,7 @@ TRANSFORMS: dict[int, Callable[[str, dict], dict]] = {}
 NO_TRANSFORM_NEEDED: dict[int, str] = {
     31: "constraint and new empty table only; uid backfilled by default",
     32: "new nullable archive and retire columns (absent means not archived / not retired); triggers and a view",
+    33: "new empty table (pair_marks) and the archive guard's lookup; no existing row changes",
 }
 
 
