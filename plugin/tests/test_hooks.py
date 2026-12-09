@@ -918,3 +918,10 @@ def test_subagent_may_add_and_sync_evidence():
     assert decide(bash("assay evidence add s.png --label x", **SUB)).allow
     assert decide(bash("assay evidence sync", **SUB)).allow
     assert not decide(bash("assay evidence attach RUN s.png", **SUB)).allow
+
+
+def test_subagent_denied_db_use_backup_restore():
+    for cmd in ["assay db use remote --url x", "assay backup --all --out f.assay", "assay restore f.assay"]:
+        assert not decide(bash(cmd, **SUB)).allow, cmd
+        assert decide(bash(cmd)).allow, cmd
+    assert decide(bash("assay db status", **SUB)).allow

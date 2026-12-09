@@ -86,6 +86,7 @@ profiles:
       - '\bassay["'']?\s+(project\s+set|config\s+set)\b'
       - '\bassay["'']?\s+flag\s+set\b(?![^|;&\n]*\s--observed-run[\s=]+[0-9a-fA-F-]{4,})'
       - '\bassay["'']?\s+secret\s+(set|forget|env)\b'
+      - '\bassay["'']?\s+(db\s+use|backup|restore)\b'
       - '\bassay["'']?\s+credential\s+(add|remove)\b'
       - '\bassay["'']?\s+evidence\s+attach\b'
       - 'python[0-9.]*\s+(-c\b|-\s|-$|<<)'
