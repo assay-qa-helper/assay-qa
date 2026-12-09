@@ -91,8 +91,11 @@ class _Builder:
         if ev.media_type == "text/plain":
             ext = ".txt"
         name = f"{ev.sha256[:12]}{ext}"
-        src = Path(ev.path)
-        if src.exists():
+        try:  # through the store: the cache, else the database; never the row's stored path
+            src = self.svc.evidence_file(str(ev.id))[0]
+        except NotFound:
+            src = None
+        if src is not None:
             shutil.copyfile(src, self.evidence_dir / name)
         rel = f"evidence/{name}"
         label = f'<div class="muted">{_e(ev.label)}</div>'
@@ -100,7 +103,7 @@ class _Builder:
             return f'<figure>{label}<a href="{rel}"><img src="{rel}" alt="{_e(ev.label)}" loading="lazy"></a></figure>'
         if ev.media_type.startswith("video/"):
             return f'<figure>{label}<video src="{rel}" controls preload="metadata"></video></figure>'
-        if ev.media_type == "application/json" and src.exists():
+        if ev.media_type == "application/json" and src is not None:
             try:
                 data = json.loads(src.read_text(encoding="utf-8", errors="replace"))
             except ValueError:
@@ -108,7 +111,7 @@ class _Builder:
             if isinstance(data, dict) and data.get("assay_network") == 1:
                 return self.network(ev.label, data)
         if ev.media_type.startswith("text/") or ev.media_type in ("application/json", "application/xml"):
-            text = src.read_text(encoding="utf-8", errors="replace")[:TEXT_LIMIT] if src.exists() else "(missing)"
+            text = src.read_text(encoding="utf-8", errors="replace")[:TEXT_LIMIT] if src is not None else "(missing)"
             opened = " open" if re.search(r"fail|error|network|console", ev.label, re.I) else ""
             return f'<details{opened}><summary>{_e(ev.label)}</summary><pre>{_e(text)}</pre></details>'
         return f'<div>{label}<a href="{rel}">{_e(name)}</a> <span class="muted">{_e(ev.media_type)}</span></div>'

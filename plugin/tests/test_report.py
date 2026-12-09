@@ -98,3 +98,18 @@ def test_report_summary_collapsible_carousel_and_network(svc, data, tmp_path):
     assert "POST" in html and "/api/quote" in html and "500" in html
     assert "&quot;delivery&quot;: &quot;express&quot;" in html  # pretty-printed request body
     assert "[redacted, 23 chars]" in html and "secret-token-123" not in html
+
+
+def test_report_reads_evidence_through_the_store_not_the_stored_path(svc, data, db):
+    from assay import paths
+
+    with db.connect() as conn:
+        conn.execute("update evidence set path = '/elsewhere/machine/' || id")  # rows recorded on another machine
+    import shutil
+    shutil.rmtree(paths.evidence_dir())  # and no cache here: the bytes come from the database
+    out = report.build(svc, "run", str(data["run"]))
+    html = out.read_text(encoding="utf-8")
+    copied = {f.suffix: f.read_bytes() for f in (out.parent / "evidence").iterdir()}
+    assert copied[".png"] == b"\x89PNG\r\n\x1a\n" + b"\0" * 16
+    assert copied[".webm"].startswith(b"\x1aE\xdf\xa3")
+    assert "POST /api/quote 500" in html and "(missing)" not in html
