@@ -4,6 +4,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import psycopg
+import tracemalloc
 import pytest
 
 from assay.errors import NotFound
@@ -101,3 +102,108 @@ def test_ref_to_evidence(svc, db, project):
     other = _evidence_of(db, "OTHER")
     with pytest.raises(NotFound):  # the existing cross-project check
         svc.add_ref("ACME", RefTarget("question", q.id), "evidence", RefTarget("evidence", other))
+
+
+# ---- blob store (Task 2) ----
+from assay import paths  # noqa: E402
+from assay.models import Step  # noqa: E402
+from assay.storage import blobs  # noqa: E402
+
+
+@pytest.fixture
+def run(svc, project):
+    t = svc.draft_test("ACME", "Owner shares", "", [Step("Share", "Shared")])
+    svc.approve_test(t.key, 1)
+    return svc.start_run(t.key, 1, "local")
+
+
+def _file(run, name, data: bytes):
+    folder = paths.tmp_dir() / str(run.id)
+    folder.mkdir(parents=True, exist_ok=True)
+    f = folder / name
+    f.write_bytes(data)
+    return f
+
+
+def _stored(db, sha):
+    with db.connect() as conn:
+        rows = conn.execute("select data from evidence_blob_chunks where sha256 = %s order by seq", (sha,)).fetchall()
+    return b"".join(bytes(r["data"]) for r in rows)
+
+
+def test_add_evidence_writes_blob(svc, db, run):
+    ev = svc.add_evidence(str(run.id), _file(run, "shot.png", b"png-bytes"), "shot")
+    with db.connect() as conn:
+        assert blobs.has(conn, ev.sha256)
+    assert _stored(db, ev.sha256) == b"png-bytes"
+    page = _file(run, "p.html", b"<html><body><script>alert(1)</script>hi</body></html>")
+    ev2 = svc.add_evidence(str(run.id), page, "page")
+    assert _stored(db, ev2.sha256) == Path(ev2.path).read_bytes() != page.read_bytes()
+
+
+def test_same_bytes_stored_once(svc, db, run):
+    a = svc.add_evidence(str(run.id), _file(run, "a.png", b"same"), "a")
+    b = svc.add_evidence(str(run.id), _file(run, "b.png", b"same"), "b")
+    assert a.sha256 == b.sha256
+    with db.connect() as conn:
+        assert conn.execute("select count(*) n from evidence_blobs").fetchone()["n"] == 1
+
+
+def test_evidence_file_from_db_when_cache_missing(svc, run):
+    ev = svc.add_evidence(str(run.id), _file(run, "a.png", b"restore me"), "a")
+    Path(ev.path).unlink()
+    path, media = svc.evidence_file(str(ev.id))
+    assert path.read_bytes() == b"restore me" and media == "image/png"
+
+
+def test_legacy_row_served_from_cache_without_blob(svc, db, run):
+    ev = svc.add_evidence(str(run.id), _file(run, "a.png", b"legacy"), "a")
+    with db.connect() as conn:
+        conn.execute("delete from evidence_blobs")
+    assert svc.evidence_file(str(ev.id))[0].read_bytes() == b"legacy"
+    Path(ev.path).unlink()
+    with pytest.raises(NotFound, match="assay evidence sync"):
+        svc.evidence_file(str(ev.id))
+
+
+def test_stream_large_blob_bounded_memory(db, tmp_path):
+    import hashlib
+    import os
+    chunk = blobs.CHUNK_BYTES
+    data = os.urandom(chunk) * 3 + b"x" * 17
+    sha = hashlib.sha256(data).hexdigest()
+    src = tmp_path / "big.bin"
+    src.write_bytes(data)
+    with db.connect() as conn:
+        assert blobs.put(conn, sha, src) is True
+        assert blobs.put(conn, sha, src) is False
+    dest = tmp_path / "out" / "big"
+    dest.parent.mkdir()
+    with db.connect() as conn:
+        tracemalloc.start()
+        blobs.stream_to(conn, sha, dest)
+        peak = tracemalloc.get_traced_memory()[1]
+        tracemalloc.stop()
+    assert peak < 2 * chunk + 1024 * 1024
+    assert dest.read_bytes() == data
+
+
+def test_corrupt_blob_refused(svc, db, run):
+    ev = svc.add_evidence(str(run.id), _file(run, "a.png", b"good bytes"), "a")
+    Path(ev.path).unlink()
+    with db.connect() as conn:
+        conn.execute("update evidence_blob_chunks set data = %s where sha256 = %s and seq = 0", (b"bad", ev.sha256))
+    with pytest.raises(NotFound, match="corrupt"):
+        svc.evidence_file(str(ev.id))
+    assert not Path(ev.path).exists()
+    assert not list(Path(ev.path).parent.glob("*.tmp*"))
+
+
+def test_blob_failure_fails_evidence_write(svc, db, run, monkeypatch):
+    def boom(*a, **k):
+        raise RuntimeError("blob store down")
+    monkeypatch.setattr(blobs, "put", boom)
+    with pytest.raises(RuntimeError):
+        svc.add_evidence(str(run.id), _file(run, "a.png", b"x"), "a")
+    with db.connect() as conn:
+        assert conn.execute("select count(*) n from evidence").fetchone()["n"] == 0

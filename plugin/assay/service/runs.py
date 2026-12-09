@@ -19,6 +19,7 @@ from assay.service.base import ServiceBase
 from assay.service.credentials import ALIAS_RE
 from assay.service.flags import flag_state_at
 from assay.service.knowledge import REV_SELECT
+from assay.storage import blobs
 
 MAX_EVIDENCE_BYTES = 200 * 1024 * 1024  # room for a video of a long run
 mimetypes.add_type("video/webm", ".webm")
@@ -405,24 +406,7 @@ class RunsMixin(ServiceBase):
                                         (run["project_id"],)).fetchone()["settings"]
                 ignore = ((settings or {}).get("evidence") or {}).get("console_ignore") or ()
             data = _prepare_evidence_bytes(file, kind, media, ignore)
-            if data is None:
-                h = hashlib.sha256()
-                with file.open("rb") as fh:
-                    for chunk in iter(lambda: fh.read(1 << 20), b""):
-                        h.update(chunk)
-            else:
-                h = hashlib.sha256(data)
-                size = len(data)
-            sha = h.hexdigest()
-            dest = paths.evidence_dir() / sha[:2] / sha
-            if not dest.exists():
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                tmp = dest.with_suffix(f".tmp{os.getpid()}")
-                if data is None:
-                    shutil.copyfile(file, tmp)
-                else:
-                    tmp.write_bytes(data)
-                os.replace(tmp, dest)
+            sha, size, dest = self._store_evidence(conn, file, data, size)
             row = conn.execute("""insert into evidence (run_id, project_id, label, sha256, path, size_bytes, media_type, step,
                                                         kind, attached_after_run)
                                   values (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) returning *""",
@@ -430,6 +414,30 @@ class RunsMixin(ServiceBase):
                                 after_run)).fetchone()
         return Evidence(row["id"], row["run_id"], row["label"], sha, size, media, str(dest), step, kind, after_run,
                         row["project_id"], row["agent_run_id"])
+
+    def _store_evidence(self, conn, file: Path, data: bytes | None, size: int) -> tuple[str, int, Path]:
+        """Hash the prepared bytes (or the file), write the disk cache and store the blob in the database on
+        `conn`. A blob failure raises, so the caller's transaction (and its evidence row) is rolled back."""
+        if data is None:
+            h = hashlib.sha256()
+            with file.open("rb") as fh:
+                for chunk in iter(lambda: fh.read(1 << 20), b""):
+                    h.update(chunk)
+        else:
+            h = hashlib.sha256(data)
+            size = len(data)
+        sha = h.hexdigest()
+        dest = blobs.cache_path(sha)
+        if not dest.exists():
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            tmp = dest.with_suffix(f".tmp{os.getpid()}")
+            if data is None:
+                shutil.copyfile(file, tmp)
+            else:
+                tmp.write_bytes(data)
+            os.replace(tmp, dest)
+        blobs.put(conn, sha, file if data is None else data)
+        return sha, size, dest
 
     def finish_run(self, run_id, actual: str, verdict: str, observations=()) -> Run:
         if verdict not in VERDICTS + TRIAL_VERDICTS:
@@ -525,9 +533,16 @@ class RunsMixin(ServiceBase):
             raise NotFound(f"evidence {eid} does not exist")
         store = paths.evidence_dir().resolve()
         expected = (store / row["sha256"][:2] / row["sha256"]).resolve()
-        if Path(row["path"]).resolve() != expected or store not in expected.parents or not expected.is_file():
+        if Path(row["path"]).resolve() != expected or store not in expected.parents:
             raise NotFound(f"evidence {eid} has no file in the evidence store")
-        return expected, row["media_type"]
+        if expected.is_file():
+            return expected, row["media_type"]
+        with self.db.connect() as conn:
+            if blobs.has(conn, row["sha256"]):
+                blobs.stream_to(conn, row["sha256"], expected)
+                return expected, row["media_type"]
+        raise NotFound(f"evidence {eid} has no file here and no copy in the database; "
+                       "run assay evidence sync where it was recorded")
 
     def get_run(self, run_id) -> Run:
         with self.db.connect() as conn:
