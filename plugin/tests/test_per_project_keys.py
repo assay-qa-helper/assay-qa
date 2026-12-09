@@ -65,4 +65,4 @@ def test_test_area_events_have_uid(svc, project, db):
 
 def test_registry_classifies_key_aliases(db):
     assert registry.TABLES["key_aliases"].scope == "project"
-    assert registry.TABLES["key_aliases"].parents == ("projects",)
+    assert registry.TABLES["key_aliases"].parents == ("projects", "imports")  # import_id (0035)

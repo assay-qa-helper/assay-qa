@@ -137,7 +137,8 @@ def _populate(conn, pid, u, shared_sha, shared_bytes):
     add("pair_marks", project_id=pid, subject_kind="knowledge", a_id=lo, b_id=hi, label="possible_duplicate",
         origin="user", created_by=u, session_id=session["id"], agent_run_id=agent["id"])
     add("credentials", project_id=pid, alias="login-" + str(pid)[:8], type="login", fields=["username"], created_by=u)
-    add("key_aliases", project_id=pid, kind="test", old_key="OLD-1", new_key="NEW-1")
+    imp = add("imports", project_id=pid, applied_by=u)
+    add("key_aliases", project_id=pid, kind="test", old_key="OLD-1", new_key="NEW-1", import_id=imp["id"])
     art = add("artifacts", project_id=pid, kind="note", session_id=session["id"])
     av = add("artifact_versions", artifact_id=art["id"], status="draft", author_id=u)
     add("artifact_posts", artifact_version_id=av["id"], posted_by=u)

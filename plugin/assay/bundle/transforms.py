@@ -22,6 +22,8 @@ NO_TRANSFORM_NEEDED: dict[int, str] = {
     32: "new nullable archive and retire columns (absent means not archived / not retired); triggers and a view",
     33: "new empty table (pair_marks) and the archive guard's lookup; no existing row changes",
     34: "one check constraint on pair_marks (a contradiction needs a reason); no existing row changes",
+    35: "new empty table (imports), foreign keys on the import_id columns (null in older bundles) and wider kind "
+        "checks; no existing row changes",
 }
 
 

@@ -11,6 +11,7 @@ from assay.storage.db import Database
 KIND_TABLE: dict[str, str] = {
     "test": "tests", "area": "areas", "execution": "executions", "test_set": "test_sets",
     "test_plan": "test_plans", "bug": "bugs", "trial_round": "trial_rounds", "session": "sessions",
+    "artifact": "artifacts",  # an imported artifact's old key resolves through its alias (refs, text links)
 }
 
 

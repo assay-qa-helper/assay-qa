@@ -282,7 +282,8 @@ def test_every_uuid_reference_is_rewritten(db):
     one of the known non-references. A new one must be classified here."""
     from assay.bundle import merge_plan
 
-    not_refs = {("key_aliases", "import_id"), ("pair_marks", "import_id"), ("projects", "uid")}
+    # project uids name a project across databases (the import_id columns have a foreign key since 0035)
+    not_refs = {("projects", "uid"), ("imports", "source_project_uid")}
     with db.connect() as conn:
         rows = conn.execute("""
             select c.table_name t, c.column_name c from information_schema.columns c

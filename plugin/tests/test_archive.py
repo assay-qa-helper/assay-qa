@@ -182,8 +182,8 @@ def test_gates_deny_archive_for_subagents():
 
 
 def test_bypass_guards_only_in_allowed_modules():
-    """Only these modules may switch the guards off (restore now; merge apply and the importer later)."""
-    allowed = {"bundle/restore.py", "storage/db.py"}  # db.py only clears the setting on every new connection
+    """Only these modules may switch the guards off (restore, and the import's apply step)."""
+    allowed = {"bundle/restore.py", "bundle/merge_apply.py", "storage/db.py"}  # db.py only clears it per connection
     root = Path(__file__).resolve().parents[1] / "assay"
     found = {p.relative_to(root).as_posix() for p in root.rglob("*.py")
              if "assay.bypass_guards" in p.read_text(encoding="utf-8")}

@@ -17,6 +17,7 @@ from assay.service.base import ServiceBase
 
 KINDS = ("analysis", "grooming", "test_design", "review", "coverage", "pr_check", "handoff_spec",
          "execution_report", "exploration_report", "note", "kb_check")
+IMPORT_KINDS = ("import_preview", "import_applied")  # written by `assay import` only, never saved by hand
 MAX_BODY_BYTES = 1024 * 1024
 KEY_RE = re.compile(r"^(.+)-D(\d+)$")
 PR_REF_RE = re.compile(r"^[^/\s#]+/[^/\s#]+#\d+$")
@@ -151,6 +152,27 @@ class ArtifactsMixin(ServiceBase):
             for target, rel, note in found:
                 self._insert_ref(conn, p["id"], source, rel, target, note)
             return _artifact(self._artifact_row(conn, key)), False
+
+    def _write_import_artifact(self, conn, project_id, kind: str, title: str, body_md: str, data: dict) -> str:
+        """An `import_preview` or `import_applied` artifact (no session), inside the caller's transaction; its key.
+        Takes the project's next artifact seq at the time of the call."""
+        if kind not in IMPORT_KINDS:
+            raise Invalid(f"an import artifact is one of {list(IMPORT_KINDS)}")
+        known = known_values()
+        title, body_md, data = scrub(title, known), scrub(body_md, known), _scrub_json(data, known)
+        if len(body_md.encode("utf-8")) > MAX_BODY_BYTES:
+            body_md = body_md.encode("utf-8")[:MAX_BODY_BYTES - 200].decode("utf-8", "ignore") + \
+                "\n\n(truncated: the full plan is in the artifact's data)\n"
+        p = conn.execute("select key from projects where id = %s for update", (project_id,)).fetchone()
+        seq = conn.execute("select coalesce(max(seq), 0) + 1 as n from artifacts where project_id = %s",
+                           (project_id,)).fetchone()["n"]
+        key = f"{p['key']}-D{seq}"
+        art_id = conn.execute("insert into artifacts (project_id, kind, key, seq) values (%s,%s,%s,%s) returning id",
+                              (project_id, kind, key, seq)).fetchone()["id"]
+        conn.execute("""insert into artifact_versions (artifact_id, version, title, body_md, data, status, author_id)
+                        values (%s, 1, %s, %s, %s, 'draft', %s)""",
+                     (art_id, title, body_md, Jsonb(data), self.actor.id))
+        return key
 
     def _link_pr_session(self, conn, project_id, pr_session_id, data: dict, body_md: str) -> None:
         """A pull-request check that names a story (`data.items`, else the comment's `**Item:**` line) relates its PR

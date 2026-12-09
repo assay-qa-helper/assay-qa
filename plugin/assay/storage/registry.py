@@ -101,10 +101,11 @@ _add("area_suggestions", _direct("area_suggestions", ("areas", "tests", "users")
 _add("bugs", _direct("bugs", ("users", "sessions", "agent_runs")))
 _add("trial_rounds", _direct("trial_rounds", ("explorations", "users")))
 _add("refs", _direct("refs", ("users",)))  # polymorphic from/to, but the row itself carries project_id
-_add("pair_marks", _direct("pair_marks", ("users", "sessions", "agent_runs")))  # a_id/b_id are polymorphic, no FK
+_add("imports", _direct("imports", ("users",)))  # a bundle applied to a project (0035): re-importing it is a no-op
+_add("pair_marks", _direct("pair_marks", ("users", "sessions", "agent_runs", "imports")))  # a_id/b_id: polymorphic
 _add("credentials", _direct("credentials", ("users",), ("project_id", "alias")))  # aliases and names, never values
 _add("artifacts", _direct("artifacts", ("sessions",)))
-_add("key_aliases", _direct("key_aliases"))  # old key -> new key after a merge; the row carries project_id
+_add("key_aliases", _direct("key_aliases", ("imports",)))  # old key -> new key after a merge
 _add("flag_states", _direct("flag_states", ("runs", "users")))
 _add("evidence", _direct("evidence", ("runs", "agent_runs")))  # project_id since migration 0029; run_id may be null
 
@@ -200,6 +201,8 @@ _MERGE: dict[str, tuple[MergePolicy, tuple[str, ...]]] = {
     "bugs": (_M, ()),
     "trial_rounds": (_M, ()),
     "refs": (_L, ()),
+    # an import of a bundle into a project: the bundle's data is in the project, so its re-import is a no-op there
+    "imports": (_A, ()),
     "pair_marks": (_M, ("import_id",)),
     "credentials": (_M, ()),
     "artifacts": (_A, ()),
