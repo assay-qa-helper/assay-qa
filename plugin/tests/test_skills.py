@@ -405,3 +405,25 @@ def test_tech_analyst_pr_and_explorer_survey_skip_the_phase():
 
 def test_reviewer_agent_may_log_its_phase():
     assert "session phase" in (PLUGIN / "agents/test-reviewer.md").read_text(encoding="utf-8")
+
+
+def test_handoff_is_determined_flow():
+    text = _skill("automation-handoff")
+    for phrase in ("Assert after", "Teardown", "Shared flows", "--type flow"):
+        assert phrase in text
+    assert "(illustrative" not in text
+    assert "Automation flow KEY" in text
+    # Gherkin only inside the Cucumber clause
+    for line in text.splitlines():
+        if "Given" in line:
+            assert "Cucumber" in line
+
+
+def test_handoff_detects_framework():
+    text = _skill("automation-handoff")
+    for name in ("Playwright", "Cypress", "pytest", "Cucumber"):
+        assert name in text
+
+
+def test_handoff_finds_old_title():
+    assert "Scenario spec KEY" in _skill("automation-handoff")
