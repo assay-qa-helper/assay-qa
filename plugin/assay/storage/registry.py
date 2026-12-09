@@ -245,8 +245,10 @@ _LIFECYCLE: dict[str, tuple[str, ...]] = {
     # :611 voided_at, void_reason, replaced_by
     "runs": ("video", "video_reason", "status", "actual", "verdict", "observations", "finished_at",
              "voided_at", "void_reason", "replaced_by"),
-    # runs.py:243 upserts (on conflict do update) every result column and recorded_at
-    "run_steps": ("status", "action", "expected", "actual", "reason", "credential_alias", "data_note", "recorded_at"),
+    # runs.py:243 upserts (on conflict do update) every result column and recorded_at. `action` is left out: it is
+    # what the step is (content), so a different action under the same (run_id, step) refuses the import; `expected`
+    # stays lifecycle.
+    "run_steps": ("status", "expected", "actual", "reason", "credential_alias", "data_note", "recorded_at"),
 }
 for _name, (_policy, _ignore) in _MERGE.items():
     TABLES[_name] = replace(TABLES[_name], merge=_policy, ignore=_ignore, lifecycle=_LIFECYCLE.get(_name, ()))

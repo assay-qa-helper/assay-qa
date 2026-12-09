@@ -260,6 +260,9 @@ def test_lifecycle_columns_are_real_and_only_on_append_only(db):
             if t.lifecycle:
                 assert t.merge == "append_only", f"{name} has lifecycle columns but is {t.merge}"
         assert set(registry.lifecycle_columns("runs")) >= {"status", "verdict", "voided_at", "replaced_by"}
+        # a step's action is what the step is, not how it went: content; its expected result stays lifecycle
+        assert "action" in registry.content_columns(conn, "run_steps")
+        assert "expected" in registry.lifecycle_columns("run_steps")
         content = registry.content_columns(conn, "knowledge_revisions")
         assert "body" in content and "title" in content and "status" not in content and "decided_at" not in content
         assert registry.content_columns(conn, "sources") == registry.compare_columns(conn, "sources")
