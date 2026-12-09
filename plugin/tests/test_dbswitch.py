@@ -35,10 +35,20 @@ def test_status_fields_and_redaction(db, pg_uri):
     assert dbswitch.redact("host=h user=u password=pw dbname=d") == "u@h:5432/d"
 
 
-def test_status_mode_follows_the_database_being_read(db):
+def test_status_mode_follows_the_database_being_read(db, monkeypatch):
+    # the local pgserver is a unix-socket URI: local whatever the config names now
     assert dbswitch.status({"database_url": "postgresql://elsewhere:1/x"}, db)["mode"] == "local"
     assert dbswitch.status({}, db)["mode"] == "local"
-    assert dbswitch.status({"database_url": db.uri}, db)["mode"] == "remote"
+    # a UI that stays on remote A is remote even after the config changed to local (no database_url)
+    seen = []
+    monkeypatch.setattr(dbswitch, "_db_status", lambda d, mode: seen.append(mode) or {})
+    remote = Database("postgresql://bob@db.example:6543/main")
+    dbswitch.status({}, remote)
+    dbswitch.status({"database_url": "postgresql://other.example/x"}, remote)
+    assert seen == ["remote", "remote"]
+    assert dbswitch._is_local_uri("postgresql://postgres:@/postgres?host=/tmp/sock")
+    assert not dbswitch._is_local_uri("postgresql://u@db.example/x?host=/tmp/sock")
+    assert not dbswitch._is_local_uri("postgresql://u@localhost:5432/x")
 
 
 def test_use_remote_validates_and_records_previous(local_is_test_db, pg_uri):

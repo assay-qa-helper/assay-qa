@@ -51,8 +51,18 @@ def status(cfg: dict, db: Database | None = None) -> dict:
     """The status of the configured database; with `db`, of that already-open one (the UI's own connection)."""
     if db is None:
         return _db_status(Database.open(cfg), "remote" if cfg.get("database_url") else "local")
-    # The mode describes the database actually read: remote only when it is the configured URL.
-    return _db_status(db, "remote" if cfg.get("database_url") and cfg["database_url"] == db.uri else "local")
+    # The mode describes the database actually read, whatever the config says now.
+    return _db_status(db, "local" if _is_local_uri(db.uri) else "remote")
+
+
+def _is_local_uri(uri: str) -> bool:
+    """True for the local pgserver, which listens on a unix socket only (`postgresql://…@/db?host=/socket/dir`; the
+    socket directory is not always the data directory). Any URL with a network host is remote."""
+    from urllib.parse import parse_qs, urlsplit
+
+    parts = urlsplit(uri)
+    host = (parse_qs(parts.query).get("host") or [""])[0]
+    return not parts.hostname and host.startswith("/")
 
 
 def _check(db: Database, mode: str) -> dict:
