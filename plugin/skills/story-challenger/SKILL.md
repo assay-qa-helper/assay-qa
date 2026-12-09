@@ -17,6 +17,8 @@ Return structured findings that the analyst turns into questions and risks.
 
 ## When you are invoked
 
+On entry log the phase (an activity signal, not a write): `assay session phase KEY challenge --step "challenging the story"`; when you return your findings, `assay session phase KEY challenge --done`.
+
 The analyst calls you after reading the story, its linked stories, the relevant knowledge and the
 existing tests. You receive:
 

@@ -345,3 +345,33 @@ def test_story_skills_plan_knowledge():
         assert "--planned-for" in _skill(name)
     for name in ("test-designer", "test-reviewer", "test-executor"):
         assert "kb list --for-story" in _skill(name)
+
+
+PHASES = {
+    "orchestrator": ["triage"],
+    "feature-analyst": ["analysis", "grooming"],
+    "story-challenger": ["challenge"],
+    "tech-analyst": ["tech_analysis"],
+    "test-designer": ["test_design"],
+    "test-reviewer": ["test_review"],
+    "explorer": ["exploration"],
+    "test-executor": ["execution"],
+    "bug-triage": ["triage"],
+}
+
+
+@pytest.mark.parametrize("name", sorted(PHASES))
+def test_skills_log_their_phase(name):
+    spans = " ".join(SPAN.findall(_skill(name)))
+    assert "assay session phase" in spans
+    for phase in PHASES[name]:
+        assert re.search(rf"session phase \S+ {phase}\b", spans), phase
+    assert "--done" in spans
+    if name in ("explorer", "test-executor", "tech-analyst", "test-reviewer"):
+        assert "--agent-run" in spans and re.search(r"session phase [^`]*--agent-run", spans)
+    else:
+        assert not re.search(r"session phase [^`]*--agent-run", spans)
+
+
+def test_reviewer_agent_may_log_its_phase():
+    assert "session phase" in (PLUGIN / "agents/test-reviewer.md").read_text(encoding="utf-8")

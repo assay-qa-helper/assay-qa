@@ -21,6 +21,8 @@ and you never revise a confirmed rule. If a run contradicts a confirmed rule, op
 `assay ref add question:<id> evidence <run:ID|test:KEY|source:ID>`. `kb revise` is for your own earlier
 proposals and unconfirmed items only.
 
+Then log the phase: `assay session phase KEY execution --step "running <N> tests" --agent-run <agent run>`; at your return, the same with `--done`.
+
 ## Before the first test
 
 1. `assay setup check` → `browser_driver`. Read `references/driver-mcp.md` or

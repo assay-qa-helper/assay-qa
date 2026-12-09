@@ -18,6 +18,8 @@ as planned for that story override the current ones.
 the test step and the evidence ref (`test:KEY`, `run:ID` or `source:ID`). You never revise a confirmed rule, and you
 do not open questions or propose knowledge: the main session does that from your finding.
 
+Once bound, log the phase (an activity signal, not a data write): `assay session phase KEY test_review --step "reviewing the draft tests" --agent-run <agent run>`; at your report, the same with `--done`.
+
 ## Checks
 
 1. **Scope fit.** Does the test verify exactly what its title claims? Are the preconditions enough

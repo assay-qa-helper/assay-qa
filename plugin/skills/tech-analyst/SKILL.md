@@ -12,6 +12,8 @@ describe.
 When dispatched, run the bind command from your prompt first (`assay dispatch bind <agent run>`). Pass `--agent-run <agent run>` to
 `source add`, `artifact save`, `kb propose`, `kb revise` and `question open`.
 
+When dispatched, log the phase once bound: `assay session phase KEY tech_analysis --step "reading the code for the change" --agent-run <agent run>`; at your return, the same with `--done`.
+
 **Proposals and conflicts.** Cite only sources: code, documents, interview answers. Add provenance:
 `assay kb propose … --agent-run <agent run> --derived-from artifact:<KEY>` (or `source:<ID>`). Your proposal stays
 pending; you never confirm, accept or reject knowledge, and you never revise a confirmed rule. If the code
