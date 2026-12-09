@@ -681,3 +681,64 @@ def test_subagent_may_log_phase():
                 "assay session phase ACME-12 exploration --done"]:
         assert decide(bash(cmd, **SUB)).allow, cmd
     assert not decide(bash("assay session close ACME-12", **SUB)).allow
+
+
+# --- the phase rail -----------------------------------------------------------------------------------------------
+RAIL = [("assay test draft ACME-12 --file t.json", "test_design"), ("assay test revise ACME-T1 --base-version 1", "test_design"),
+        ("assay kb propose --file k.json", "knowledge"), ("assay kb revise abc --base-version 1", "knowledge"),
+        ("assay run start ACME-T1 --version 1", "execution"), ("assay bug draft ACME-12", "triage"),
+        ('"${CLAUDE_PLUGIN_ROOT}/bin/assay" bug create ACME-12 --file b.md', "triage"),
+        ("assay source add --kind code --path /x", "tech_analysis"),
+        ("assay artifact save --session ACME-12 --kind analysis --file a.md", "analysis"),
+        ("assay artifact save --session ACME-12 --kind grooming --file a.md", "grooming"),
+        ("assay artifact save --session ACME-12 --kind review --file a.md", "test_review"),
+        ("assay artifact save --session ACME-12 --kind exploration_report --file a.md", "exploration")]
+
+
+@pytest.mark.parametrize("cmd,phase", RAIL)
+def test_implicit_phase_mapping(cmd, phase):
+    assert hooks.implicit_phase(cmd) == phase
+
+
+def test_implicit_phase_unmapped():
+    for cmd in ["assay kb list", "assay artifact save --kind note --file a.md","assay test list"]:
+        assert hooks.implicit_phase(cmd) is None, cmd
+
+
+def test_implicit_phase_commands_exist():
+    out = subprocess.run([sys.executable, "-m", "assay", "--help-json"], capture_output=True, text=True,
+                         cwd=Path(hooks.__file__).resolve().parents[1]).stdout
+    commands = json.loads(out)["commands"]
+    for cmd, _ in RAIL:
+        words = cmd.split("assay", 1)[1].lstrip("\"'").split()
+        assert " ".join(words[:2]) in commands, cmd
+
+
+def _phases(db):
+    with db.connect() as conn:
+        return conn.execute("select phase, agent_run_id from session_events where kind = 'phase'").fetchall()
+
+
+def test_phase_rail_logs_once(svc, project, db):
+    svc.open_session("ACME", "ACME-12", "A", "analysis")
+    for _ in range(2):
+        assert decide(bash("assay test draft ACME-12 --file t.json"), svc).allow
+    rows = _phases(db)
+    assert [r["phase"] for r in rows] == ["test_design"]
+
+
+def test_phase_rail_fails_open(svc, project, db):
+    assert decide(bash("assay test draft ACME-12 --file t.json"), unavailable=True).allow
+    assert decide(bash("assay test draft ACME-12 --file t.json"), svc).allow  # no session for the key
+    assert decide(bash("assay test draft --file t.json"), svc).allow  # no key at all
+    assert _phases(db) == []
+
+
+def test_phase_rail_subagent_uses_binding(svc, project, db):
+    sess = svc.open_session("ACME", "ACME-12", "A", "analysis")
+    run = svc.start_agent_run("ACME", "explorer", "ACME-12", "story", sess.key, None)
+    _bound("a7", "explorer", run_id=str(run.id))
+    d = decide(bash("assay kb propose --file k.json", agent_id="a7", agent_type="assay:explorer"), svc)
+    assert d.allow
+    (row,) = _phases(db)
+    assert row["phase"] == "knowledge" and str(row["agent_run_id"]) == str(run.id)

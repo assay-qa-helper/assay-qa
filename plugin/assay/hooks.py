@@ -317,6 +317,47 @@ def _names_ui(ti: Any) -> bool:
     return False
 
 
+_A = r"\bassay[\"']?\s+"
+IMPLICIT_PHASES: list[tuple[re.Pattern, str]] = [
+    (re.compile(_A + r"test\s+(draft|revise)\b"), "test_design"),
+    (re.compile(_A + r"kb\s+(propose|revise)\b"), "knowledge"),
+    (re.compile(_A + r"run\s+start\b"), "execution"),
+    (re.compile(_A + r"bug\s+(draft|create)\b"), "triage"),
+    (re.compile(_A + r"source\s+add\s[^|;&\n]*--kind\s+code\b"), "tech_analysis"),
+    (re.compile(_A + r"artifact\s+save\s[^|;&\n]*--kind\s+analysis\b"), "analysis"),
+    (re.compile(_A + r"artifact\s+save\s[^|;&\n]*--kind\s+grooming\b"), "grooming"),
+    (re.compile(_A + r"artifact\s+save\s[^|;&\n]*--kind\s+review\b"), "test_review"),
+    (re.compile(_A + r"artifact\s+save\s[^|;&\n]*--kind\s+exploration_report\b"), "exploration"),
+]
+
+
+def implicit_phase(command: str) -> str | None:
+    """The session phase an `assay` command implies (first match wins), or None."""
+    for pattern, phase in IMPLICIT_PHASES:
+        if pattern.search(command):
+            return phase
+    return None
+
+
+def _log_implicit_phase(payload: dict, context: dict | None, backend_factory: Callable[[], Any]) -> None:
+    """The phase rail: log the phase a mapped assay command implies, for skills that forget to. Never changes the
+    decision and never raises; connects to the database only when the command maps."""
+    try:
+        if str(payload.get("tool_name") or "") != "Bash":
+            return
+        phase = implicit_phase(str(_tool_input(payload).get("command") or ""))
+        if not phase:
+            return
+        ctx = context or {}
+        key = issue_key(payload) or ctx.get("item")
+        if not key:
+            return
+        backend_factory().log_phase(key, phase, agent_run_id=ctx.get("agent_run_id"), implicit=True,
+                                    project=ctx.get("project"))
+    except Exception:
+        return
+
+
 def pre_tool_use(payload: dict, policy: dict, backend_factory: Callable[[], Any]) -> Decision:
     tool = str(payload.get("tool_name") or "")
     profile, context = _subagent(payload)
@@ -351,6 +392,7 @@ def pre_tool_use(payload: dict, policy: dict, backend_factory: Callable[[], Any]
 
     applicable = [r for r in rules["require"] if _matches(names, r.get("tools") or [])]
     if not applicable:
+        _log_implicit_phase(payload, context, backend_factory)
         return Decision(True)
     try:
         svc = backend_factory()
@@ -389,6 +431,7 @@ def pre_tool_use(payload: dict, policy: dict, backend_factory: Callable[[], Any]
                 return deny(SETUP_MSG.format(reason=reason))
         if gate not in gates:
             return deny(message)
+    _log_implicit_phase(payload, context, backend_factory)
     return Decision(True)
 
 
