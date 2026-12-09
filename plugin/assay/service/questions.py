@@ -22,8 +22,9 @@ class QuestionsMixin(ServiceBase):
                         r.get("resolution_note"))
 
     def open_question(self, project: str, text: str, source_ids=(), knowledge_item_ids=(), refs=(),
-                      agent_run_id=None) -> Question:
-        """`refs` are (RefTarget, rel) pairs; `agent_run_id` records which agent run (and session) asked."""
+                      agent_run_id=None, evidence_ids=()) -> Question:
+        """`refs` are (RefTarget, rel) pairs; `agent_run_id` records which agent run (and session) asked;
+        `evidence_ids` link evidence of the same project to the question (rel evidence)."""
         if not text.strip():
             raise Invalid("question text is empty")
         with self.db.connect() as conn:
@@ -45,6 +46,8 @@ class QuestionsMixin(ServiceBase):
                              (qid, self._uuid(kid)))
             for target, rel in refs:
                 self._insert_ref(conn, pid, RefTarget("question", qid), rel, target)
+            for eid in evidence_ids:
+                self._insert_ref(conn, pid, RefTarget("question", qid), "evidence", RefTarget("evidence", eid))
             return self._question(conn, conn.execute(Q_SELECT + " where q.id = %s", (qid,)).fetchone())
 
     def resolve_question(self, question_id, resolution: str, knowledge_revision_id=None, note=None) -> Question:

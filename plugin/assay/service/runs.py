@@ -379,8 +379,8 @@ class RunsMixin(ServiceBase):
         with self.db.connect() as conn:
             return page_html_paths(conn)
 
-    def add_evidence(self, run_id, file: Path, label: str, step: int | None = None, kind: str | None = None,
-                     *, after_run: bool = False) -> Evidence:
+    def _evidence_meta(self, file: Path, kind: str | None) -> tuple[Path, str | None, str, int]:
+        """Validate an evidence file; returns (file, kind inferred from its type, media type, size)."""
         file = Path(file)
         if not file.is_file():
             raise Invalid(f"evidence file not found: {file}")
@@ -393,6 +393,20 @@ class RunsMixin(ServiceBase):
         size = file.stat().st_size
         if size > MAX_EVIDENCE_BYTES:
             raise Invalid(f"evidence file is {size} bytes; the limit is {MAX_EVIDENCE_BYTES}")
+        return file, kind, media, size
+
+    def _stage_evidence(self, conn, project_id, file: Path, kind, media, size) -> tuple[str, int, Path]:
+        """Console filter (project settings), HTML redaction and scrubbing, then the cache and the blob store."""
+        ignore = ()
+        if kind == "console":
+            settings = conn.execute("select settings from projects where id = %s", (project_id,)).fetchone()["settings"]
+            ignore = ((settings or {}).get("evidence") or {}).get("console_ignore") or ()
+        data = _prepare_evidence_bytes(file, kind, media, ignore)
+        return self._store_evidence(conn, file, data, size)
+
+    def add_evidence(self, run_id, file: Path, label: str, step: int | None = None, kind: str | None = None,
+                     *, after_run: bool = False) -> Evidence:
+        file, kind, media, size = self._evidence_meta(file, kind)
         with self.db.connect() as conn:
             run = self._run_row(conn, run_id, lock=True)
             if run["status"] != "running" and not after_run:
@@ -401,13 +415,7 @@ class RunsMixin(ServiceBase):
                 count = len(self._version_steps(conn, run))
                 if not 1 <= step <= count:
                     raise Invalid(f"step {step} does not exist; this run's version has {count} step(s)")
-            ignore = ()
-            if kind == "console":
-                settings = conn.execute("select settings from projects where id = %s",
-                                        (run["project_id"],)).fetchone()["settings"]
-                ignore = ((settings or {}).get("evidence") or {}).get("console_ignore") or ()
-            data = _prepare_evidence_bytes(file, kind, media, ignore)
-            sha, size, dest = self._store_evidence(conn, file, data, size)
+            sha, size, dest = self._stage_evidence(conn, run["project_id"], file, kind, media, size)
             row = conn.execute("""insert into evidence (run_id, project_id, label, sha256, path, size_bytes, media_type, step,
                                                         kind, attached_after_run)
                                   values (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) returning *""",
@@ -415,6 +423,50 @@ class RunsMixin(ServiceBase):
                                 after_run)).fetchone()
         return Evidence(row["id"], row["run_id"], row["label"], sha, size, media, str(dest), step, kind, after_run,
                         row["project_id"], row["agent_run_id"])
+
+    def add_loose_evidence(self, project: str, file: Path, label: str, kind: str | None = None,
+                           agent_run_id=None) -> Evidence:
+        """Evidence that belongs to no run (an explorer screenshot); link it with `question open --evidence` or refs."""
+        file, kind, media, size = self._evidence_meta(file, kind)
+        with self.db.connect() as conn:
+            pid = self._project_row(conn, project)["id"]
+            arid, _ = self._provenance(conn, pid, agent_run_id)
+            sha, size, dest = self._stage_evidence(conn, pid, file, kind, media, size)
+            row = conn.execute("""insert into evidence (run_id, project_id, agent_run_id, label, sha256, path, size_bytes,
+                                                        media_type, kind)
+                                  values (NULL,%s,%s,%s,%s,%s,%s,%s,%s) returning *""",
+                               (pid, arid, scrub(label, known_values()), sha, str(dest), size, media, kind)).fetchone()
+        return Evidence(row["id"], None, row["label"], sha, size, media, str(dest), None, kind, False,
+                        row["project_id"], row["agent_run_id"])
+
+    def sync_evidence(self, project: str | None = None) -> dict:
+        """Copy evidence bytes that exist only in the disk cache into the database, one commit per blob. Rows whose
+        bytes are in neither place are listed as missing."""
+        copied = already = 0
+        missing: list[dict] = []
+        with self.db.connect() as conn:
+            sql = "select e.id, e.sha256, e.path from evidence e"
+            params: tuple = ()
+            if project:
+                pid = self._project_row(conn, project)["id"]
+                sql += " where e.project_id = %s"
+                params = (pid,)
+            rows = conn.execute(sql + " order by e.created_at, e.id", params).fetchall()
+        by_sha: dict[str, list] = {}
+        for r in rows:
+            by_sha.setdefault(r["sha256"], []).append(r)
+        for sha, group in by_sha.items():
+            src = blobs.cache_path(sha)
+            with self.db.connect() as conn:
+                if blobs.has(conn, sha):
+                    already += 1
+                    continue
+                if src.is_file():
+                    blobs.put(conn, sha, src)
+                    copied += 1
+                    continue
+            missing += [{"evidence_id": str(r["id"]), "sha256": sha, "path": r["path"]} for r in group]
+        return {"copied": copied, "already": already, "missing": missing}
 
     def _store_evidence(self, conn, file: Path, data: bytes | None, size: int) -> tuple[str, int, Path]:
         """Hash the prepared bytes (or the file), write the disk cache and store the blob in the database on

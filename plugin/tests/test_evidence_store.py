@@ -228,3 +228,72 @@ def test_put_refuses_wrong_hash(db, tmp_path):
     with db.connect() as conn:
         assert not blobs.has(conn, "0" * 64)
         assert conn.execute("select count(*) n from evidence_blob_chunks").fetchone()["n"] == 0
+
+
+# ---- loose evidence, sync, question --evidence (Task 3) ----
+from assay.errors import Invalid  # noqa: E402
+from assay.service import runs as runs_mod  # noqa: E402
+
+
+def test_add_loose_evidence(svc, db, project, tmp_path):
+    f = tmp_path / "shot.png"
+    f.write_bytes(b"explorer shot")
+    ev = svc.add_loose_evidence("ACME", f, "login page")
+    with db.connect() as conn:
+        pid = conn.execute("select id from projects where key = 'ACME'").fetchone()["id"]
+        assert blobs.has(conn, ev.sha256)
+    assert ev.run_id is None and ev.project_id == pid and ev.kind == "screenshot"
+    assert _stored(db, ev.sha256) == b"explorer shot"
+    page = tmp_path / "p.html"
+    page.write_bytes(b"<html><body><script>alert(1)</script>hi</body></html>")
+    ev2 = svc.add_loose_evidence("ACME", page, "page")
+    assert _stored(db, ev2.sha256) == Path(ev2.path).read_bytes() != page.read_bytes()
+    assert b"<script" not in _stored(db, ev2.sha256)
+
+
+def test_loose_evidence_over_limit_refused(svc, project, tmp_path, monkeypatch):
+    monkeypatch.setattr(runs_mod, "MAX_EVIDENCE_BYTES", 3)
+    f = tmp_path / "big.png"
+    f.write_bytes(b"12345")
+    with pytest.raises(Invalid):
+        svc.add_loose_evidence("ACME", f, "big")
+
+
+def test_sync_copies_missing_and_reports_lost(svc, db, project, tmp_path):
+    evs = []
+    for name, data in (("a.png", b"has blob"), ("b.png", b"cache only"), ("c.png", b"lost")):
+        f = tmp_path / name
+        f.write_bytes(data)
+        evs.append(svc.add_loose_evidence("ACME", f, name))
+    with db.connect() as conn:
+        conn.execute("delete from evidence_blobs where sha256 = any(%s)", ([evs[1].sha256, evs[2].sha256],))
+    Path(evs[2].path).unlink()
+    out = svc.sync_evidence()
+    assert out == {"copied": 1, "already": 1, "missing": [
+        {"evidence_id": str(evs[2].id), "sha256": evs[2].sha256, "path": evs[2].path}]}
+    with db.connect() as conn:
+        assert blobs.has(conn, evs[1].sha256)
+    assert _stored(db, evs[1].sha256) == b"cache only"
+    assert svc.sync_evidence("ACME")["copied"] == 0
+
+
+def _loose_cli(run_cli, tmp_path, project="ACME", data=b"png"):
+    f = tmp_path / f"{project}.png"
+    f.write_bytes(data)
+    return run_cli("evidence", "add", f, "--label", "shot", "--project", project)["evidence"]
+
+
+def test_question_open_with_evidence(svc, project, run_cli, tmp_path):
+    ev = _loose_cli(run_cli, tmp_path)
+    q = run_cli("question", "open", "x", "--evidence", ev["id"], "--project", "ACME")["question"]
+    refs = svc.refs_from("question", q["id"])
+    assert [(r["to_kind"], str(r["to_id"]), r["rel"]) for r in refs] == [("evidence", ev["id"], "evidence")]
+    assert run_cli("evidence", "sync", "--project", "ACME")["missing"] == []
+
+
+def test_question_evidence_other_project_refused(svc, project, run_cli, tmp_path):
+    svc.create_project("OTHER", "Other", {})
+    ev = _loose_cli(run_cli, tmp_path, "OTHER", b"other")
+    with pytest.raises(NotFound):
+        svc.open_question("ACME", "x", evidence_ids=[ev["id"]])
+    assert svc.list_questions("ACME", "all") == []

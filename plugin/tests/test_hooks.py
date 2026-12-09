@@ -912,3 +912,9 @@ def test_bound_agent_must_pass_agent_run_to_log_a_phase():
     assert decide(bash("assay session phase ACME-12 exploration --agent-run r-phase-1", **ex)).allow
     assert decide(bash("assay session phase ACME-12 exploration")).allow  # the main session logs as itself
     assert decide(bash("assay session phase ACME-12 exploration", **SUB)).allow  # an unbound user subagent is not bound
+
+
+def test_subagent_may_add_and_sync_evidence():
+    assert decide(bash("assay evidence add s.png --label x", **SUB)).allow
+    assert decide(bash("assay evidence sync", **SUB)).allow
+    assert not decide(bash("assay evidence attach RUN s.png", **SUB)).allow
