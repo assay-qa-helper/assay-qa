@@ -14,10 +14,30 @@ STRUCTURED_KEYS = {"page": {"how_to_reach", "main_elements", "controls"}, "role"
                    "entity": {"states", "transitions"}}
 STATUSES = ("proposed", "confirmed", "disputed")
 
-REV_SELECT = """select r.*, i.type, p.key as project_key, u.name as author, a.key as area_key
+REV_SELECT = """select r.*, i.type, p.key as project_key, u.name as author, a.key as area_key,
+                       du.name as decided_by_name, s.key as session_key, ar.agent as agent_name,
+                       sr.version as supersedes_version
                 from knowledge_revisions r join knowledge_items i on i.id = r.item_id
                 join projects p on p.id = i.project_id join users u on u.id = r.author_id
-                left join areas a on a.id = i.area_id"""
+                left join areas a on a.id = i.area_id
+                left join users du on du.id = r.decided_by
+                left join sessions s on s.id = r.session_id
+                left join agent_runs ar on ar.id = r.agent_run_id
+                left join knowledge_revisions sr on sr.id = r.supersedes"""
+
+
+def knowledge_label(status: str, basis: str | None, unresolved: bool = False, planned_for: str | None = None,
+                    pending: bool = False) -> str:
+    """The user-facing label of a revision."""
+    if planned_for and pending:
+        return f"Approved, planned for {planned_for}" if status == "confirmed" else f"Planned for {planned_for}"
+    if unresolved:
+        return "Unresolved"
+    if status == "confirmed":
+        return "Confirmed"
+    if status == "disputed":
+        return "Disputed"
+    return {"inferred": "Assumption", "observed": "Observation"}.get(basis, "Proposed")
 
 
 def _check_structured(type: str, structured) -> dict:
@@ -58,7 +78,11 @@ class KnowledgeMixin(ServiceBase):
                  conn.execute("select source_id, quote from citations where revision_id = %s order by ctid", (row["id"],))]
         return KnowledgeRevision(row["id"], row["item_id"], row["project_key"], row["type"], row["version"],
                                  row["title"], row["body"], row["status"], cites, row["author"], row["created_at"],
-                                 dict(row.get("structured") or {}), row.get("area_key"), row.get("note"))
+                                 dict(row.get("structured") or {}), row.get("area_key"), row.get("note"),
+                                 row.get("basis"), bool(row.get("pending")), row.get("decided_by_name"),
+                                 row.get("decided_at"), row.get("decision_note"), row.get("session_key"),
+                                 row.get("agent_name"), row.get("supersedes_version"), row.get("planned_for"),
+                                 row.get("planned_when"), row.get("planned_flag"), bool(row.get("planned_removal")))
 
     def _check_citations(self, conn, project_id, citations: list[Citation]) -> None:
         for c in citations:
