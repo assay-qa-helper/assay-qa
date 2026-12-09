@@ -284,3 +284,23 @@ def test_assay_meta_is_excluded_and_unique(db):
     with db.connect() as conn:
         conn.execute("insert into assay_meta (key, value) values ('db_uid', 'u') on conflict do nothing")
         assert conn.execute("select count(*) n from assay_meta where key = 'db_uid'").fetchone()["n"] == 1
+
+
+def test_backup_refuses_to_overwrite_unless_forced(svc, tmp_path):
+    _seed(svc)
+    out = tmp_path / "acme.assay"
+    out.write_bytes(b"precious")
+    with pytest.raises(Invalid, match="--force"):
+        backup(svc, out, ["ACME"], False)
+    assert out.read_bytes() == b"precious"
+    backup(svc, out, ["ACME"], False, force=True)
+    assert zipfile.is_zipfile(out)
+
+
+def test_backup_cli_force(svc, run_cli, tmp_path):
+    _seed(svc)
+    out = tmp_path / "acme.assay"
+    run_cli("backup", "--project", "ACME", "--out", out)
+    refused = run_cli("backup", "--project", "ACME", "--out", out, ok=False)
+    assert "--force" in json.dumps(refused)
+    run_cli("backup", "--project", "ACME", "--out", out, "--force")

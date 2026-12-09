@@ -212,11 +212,13 @@ def _db_uid(svc) -> str:
 
 
 def backup(svc, out: Path, projects: list[str] | None, all_projects: bool,
-           allow_missing_evidence: bool = False) -> dict:
+           allow_missing_evidence: bool = False, force: bool = False) -> dict:
     """Write the bundle and return the manifest (without its `parts` list)."""
     if bool(projects) == bool(all_projects):
         raise Invalid("pass --project KEY (repeatable) or --all, not both and not neither")
     out = Path(out)
+    if out.exists() and not force:
+        raise Invalid(f"{out} already exists; pass --force to overwrite it")
     out.parent.mkdir(parents=True, exist_ok=True)
     # 1. Evidence bytes held only in this machine's cache go into the database first, outside the snapshot.
     keys = None if all_projects else list(dict.fromkeys(projects))

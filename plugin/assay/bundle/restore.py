@@ -5,7 +5,7 @@ The order:
 2. the schema guard: a bundle from a newer schema is refused, as is one older than schema 30 (bundles exist from
    0.5.1); one in between goes through `_upgrade` (the single call site for transforms);
 3. the empty-target guard: a bundled project whose uid or key already exists here is refused, unless it is the one
-   project named by --replace-project and confirmed by --confirm with the same key;
+   project named by --replace-project and confirmed by --confirm with the key of the project it replaces here;
 4. a dry run stops here, after matching the users, and changes nothing;
 5. one transaction: the replaced project's rows are deleted (children first), users are matched or created, rows go
    in parents first, evidence bytes are stored chunk by chunk, then everything is verified: per-table counts for
@@ -134,6 +134,14 @@ def _check_manifest(m: dict, order: list[str]) -> None:
         raise Invalid(f"bundle has tables this Assay does not restore: {', '.join(unknown)}")
     if not isinstance(m.get("blobs"), dict) or not isinstance(m["blobs"].get("count"), int):
         raise Invalid("bundle manifest has no blobs count")
+    for field in ("omitted_refs", "omitted_rows"):
+        v = m.get(field, {})
+        if not isinstance(v, dict) or not all(isinstance(k, str) and isinstance(n, int) and not isinstance(n, bool)
+                                              for k, n in v.items()):
+            raise Invalid(f"bundle manifest {field} is malformed")
+    missing = m["blobs"].get("missing", 0)
+    if not isinstance(missing, int) or isinstance(missing, bool):
+        raise Invalid("bundle manifest blobs.missing is malformed")
     for n in m["parts"]:
         if n.startswith("blobs/") and not _SHA_RE.fullmatch(n[len("blobs/"):]):
             raise Invalid(f"bundle has a blob part with a bad name: {n[:80]!r}")
@@ -146,10 +154,13 @@ def _check_manifest(m: dict, order: list[str]) -> None:
 
 def _guard(conn, bundle_projects: list[dict], replace_project: str | None, confirm: str | None) -> dict | None:
     """The target project to replace (its row), or None. Refuses every other existing match."""
+    # --replace-project names the bundle's project; --confirm must name the key of the project found HERE, which
+    # differs when the target holds the bundle's uid under another key.
     if replace_project is None and confirm is not None:
         raise Invalid("--confirm needs --replace-project KEY")
-    if replace_project is not None and confirm != replace_project:
-        raise Invalid(f"--replace-project {replace_project} needs --confirm {replace_project} (the same key)")
+    if replace_project is not None and confirm is None:
+        raise Invalid(f"--replace-project {replace_project} needs --confirm KEY, the key of the project it replaces "
+                      "here")
     if replace_project is not None and replace_project not in {p["key"] for p in bundle_projects}:
         raise Invalid(f"the bundle has no project {replace_project}")
     replaced = None
@@ -162,11 +173,15 @@ def _guard(conn, bundle_projects: list[dict], replace_project: str | None, confi
                               "--replace-project")
             continue
         if p["key"] != replace_project:
+            hint = found[0]["key"] if len(found) == 1 else p["key"]
             raise Invalid(f"project {p['key']} already exists in this database; to replace it: "
-                          f"--replace-project {p['key']} --confirm {p['key']}")
+                          f"--replace-project {p['key']} --confirm {hint}")
         if len(found) > 1:
             raise Invalid(f"project {p['key']} matches {len(found)} projects here (by uid and by key: "
                           f"{', '.join(r['key'] for r in found)}); a restore replaces exactly one")
+        if confirm != found[0]["key"]:
+            raise Invalid(f"--replace-project {replace_project} would replace project {found[0]['key']} here; "
+                          f"confirm with --confirm {found[0]['key']}")
         replaced = {**found[0], "by_key_only": str(found[0]["uid"]) != p["uid"]}
     return replaced
 
@@ -229,7 +244,7 @@ class _Table:
         for c, info in self.columns.items():
             if info["serial"]:
                 if (name, c) in referenced:
-                    raise RuntimeError(f"{name}.{c} is a sequence that a foreign key points at; restore cannot "
+                    raise Invalid(f"{name}.{c} is a sequence that a foreign key points at; restore cannot "
                                        "reassign it")
                 self.dropped.add(c)  # a per-database sequence: this database assigns its own value
         self.remap = remap
@@ -334,6 +349,15 @@ def _verify_blob(conn, sha: str) -> None:
 
 def restore(svc, file: Path, dry_run: bool = False, replace_project: str | None = None,
             confirm: str | None = None) -> dict:
+    try:
+        return _restore(svc, file, dry_run, replace_project, confirm)
+    except (ValueError, TypeError, AttributeError, KeyError, RuntimeError, zipfile.BadZipFile) as exc:
+        # reading the bundle failed in a way no check above anticipated (a part of the wrong type, an unhashable
+        # value, an encrypted member, a JSON line that does not decode): the transaction has rolled back
+        raise Invalid(f"bundle is malformed: {type(exc).__name__}: {str(exc)[:200]}") from None
+
+
+def _restore(svc, file: Path, dry_run: bool, replace_project: str | None, confirm: str | None) -> dict:
     file = Path(file)
     if not file.is_file():
         raise NotFound(f"bundle {file} does not exist")
@@ -354,6 +378,9 @@ def restore(svc, file: Path, dry_run: bool = False, replace_project: str | None 
         _check_manifest(m, order)
         try:
             with svc.db.connect() as conn:
+                # REPEATABLE READ: the "other projects unchanged" check compares one snapshot, so a commit in another
+                # project while this runs does not trip it. (Set before the first statement of the transaction.)
+                conn.isolation_level = psycopg.IsolationLevel.REPEATABLE_READ
                 # One transaction from the guard to the commit; no project can appear or vanish meanwhile.
                 conn.execute("lock table projects in share row exclusive mode")
                 target_version = _schema_version(conn)
@@ -373,6 +400,9 @@ def restore(svc, file: Path, dry_run: bool = False, replace_project: str | None 
                     "replaced": replaced["key"] if replaced else None,
                     "replaced_by_key_only": replaced["by_key_only"] if replaced else None,
                     "schema_version": m["schema_version"], "dry_run": dry_run,
+                    # what the bundle left out, as the backup counted it
+                    "omitted_refs": m.get("omitted_refs", {}), "omitted_rows": m.get("omitted_rows", {}),
+                    "blobs_missing": m["blobs"].get("missing", 0),
                 }
                 if dry_run:
                     conn.rollback()
@@ -421,7 +451,8 @@ def restore(svc, file: Path, dry_run: bool = False, replace_project: str | None 
                 others_after = _project_counts(conn, others, tables)
                 if others_after != others_before:
                     changed = [t for t in tables if others_after[t] != others_before[t]]
-                    raise Invalid(f"restore would change other projects ({', '.join(changed)}); nothing was restored")
+                    raise Invalid(f"restore would change other projects ({', '.join(changed)}); nothing was restored "
+                                  "(concurrent activity in them is a possible cause: try again)")
                 return result
         except psycopg.errors.Error as exc:
             if isinstance(exc, psycopg.OperationalError):

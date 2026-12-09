@@ -12,7 +12,7 @@ from assay.cli._common import backend
          args=[arg("file", help="the bundle file, e.g. acme.assay"),
                arg("--dry-run", action="store_true", help="check the bundle and the target, change nothing"),
                arg("--replace-project", default=None, help="the one existing project to replace with the bundle's"),
-               arg("--confirm", default=None, help="the same key again, to confirm the replacement")])
+               arg("--confirm", default=None, help="the key of the project being replaced here, to confirm")])
 def run(args):
     from assay.bundle.restore import restore
     file = Path(args.file).expanduser()

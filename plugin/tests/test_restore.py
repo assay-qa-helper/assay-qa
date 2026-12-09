@@ -438,3 +438,161 @@ def test_pre_bundle_schema_refused(svc, db, svc_b, tmp_path):
     with pytest.raises(QAError, match=r"schema \(29\) predates bundles; back it up again with this Assay"):
         restore(svc_b, old)
     assert _counts(svc_b.db, "ACME")["projects"] == 0
+
+
+# ---- final review fixes (Phase 5.1) -----------------------------------------------------------------------------------
+
+
+def _cross_project_ref(svc, db):
+    """ACME with a question, plus a relates_to ref from it to a test in OTHER (left out of an ACME-only bundle)."""
+    svc.create_project("ACME", "Acme", {})
+    svc.create_project("OTHER", "Other", {})
+    q = svc.open_question("ACME", "what is shared?")
+    from assay.models import Step
+    t = svc.draft_test("OTHER", "Other test", "", [Step("a", "b")])
+    with db.connect() as conn:
+        conn.execute("insert into refs (project_id, from_kind, from_id, rel, to_kind, to_id, created_by) "
+                     "select %s, 'question', %s, 'relates_to', 'test', %s, id from users limit 1",
+                     (_pids(db, "ACME")[0], q.id, conn.execute("select id from tests where key = %s",
+                                                               (t.key,)).fetchone()["id"]))
+
+
+def test_restore_reports_what_the_bundle_left_out(svc, db, svc_b, tmp_path):
+    _cross_project_ref(svc, db)
+    out = tmp_path / "acme.assay"
+    manifest = backup(svc, out, ["ACME"], False)
+    assert manifest["omitted_refs"] == {"relates_to": 1}
+    dry = restore(svc_b, out, dry_run=True)
+    assert dry["omitted_refs"] == {"relates_to": 1} and dry["omitted_rows"] == {} and dry["blobs_missing"] == 0
+    done = restore(svc_b, out)
+    assert done["omitted_refs"] == {"relates_to": 1} and done["omitted_rows"] == {} and done["blobs_missing"] == 0
+
+
+def test_restore_reports_missing_blobs_and_omitted_rows(svc, db, svc_b, tmp_path):
+    out, _, _ = _bundle(svc, db, tmp_path)
+    bad = _rewrite(out, tmp_path / "m.assay", manifest=lambda d: (d["blobs"].update(missing=2),
+                                                                  d.update(omitted_rows={"test_set_members": 3})))
+    result = restore(svc_b, bad, dry_run=True)
+    assert result["blobs_missing"] == 2 and result["omitted_rows"] == {"test_set_members": 3}
+    worse = _rewrite(out, tmp_path / "w.assay", manifest=lambda d: d.update(omitted_refs=["nope"]))
+    with pytest.raises(QAError, match="omitted_refs"):
+        restore(svc_b, worse, dry_run=True)
+
+
+def test_replace_confirm_names_the_target_key(svc, db, svc_b, tmp_path):
+    """The target project holds the bundle's uid under another key: --confirm must name that key."""
+    out, _, _ = _bundle(svc, db, tmp_path)
+    with db.connect() as conn:
+        uid = conn.execute("select uid from projects where key = 'ACME'").fetchone()["uid"]
+    svc_b.create_project("RENAMED", "Renamed", {})
+    with svc_b.db.connect() as conn:
+        conn.execute("update projects set uid = %s where key = 'RENAMED'", (uid,))
+    before = _all_counts(svc_b.db)
+    with pytest.raises(QAError, match=r"--confirm RENAMED"):
+        restore(svc_b, out, replace_project="ACME", confirm="ACME")
+    assert _all_counts(svc_b.db) == before
+    result = restore(svc_b, out, replace_project="ACME", confirm="RENAMED")
+    assert result["replaced"] == "RENAMED"
+    assert _pids(svc_b.db, "ACME") and not _pids(svc_b.db, "RENAMED")
+
+
+def test_restore_ignores_concurrent_commits_in_other_projects(svc, db, svc_b, tmp_path, monkeypatch):
+    """REPEATABLE READ: a commit in another project while the restore runs does not trip the unchanged check."""
+    from assay.bundle import restore as restore_mod
+
+    out, _, _ = _bundle(svc, db, tmp_path)
+    svc_b.create_project("OTHER", "Other", {})
+    real_put = restore_mod.blobs.put
+    fired = []
+
+    def put_and_commit_elsewhere(conn, sha, src):
+        if not fired:
+            fired.append(1)
+            svc_b.open_question("OTHER", "asked while the restore runs")  # its own connection, committed
+        return real_put(conn, sha, src)
+
+    monkeypatch.setattr(restore_mod.blobs, "put", put_and_commit_elsewhere)
+    result = restore(svc_b, out)
+    assert fired and result["replaced"] is None
+    with svc_b.db.connect() as conn:
+        assert conn.execute("select count(*) n from questions where text = 'asked while the restore runs'"
+                            ).fetchone()["n"] == 1
+
+
+def test_other_projects_refusal_mentions_concurrent_activity(svc, db, svc_b, tmp_path, monkeypatch):
+    from assay.bundle import restore as restore_mod
+
+    out, _, _ = _bundle(svc, db, tmp_path)
+    svc_b.create_project("OTHER", "Other", {})
+    calls = []
+    real = restore_mod._project_counts
+
+    def skewed(conn, pids, tables):
+        counts = real(conn, pids, tables)
+        calls.append(1)
+        if len(calls) == 3 and pids:  # the "after" pass of the other projects
+            counts["questions"] += 1
+        return counts
+
+    monkeypatch.setattr(restore_mod, "_project_counts", skewed)
+    with pytest.raises(QAError, match="concurrent"):
+        restore(svc_b, out)
+
+
+def test_malformed_bundles_are_invalid_and_rolled_back(svc, db, svc_b, tmp_path):
+    out, _, _ = _bundle(svc, db, tmp_path)
+    before = _all_counts(svc_b.db)
+    # a non-dict parts entry
+    bad = _rewrite(out, tmp_path / "p.assay", manifest=lambda d: d["parts"].update({"tables/questions.jsonl": 5}))
+    with pytest.raises(QAError, match="bundle is malformed"):
+        restore(svc_b, bad)
+    # a self-reference value that is not hashable
+    def corrupt(name, data):
+        if name != "tables/executions.jsonl":
+            return data
+        rows = [json.loads(line) for line in data.splitlines() if line.strip()]
+        rows[0]["parent_execution_id"] = ["x"]
+        return b"".join(json.dumps(r).encode() + b"\n" for r in rows)
+
+    bad = _rewrite(out, tmp_path / "s.assay", member=corrupt)
+    with pytest.raises(QAError, match="bundle is malformed"):
+        restore(svc_b, bad)
+    # a JSON line that does not decode, found mid-restore
+    bad = _rewrite(out, tmp_path / "j.assay",
+                   member=lambda n, d: d + b"{not json\n" if n == "tables/questions.jsonl" else d,
+                   manifest=lambda d: d["counts"].update(questions=d["counts"]["questions"] + 1))
+    with pytest.raises(QAError, match="bundle is malformed"):
+        restore(svc_b, bad)
+    assert _all_counts(svc_b.db) == before
+
+
+_ROUND_TRIP_SKIP = {("test_area_events", "id"), ("evidence_blobs", "created_at")}
+
+
+def _table_rows(db, table) -> list[str]:
+    """The project's rows of a table as sorted JSON, minus generated columns, per-database ids and user ids."""
+    pids = _pids(db, "ACME")
+    with db.connect() as conn:
+        generated = {r["column_name"] for r in conn.execute(
+            "select column_name from information_schema.columns where table_schema = 'public' "
+            "and table_name = %s and is_generated = 'ALWAYS'", (table,))}
+        users = {str(r["id"]): r["name"] for r in conn.execute("select id, name from users")}
+        out = []
+        for r in conn.execute(f"select to_jsonb(s) as j from ({registry.TABLES[table].project_sql}) s",
+                              {"pids": pids}):
+            row = {k: users.get(v, v) if isinstance(v, str) else v for k, v in r["j"].items()
+                   if k not in generated and (table, k) not in _ROUND_TRIP_SKIP}
+            out.append(json.dumps(row, sort_keys=True))
+        return sorted(out)
+
+
+def test_row_content_round_trip(svc, db, svc_b, tmp_path):
+    """Every project table, restored into an empty database, holds the same row content as the source."""
+    out, _, _ = _bundle(svc, db, tmp_path)
+    restore(svc_b, out)
+    tables = [n for n, t in registry.TABLES.items() if t.scope == "project"]
+    assert len(tables) > 40
+    for table in tables:
+        a = _table_rows(db, table)
+        assert a, f"{table} was not populated in the source"
+        assert _table_rows(svc_b.db, table) == a, table
