@@ -188,6 +188,9 @@ Fill **Searched** for every question that involved a search, even one with no hi
    the newest and compare it with the change: add a "Forecast vs change" section listing what was
    **changed but not forecast** (each is a risk to test) and what was **forecast but unchanged** (each
    is a possible missing part — ask whether it was deliberate). No forecast: omit the section.
+4d. **Removed flags.** When the diff removes a feature flag (its check and the old branch are gone), write the
+   line `flag removed: NAME` (the flag's exact name) in the analysis, with the file and line. `assay kb check`
+   reads it as the signal that planned knowledge behind that flag is ready to become current.
 5. **Assemble** the analysis below, reconcile findings in tension (Rule 12), and save it:
    `assay source add --kind code --title "Impact analysis KEY" --origin code-analysis:KEY --content-file <file>`.
 6. **Propose knowledge** for general mechanisms (type `domain_rule` or `heuristic`), each citing

@@ -427,3 +427,9 @@ def test_handoff_detects_framework():
 
 def test_handoff_finds_old_title():
     assert "Scenario spec KEY" in _skill("automation-handoff")
+
+
+def test_executor_records_observed_flag_state():
+    text = _skill("test-executor")
+    assert "assay flag set" in text and "--observed-run" in text
+    assert "flag removed: NAME" in _skill("tech-analyst")

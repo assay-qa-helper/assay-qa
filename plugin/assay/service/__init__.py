@@ -10,6 +10,7 @@ from assay.service.coverage import CoverageMixin
 from assay.service.credentials import CredentialsMixin
 from assay.service.executions import ExecutionsMixin
 from assay.service.exploration import ExplorationMixin
+from assay.service.flags import FlagsMixin
 from assay.service.frontier import FrontierMixin
 from assay.service.kbcheck import KbCheckMixin
 from assay.service.knowledge import KnowledgeMixin
@@ -30,7 +31,7 @@ from assay.storage.db import Database
 class Service(ProjectsMixin, SourcesMixin, KnowledgeMixin, QuestionsMixin, TestsMixin, RunsMixin, SessionsMixin,
               AreasMixin, AgentRunsMixin, ExplorationMixin, FrontierMixin, ReviewMixin, CoverageMixin,
               SetsPlansMixin, ExecutionsMixin, ResetMixin, BugsMixin, TrialsMixin, RefsMixin,
-              CredentialsMixin, ArtifactsMixin, KbCheckMixin):
+              CredentialsMixin, ArtifactsMixin, KbCheckMixin, FlagsMixin):
     @classmethod
     def for_local_user(cls, db: Database, name: str, email: str | None = None) -> "Service":
         with db.connect() as conn:

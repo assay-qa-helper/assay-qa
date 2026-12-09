@@ -69,6 +69,12 @@ main session does that.
    - **Page HTML after each step** (driver reference, **Page HTML**): save it under `~/.assay/tmp/<run_id>/step-NN.html`
      and attach it with `--step <n> --kind page_html`. Never read that file; Assay redacts it on attach, and it
      never leaves Assay.
+   - **Feature flags.** A step's `rule.planned` (in `assay run show`) lists approved planned revisions behind a
+     flag and whether each `applies` in this environment (`true`, `false` or `"partial"`). When a step shows which
+     variant is live (the new or the old screen, behaviour or text), record it as a fact with this run as the
+     evidence: `assay flag set <flag> on|off|partial --observed-run <run_id> --note "<what showed it>"`. For
+     `"partial"`, say in the step's `--actual` which variant you saw. Never guess a state you did not see, and
+     never record one without `--observed-run`.
    - **A login needs a stored credential.** Check `assay secret status <alias>` (or `assay credential list`).
      When it is missing, record the step with
      `assay run step <run_id> <n> --status missing_prerequisite --credential <alias>` and carry on as

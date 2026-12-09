@@ -7,6 +7,7 @@ from datetime import date
 
 import psycopg
 
+from assay.service.flags import latest_flag_states
 from assay.service.knowledge import REV_SELECT
 
 DUP_TRGM = 0.6
@@ -16,7 +17,8 @@ MAX_DUP_PAIRS = 200
 DUP_GROUP_LIMIT = 500
 # Step statuses that mean the rule's expectation was not met; blocked, error and the like say nothing about the rule.
 RULE_FAILURE_STATUSES = ("assertion_failed", "mismatch")
-DONE_STATUSES = ("done", "closed", "resolved", "released", "fixed")
+FLAG_RUN_DAYS = 30  # an environment counts for a flag while it had runs in this many days
+DONE_STATUSES =("done", "closed", "resolved", "released", "fixed")
 STATUS_LINE = re.compile(r"^Status:\s*(.+?)\s*$", re.M)
 
 
@@ -121,13 +123,15 @@ class KbCheckMixin:
                 out.append(p)
         return out
 
-    def _kb_run_contradictions(self, conn, pid, planned) -> tuple[list[dict], list[dict]]:
+    def _kb_run_contradictions(self, conn, pid, planned, states=None) -> tuple[list[dict], list[dict]]:
         """(contradictions, seen_in_run): rule steps that failed in a test's latest finished official run, for the
-        knowledge the test is linked to. A failure inside the session of the story that plans the item's change is
-        the planned change showing: it is returned in the second list instead."""
+        knowledge the test is linked to. A failure inside the session of the story that plans the item's change, or
+        in an environment where the planned revision's flag is on, is the planned change showing: it is returned in
+        the second list instead."""
+        states = latest_flag_states(conn, pid) if states is None else states
         runs = conn.execute("""
             select distinct on (t.id) t.id as test_id, t.key as test_key, r.id as run_id, r.verdict, r.session_id,
-                   r.test_version_id, r.created_at as run_at,
+                   r.test_version_id, r.created_at as run_at, r.environment,
                    v.steps, s.subject_ref, s.story_key
             from runs r join test_versions v on v.id = r.test_version_id join tests t on t.id = v.test_id
                  left join sessions s on s.id = r.session_id
@@ -160,7 +164,8 @@ class KbCheckMixin:
             stories = {run["subject_ref"], run["story_key"]} - {None}
             for item in items:
                 for step in bad:
-                    own = [p for p in plans.get(item, []) if p["planned_for"] in stories]
+                    own = [p for p in plans.get(item, []) if p["planned_for"] in stories or (
+                        p["planned_flag"] and (states.get((p["planned_flag"], run["environment"])) or {}).get("state") == "on")]
                     if own:
                         p = own[0]
                         seen.append({"item": str(item), "version": p["version"], "planned_for": p["planned_for"],
@@ -226,6 +231,37 @@ class KbCheckMixin:
                            (pid, story_key, story_key + ":%")).fetchone()
         return bool(src) and _snapshot_done(src)
 
+    def _kb_flag_signals(self, conn, pid, planned, states) -> tuple[list[dict], list[dict]]:
+        """(planned_ready entries, flags_unknown) for approved planned revisions behind a flag. Environments are those
+        with official or trial runs in the last FLAG_RUN_DAYS days. `flag_on_everywhere`: the flag is `on` in every one
+        of them (at least one). `flag_removed`: a code-analysis or code-forecast source for the story says
+        "flag removed: NAME". `flags_unknown`: an environment with runs and no recorded state for the flag."""
+        flagged = [p for p in planned if p["planned_flag"]]
+        if not flagged:
+            return [], []
+        envs = [r["environment"] for r in conn.execute(
+            """select distinct r.environment from runs r join test_versions v on v.id = r.test_version_id
+               join tests t on t.id = v.test_id
+               where t.project_id = %s and r.voided_at is null and r.environment is not null
+                 and r.created_at >= now() - make_interval(days => %s) order by r.environment""",
+            (pid, FLAG_RUN_DAYS))]
+        ready, unknown, seen_unknown = [], [], set()
+        for p in flagged:
+            flag = p["planned_flag"]
+            base = {"item": str(p["item_id"]), "version": p["version"], "planned_for": p["planned_for"], "flag": flag}
+            if envs and all((states.get((flag, e)) or {}).get("state") == "on" for e in envs):
+                ready.append({**base, "signal": "flag_on_everywhere", "environments": envs})
+            for e in envs:
+                if (flag, e) not in states and (flag, e) not in seen_unknown:
+                    seen_unknown.add((flag, e))
+                    unknown.append({"flag": flag, "environment": e, "item": str(p["item_id"])})
+            needle = f"flag removed: {flag}".lower()
+            origins = [f"code-analysis:{p['planned_for']}", f"code-forecast:{p['planned_for']}"]
+            if any(needle in (s["content"] or "").lower() for s in conn.execute(
+                    "select content from sources where project_id = %s and origin = any(%s)", (pid, origins))):
+                ready.append({**base, "signal": "flag_removed"})
+        return ready, unknown
+
     def kb_check(self, project: str, *, session: str | None = None, agent_run_id=None,
                  use_trgm: bool | None = None) -> dict:
         with self.db.connect() as conn:
@@ -233,7 +269,9 @@ class KbCheckMixin:
             installed = _trgm_installed(conn)
             method = "trgm" if (installed if use_trgm is None else use_trgm) else "lexeme"
             planned = self._approved_planned(conn, pid)
-            run_found, seen = self._kb_run_contradictions(conn, pid, planned)
+            states = latest_flag_states(conn, pid)
+            run_found, seen = self._kb_run_contradictions(conn, pid, planned, states)
+            flag_ready, flags_unknown = self._kb_flag_signals(conn, pid, planned, states)
             planned_ready = [{"item": str(p["item_id"]), "version": p["version"], "planned_for": p["planned_for"],
                               "flag": p["planned_flag"], "signal": "story_done"}
                              for p in planned if self._kb_story_done(conn, pid, p["planned_for"])]
@@ -242,7 +280,8 @@ class KbCheckMixin:
                       "skipped_groups": self._kb_skipped_groups(conn, pid),
                       "contradictions": run_found + self._kb_ref_contradictions(conn, pid),
                       "outdated": self._kb_outdated(conn, pid),
-                      "planned_ready": planned_ready + seen,
+                      "planned_ready": planned_ready + seen + flag_ready,
+                      "flags_unknown": flags_unknown,
                       "method": method}
             _, run_session = self._provenance(conn, pid, agent_run_id)
         result["artifact"] = None
@@ -280,4 +319,7 @@ def _body(data: dict) -> str:
         parts += ["", "## Planned knowledge"]
         parts += [f"- {p['item']} v{p['version']} planned for {p['planned_for']}"
                   + (f" (flag {p['flag']})" if p["flag"] else "") + f": {p['signal']}" for p in data["planned_ready"]]
+    if data.get("flags_unknown"):
+        parts += ["", "## Flags with no recorded state"]
+        parts += [f"- {u['flag']} in {u['environment']} ({u['item']})" for u in data["flags_unknown"]]
     return "\n".join(parts) + "\n"

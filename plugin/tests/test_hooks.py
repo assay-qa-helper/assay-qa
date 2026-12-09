@@ -860,3 +860,12 @@ def test_phase_rail_end_to_end_with_the_real_rail_backend(svc, project, db, pg_d
         d = hooks.pre_tool_use(bash("assay test draft ACME-12 --file t.json"), POLICY, lambda: svc, hooks._rail_backend)
         assert d.allow
     assert [r["phase"] for r in _phases(db)] == ["test_design"]
+
+
+def test_subagent_may_record_observed_flag_only():
+    ok = "assay flag set new-sharing on --env staging --observed-run 3f2a --note seen"
+    assert decide(bash(ok, **SUB)).allow
+    for cmd in ["assay flag set new-sharing on --env staging", "assay flag set x off --env prod && echo --observed-run"]:
+        assert not decide(bash(cmd, **SUB)).allow, cmd
+    assert decide(bash("assay flag set new-sharing on --env staging")).allow  # main may declare
+    assert decide(bash("assay flag list", **SUB)).allow

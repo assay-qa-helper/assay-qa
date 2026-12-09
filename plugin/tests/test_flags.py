@@ -1,0 +1,171 @@
+"""Feature flag state per environment: declared or observed, history kept; planned knowledge follows the flag."""
+from __future__ import annotations
+
+import pytest
+
+from assay.errors import Invalid
+
+RULE = "Sharing a notebook sends an email invitation to the invited user, who must accept it to see the notebook"
+FLAG = "new-sharing"
+
+
+def _item(svc):
+    r = svc.propose_knowledge("ACME", "domain_rule", "Sharing", RULE, [])
+    return svc.revise_knowledge(r.item_id, 1, status="confirmed")
+
+
+def _plan(svc, rule, story="ACME-12", flag=FLAG):
+    v = svc.revise_knowledge(rule.item_id, rule.version, body="Sharing is immediate and sends no invitation",
+                             planned_for=story, planned_flag=flag)
+    return svc.accept_proposal(rule.item_id, v.version, planned=True)
+
+
+def _test(svc, rule):
+    return svc.draft_test("ACME", "Share a notebook", "", [{"action": "Share", "expected": "Invitation sent",
+                                                            "basis": "rule"}],
+                          story_ref="ACME-1", knowledge_revision_ids=[rule.id])
+
+
+def _run(db, tv, env, day=0, kind="official", session=None):
+    with db.connect() as conn:
+        uid = conn.execute("select id from users limit 1").fetchone()["id"]
+        sid = conn.execute("select id from sessions where subject_ref = %s", (session,)).fetchone()["id"] if session else None
+        rid = conn.execute("""insert into runs (test_version_id, environment, method, status, verdict, author_id, created_at,
+                              session_id, kind)
+                              values (%s, %s, 'manual', 'finished', 'fail', %s, now() - make_interval(days => %s), %s, %s)
+                              returning id""", (tv.id, env, uid, day, sid, kind)).fetchone()["id"]
+        conn.execute("insert into run_steps (run_id, step, status, action) values (%s, 1, 'assertion_failed', 'a')", (rid,))
+    return rid
+
+
+def test_set_and_list_latest_per_env_with_history(svc, db, project):
+    svc.set_flag_state("ACME", FLAG, "staging", "off")
+    svc.set_flag_state("ACME", FLAG, "staging", "on", note="rolled out")
+    svc.set_flag_state("ACME", FLAG, "prod", "off")
+    svc.set_flag_state("ACME", "other", "prod", "on")
+    got = {(f["flag"], f["environment"]): f for f in svc.flag_states("ACME")}
+    assert {k: v["state"] for k, v in got.items()} == {(FLAG, "staging"): "on", (FLAG, "prod"): "off",
+                                                      ("other", "prod"): "on"}
+    assert got[(FLAG, "staging")]["basis"] == "declared" and got[(FLAG, "staging")]["note"] == "rolled out"
+    assert [f["environment"] for f in svc.flag_states("ACME", FLAG)] == ["prod", "staging"]
+    with db.connect() as conn:
+        assert conn.execute("select count(*) as n from flag_states where flag = %s", (FLAG,)).fetchone()["n"] == 3
+    with pytest.raises(Invalid):
+        svc.set_flag_state("ACME", FLAG, "staging", "maybe")
+    with pytest.raises(Invalid):
+        svc.set_flag_state("ACME", FLAG, None, "on")
+
+
+def test_observed_state_takes_env_from_run(svc, db, project):
+    rule = _item(svc)
+    run = _run(db, _test(svc, rule), "staging")
+    out = svc.set_flag_state("ACME", FLAG, None, "on", observed_run=str(run))
+    assert (out["environment"], out["basis"], out["evidence_run"]) == ("staging", "observed", str(run))
+    assert svc.set_flag_state("ACME", FLAG, "staging", "off", observed_run=str(run))["basis"] == "observed"
+    with pytest.raises(Invalid):
+        svc.set_flag_state("ACME", FLAG, "prod", "on", observed_run=str(run))
+
+
+def test_stale_after_14_days(svc, db, project):
+    svc.set_flag_state("ACME", FLAG, "staging", "on")
+    svc.set_flag_state("ACME", FLAG, "prod", "on")
+    with db.connect() as conn:
+        conn.execute("update flag_states set created_at = now() - interval '15 days' where environment = 'prod'")
+    got = {f["environment"]: f["stale"] for f in svc.flag_states("ACME")}
+    assert got == {"staging": False, "prod": True}
+
+
+def _setup_planned(svc, db):
+    rule = _item(svc)
+    planned = _plan(svc, rule)
+    tv = _test(svc, rule)
+    svc.set_flag_state("ACME", FLAG, "staging", "on")
+    svc.set_flag_state("ACME", FLAG, "prod", "off")
+    return rule, planned, tv
+
+
+def _planned_of(svc, run_id):
+    return svc.get_run(run_id).steps[0].rule.get("planned")
+
+
+def test_planned_rule_applies_where_flag_on(svc, db, project):
+    rule, planned, tv = _setup_planned(svc, db)
+    staging, prod = _run(db, tv, "staging"), _run(db, tv, "prod")
+    entry = {"item_id": str(rule.item_id), "version": planned.version, "flag": FLAG}
+    assert _planned_of(svc, staging) == [{**entry, "applies": True}]
+    assert _planned_of(svc, prod) == [{**entry, "applies": False}]
+    # the test still cites the same revision
+    assert svc.get_run(staging).steps[0].rule["knowledge_revision_ids"] == [str(rule.id)]
+    with db.connect() as conn:
+        pid = conn.execute("select id from projects where key = 'ACME'").fetchone()["id"]
+        on = svc._current_for_story(conn, pid, None, "staging")[rule.item_id]
+        off = svc._current_for_story(conn, pid, None, "prod")[rule.item_id]
+        none = svc._current_for_story(conn, pid, None)[rule.item_id]
+        story = svc._current_for_story(conn, pid, "ACME-12", "prod")[rule.item_id]
+    assert on["version"] == planned.version
+    assert off["version"] == none["version"] == rule.version
+    assert story["version"] == planned.version  # the story's own session still sees it
+
+
+def test_partial_lists_both_variants(svc, db, project):
+    rule, planned, tv = _setup_planned(svc, db)
+    svc.set_flag_state("ACME", FLAG, "qa", "partial")
+    run = _run(db, tv, "qa")
+    assert _planned_of(svc, run) == [{"item_id": str(rule.item_id), "version": planned.version, "flag": FLAG,
+                                      "applies": "partial"}]
+    assert svc.get_run(run).steps[0].rule["knowledge_revision_ids"] == [str(rule.id)]
+    with db.connect() as conn:
+        pid = conn.execute("select id from projects where key = 'ACME'").fetchone()["id"]
+        assert svc._current_for_story(conn, pid, None, "qa")[rule.item_id]["version"] == rule.version  # not switched
+
+
+def test_kb_check_flag_signals(svc, db, project):
+    rule = _item(svc)
+    _plan(svc, rule)
+    tv = _test(svc, rule)
+    r_stg, r_prod = _run(db, tv, "staging"), _run(db, tv, "prod", day=1)
+    svc.set_flag_state("ACME", FLAG, "staging", "on")
+    out = svc.kb_check("ACME")
+    assert out["flags_unknown"] == [{"flag": FLAG, "environment": "prod", "item": str(rule.item_id)}]
+    assert not [p for p in out["planned_ready"] if p["signal"] == "flag_on_everywhere"]
+    # the failure in staging, where the flag is on, is the planned rule showing; the latest run of the test is it
+    assert out["contradictions"] == []
+    assert [p["signal"] for p in out["planned_ready"]] == ["seen_in_run"]
+    svc.set_flag_state("ACME", FLAG, "prod", "on")
+    out = svc.kb_check("ACME")
+    assert out["flags_unknown"] == []
+    ready = [p for p in out["planned_ready"] if p["signal"] == "flag_on_everywhere"]
+    assert len(ready) == 1 and ready[0]["environments"] == ["prod", "staging"] and ready[0]["flag"] == FLAG
+    # an environment without recent runs does not count; an old run neither
+    with db.connect() as conn:
+        conn.execute("update runs set created_at = now() - interval '40 days' where id = %s", (r_prod,))
+    svc.set_flag_state("ACME", FLAG, "prod", "off")
+    assert [p for p in svc.kb_check("ACME")["planned_ready"] if p["signal"] == "flag_on_everywhere"]
+    del r_stg
+
+
+def test_kb_check_flag_off_environment_is_a_contradiction(svc, db, project):
+    rule = _item(svc)
+    _plan(svc, rule)
+    tv = _test(svc, rule)
+    run = _run(db, tv, "prod")
+    svc.set_flag_state("ACME", FLAG, "prod", "off")
+    out = svc.kb_check("ACME")
+    assert [(c["kind"], c["run"]) for c in out["contradictions"]] == [("run", str(run))]
+
+
+def test_kb_check_flag_removed(svc, project):
+    rule = _item(svc)
+    _plan(svc, rule)
+    svc.add_source("ACME", "code", "Impact analysis ACME-12", f"# Analysis\nThe diff drops it.\nflag removed: {FLAG}\n",
+                   "code-analysis:ACME-12")
+    out = svc.kb_check("ACME")
+    assert [(p["signal"], p["flag"]) for p in out["planned_ready"]] == [("flag_removed", FLAG)]
+    svc.add_source("ACME", "code", "Impact forecast ACME-9", "flag removed: other", "code-forecast:ACME-9")
+    assert len(svc.kb_check("ACME")["planned_ready"]) == 1
+
+
+def test_flag_cli(run_cli, svc, project):
+    run_cli("flag", "set", FLAG, "on", "--env", "staging", "--project", "ACME", "--note", "declared by Dana")
+    out = run_cli("flag", "list", FLAG, "--project", "ACME")
+    assert [(f["environment"], f["state"], f["basis"]) for f in out["flags"]] == [("staging", "on", "declared")]

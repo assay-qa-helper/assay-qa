@@ -6,6 +6,7 @@ import mimetypes
 import os
 import shutil
 from pathlib import Path
+from uuid import UUID
 
 from psycopg.types.json import Jsonb
 
@@ -16,6 +17,8 @@ from assay.models import Evidence, Run, RunStep
 from assay.secrets import known_values, scrub
 from assay.service.base import ServiceBase
 from assay.service.credentials import ALIAS_RE
+from assay.service.flags import latest_flag_states
+from assay.service.knowledge import REV_SELECT
 
 MAX_EVIDENCE_BYTES = 200 * 1024 * 1024  # room for a video of a long run
 mimetypes.add_type("video/webm", ".webm")
@@ -112,6 +115,7 @@ class RunsMixin(ServiceBase):
         for k in conn.execute("""select test_version_id, knowledge_revision_id from test_version_knowledge
                                  where test_version_id = any(%s) order by ctid""", (vids,)):
             kids.setdefault(k["test_version_id"], []).append(str(k["knowledge_revision_id"]))
+        planned = self._runs_planned(conn, rows, kids)
         out = []
         for r in rows:
             vs_all = vsteps.get(r["test_version_id"], [])
@@ -121,6 +125,8 @@ class RunsMixin(ServiceBase):
                 rule = ({"basis": "rule", "citation": vs.get("citation"),
                          "knowledge_revision_ids": list(kids.get(r["test_version_id"], []))}
                         if vs.get("basis", "rule") == "rule" else {"basis": "observed"})
+                if rule["basis"] == "rule" and planned.get(r["id"]):
+                    rule["planned"] = planned[r["id"]]
                 steps.append(RunStep(x["step"], x["status"], x["action"], x["expected"], x["actual"], x["reason"],
                                      x["credential_alias"], rule, x["data_note"]))
             failing = [x for x in steps if x.status in FAILING]
@@ -146,6 +152,55 @@ class RunsMixin(ServiceBase):
                            r["author"], r["created_at"], r["finished_at"], r["kind"], r["execution_key"], steps,
                            summary, r["voided_at"], r["void_reason"], r["replaced_by"], r["video"],
                            r["video_reason"]))
+        return out
+
+    def _runs_planned(self, conn, rows, kids) -> dict:
+        """{run id: [{item_id, version, flag, applies}]}: the approved planned revisions behind a flag for the items
+        the run's test version cites, and whether each applies in the run's environment. `applies` is true when the
+        run is in the planned story's session or the flag is `on` there, "partial" when it is partial (both variants
+        are possible: the executor records which one it saw), else false. Which revisions the test cites is unchanged."""
+        cited = {k for r in rows for k in kids.get(r["test_version_id"], [])}
+        if not cited:
+            return {}
+        items = {r["id"]: r["item_id"] for r in conn.execute(
+            "select id, item_id from knowledge_revisions where id = any(%s)", (list(cited),))}
+        plans: dict = {}
+        for p in conn.execute(REV_SELECT + " where r.item_id = any(%s) and r.pending and r.status = 'confirmed'"
+                              " and r.planned_flag is not null and r.planned_for is not null"
+                              " and not exists (select 1 from knowledge_revisions n where n.supersedes = r.id)"
+                              " order by r.item_id, r.version", (list(set(items.values())),)).fetchall():
+            cur = conn.execute("select * from knowledge_current where item_id = %s", (p["item_id"],)).fetchone()
+            if cur is not None and not self._is_stale(conn, p, cur):
+                plans.setdefault(p["item_id"], []).append(p)
+        if not plans:
+            return {}
+        states: dict = {}
+        stories: dict = {}
+        for r in rows:
+            pid = r.get("project_id")
+            if pid not in states:
+                states[pid] = latest_flag_states(conn, pid)
+            if r.get("session_id") and r["session_id"] not in stories:
+                s = conn.execute("select subject_ref, story_key from sessions where id = %s", (r["session_id"],)).fetchone()
+                stories[r["session_id"]] = {s["subject_ref"], s["story_key"]} - {None} if s else set()
+        out: dict = {}
+        for r in rows:
+            seen, entries = set(), []
+            for rev in kids.get(r["test_version_id"], []):
+                for p in plans.get(items.get(UUID(rev)), []):
+                    if p["id"] in seen:
+                        continue
+                    seen.add(p["id"])
+                    st = states[r.get("project_id")].get((p["planned_flag"], r["environment"]))
+                    state = st["state"] if st else None
+                    if p["planned_for"] in stories.get(r.get("session_id"), ()) or state == "on":
+                        applies = True
+                    else:
+                        applies = "partial" if state == "partial" else False
+                    entries.append({"item_id": str(p["item_id"]), "version": p["version"], "flag": p["planned_flag"],
+                                    "applies": applies})
+            if entries:
+                out[r["id"]] = entries
         return out
 
     def _version_steps(self, conn, r) -> list[dict]:
