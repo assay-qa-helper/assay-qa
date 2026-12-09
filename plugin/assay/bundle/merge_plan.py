@@ -64,6 +64,15 @@ _KEY_RE = re.compile(r"^[A-Z][A-Z0-9]{1,15}$")  # service/projects.py KEY_RE
 _POLYMORPHIC = (("refs", "from_id"), ("refs", "to_id"), ("approvals", "subject_id"),
                 ("pair_marks", "a_id"), ("pair_marks", "b_id"),
                 ("test_plan_entries", "ref_id"))  # a test or a test set, by kind
+# jsonb columns holding an array of row uuids (as strings): the remap rewrites their elements
+_JSON_UUID_ARRAYS = (("explorations", "area_ids"),)
+# every other jsonb column, known to hold no row ids (settings, free-form content, counters, structured text)
+_JSON_NO_IDS = {("projects", "settings"), ("test_versions", "steps"), ("runs", "observations"), ("runs", "external"),
+                ("sources", "metadata"),
+                ("area_revisions", "exclusions"), ("explorations", "roles"), ("explorations", "safety"),
+                ("explorations", "counts"), ("knowledge_revisions", "structured"),
+                ("execution_items", "needs_change"), ("bugs", "fields"), ("artifact_versions", "data"),
+                ("sessions", "state")}
 # the identity a row is matched by, where it is not the registry key
 _IDENTITY = {"test_area_events": ("uid",)}
 _LABEL_COLUMNS = ("key", "story_key", "title", "name", "alias", "old_key")
@@ -252,6 +261,16 @@ def remap(conn, staging: Staging, plan: Plan, pairs: dict[str, str], identities:
     for table, col in sorted(set(columns)):
         conn.execute(f"update {s}.{_q(table)} t set {_q(col)} = b.new from {s}._id_batch b "
                      f"where t.{_q(col)} = b.old")
+    for table, col in _JSON_UUID_ARRAYS:
+        if table in staged:
+            c = _q(col)
+            conn.execute(f"""update {s}.{_q(table)} t set {c} = (
+                               select coalesce(jsonb_agg(case when b.old is null then e.v else to_jsonb(b.new::text) end
+                                                         order by e.ord), '[]'::jsonb)
+                               from jsonb_array_elements(t.{c}) with ordinality as e(v, ord)
+                               left join {s}._id_batch b on b.old::text = e.v #>> '{{}}')
+                             where exists (select 1 from jsonb_array_elements_text(t.{c}) x(v)
+                                           join {s}._id_batch b on b.old::text = x.v)""")
     conn.execute(f"update {s}.pair_marks set a_id = b_id, b_id = a_id where a_id > b_id")
     conn.execute(f"insert into {s}._id_remap select old, new from {s}._id_batch "
                  "on conflict (old) do update set new = excluded.new")
@@ -387,8 +406,12 @@ def _refollow(conn, staging: Staging, plan: Plan, back: dict[str, str], pairs: d
     snap: dict[str, list[str]] = {}
     for table, col in columns:
         keys = ", ".join(f"{_q(k)}::text as {_q('k_' + k)}" for k in _identity(table))
-        for r in conn.execute(f"select {keys} from {s}.{_q(table)} where {_q(col)} = any(%s::uuid[])",
-                              (old_ids,)).fetchall():
+        if (table, col) in _JSON_UUID_ARRAYS:
+            where, arg = (f"exists (select 1 from jsonb_array_elements_text({_q(col)}) x(v) where x.v = any(%s::text[]))",
+                          old_ids)
+        else:
+            where, arg = f"{_q(col)} = any(%s::uuid[])", old_ids
+        for r in conn.execute(f"select {keys} from {s}.{_q(table)} where {where}", (arg,)).fetchall():
             snap.setdefault(table, []).append(_ident_of(table, r))
     remap(conn, staging, plan, pairs, identities=False)
     for old, new in pairs.items():  # an id made fresh and now re-pointed goes straight from the bundle's to the target's
@@ -400,12 +423,19 @@ def _refollow(conn, staging: Staging, plan: Plan, back: dict[str, str], pairs: d
     for table, idents in snap.items():
         judged = {_ident_of(table, r): r for r in _compare(conn, staging, table)}
         single = _uuid_identity(table) is not None
-        for old in dict.fromkeys(idents):
+        created: set[str] = set()  # identities already taken by a row that will be created
+        for old in sorted(dict.fromkeys(idents)):
             new = ":".join(pairs.get(p, p) for p in old.split(":"))
             row = plan.row(table, back.get(old, old) if single else old)
             if row is None or new not in judged:
                 continue
             fresh = _judge(table, judged[new], row.id, refused)
+            if fresh and fresh.action == "create" and not single:
+                # several incoming link rows (a citation, a test-area link) became one identity: one is created
+                if new in created:
+                    fresh = PlanRow("already_present", table, row.id, fresh.target_id,
+                                    f"already present: {fresh.summary.removeprefix('create ')} (same as another bundle row)")
+                created.add(new)
             if fresh:
                 row.action, row.target_id, row.summary, row.conflict_id = (
                     fresh.action, fresh.target_id, fresh.summary, fresh.conflict_id)
@@ -462,6 +492,7 @@ def _areas(conn, staging: Staging, plan: Plan) -> None:
         f"select id, subject_id as subject from {s}.approvals where subject_kind = any(%s::text[]) "
         "and subject_id = any(%s::uuid[])", (_AREA_APPROVALS, ids))]
     columns = [c for c in _fk_columns(conn, "areas") if c[0] != "areas"] + [("refs", "from_id"), ("refs", "to_id")]
+    columns += list(_JSON_UUID_ARRAYS)
     _refollow(conn, staging, plan, back, {i: h["id"] for i, (_a, h, _how) in folded.items()}, columns)
     for aid, (a, hit, how) in folded.items():
         row = plan.row("areas", back.get(aid, aid))
@@ -498,6 +529,8 @@ def _keys(conn, staging: Staging, plan: Plan) -> None:
         plan.add(PlanRow("map", "projects", f"{r.id}:key", r.target_id,
                          f"project key {r.detail['source_key']} is taken: the new project is {r.detail['key']}",
                          detail={"old_key": r.detail["source_key"], "new_key": r.detail["key"], "kind": "project"}))
+    taken = _claim_aliases(conn, staging, plan)
+    moved: dict[tuple[str, str, str], str] = {}  # (project, kind, old key) -> the key it now has
     for table, (letter, kind) in _KEYED.items():
         created = {r.target_id: r for r in plan.rows if r.table == table and r.action == "create"}
         if not created:
@@ -514,10 +547,47 @@ def _keys(conn, staging: Staging, plan: Plan) -> None:
             seq, key = nxt[pid], f"{prefix[pid]}-{letter}{nxt[pid]}"
             conn.execute(f"update {s}.{_q(table)} set key = %s, seq = %s where id = %s", (key, seq, r["id"]))
             created[r["id"]].detail = {**created[r["id"]].detail, "key": key, "seq": seq, "old_key": r["key"]}
-            if key != r["key"]:
-                plan.add(PlanRow("renumber", "key_aliases", f"{kind}:{r['key']}", key,
-                                 f"{kind} {r['key']} becomes {key}",
-                                 detail={"old_key": r["key"], "new_key": key, "kind": kind}))
+            if key == r["key"]:
+                continue
+            moved[(pid, kind, r["key"])] = key
+            if (pid, kind, r["key"]) in taken:  # the old key already points somewhere: that alias stays
+                plan.add(PlanRow("omitted", "key_aliases", f"{kind}:{r['key']}", None,
+                                 f"alias {r['key']} not written: it already points elsewhere",
+                                 detail={"reason": "alias_taken", "key": r["key"], "kind": kind, "new_key": key}))
+                continue
+            taken.add((pid, kind, r["key"]))
+            plan.add(PlanRow("renumber", "key_aliases", f"{kind}:{r['key']}", key,
+                             f"{kind} {r['key']} becomes {key}",
+                             detail={"old_key": r["key"], "new_key": key, "kind": kind}))
+    # aliases the bundle carries point at the final key, not at a key that was just renumbered
+    for a in conn.execute(f"select id::text as id, project_id::text as pid, kind, new_key from {s}.key_aliases").fetchall():
+        row = plan.row("key_aliases", a["id"])
+        final = moved.get((a["pid"], a["kind"], a["new_key"]))
+        if final and row is not None and row.action == "create":
+            conn.execute(f"update {s}.key_aliases set new_key = %s where id = %s", (final, a["id"]))
+            row.detail = {**row.detail, "new_key": final}
+
+
+def _claim_aliases(conn, staging: Staging, plan: Plan) -> set[tuple[str, str, str]]:
+    """(project, kind, old key) of every alias the target has, then of each alias the bundle brings, the first one
+    winning: a bundle alias whose old key is already claimed is `omitted` (alias_taken)."""
+    s = _q(staging.schema)
+    pids = plan.target_pids()
+    taken = {(str(r["pid"]), r["kind"], r["old_key"]) for r in conn.execute(
+        "select project_id as pid, kind, old_key from public.key_aliases where project_id = any(%s::uuid[])", (pids,))}
+    for a in conn.execute(f"select id::text as id, project_id::text as pid, kind, old_key from {s}.key_aliases "
+                          "order by created_at, id").fetchall():
+        row = plan.row("key_aliases", a["id"])
+        if row is None or row.action != "create":
+            continue
+        claim = (a["pid"], a["kind"], a["old_key"])
+        if claim in taken:
+            row.action, row.conflict_id = "omitted", None
+            row.summary = f"alias {a['old_key']} not imported: it already points elsewhere"
+            row.detail = {"reason": "alias_taken", "key": a["old_key"], "kind": a["kind"]}
+        else:
+            taken.add(claim)
+    return taken
 
 
 # ---- sources and omitted refs --------------------------------------------------------------------------------------

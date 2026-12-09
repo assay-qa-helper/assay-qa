@@ -460,3 +460,128 @@ def test_omitted_refs_listed(db, svc, svc_b, tmp_path):
     om = [r for r in plan.rows if r.action == "omitted" and r.detail.get("rel")]
     assert len(om) == 1 and om[0].detail == {"rel": "relates_to", "count": 1}
     assert "1" in om[0].summary and "relates_to" in om[0].summary
+
+
+# ---- review fixes: json id arrays, key aliases, several rows folding onto one -----------------------------------------
+
+
+def _exploration(svc, pid, area_ids):
+    from psycopg.types.json import Jsonb
+
+    return _insert(svc, "explorations", project_id=pid, status="active", started_by=svc.actor.id,
+                   area_ids=Jsonb([str(a) for a in area_ids]))
+
+
+def test_exploration_area_ids_follow_a_folded_area(db, svc, svc_b, tmp_path):
+    src = _mk(svc_b, "SHOP")
+    a = _area(svc_b, src, "SHOP-A1", 1, "Checkout")
+    _exploration(svc_b, src, [a["id"]])
+    tgt = _mk(svc, "WEBSHOP")
+    ta = _area(svc, tgt, "WEBSHOP-A4", 4, "checkout")
+    file, _m = _bundle(svc_b, tmp_path, ["SHOP"])
+    plan, staged = _plan(db, file, {"SHOP": "WEBSHOP"})
+    assert [r["area_ids"] for r in staged["explorations"]] == [[str(ta["id"])]]
+
+
+def test_exploration_area_ids_follow_a_fresh_uuid(db, svc, tmp_path):
+    src = _mk(svc, "OLD")
+    a = _area(svc, src, "OLD-A1", 1, "Checkout")
+    _exploration(svc, src, [a["id"]])
+    _mk(svc, "TARGET")
+    file, _m = _bundle(svc, tmp_path, ["OLD"])
+    plan, staged = _plan(db, file, {"OLD": "TARGET"})
+    assert [r["area_ids"] for r in staged["explorations"]] == [[plan.id_remap[str(a["id"])]]]
+
+
+def test_every_jsonb_column_is_classified(db):
+    """Guard: a jsonb column may hold ids the remap must rewrite; each one is listed or known to hold none."""
+    from assay.bundle import merge_plan
+
+    with db.connect() as conn:
+        rows = conn.execute("""select c.table_name t, c.column_name c from information_schema.columns c
+            join information_schema.tables x on x.table_schema = c.table_schema and x.table_name = c.table_name
+            where c.table_schema = 'public' and c.data_type = 'jsonb' and x.table_type = 'BASE TABLE'""").fetchall()
+    unknown = [f"{r['t']}.{r['c']}" for r in rows
+               if r["t"] not in registry.EXCLUDED and registry.TABLES[r["t"]].scope == "project"
+               and (r["t"], r["c"]) not in merge_plan._JSON_UUID_ARRAYS
+               and (r["t"], r["c"]) not in merge_plan._JSON_NO_IDS]
+    assert not unknown, f"jsonb columns to classify (ids the import remap must rewrite, or none): {unknown}"
+    listed = {(r["t"], r["c"]) for r in rows}
+    assert set(merge_plan._JSON_UUID_ARRAYS) | merge_plan._JSON_NO_IDS <= listed, "a listed column is gone"
+
+
+def _alias(svc, pid, kind, old, new):
+    return _insert(svc, "key_aliases", project_id=pid, kind=kind, old_key=old, new_key=new)
+
+
+def test_bundle_alias_follows_the_renumbered_key(db, svc, svc_b, tmp_path):
+    src = _mk(svc_b, "SHOP")
+    _insert(svc_b, "tests", project_id=src, key="SHOP-T3", seq=3, origin="story")
+    _alias(svc_b, src, "test", "OLD-T1", "SHOP-T3")
+    tgt = _mk(svc, "WEBSHOP")
+    _insert(svc, "tests", project_id=tgt, key="WEBSHOP-T57", seq=57, origin="story")
+    file, _m = _bundle(svc_b, tmp_path, ["SHOP"])
+    plan, staged = _plan(db, file, {"SHOP": "WEBSHOP"})
+    assert [(r["old_key"], r["new_key"]) for r in staged["key_aliases"]] == [("OLD-T1", "WEBSHOP-T58")]
+
+
+def test_alias_taken_in_target_is_not_emitted(db, svc, svc_b, tmp_path):
+    src = _mk(svc_b, "SHOP")
+    _insert(svc_b, "tests", project_id=src, key="SHOP-T3", seq=3, origin="story")
+    tgt = _mk(svc, "WEBSHOP")
+    _insert(svc, "tests", project_id=tgt, key="WEBSHOP-T57", seq=57, origin="story")
+    _alias(svc, tgt, "test", "SHOP-T3", "WEBSHOP-T9")  # an earlier import already claimed this old key
+    file, _m = _bundle(svc_b, tmp_path, ["SHOP"])
+    plan, _ = _plan(db, file, {"SHOP": "WEBSHOP"})
+    assert _renumbers(plan, "test") == {}
+    taken = [r for r in plan.rows if r.action == "omitted" and r.detail.get("reason") == "alias_taken"]
+    assert len(taken) == 1 and taken[0].detail["key"] == "SHOP-T3" and taken[0].table == "key_aliases"
+
+
+def test_alias_taken_by_bundle_alias_wins(db, svc, svc_b, tmp_path):
+    src = _mk(svc_b, "SHOP")
+    _insert(svc_b, "tests", project_id=src, key="SHOP-T3", seq=3, origin="story")
+    _alias(svc_b, src, "test", "SHOP-T3", "SHOP-T1")  # the bundle already says where SHOP-T3 went
+    _mk(svc, "WEBSHOP")
+    file, _m = _bundle(svc_b, tmp_path, ["SHOP"])
+    plan, _ = _plan(db, file, {"SHOP": "WEBSHOP"})
+    assert _renumbers(plan, "test") == {}
+    assert [r.detail["key"] for r in plan.rows if r.detail.get("reason") == "alias_taken"] == ["SHOP-T3"]
+
+
+def test_two_sources_folding_onto_one_dedupe_citations(db, svc, svc_b, tmp_path):
+    src = _mk(svc_b, "ACME")
+    u = svc_b.actor.id
+    s1 = _insert(svc_b, "sources", project_id=src, kind="document", author_id=u, origin="doc://a", content="hello")
+    s2 = _insert(svc_b, "sources", project_id=src, kind="document", author_id=u, origin="doc://a", content="hello")
+    item = _insert(svc_b, "knowledge_items", project_id=src, type="check")
+    rev = _insert(svc_b, "knowledge_revisions", item_id=item["id"], status="confirmed", author_id=u)
+    for s in (s1, s2):
+        _insert(svc_b, "citations", revision_id=rev["id"], source_id=s["id"], quote="q")
+    tgt = _mk(svc, "ACME")
+    t1 = _insert(svc, "sources", project_id=tgt, kind="document", author_id=svc.actor.id, origin="doc://a",
+                 content="hello")
+    file, _m = _bundle(svc_b, tmp_path, ["ACME"])
+    plan, _ = _plan(db, file, {"ACME": "ACME"})
+    assert {plan.id_remap[str(s["id"])] for s in (s1, s2)} == {str(t1["id"])}
+    assert sorted(r.action for r in plan.rows if r.table == "sources") == ["already_present"] * 2
+    cit = [r for r in plan.rows if r.table == "citations"]
+    assert sorted(r.action for r in cit) == ["already_present", "create"]
+    assert len({r.target_id for r in cit}) == 1
+
+
+def test_two_areas_folding_onto_one_dedupe_links(db, svc, svc_b, tmp_path):
+    src = _mk(svc_b, "ACME")
+    a1 = _area(svc_b, src, "ACME-A1", 1, "Payments")  # folds by key
+    a2 = _area(svc_b, src, "ACME-A2", 2, "billing")  # folds by name onto the same target area
+    t = _insert(svc_b, "tests", project_id=src, key="ACME-T1", seq=1, origin="story")
+    for a in (a1, a2):
+        _insert(svc_b, "test_areas", test_id=t["id"], area_id=a["id"], added_by=svc_b.actor.id)
+    tgt = _mk(svc, "ACME")
+    ta = _area(svc, tgt, "ACME-A1", 1, "Billing")
+    file, _m = _bundle(svc_b, tmp_path, ["ACME"])
+    plan, staged = _plan(db, file, {"ACME": "ACME"})
+    assert {plan.id_remap[str(a["id"])] for a in (a1, a2)} == {str(ta["id"])}
+    links = [r for r in plan.rows if r.table == "test_areas"]
+    assert sorted(r.action for r in links) == ["already_present", "create"]
+    assert len({r.target_id for r in links}) == 1
