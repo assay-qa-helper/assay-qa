@@ -461,6 +461,11 @@ def test_review_context_uses_overlay_in_story_session(svc, project):
     s13 = svc.open_session("ACME", "ACME-13", "A", "analysis")
     # in ACME-12 the approved planned rule is what the reviewer sees: confirmed, nothing waiting
     assert svc.review_area(area.key, session=s12.key)["knowledge"] == {}
+    # the revision it displays instead of v1 is the planned v2, confirmed
+    shown = svc.list_knowledge("ACME", area=area.key, for_story=svc.get_session(s12.key).subject_ref)
+    assert [(k.version, k.status, k.body) for k in shown] == [(2, "confirmed", "planned body")]
+    assert [(k.version, k.status) for k in svc.list_knowledge("ACME", area=area.key,
+                                                              for_story=svc.get_session(s13.key).subject_ref)] == [(1, "proposed")]
     seen = svc.review_area(area.key, session=s13.key)["knowledge"]
     assert [i["version"] for i in seen["domain_rule"]] == [1]
     assert [i["version"] for i in svc.review_area(area.key)["knowledge"]["domain_rule"]] == [1]
@@ -479,3 +484,115 @@ def test_cli_kb_list_for_story(run_cli, svc, project):
     _planned(svc)
     assert [k["version"] for k in run_cli("kb", "list", "--project", "ACME", "--for-story", "ACME-12")["knowledge"]] == [3]
     assert [k["version"] for k in run_cli("kb", "list", "--project", "ACME")["knowledge"]] == [2]
+
+
+# ---------------------------------------------------------------- Fix round 1
+def test_ref_preview_current_ignores_pending(svc, project):
+    v2 = _rule(svc)
+    svc.revise_knowledge(v2.item_id, 2, body="later")  # pending v3
+    p = queries.ref_preview(svc, "knowledge", v2.item_id, version=2)
+    assert (p["current_version"], p["newer_exists"]) == (2, False)
+    assert queries.ref_preview(svc, "knowledge", v2.item_id)["version"] == 2
+
+
+def test_planned_removal_drops_item_from_story_view(svc, project):
+    area = svc.propose_area("ACME", "Notebooks")
+    v2 = _rule(svc, area=area.key)
+    svc.revise_knowledge(v2.item_id, 2, planned_for="ACME-12", planned_removal=True)
+    assert [k.version for k in svc.list_knowledge("ACME", for_story="ACME-12")] == [2]  # not approved yet
+    svc.accept_proposal(v2.item_id, 3, planned=True)
+    assert svc.list_knowledge("ACME", for_story="ACME-12") == []
+    assert [k.version for k in svc.list_knowledge("ACME", for_story="ACME-13")] == [2]
+    assert [k.version for k in svc.list_knowledge("ACME")] == [2]
+    s12 = svc.open_session("ACME", "ACME-12", "A", "analysis")
+    svc.review_area(area.key, session=s12.key)  # the overlay applies there too, without error
+
+
+def test_session_proposals_carry_pending_and_based_on(svc, project):
+    v2 = _rule(svc)
+    run = _agent_run(svc)
+    svc.revise_knowledge(v2.item_id, 2, body="new", agent_run_id=run.id)
+    (p,) = queries.session_page(svc, "ACME-1")["proposals"]
+    assert p["pending"] is True and p["based_on_version"] == 2 and p["base_version"] is None
+
+
+def test_basis_change_on_confirmed_rule_is_pending(svc, project):
+    v2 = _rule(svc)
+    assert v2.basis == "observed"
+    v3 = svc.revise_knowledge(v2.item_id, 2, basis="documented")
+    assert v3.pending and v3.status == "proposed" and v3.basis == "documented"
+    assert [k.version for k in svc.list_knowledge("ACME")] == [2]
+
+
+def test_area_only_revision_does_not_stale_a_proposal(svc, project):
+    area = svc.propose_area("ACME", "Notebooks")
+    v2, v3 = _pending_v3(svc)
+    v4 = svc.revise_knowledge(v2.item_id, 2, area=area.key)
+    assert not v4.pending and v4.version == 4
+    out = svc.accept_proposal(v2.item_id, 3)
+    assert (out.version, out.body, out.status) == (5, "new body", "confirmed")
+
+
+def test_content_change_stales_a_proposal(svc, project):
+    v2, v3 = _pending_v3(svc)
+    svc.revise_knowledge(v2.item_id, 2, body="user edit", status="confirmed")
+    with pytest.raises(Conflict):
+        svc.accept_proposal(v2.item_id, 3)
+
+
+def test_planned_overlay_survives_area_only_revision(svc, project):
+    area = svc.propose_area("ACME", "Notebooks")
+    v2 = _planned(svc)
+    svc.revise_knowledge(v2.item_id, 2, area=area.key)  # v4, same content
+    assert [(k.version, k.body) for k in svc.list_knowledge("ACME", for_story="ACME-12")] == [(3, "planned body")]
+    assert svc.activate_planned(v2.item_id, 3).body == "planned body"
+
+
+def test_reject_withdraws_approved_planned(svc, project):
+    v2 = _planned(svc)
+    with pytest.raises(Invalid):
+        svc.reject_proposal(v2.item_id, 3, reason=" ")
+    r = svc.reject_proposal(v2.item_id, 3, reason="story dropped")
+    assert (r.status, r.decision, r.decision_note) == ("disputed", "rejected", "story dropped")
+    assert [k.version for k in svc.list_knowledge("ACME", for_story="ACME-12")] == [2]
+    with pytest.raises(Invalid):
+        svc.activate_planned(v2.item_id, 3)
+    with pytest.raises(Invalid):  # a decided plain proposal still cannot be rejected again
+        svc.reject_proposal(v2.item_id, 3, reason="again")
+
+
+def test_activated_planned_cannot_be_withdrawn_or_reactivated(svc, project):
+    v2 = _planned(svc)
+    svc.activate_planned(v2.item_id, 3)
+    with pytest.raises(Invalid):
+        svc.reject_proposal(v2.item_id, 3, reason="late")
+    with pytest.raises(Invalid):
+        svc.activate_planned(v2.item_id, 3)
+
+
+def test_backfill_proposed_before_a_later_confirmed_is_not_pending(old_db):
+    with old_db.connect() as conn:
+        s = Seed(conn)
+        item = s.item()
+        v1 = s.rev(item, 1, "confirmed", body="old")
+        v2 = s.rev(item, 2, "proposed", body="mid", supersedes=v1)
+        s.rev(item, 3, "confirmed", body="new", supersedes=v2)
+    migrate.apply(old_db)
+    with old_db.connect() as conn:
+        rows = _rows(conn, item)
+        assert [rows[v]["pending"] for v in (1, 2, 3)] == [False, False, False]
+        assert [r["version"] for r in conn.execute("select * from knowledge_current where item_id = %s", (item,))] == [3]
+
+
+def test_backfill_two_proposed_after_confirmed_are_both_pending(old_db):
+    with old_db.connect() as conn:
+        s = Seed(conn)
+        item = s.item()
+        v1 = s.rev(item, 1, "confirmed", body="old")
+        v2 = s.rev(item, 2, "proposed", body="one", supersedes=v1)
+        s.rev(item, 3, "proposed", body="two", supersedes=v2)
+    migrate.apply(old_db)
+    with old_db.connect() as conn:
+        rows = _rows(conn, item)
+        assert [rows[v]["pending"] for v in (1, 2, 3)] == [False, True, True]
+        assert [r["version"] for r in conn.execute("select * from knowledge_current where item_id = %s", (item,))] == [1]

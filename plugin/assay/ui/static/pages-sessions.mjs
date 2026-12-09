@@ -128,13 +128,13 @@ function Proposals({ proposals, busy, guard }) {
   });
   return html`<section><h2>Knowledge proposals</h2>
     ${proposals.length ? proposals.map((p) => html`<div class="card" key=${p.item_id}>
-      <div><b>${p.title}</b> <span class="pill warn">proposed v${p.version}</span></div>
+      <div><b>${p.title}</b> <span class="pill warn">${p.pending ? `proposed change v${p.version}, based on v${p.based_on_version}` : `proposed v${p.version}`}</span></div>
       <p class="body">${p.body}</p>
-      <div class="actions">
+      ${p.pending ? html`<p class="muted">Waiting for a decision: assay kb accept or reject.</p>` : html`<div class="actions">
         <button type="button" class="btn primary" disabled=${busy} onClick=${decide(p, "confirm")}>Confirm</button>
         <button type="button" class="btn" disabled=${busy} onClick=${decide(p, "dispute")}>Reject</button>
         <button type="button" class="btn" disabled=${busy} onClick=${edit(p)}>Edit and confirm</button>
-      </div></div>`) : html`<p class="muted">No proposals waiting.</p>`}</section>`;
+      </div>`}</div>`) : html`<p class="muted">No proposals waiting.</p>`}</section>`;
 }
 
 function Gates({ d, sessionKey, busy, guard }) {

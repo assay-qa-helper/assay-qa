@@ -1016,10 +1016,11 @@ def ref_preview(svc, kind: str, id, version: int | None = None, step: int | None
     rid = svc._uuid(id, f"{kind} id")
     with svc.db.connect() as conn:
         if kind == "knowledge":
-            revs = conn.execute("select version, title, body, status from knowledge_revisions where item_id = %s "
-                                "order by version", (rid,)).fetchall()
+            revs = conn.execute("select version, title, body, status, pending from knowledge_revisions "
+                                "where item_id = %s order by version", (rid,)).fetchall()
             _need(revs, kind, id)
-            current = revs[-1]["version"]
+            # current is the latest revision that is not a pending proposal
+            current = max((r["version"] for r in revs if not r["pending"]), default=revs[-1]["version"])
             row = next((r for r in revs if r["version"] == (version or current)), None)
             _need(row, "knowledge revision", f"{id} v{version}")
             return {"kind": kind, "id": str(rid), "key": None, "title": row["title"], "status": row["status"],
@@ -1184,14 +1185,14 @@ def _proposals(conn, sid) -> list[dict]:
     proposals nobody decided yet (those carry `pending`)."""
     return conn.execute("""select * from (
                              select r.item_id, r.title, r.version, r.body, r.version as base_version, r.status,
-                                    false as pending, r.created_at
+                                    false as pending, null::int as based_on_version, r.created_at
                              from knowledge_current r
                              where r.item_id in (select item_id from knowledge_revisions where session_id = %s)
                                and r.status = 'proposed'
                              union all
-                             select r.item_id, r.title, r.version, r.body, r.version as base_version, r.status,
-                                    true as pending, r.created_at
-                             from knowledge_revisions r
+                             select r.item_id, r.title, r.version, r.body, null::int as base_version, r.status,
+                                    true as pending, sr.version as based_on_version, r.created_at
+                             from knowledge_revisions r left join knowledge_revisions sr on sr.id = r.supersedes
                              where r.session_id = %s and r.pending and r.decided_at is null) w
                            order by created_at, version""", (sid, sid)).fetchall()
 

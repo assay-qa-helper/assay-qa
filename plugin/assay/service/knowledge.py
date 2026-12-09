@@ -205,14 +205,15 @@ class KnowledgeMixin(ServiceBase):
             if area is not None:
                 conn.execute("update knowledge_items set area_id = %s where id = %s",
                              (self._area_id(conn, item["project_id"], area), iid))
-            content_changed = ((title is not None and title != current.title)
-                               or (body is not None and body != current.body)
-                               or (citations is not None and new_cites != current.citations)
-                               or new_structured != current.structured)
             if citations is not None and new_cites != current.citations:
                 new_basis = self._derive_basis(conn, new_cites, basis)
             else:
                 new_basis = basis or current.basis
+            content_changed = ((title is not None and title != current.title)
+                               or (body is not None and body != current.body)
+                               or (citations is not None and new_cites != current.citations)
+                               or new_structured != current.structured
+                               or new_basis != current.basis)
             extra = dict(basis=new_basis, session=session, derived_from=derived_from)
             # What a rule says never changes under a confirmed rule: the change waits as a proposal until the user
             # accepts it. The exception is the user's own edit saved as confirmed.
@@ -246,9 +247,27 @@ class KnowledgeMixin(ServiceBase):
             raise Invalid(f"version {version} is not a proposal; only a pending proposal can be {what}")
         return row
 
+    def _content_of(self, conn, row) -> tuple:
+        """What a revision says: title, body, structured part, citations and basis (not its area or status)."""
+        cites = sorted((str(c["source_id"]), c["quote"]) for c in
+                       conn.execute("select source_id, quote from citations where revision_id = %s", (row["id"],)))
+        return (row["title"], row["body"], dict(row.get("structured") or {}), cites, row.get("basis"))
+
+    def _is_stale(self, conn, proposal, current) -> bool:
+        """A proposal is stale when the content it was based on differs from the current revision's content. A
+        revision that only moved the item's area, or that restated the same content, leaves it open."""
+        if proposal["supersedes"] is None or proposal["supersedes"] == current["id"]:
+            return False
+        base = conn.execute("select * from knowledge_revisions where id = %s", (proposal["supersedes"],)).fetchone()
+        return self._content_of(conn, base) != self._content_of(conn, current)
+
+    def _activated(self, conn, row) -> bool:
+        """Whether a later revision was already written from this one."""
+        return bool(conn.execute("select 1 from knowledge_revisions where supersedes = %s", (row["id"],)).fetchone())
+
     def _stale_check(self, conn, row) -> None:
         current = self._current_row(conn, row["item_id"])
-        if row["supersedes_version"] != current["version"]:
+        if self._is_stale(conn, row, current):
             raise Conflict(f"proposal v{row['version']} is based on v{row['supersedes_version']}, but current is "
                            f"v{current['version']}: review it again, or reject it",
                            current=self._revision(conn, current).to_dict())
@@ -288,7 +307,9 @@ class KnowledgeMixin(ServiceBase):
         with self.db.connect() as conn:
             row = self._pending_row(conn, item_id, version, "rejected")
             if row["decided_at"]:
-                raise Invalid(f"version {version} was already decided")
+                # an approved planned revision can still be withdrawn, until it was activated
+                if not (row["planned_for"] and row["status"] == "confirmed" and not self._activated(conn, row)):
+                    raise Invalid(f"version {version} was already decided")
             conn.execute("""update knowledge_revisions set status = 'disputed', decided_by = %s, decided_at = now(),
                             decision_note = %s where id = %s""", (self.actor.id, reason.strip(), row["id"]))
             return self._revision(conn, conn.execute(REV_SELECT + " where r.id = %s", (row["id"],)).fetchone())
@@ -300,6 +321,8 @@ class KnowledgeMixin(ServiceBase):
             if not (row["planned_for"] and row["decided_at"] and row["status"] == "confirmed"):
                 raise Invalid(f"version {version} is not an approved planned revision: "
                               f"accept it first with kb accept --planned")
+            if self._activated(conn, row):
+                raise Invalid(f"version {version} was already activated")
             self._stale_check(conn, row)
             if row["planned_removal"]:
                 text = f"retired by {row['planned_for']}" + (f": {note}" if note else "")
@@ -320,17 +343,22 @@ class KnowledgeMixin(ServiceBase):
         """{item_id: REV_SELECT row} of the project's current knowledge, each item's approved planned revision for
         `story_key` replacing its current revision. Approved planned = pending, planned for the story and confirmed;
         a planned revision whose `supersedes` is no longer the current revision is stale (or already activated)
-        and is not used."""
+        and is not used. An approved planned removal drops the item from the story's view."""
         cur = {r["item_id"]: r for r in conn.execute(
             REV_SELECT + " where i.project_id = %s and r.id in (select id from knowledge_current)",
             (project_id,)).fetchall()}
+        current = dict(cur)
         if story_key:
             for p in conn.execute(
                     REV_SELECT + " where i.project_id = %s and r.pending and r.planned_for = %s and r.status = 'confirmed'"
+                    " and not exists (select 1 from knowledge_revisions n where n.supersedes = r.id)"
                     " order by r.version", (project_id, story_key)).fetchall():
-                c = cur.get(p["item_id"])
-                if c is not None and p["supersedes"] == c["id"]:
-                    cur[p["item_id"]] = p
+                c = current.get(p["item_id"])
+                if c is not None and not self._is_stale(conn, p, c):
+                    if p["planned_removal"]:
+                        del cur[p["item_id"]]
+                    else:
+                        cur[p["item_id"]] = p
         return cur
 
     def list_knowledge(self, project: str, type: str | None = None, status: str | None = None,

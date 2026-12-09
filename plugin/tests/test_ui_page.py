@@ -1030,8 +1030,15 @@ def test_edits_through_the_api_are_the_users_decision(seeded, svc):
     assert status == 200 and (k["version"], k["status"], k["body"], k["note"]) == (2, "confirmed", "Above zero", "via: ui")
     status, body = post(f"/api/knowledge/{item}/edit", {"base_version": 2, "title": "Prices", "body": "x",
                                                         "draft": True})
-    assert status == 200 and body["knowledge"]["status"] == "proposed"
-    assert post(f"/api/knowledge/{item}/edit", {"base_version": 2, "title": "P", "body": "y"})[0] == 409
+    # a draft edit of a confirmed rule is a pending proposal: the current revision stays v2
+    assert status == 200 and body["knowledge"]["status"] == "proposed" and body["knowledge"]["pending"] is True
+    assert body["knowledge"]["version"] == 3
+    assert [(k.version, k.body) for k in svc.list_knowledge("ACME")] == [(2, "Above zero")]
+    assert [p.version for p in svc.open_proposals(item)] == [3]
+    # the user's own confirmed edit still applies to the current revision (v2) and leaves the proposal stale
+    status, body = post(f"/api/knowledge/{item}/edit", {"base_version": 2, "title": "P", "body": "y"})
+    assert status == 200 and body["knowledge"]["version"] == 4 and body["knowledge"]["status"] == "confirmed"
+    assert post(f"/api/knowledge/{item}/edit", {"base_version": 2, "title": "P", "body": "z"})[0] == 409
 
     steps = [{"action": "Add an item", "expected": "Total shown"}]
     status, body = post(f"/api/tests/{t2}/edit", {"base_version": 1, "title": "Cart total", "steps": steps})
