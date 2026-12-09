@@ -189,9 +189,10 @@ Output findings as:
 - `[KB-GAP]` — story introduces behavior not documented in the KB
 - `[KB-SIDE-EFFECT]` — story touches area documented for a different feature
 
-When the story deliberately changes or retires a confirmed rule, do not revise the current rule. Propose the
-change as planned: `assay kb revise ITEM --base-version N … --planned-for KEY` (a retirement:
-`--planned-removal`), citing the story snapshot. Add `--flag NAME` only when the story or the tech-analyst's
+When the story deliberately changes or retires a confirmed rule, do not revise the current rule. You run inline
+from the feature-analyst, which makes the planned proposal from your finding:
+`assay kb revise ITEM --base-version N … --planned-for KEY --derived-from source:<story snapshot id>` (a retirement:
+`--planned-removal`). Add `--flag NAME` only when the story or the tech-analyst's
 "Feature flag" finding names one; never guess a flag name.
 
 ---

@@ -14,12 +14,9 @@ Run the bind command from your prompt first (`assay dispatch bind <agent run>`).
 any write that accepts it. In a story session read knowledge with `assay kb list --for-story KEY`: rules approved
 as planned for that story override the current ones.
 
-**Conflicts.** If a test or the analysis contradicts a confirmed rule, never revise a confirmed rule: open
-`assay question open "<what conflicts>" --agent-run <agent run>`, then
-`assay ref add question:<id> contradicts knowledge:<item>` and
-`assay ref add question:<id> evidence <run:ID|test:KEY|source:ID>`. If you propose knowledge from a source, add
-`assay kb propose … --agent-run <agent run> --derived-from source:<ID>`; it stays pending, and you never confirm,
-accept or reject.
+**Conflicts.** If a test or the analysis contradicts a confirmed rule, report it as a finding that names the rule,
+the test step and the evidence ref (`test:KEY`, `run:ID` or `source:ID`). You never revise a confirmed rule, and you
+do not open questions or propose knowledge: the main session does that from your finding.
 
 ## Checks
 

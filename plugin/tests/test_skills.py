@@ -277,12 +277,51 @@ def _skill(name):
     return (PLUGIN / "skills" / name / "SKILL.md").read_text(encoding="utf-8")
 
 
-@pytest.mark.parametrize("name", ["explorer", "test-executor", "tech-analyst", "test-reviewer"])
+AGENT_SKILLS = ["explorer", "test-executor", "tech-analyst", "test-reviewer"]
+
+
+@pytest.mark.parametrize("name", ["explorer", "test-executor", "tech-analyst"])
 def test_agents_flag_conflicts_not_revise(name):
     text = _skill(name)
     assert "contradicts" in text
     assert "never revise a confirmed rule" in text
     assert "--derived-from" in text
+
+
+def test_reviewer_reports_conflicts_and_stays_read_only():
+    text = _skill("test-reviewer")
+    assert "never revise a confirmed rule" in text
+    for forbidden in ("kb propose", "question open", "ref add"):
+        assert forbidden not in text
+
+
+@pytest.mark.parametrize("name", AGENT_SKILLS)
+def test_agent_skills_never_decide_knowledge(name):
+    spans = SPAN.findall(_skill(name))
+    for span in spans:
+        assert not re.search(r"assay\s+kb\s+(accept|reject|activate|confirm|dispute)\b", span), span
+
+
+def test_documented_kb_commands_parse():
+    """The command shapes the skills document are accepted by the CLI's own argument parser."""
+    from assay import cli
+
+    cli._load_groups()
+    parser = cli._parser()
+    shapes = [
+        "kb propose --type flow --title T --body-file f.md --cite s1::q --agent-run 1 --derived-from artifact:K "
+        "--basis observed --session K",
+        "kb revise ITEM --base-version 2 --body-file f.md --planned-for ACME-1 --planned-when flag --flag new_ui",
+        "kb revise ITEM --base-version 2 --planned-for ACME-1 --planned-removal --derived-from source:3",
+        "kb check --session ACME-1", "kb check", "kb list --for-story ACME-1", "kb proposals ITEM",
+        "kb accept ITEM --version 3 --planned", "kb accept ITEM --version 3 --note n",
+        "kb reject ITEM --version 3 --reason r", "kb activate ITEM --version 3",
+        "ref add question:7 contradicts knowledge:ITEM", "ref add question:7 evidence run:12",
+        "ref add question:7 evidence test:ACME-T1", "ref add question:7 evidence source:5",
+        "question open Q --agent-run 1",
+    ]
+    for shape in shapes:
+        parser.parse_args(shape.split())
 
 
 def test_analyst_runs_kb_check():
@@ -297,7 +336,8 @@ def test_knowledge_skill_decides_proposals():
 
 def test_orchestrator_shows_proposals_and_checks():
     text = _skill("orchestrator")
-    assert "kb proposals" in text and "planned_ready" in text and "approve as planned" in text
+    assert "kb proposals" in text and "planned_ready" in text
+    assert "assay kb accept ITEM --version N --planned" in text and "assay kb activate ITEM --version N" in text
 
 
 def test_story_skills_plan_knowledge():
