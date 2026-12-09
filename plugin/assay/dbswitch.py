@@ -49,7 +49,10 @@ def _db_status(db: Database, mode: str) -> dict:
 
 def status(cfg: dict, db: Database | None = None) -> dict:
     """The status of the configured database; with `db`, of that already-open one (the UI's own connection)."""
-    return _db_status(db or Database.open(cfg), "remote" if cfg.get("database_url") else "local")
+    if db is None:
+        return _db_status(Database.open(cfg), "remote" if cfg.get("database_url") else "local")
+    # The mode describes the database actually read: remote only when it is the configured URL.
+    return _db_status(db, "remote" if cfg.get("database_url") and cfg["database_url"] == db.uri else "local")
 
 
 def _check(db: Database, mode: str) -> dict:

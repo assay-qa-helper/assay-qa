@@ -21,7 +21,7 @@ Date: 2026-12-09. This adds to `2026-12-07-post-dogfooding-design.md`, which sta
 - **Phase 5.1:** backup and restore (the bundle).
 - Why this split: blobs and "evidence beyond runs" reshape the same `evidence` table, so they go in one
   migration. The bundle then carries the finished shape and needs no special case.
-- The version is 0.5.0 after 5.1. Phase 5 alone ships as 0.4.2, or bumps nothing if both merge together.
+- The version is 0.4.2 after the prelude, 0.5.0 after Phase 5 and 0.5.1 after Phase 5.1.
   The plan decides which.
 
 ## Settled points (the brainstorm confirmed the handover's recommendations)

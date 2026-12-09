@@ -35,6 +35,12 @@ def test_status_fields_and_redaction(db, pg_uri):
     assert dbswitch.redact("host=h user=u password=pw dbname=d") == "u@h:5432/d"
 
 
+def test_status_mode_follows_the_database_being_read(db):
+    assert dbswitch.status({"database_url": "postgresql://elsewhere:1/x"}, db)["mode"] == "local"
+    assert dbswitch.status({}, db)["mode"] == "local"
+    assert dbswitch.status({"database_url": db.uri}, db)["mode"] == "remote"
+
+
 def test_use_remote_validates_and_records_previous(local_is_test_db, pg_uri):
     r = dbswitch.use("remote", url=pg_uri)
     assert r["from"] == "local" and r["to"]["mode"] == "remote"

@@ -227,7 +227,7 @@ def _sessions(svc, project: str, q: dict) -> dict:
 
 
 def _db_status(svc) -> dict:
-    """The database this UI is reading: mode from the config, the rest from its own connection (URL redacted)."""
+    """The database this UI is reading: mode, URL (redacted) and figures all from its own connection."""
     from assay import config, dbswitch
 
     return dbswitch.status(config.load(), svc.db)
