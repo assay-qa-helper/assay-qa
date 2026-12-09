@@ -22,7 +22,9 @@ from __future__ import annotations
 import re
 import uuid
 import zipfile
+from contextlib import contextmanager
 from pathlib import Path
+from typing import Iterator
 
 import psycopg
 from psycopg.types.json import Jsonb
@@ -87,10 +89,10 @@ class _Bundle:
             yield row
 
 
-def _columns(conn, table: str) -> dict:
-    """{column: {"generated": bool, "serial": bool}} of a table in this database."""
+def _columns(conn, table: str, schema: str = "public") -> dict:
+    """{column: {"generated": bool, "serial": bool}} of a table in this database (in `schema`)."""
     rows = conn.execute("""select column_name, is_generated, column_default from information_schema.columns
-                           where table_schema = 'public' and table_name = %s""", (table,)).fetchall()
+                           where table_schema = %s and table_name = %s""", (schema, table)).fetchall()
     return {r["column_name"]: {"generated": r["is_generated"] == "ALWAYS",
                                "serial": (r["column_default"] or "").startswith("nextval(")} for r in rows}
 
@@ -250,15 +252,24 @@ def _match_users(conn, rows: list[dict]) -> tuple[dict, list[dict], int]:
     return remap, create, matched
 
 
+def _create_users(conn, create: list[dict]) -> None:
+    """The users _match_users found no match for, into public.users (a global table)."""
+    for u in create:
+        conn.execute("insert into users (id, name, email, is_local) values (%s::uuid, %s, %s, %s)",
+                     (u["id"], u["name"], u["email"], u["is_local"]))
+
+
 # ---- rows ------------------------------------------------------------------------------------------------------------
 
 
 class _Table:
-    """How one table's bundle rows are checked and inserted."""
+    """How one table's bundle rows are checked and inserted. `schema`: the schema whose table of that name receives
+    the rows and is checked for columns (None: public, unqualified, as restore does; an import's staging schema)."""
 
-    def __init__(self, conn, name: str, fks: list[dict], remap: dict[str, str]):
+    def __init__(self, conn, name: str, fks: list[dict], remap: dict[str, str], schema: str | None = None):
         self.name = name
-        self.columns = _columns(conn, name)
+        self.schema = schema
+        self.columns = _columns(conn, name, schema or "public")
         if not self.columns:
             raise Invalid(f"table {name} does not exist in this database")
         self.user_cols = [f["col"] for f in fks if f["tbl"] == name and f["ref"] == "users"]
@@ -289,13 +300,15 @@ class _Table:
             raise Invalid(f"bundle table {self.name} has an invalid sha256: {str(out['sha256'])[:80]!r}")
         return out
 
-    def insert(self, conn, batch: list[dict]) -> None:
+    def insert(self, conn, batch: list[dict], schema: str | None = None) -> None:
         if not batch:
             return
+        schema = schema if schema is not None else self.schema
+        target = f"{_q(schema)}.{_q(self.name)}" if schema is not None else _q(self.name)
         cols = list(dict.fromkeys(c for r in batch for c in r))
         names = ", ".join(_q(c) for c in cols)
-        conn.execute(f"insert into {_q(self.name)} ({names}) select {names} "
-                     f"from jsonb_populate_recordset(null::{_q(self.name)}, %s)", (Jsonb(batch),))
+        conn.execute(f"insert into {target} ({names}) select {names} "
+                     f"from jsonb_populate_recordset(null::{target}, %s)", (Jsonb(batch),))
 
 
 def _depths(bundle: _Bundle, table: _Table) -> dict:
@@ -326,7 +339,9 @@ def _depths(bundle: _Bundle, table: _Table) -> dict:
     return depth
 
 
-def _insert_table(conn, bundle: _Bundle, table: _Table) -> int:
+def _insert_table(conn, bundle: _Bundle, table: _Table, schema: str | None = None) -> int:
+    """Insert the bundle's rows of `table`, parents before children within the table. `schema` overrides the
+    table's own target schema (None: the table's, which is public for restore)."""
     n = 0
     if table.self_refs:
         depth = _depths(bundle, table)
@@ -341,10 +356,10 @@ def _insert_table(conn, bundle: _Bundle, table: _Table) -> int:
                 continue
             batch.append(table.prepare(row))
             if len(batch) >= BATCH:
-                table.insert(conn, batch)
+                table.insert(conn, batch, schema)
                 n += len(batch)
                 batch = []
-        table.insert(conn, batch)
+        table.insert(conn, batch, schema)
         n += len(batch)
     return n
 
@@ -381,34 +396,76 @@ def restore(svc, file: Path, dry_run: bool = False, replace_project: str | None 
         raise Invalid(f"bundle is malformed: {type(exc).__name__}: {str(exc)[:200]}") from None
 
 
-def _restore(svc, file: Path, dry_run: bool, replace_project: str | None, confirm: str | None) -> dict:
+def _open(file: Path) -> BundleReader:
     file = Path(file)
     if not file.is_file():
         raise NotFound(f"bundle {file} does not exist")
     try:
-        reader = BundleReader(file)
+        return BundleReader(file)
     except (ValueError, zipfile.BadZipFile, UnicodeDecodeError) as exc:
         raise Invalid(f"{file} is not a valid Assay bundle: {exc}") from None
+
+
+def _verify_parts(reader: BundleReader, file: Path) -> None:
+    try:
+        bad = reader.verify_parts()
+    except zipfile.BadZipFile as exc:
+        raise Invalid(f"{file} is damaged: {exc}") from None
+    if bad:
+        raise Invalid(f"bundle parts do not match the manifest: {', '.join(bad[:20])}"
+                      + (f" and {len(bad) - 20} more" if len(bad) > 20 else ""))
+
+
+def _checked_manifest(m: dict, target: int | None) -> tuple[dict, dict[str, str]]:
+    """(the manifest with renamed tables mapped, the renames), checked. `target`: this database's schema version
+    (None when the manifest's own is unusable, which _check_manifest then refuses)."""
+    renames: dict[str, str] = {}
+    sv = m.get("schema_version")
+    if target is not None and isinstance(sv, int) and not isinstance(sv, bool) and sv <= target:
+        from assay.bundle import transforms
+        renames = transforms.renamed_tables(sv, target)
+    m = _renamed_manifest(m, renames)
+    _check_manifest(m, registry.restore_order())
+    return m, renames
+
+
+def _bundle_projects(bundle: _Bundle, m: dict) -> list[dict]:
+    """The bundle's project rows, which must be exactly the projects its manifest lists."""
+    projects = list(bundle.rows("projects"))
+    if not all(isinstance(p, dict) and p.get("id") for p in projects):
+        raise Invalid("a bundle project row has no id")
+    listed = sorted((p["key"], p["uid"]) for p in m["projects"])
+    if sorted((str(p.get("key")), str(p.get("uid"))) for p in projects) != listed:
+        raise Invalid("bundle projects do not match its manifest")
+    return projects
+
+
+@contextmanager
+def verify_and_open(conn, file: Path) -> Iterator[tuple[_Bundle, dict]]:
+    """The steps restore and import share: verify the parts, map renamed tables (transforms), check the manifest and
+    the schema guard. Yields (the bundle, its manifest); the bundle reads only while the block is open."""
+    file = Path(file)
+    with _open(file) as reader:
+        _verify_parts(reader, file)
+        sv = reader.manifest.get("schema_version")
+        target = _schema_version(conn) if isinstance(sv, int) and not isinstance(sv, bool) else None
+        m, renames = _checked_manifest(reader.manifest, target)
+        _check_upgradable(m["schema_version"], target)
+        yield _Bundle(reader, m["schema_version"], target, renames), m
+
+
+def _restore(svc, file: Path, dry_run: bool, replace_project: str | None, confirm: str | None) -> dict:
+    file = Path(file)
+    reader = _open(file)
     with reader:
-        try:
-            bad = reader.verify_parts()
-        except zipfile.BadZipFile as exc:
-            raise Invalid(f"{file} is damaged: {exc}") from None
-        if bad:
-            raise Invalid(f"bundle parts do not match the manifest: {', '.join(bad[:20])}"
-                          + (f" and {len(bad) - 20} more" if len(bad) > 20 else ""))
-        m = reader.manifest
+        _verify_parts(reader, file)
         order = registry.restore_order()
-        renames: dict[str, str] = {}
-        sv = m.get("schema_version")
+        target = None
+        sv = reader.manifest.get("schema_version")
         if isinstance(sv, int) and not isinstance(sv, bool):
-            from assay.bundle import transforms
             with svc.db.connect() as conn:
                 target = _schema_version(conn)
-            if sv <= target:
-                renames = transforms.renamed_tables(sv, target)
-        m = _renamed_manifest(m, renames)
-        _check_manifest(m, order)
+        m, renames = _checked_manifest(reader.manifest, target)
         try:
             with svc.db.connect() as conn:
                 # REPEATABLE READ: the "other projects unchanged" check compares one snapshot, so a commit in another
@@ -422,12 +479,7 @@ def _restore(svc, file: Path, dry_run: bool, replace_project: str | None, confir
                 target_version = _schema_version(conn)
                 _check_upgradable(m["schema_version"], target_version)
                 bundle = _Bundle(reader, m["schema_version"], target_version, renames)
-                projects = list(bundle.rows("projects"))
-                if not all(isinstance(p, dict) and p.get("id") for p in projects):
-                    raise Invalid("a bundle project row has no id")
-                listed = sorted((p["key"], p["uid"]) for p in m["projects"])
-                if sorted((str(p.get("key")), str(p.get("uid"))) for p in projects) != listed:
-                    raise Invalid("bundle projects do not match its manifest")
+                projects = _bundle_projects(bundle, m)
                 replaced = _guard(conn, m["projects"], replace_project, confirm)
                 remap, create, matched = _match_users(conn, list(bundle.rows("users")))
                 result = {
@@ -456,9 +508,7 @@ def _restore(svc, file: Path, dry_run: bool, replace_project: str | None, confir
                         conn.execute(f"delete from {_q(name)} t where {_where(conn, name)}", {"pids": [replaced["id"]]})
 
                 # 2. users
-                for u in create:
-                    conn.execute("insert into users (id, name, email, is_local) values (%s::uuid, %s, %s, %s)",
-                                 (u["id"], u["name"], u["email"], u["is_local"]))
+                _create_users(conn, create)
 
                 # 3. rows, parents first
                 fks = conn.execute(_FK_SQL).fetchall()
