@@ -22,7 +22,15 @@ public.
 "Equal" has one definition here: column by column `IS DISTINCT FROM` in SQL, after the user remap (staging) and the
 id remap (this module). `rowhash.row_hash` is not used by the planner.
 
-Later passes (Tasks 12-13: `_keys`, `_areas`, `_sources`, `_knowledge`, `_duplicates`) are appended to `_PASSES`.
+- `_areas`: an incoming area with the key, else the normalised name, of a target area folds onto it (`map` row,
+  `id_remap`, references re-pointed and their rows judged again; its revisions and area approvals are `omitted`).
+  It runs before `_keys`: matching uses the keys as the bundle wrote them, and a folded area is not renumbered.
+- `_keys`: every created row of a keyed table gets the target prefix and the next seq (a `renumber` row on
+  `key_aliases` for each key that changes; a `map` row on `projects` when a new project's key was taken).
+- `_sources`: same project, origin and content hash -> the target's source (`already_present`, citations follow);
+  then one `omitted` row per relation of the manifest's `omitted_refs`.
+
+Later passes (Task 13: `_knowledge`, `_duplicates`) are appended to `_PASSES`.
 A pass may change a row's action (`plan.row(table, id)` finds it), add rows (`plan.add`), and re-point incoming ids
 onto other ids with `remap(conn, staging, plan, pairs, identities=False)` (references only: the row itself keeps
 its id, e.g. an incoming area folded onto a target area).
@@ -322,28 +330,234 @@ def _rows(conn, staging: Staging, plan: Plan) -> None:
     for table in _staged_tables():
         if table in ("users", "projects"):
             continue
-        t = registry.TABLES[table]
-        ident = _identity(table)
-        life = set(t.lifecycle)
         for r in _compare(conn, staging, table):
-            target = ":".join(r[f"k_{k}"] or "" for k in ident)
-            incoming = back.get(target, target)
-            name = f"{table} {r['label']}" if r["label"] else f"{table} {target}"
-            if r["missing"]:
-                detail = {"fresh_uuid": True} if incoming != target else {}
-                plan.add(PlanRow("create", table, incoming, target, f"create {name}", detail=detail))
-            elif not r["diff"] or t.merge == "link":
-                plan.add(PlanRow("already_present", table, incoming, target, f"already present: {name}"))
-            elif t.merge == "append_only" and set(r["diff"]) - life:
-                refused.append(f"{table} {target} ({', '.join(c for c in r['diff'] if c not in life)})")
-            else:
-                plan.add(PlanRow("conflict", table, incoming, target, f"conflict: {name} ({', '.join(r['diff'])})",
-                                 conflict_id(table, target),
-                                 {"columns": list(r["diff"]), "merge": t.merge}))
+            target = _ident_of(table, r)
+            row = _judge(table, r, back.get(target, target), refused)
+            if row:
+                plan.add(row)
+    _refuse(refused)
+
+
+def _ident_of(table: str, r: dict) -> str:
+    return ":".join(r[f"k_{k}"] or "" for k in _identity(table))
+
+
+def _judge(table: str, r: dict, incoming: str, refused: list[str]) -> PlanRow | None:
+    """The plan row for one compared staged row (None, and a note in `refused`, for an append-only content change)."""
+    t = registry.TABLES[table]
+    target = _ident_of(table, r)
+    name = f"{table} {r['label']}" if r["label"] else f"{table} {target}"
+    if r["missing"]:
+        detail = {"fresh_uuid": True} if incoming != target else {}
+        return PlanRow("create", table, incoming, target, f"create {name}", detail=detail)
+    if not r["diff"] or t.merge == "link":
+        return PlanRow("already_present", table, incoming, target, f"already present: {name}")
+    life = set(t.lifecycle)
+    if t.merge == "append_only" and set(r["diff"]) - life:
+        refused.append(f"{table} {target} ({', '.join(c for c in r['diff'] if c not in life)})")
+        return None
+    return PlanRow("conflict", table, incoming, target, f"conflict: {name} ({', '.join(r['diff'])})",
+                   conflict_id(table, target), {"columns": list(r["diff"]), "merge": t.merge})
+
+
+def _refuse(refused: list[str]) -> None:
     if refused:
         more = f"; and {len(refused) - _MAX_LISTED} more" if len(refused) > _MAX_LISTED else ""
         raise Invalid(f"refusing the import: {len(refused)} bundle row(s) differ from append-only rows already in "
                       f"the target project (a changed or corrupted bundle): {'; '.join(refused[:_MAX_LISTED])}{more}")
 
 
-_PASSES: list[Callable[..., None]] = [_projects, _rows]
+# ---- folding rows onto target rows (areas, sources) ----------------------------------------------------------------
+
+
+def _fk_columns(conn, ref: str) -> list[tuple[str, str]]:
+    """(table, column) of every staged foreign key that points at `ref`."""
+    staged = set(_staged_tables()) - {"users"}
+    return sorted({(r["tbl"], r["col"]) for r in conn.execute(_FK_SQL).fetchall()
+                   if r["ref"] == ref and r["tbl"] in staged})
+
+
+def _refollow(conn, staging: Staging, plan: Plan, back: dict[str, str], pairs: dict[str, str],
+              columns: list[tuple[str, str]]) -> None:
+    """Re-point incoming ids onto target ids (`pairs`, references only) and judge again the rows that pointed at them:
+    a link row keyed by the id changes identity, and any of them may now equal, or differ from, a target row.
+    `back` maps ids made fresh by `_rows` to the ids the bundle had."""
+    s = _q(staging.schema)
+    old_ids = list(pairs)
+    snap: dict[str, list[str]] = {}
+    for table, col in columns:
+        keys = ", ".join(f"{_q(k)}::text as {_q('k_' + k)}" for k in _identity(table))
+        for r in conn.execute(f"select {keys} from {s}.{_q(table)} where {_q(col)} = any(%s::uuid[])",
+                              (old_ids,)).fetchall():
+            snap.setdefault(table, []).append(_ident_of(table, r))
+    remap(conn, staging, plan, pairs, identities=False)
+    for old, new in pairs.items():  # an id made fresh and now re-pointed goes straight from the bundle's to the target's
+        for k, v in list(plan.id_remap.items()):
+            if v == old and k != old:
+                plan.id_remap[k] = new
+                conn.execute(f"update {s}._id_remap set new = %s where old = %s", (new, k))
+    refused: list[str] = []
+    for table, idents in snap.items():
+        judged = {_ident_of(table, r): r for r in _compare(conn, staging, table)}
+        single = _uuid_identity(table) is not None
+        for old in dict.fromkeys(idents):
+            new = ":".join(pairs.get(p, p) for p in old.split(":"))
+            row = plan.row(table, back.get(old, old) if single else old)
+            if row is None or new not in judged:
+                continue
+            fresh = _judge(table, judged[new], row.id, refused)
+            if fresh:
+                row.action, row.target_id, row.summary, row.conflict_id = (
+                    fresh.action, fresh.target_id, fresh.summary, fresh.conflict_id)
+                row.detail = {**row.detail, **{k: v for k, v in fresh.detail.items() if k != "fresh_uuid"}}
+    _refuse(refused)
+
+
+# ---- areas ---------------------------------------------------------------------------------------------------------
+
+_AREA_APPROVALS = ["area_action_policy", "area_review"]
+
+
+def _latest_areas(conn, schema: str, pids: list[str]) -> list[dict]:
+    """Each area of the projects with its latest revision's name (and its whitespace/case-folded form) and policy."""
+    with _search_path(conn, schema):
+        return conn.execute(
+            r"""select a.id::text as id, a.project_id::text as pid, a.key, r.name, r.action_policy,
+                       lower(regexp_replace(r.name, '\s+', ' ', 'g')) as norm
+                from areas a left join lateral (select name, action_policy from area_revisions
+                                                where area_id = a.id order by version desc limit 1) r on true
+                where a.project_id = any(%s::uuid[]) order by a.seq, a.id""", (pids,)).fetchall()
+
+
+def _areas(conn, staging: Staging, plan: Plan) -> None:
+    """Fold incoming areas onto target areas of the same key, else the same normalised name. The target's name and
+    policy win: the incoming revisions and area approvals are `omitted` (area_folded) and everything pointing at the
+    area follows. Runs before `_keys`: matching is by the key as the bundle wrote it, and a folded area is not
+    renumbered."""
+    back = {new: old for old, new in plan.id_remap.items()}
+    pids = plan.target_pids()
+    target = _latest_areas(conn, "public", pids)
+    by_key = {(a["pid"], a["key"]): a for a in target}
+    by_name: dict[tuple[str, str], dict] = {}
+    for a in target:
+        if a["norm"] is not None:
+            by_name.setdefault((a["pid"], a["norm"]), a)
+    folded: dict[str, tuple[dict, dict, str]] = {}
+    for a in _latest_areas(conn, staging.schema, pids):
+        row = plan.row("areas", back.get(a["id"], a["id"]))
+        if row is None or row.action != "create":
+            continue
+        hit, how = by_key.get((a["pid"], a["key"])), "key"
+        if hit is None and a["norm"] is not None:
+            hit, how = by_name.get((a["pid"], a["norm"])), "name"
+        if hit is not None:
+            folded[a["id"]] = (a, hit, how)
+    if not folded:
+        return
+    s = _q(staging.schema)
+    ids = list(folded)
+    history = [("area_revisions", str(r["id"]), str(r["subject"])) for r in conn.execute(
+        f"select id, area_id as subject from {s}.area_revisions where area_id = any(%s::uuid[])", (ids,))]
+    history += [("approvals", str(r["id"]), str(r["subject"])) for r in conn.execute(
+        f"select id, subject_id as subject from {s}.approvals where subject_kind = any(%s::text[]) "
+        "and subject_id = any(%s::uuid[])", (_AREA_APPROVALS, ids))]
+    columns = [c for c in _fk_columns(conn, "areas") if c[0] != "areas"] + [("refs", "from_id"), ("refs", "to_id")]
+    _refollow(conn, staging, plan, back, {i: h["id"] for i, (_a, h, _how) in folded.items()}, columns)
+    for aid, (a, hit, how) in folded.items():
+        row = plan.row("areas", back.get(aid, aid))
+        row.action, row.target_id, row.conflict_id = "map", hit["id"], None
+        row.summary = f"area {a['key']} folded onto {hit['key']} (same {how}); the target's name and policy stay"
+        row.detail = {**row.detail, "source_key": a["key"], "target_key": hit["key"], "by": how,
+                      "policy_differs": a["action_policy"] != hit["action_policy"]}
+    for table, rid, subject in history:
+        row = plan.row(table, back.get(rid, rid))
+        if row is None:
+            continue
+        a, hit, _how = folded[subject]
+        row.action, row.conflict_id = "omitted", None
+        row.summary = f"area history not imported: {table} of {a['key']} (folded onto {hit['key']})"
+        row.detail = {"reason": "area_folded", "policy_differs": a["action_policy"] != hit["action_policy"]}
+
+
+# ---- keys ----------------------------------------------------------------------------------------------------------
+
+# table -> (key letter, key_aliases.kind); artifacts have a key and seq but no alias kind
+_KEYED = {"tests": ("T", "test"), "areas": ("A", "area"), "executions": ("E", "execution"),
+          "test_sets": ("S", "test_set"), "test_plans": ("P", "test_plan"), "bugs": ("B", "bug"),
+          "trial_rounds": ("R", "trial_round"), "sessions": ("W", "session"), "artifacts": ("D", "artifact")}
+
+
+def _keys(conn, staging: Staging, plan: Plan) -> None:
+    """Every row the import creates takes the target project's prefix and the next seq after the target's highest
+    (SHOP-T3 -> WEBSHOP-T58), rewritten in staging; a `renumber` row per key that changes tells the apply step which
+    alias to write. A new project whose key was taken is announced with one `map` row."""
+    s = _q(staging.schema)
+    prefix = {r.target_id: r.detail["key"] for r in plan.rows if r.table == "projects" and r.target_id}
+    for r in [r for r in plan.rows if r.table == "projects" and r.action == "create"
+              and r.detail["key"] != r.detail["source_key"]]:
+        plan.add(PlanRow("map", "projects", f"{r.id}:key", r.target_id,
+                         f"project key {r.detail['source_key']} is taken: the new project is {r.detail['key']}",
+                         detail={"old_key": r.detail["source_key"], "new_key": r.detail["key"], "kind": "project"}))
+    for table, (letter, kind) in _KEYED.items():
+        created = {r.target_id: r for r in plan.rows if r.table == table and r.action == "create"}
+        if not created:
+            continue
+        rows = conn.execute(f"select id::text as id, project_id::text as pid, key, seq from {s}.{_q(table)} "
+                            "where id = any(%s::uuid[]) order by project_id, seq, id", (list(created),)).fetchall()
+        nxt: dict[str, int] = {}
+        for r in rows:
+            pid = r["pid"]
+            if pid not in nxt:
+                nxt[pid] = conn.execute(f"select coalesce(max(seq), 0) as n from public.{_q(table)} "
+                                        "where project_id = %s", (pid,)).fetchone()["n"]
+            nxt[pid] += 1
+            seq, key = nxt[pid], f"{prefix[pid]}-{letter}{nxt[pid]}"
+            conn.execute(f"update {s}.{_q(table)} set key = %s, seq = %s where id = %s", (key, seq, r["id"]))
+            created[r["id"]].detail = {**created[r["id"]].detail, "key": key, "seq": seq, "old_key": r["key"]}
+            if key != r["key"]:
+                plan.add(PlanRow("renumber", "key_aliases", f"{kind}:{r['key']}", key,
+                                 f"{kind} {r['key']} becomes {key}",
+                                 detail={"old_key": r["key"], "new_key": key, "kind": kind}))
+
+
+# ---- sources and omitted refs --------------------------------------------------------------------------------------
+
+_HASH = "sha256(convert_to(content, 'UTF8'))"
+
+
+def _sources(conn, staging: Staging, plan: Plan) -> None:
+    """A source with the origin and content hash of one the target project already has is that source: citations (and
+    the other rows that point at it) follow it. The incoming source row is `already_present`."""
+    back = {new: old for old, new in plan.id_remap.items()}
+    pids = plan.target_pids()
+    sql = f"select id::text as id, project_id::text as pid, origin, {_HASH} as h from sources " \
+          "where project_id = any(%s::uuid[]) order by created_at, id"
+    have: dict[tuple, str] = {}
+    for r in conn.execute(sql, (pids,)).fetchall():
+        have.setdefault((r["pid"], r["origin"], bytes(r["h"])), r["id"])
+    pairs: dict[str, str] = {}
+    with _search_path(conn, staging.schema):
+        incoming = conn.execute(sql.replace("created_at, id", "id"), (pids,)).fetchall()
+    for r in incoming:
+        row = plan.row("sources", back.get(r["id"], r["id"]))
+        hit = have.get((r["pid"], r["origin"], bytes(r["h"])))
+        if row is not None and row.action == "create" and hit:
+            pairs[r["id"]] = hit
+    if pairs:
+        _refollow(conn, staging, plan, back, pairs, _fk_columns(conn, "sources"))
+        for sid, hit in pairs.items():
+            row = plan.row("sources", back.get(sid, sid))
+            row.action, row.target_id, row.conflict_id = "already_present", hit, None
+            row.summary = f"already present: source {row.summary.removeprefix('create ').removeprefix('source ')}"
+            row.detail = {**row.detail, "reused": True}
+    _omitted_refs(staging, plan)
+
+
+def _omitted_refs(staging: Staging, plan: Plan) -> None:
+    """Refs the backup left out (an end lives in a project that is not in the bundle), one row per relation."""
+    for rel, n in sorted((staging.manifest.get("omitted_refs") or {}).items()):
+        plan.add(PlanRow("omitted", "refs", f"omitted:{rel}", None, f"{n} {rel} ref(s) point outside the bundle: not imported",
+                         detail={"rel": rel, "count": n}))
+
+
+_PASSES: list[Callable[..., None]] = [_projects, _rows, _areas, _keys, _sources]

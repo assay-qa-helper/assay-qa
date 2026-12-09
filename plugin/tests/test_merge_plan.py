@@ -97,7 +97,8 @@ def _ids(db, pid) -> set[str]:
 
 
 def _actions(plan: Plan, table: str | None = None) -> set[str]:
-    return {r.action for r in plan.rows if table is None or r.table == table}
+    """The actions in the plan; `renumber` rows (alias announcements, not bundle rows) are not counted."""
+    return {r.action for r in plan.rows if (table is None or r.table == table) and r.action != "renumber"}
 
 
 def test_plan_create_into_new_project(db, svc_b, tmp_path):
@@ -117,7 +118,8 @@ def test_plan_create_into_new_project(db, svc_b, tmp_path):
 def plan_counts(plan: Plan) -> dict[str, int]:
     out: dict[str, int] = {}
     for r in plan.rows:
-        out[r.table] = out.get(r.table, 0) + 1
+        if r.action != "renumber":
+            out[r.table] = out.get(r.table, 0) + 1
     return out
 
 
@@ -303,3 +305,158 @@ def test_plan_row_shape():
     r = PlanRow(action="create", table="tests", id="x", target_id="x", summary="tests x", conflict_id=None,
                 detail={})
     assert r.action == "create"
+
+
+# ---- Task 12: keys, areas, sources ----------------------------------------------------------------------------------
+
+
+def _mk(svc, key):
+    svc.create_project(key, key.title(), {})
+    return _pid(svc.db, key)
+
+
+def _insert(svc, table, **vals):
+    from tests.test_registry import _row
+
+    with svc.db.connect() as conn:
+        r = _row(conn, table, **vals)
+        conn.commit()
+    return r
+
+
+def _bundle(svc, tmp_path, keys):
+    out = tmp_path / "b.assay"
+    return out, backup(svc, out, keys, False)
+
+
+def _renumbers(plan, kind):
+    return {r.detail["old_key"]: r.detail["new_key"] for r in plan.rows
+            if r.action == "renumber" and r.detail["kind"] == kind}
+
+
+def test_keys_take_target_prefix_and_next_seq(db, svc, svc_b, tmp_path):
+    src = _mk(svc_b, "SHOP")
+    for seq in (3, 7):
+        _insert(svc_b, "tests", project_id=src, key=f"SHOP-T{seq}", seq=seq, origin="story")
+    tgt = _mk(svc, "WEBSHOP")
+    _insert(svc, "tests", project_id=tgt, key="WEBSHOP-T57", seq=57, origin="story")
+    file, _m = _bundle(svc_b, tmp_path, ["SHOP"])
+    plan, staged = _plan(db, file, {"SHOP": "WEBSHOP"})
+    assert _renumbers(plan, "test") == {"SHOP-T3": "WEBSHOP-T58", "SHOP-T7": "WEBSHOP-T59"}
+    assert {r["key"]: r["seq"] for r in staged["tests"]} == {"WEBSHOP-T58": 58, "WEBSHOP-T59": 59}
+    ren = [r for r in plan.rows if r.action == "renumber"][0]
+    assert ren.table == "key_aliases" and ren.target_id == ren.detail["new_key"]
+    created = [r for r in plan.rows if r.table == "tests"]
+    assert {r.action for r in created} == {"create"} and {r.detail["seq"] for r in created} == {58, 59}
+
+
+def test_new_project_key_taken_gets_next(db, svc, svc_b, tmp_path):
+    src = _mk(svc_b, "SHOP")
+    _insert(svc_b, "tests", project_id=src, key="SHOP-T1", seq=1, origin="story")
+    _mk(svc, "SHOP")
+    file, _m = _bundle(svc_b, tmp_path, ["SHOP"])
+    plan, staged = _plan(db, file, {"SHOP": "new"})
+    maps = [r for r in plan.rows if r.table == "projects" and r.action == "map"]
+    assert len(maps) == 1 and maps[0].detail == {"old_key": "SHOP", "new_key": "SHOP2", "kind": "project"}
+    assert [r.detail["key"] for r in plan.rows if r.table == "projects" and r.action == "create"] == ["SHOP2"]
+    assert _renumbers(plan, "test") == {"SHOP-T1": "SHOP2-T1"}
+    assert [r["key"] for r in staged["tests"]] == ["SHOP2-T1"]
+
+
+def _area(svc, pid, key, seq, name, policy="look"):
+    a = _insert(svc, "areas", project_id=pid, key=key, seq=seq)
+    _insert(svc, "area_revisions", area_id=a["id"], version=1, name=name, status="confirmed", action_policy=policy,
+            author_id=svc.actor.id)
+    return a
+
+
+def test_area_folded_by_name_history_omitted(db, svc, svc_b, tmp_path):
+    src = _mk(svc_b, "SHOP")
+    a = _area(svc_b, src, "SHOP-A1", 1, "Check  Out")
+    for kind in ("area_action_policy", "area_review"):
+        _insert(svc_b, "approvals", subject_kind=kind, subject_id=a["id"], approver_id=svc_b.actor.id)
+    t = _insert(svc_b, "tests", project_id=src, key="SHOP-T1", seq=1, origin="story")
+    _insert(svc_b, "test_areas", test_id=t["id"], area_id=a["id"], added_by=svc_b.actor.id)
+    item = _insert(svc_b, "knowledge_items", project_id=src, type="check", area_id=a["id"])
+    tgt = _mk(svc, "WEBSHOP")
+    ta = _area(svc, tgt, "WEBSHOP-A4", 4, "check out")
+    file, _m = _bundle(svc_b, tmp_path, ["SHOP"])
+    plan, staged = _plan(db, file, {"SHOP": "WEBSHOP"})
+
+    area = [r for r in plan.rows if r.table == "areas"]
+    assert len(area) == 1 and area[0].action == "map" and area[0].target_id == str(ta["id"])
+    assert plan.id_remap[str(a["id"])] == str(ta["id"])
+    revs = [r for r in plan.rows if r.table == "area_revisions"]
+    assert [(r.action, r.detail) for r in revs] == [("omitted", {"reason": "area_folded", "policy_differs": False})]
+    appr = [r for r in plan.rows if r.table == "approvals"]
+    assert len(appr) == 2 and {r.action for r in appr} == {"omitted"}
+    assert all(r.detail["reason"] == "area_folded" for r in appr)
+    # pointing rows follow
+    ta_rows = [r for r in plan.rows if r.table == "test_areas"]
+    assert len(ta_rows) == 1 and ta_rows[0].action == "create" and ta_rows[0].target_id.endswith(str(ta["id"]))
+    assert {str(r["area_id"]) for r in staged["test_areas"]} == {str(ta["id"])}
+    assert {str(r["area_id"]) for r in staged["knowledge_items"]} == {str(ta["id"])}
+    assert [r.action for r in plan.rows if r.table == "knowledge_items"] == ["create"]
+    assert str(item["id"]) in {r.id for r in plan.rows}
+    # a folded area is not renumbered
+    assert _renumbers(plan, "area") == {}
+    assert [r["key"] for r in staged["areas"]] == ["SHOP-A1"]
+
+
+def test_area_policy_difference_flagged(db, svc, svc_b, tmp_path):
+    src = _mk(svc_b, "ACME")
+    _area(svc_b, src, "ACME-A1", 1, "Payments", "all")  # key match; policy differs
+    _area(svc_b, src, "ACME-A2", 2, "Search", "look")  # name match; policy equal
+    _area(svc_b, src, "ACME-A3", 3, "Reports")  # no match: created
+    tgt = _mk(svc, "ACME")
+    _area(svc, tgt, "ACME-A1", 1, "Billing", "look")
+    _area(svc, tgt, "ACME-A5", 5, "SEARCH", "look")
+    file, _m = _bundle(svc_b, tmp_path, ["ACME"])
+    plan, _ = _plan(db, file, {"ACME": "ACME"})
+    folded = {r.detail["source_key"]: r for r in plan.rows if r.table == "areas" and r.action == "map"}
+    assert set(folded) == {"ACME-A1", "ACME-A2"}
+    assert folded["ACME-A1"].detail["by"] == "key" and folded["ACME-A2"].detail["by"] == "name"
+    assert {k: r.detail["policy_differs"] for k, r in folded.items()} == {"ACME-A1": True, "ACME-A2": False}
+    assert {r.detail["policy_differs"] for r in plan.rows if r.table == "area_revisions"
+            and r.action == "omitted"} == {True, False}
+    # the unmatched one is created and takes the next free seq (6)
+    assert _renumbers(plan, "area") == {"ACME-A3": "ACME-A6"}
+
+
+def test_source_same_origin_hash_reused(db, svc, svc_b, tmp_path):
+    src = _mk(svc_b, "ACME")
+    u = svc_b.actor.id
+    s1 = _insert(svc_b, "sources", project_id=src, kind="document", author_id=u, origin="doc://a", content="hello")
+    s2 = _insert(svc_b, "sources", project_id=src, kind="document", author_id=u, origin="doc://b", content="hello")
+    item = _insert(svc_b, "knowledge_items", project_id=src, type="check")
+    rev = _insert(svc_b, "knowledge_revisions", item_id=item["id"], status="confirmed", author_id=u)
+    _insert(svc_b, "citations", revision_id=rev["id"], source_id=s1["id"], quote="q")
+    tgt = _mk(svc, "ACME")
+    t1 = _insert(svc, "sources", project_id=tgt, kind="document", author_id=svc.actor.id, origin="doc://a",
+                 content="hello")
+    _insert(svc, "sources", project_id=tgt, kind="document", author_id=svc.actor.id, origin="doc://b",
+            content="different")
+    file, _m = _bundle(svc_b, tmp_path, ["ACME"])
+    plan, staged = _plan(db, file, {"ACME": "ACME"})
+    rows = {r.id: r for r in plan.rows if r.table == "sources"}
+    assert rows[str(s1["id"])].action == "already_present" and rows[str(s1["id"])].target_id == str(t1["id"])
+    assert rows[str(s2["id"])].action == "create"  # same content, other origin
+    assert plan.id_remap[str(s1["id"])] == str(t1["id"])
+    cit = [r for r in plan.rows if r.table == "citations"]
+    assert len(cit) == 1 and str(t1["id"]) in cit[0].target_id
+    assert {str(r["source_id"]) for r in staged["citations"]} == {str(t1["id"])}
+
+
+def test_omitted_refs_listed(db, svc, svc_b, tmp_path):
+    src = _mk(svc_b, "ACME")
+    other = _mk(svc_b, "OTHER")
+    a = _insert(svc_b, "tests", project_id=src, key="ACME-T1", seq=1, origin="story")
+    b = _insert(svc_b, "tests", project_id=other, key="OTHER-T1", seq=1, origin="story")
+    _insert(svc_b, "refs", project_id=src, rel="relates_to", from_kind="test", from_id=a["id"], to_kind="test",
+            to_id=b["id"], created_by=svc_b.actor.id)
+    file, manifest = _bundle(svc_b, tmp_path, ["ACME"])
+    assert manifest["omitted_refs"] == {"relates_to": 1}
+    plan, _ = _plan(db, file, {"ACME": "new"})
+    om = [r for r in plan.rows if r.action == "omitted" and r.detail.get("rel")]
+    assert len(om) == 1 and om[0].detail == {"rel": "relates_to", "count": 1}
+    assert "1" in om[0].summary and "relates_to" in om[0].summary
