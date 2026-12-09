@@ -11,9 +11,18 @@ test classes), never register automated tests anywhere, and never change the man
 automation side owns all of that; producing half of it here would invent vocabulary that does not
 exist there.
 
-You are given a test key (required) and optionally a story key.
+You are given a test key (required) and optionally a story key. You may instead be given a test set
+or plan key: expand it to its tests with `assay set show <SET>` or `assay plan show <PLAN>`, and
+write **one combined artifact** titled "Automation flows <SET|PLAN key>": a **Shared flows** section
+listing each flow once, then one section per test. A single test keeps its own artifact, "Automation
+flow KEY".
 
 ## 0. Should this run at all?
+
+For a set or plan, look up "Automation flows <SET|PLAN key>" the same way; its `data` holds
+`{"tests":{"KEY":N,…}}` (each test's approved version). It is current only if every listed test is
+still at that version; otherwise regenerate it as a new version of the same artifact
+(`--artifact <A>`). Each test must have an approved version (skip and name the ones that do not).
 
 `assay test show KEY` → the latest **approved** version `N` (a draft cannot be handed off; say so).
 `assay artifact list --kind handoff_spec` → the artifact titled "Automation flow KEY" (or, for artifacts saved earlier, the old title "Scenario spec KEY"; call its key `<A>`), then
@@ -41,6 +50,7 @@ again is not a reason to regenerate.
 **Do not carry UI mechanics across.** Flow knowledge may contain browser-level detail (where to
 hover, which element to click, timing workarounds). That is how Assay drives a browser; it is noise
 to an automation framework that reuses its own abstractions. Translate intent, discard mechanics.
+A confirmed flow is referenced **by its name** in a step ("Run flow: Log in as a role"); never inline its mechanics.
 
 ## 2. Check the existing automation vocabulary first
 
@@ -55,13 +65,14 @@ questions**.
 
 | Files | Framework |
 |---|---|
+| `*.feature` with step definitions (check this first) | Cucumber / BDD flavour (cucumber-js, playwright-bdd, pytest-bdd, behave) |
 | `playwright.config.*` | Playwright |
 | `cypress.config.*` | Cypress |
 | `conftest.py` or `pytest.ini` | pytest |
-| `*.feature` with step definitions | Cucumber |
 | none of these | "none found": stay tool-neutral and say so under **Open questions** |
 
-Keep that framework's vocabulary (Playwright: test, fixture, page object, locator; Cypress: spec,
+Check in that order. If several match, name them all under **Open questions** and say which you
+used. Keep that framework's vocabulary (Playwright: test, fixture, page object, locator; Cypress: spec,
 command, intercept; pytest: test function, fixture, parametrize; Cucumber: feature, scenario, step
 definition). **Use Gherkin only when the repo uses Cucumber**; for every other framework write the
 steps in the table below.

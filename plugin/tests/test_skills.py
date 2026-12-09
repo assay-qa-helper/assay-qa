@@ -433,3 +433,14 @@ def test_executor_records_observed_flag_state():
     text = _skill("test-executor")
     assert "assay flag set" in text and "--observed-run" in text
     assert "flag removed: NAME" in _skill("tech-analyst")
+
+
+def test_handoff_detection_order_and_set_input():
+    text = _skill("automation-handoff")
+    for p in ("playwright.config", "cypress.config", "*.feature", "several match"):
+        assert p in text
+    assert text.index("*.feature") < text.index("playwright.config")
+    assert "Use Gherkin only when" in text
+    assert 'Automation flows <SET|PLAN key>' in text
+    assert "assay set show" in text and "assay plan show" in text
+    assert "never inline its mechanics" in text
