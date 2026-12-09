@@ -1140,3 +1140,66 @@ def test_sessions_now_query_count_is_constant(svc, project, db):
             c = Counting(conn)
             q.sessions_now(c, ids)
         assert c.n == 2
+
+
+# ---- evidence on open questions (Phase 5, Task 5) ----
+
+def _ev(conn, pid, label, run_id=None, step=None):
+    return conn.execute(
+        "insert into evidence (project_id, run_id, label, sha256, path, size_bytes, media_type, step, kind) "
+        "values (%s,%s,%s,'x','p',1,'image/png',%s,'screenshot') returning id",
+        (pid, run_id, label, step)).fetchone()["id"]
+
+
+def test_question_evidence_dedup_and_project_scope(svc, project, db):
+    from assay.models import RefTarget
+
+    svc.create_project("OTHER", "Other", {})
+    t = mk(svc)
+    run = svc.start_run(t.key, 1, "staging")
+    qn = svc.open_question("ACME", "Is it recorded?")
+    src = svc.add_source("ACME", "observation", "Seen", "text", "obs:1")
+    with db.connect() as conn:
+        pid = conn.execute("select id from projects where key = 'ACME'").fetchone()["id"]
+        oid = conn.execute("select id from projects where key = 'OTHER'").fetchone()["id"]
+        e1 = _ev(conn, pid, "E1")
+        e2 = _ev(conn, pid, "E2", run.id)
+        e3 = _ev(conn, pid, "E3", run.id, 2)
+        e4 = _ev(conn, pid, "E4")
+        e5 = _ev(conn, oid, "E5")
+        svc._insert_ref(conn, pid, RefTarget("question", qn.id), "evidence", RefTarget("evidence", e1))
+        svc._insert_ref(conn, pid, RefTarget("question", qn.id), "about", RefTarget("run", run.id, step=2))
+        svc._insert_ref(conn, pid, RefTarget("question", qn.id), "about", RefTarget("source", src.id))
+        svc._insert_ref(conn, pid, RefTarget("source", src.id), "evidence", RefTarget("evidence", e4))
+        conn.execute("""insert into refs (project_id, from_kind, from_id, rel, to_kind, to_id, created_by)
+                        values (%s, 'question', %s, 'evidence', 'evidence', %s, %s)""",
+                     (pid, qn.id, e5, svc.actor.id))  # forged: bypasses the service's project check
+        got = q.question_evidence(conn, [qn.id])
+    assert [(e["label"], e["via"], e["step"]) for e in got[str(qn.id)]] == \
+        [("E1", "question", None), ("E3", "run", 2), ("E2", "run", None), ("E4", "source", None)]
+    assert got[str(qn.id)][1]["run_id"] == str(run.id) and set(got[str(qn.id)][0]) == \
+        {"id", "label", "media_type", "kind", "step", "run_id", "via"}
+    with db.connect() as conn:
+        svc._insert_ref(conn, pid, RefTarget("run", run.id), "evidence", RefTarget("evidence", e1))
+        conn.execute("update evidence set run_id = %s where id = %s", (run.id, e1))  # E1 is also a run's evidence
+        again = q.question_evidence(conn, [qn.id, "00000000-0000-0000-0000-000000000000"])
+    assert [(e["label"], e["via"]) for e in again[str(qn.id)]] == \
+        [("E1", "question"), ("E3", "run"), ("E2", "run"), ("E4", "source")]
+    assert again["00000000-0000-0000-0000-000000000000"] == []
+
+
+def test_approvals_and_session_carry_question_evidence(svc, project, db):
+    from assay.models import RefTarget
+
+    s = svc.open_session("ACME", "ACME-7", "A", "analysis")
+    with_ev = svc.open_question("ACME", "Has proof?")
+    bare = svc.open_question("ACME", "No proof?")
+    with db.connect() as conn:
+        pid = conn.execute("select id from projects where key = 'ACME'").fetchone()["id"]
+        conn.execute("update questions set session_id = %s", (s.id,))
+        e = _ev(conn, pid, "proof")
+        svc._insert_ref(conn, pid, RefTarget("question", with_ev.id), "evidence", RefTarget("evidence", e))
+    for qs in (q.approvals(svc, "ACME")["questions"], q.session_page(svc, s.key)["questions"]):
+        by = {x["text"]: x["evidence"] for x in qs}
+        assert [(x["label"], x["via"]) for x in by["Has proof?"]] == [("proof", "question")]
+        assert by["No proof?"] == []

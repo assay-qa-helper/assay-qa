@@ -1259,3 +1259,12 @@ def test_confirm_many_refuses_other_project(ui, svc, project):
     resp, _ = post(port, "/api/p/OTHER/knowledge/confirm-many", {"items": items}, cookie)
     assert resp.status == 400
     assert svc.knowledge_history(iid)[-1].version == 3 and svc.knowledge_history(iid)[-1].decided_at is None
+
+
+def test_api_db_status(ui, project):
+    srv, port = ui
+    cookie = login(srv, port)
+    resp, payload = get(port, "/api/db", cookie)
+    body = js(payload)
+    assert resp.status == 200 and body["mode"] == "local" and body["size_bytes"] > 0
+    assert "password" not in payload.decode().lower()

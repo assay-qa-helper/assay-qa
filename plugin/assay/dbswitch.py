@@ -47,8 +47,9 @@ def _db_status(db: Database, mode: str) -> dict:
             "blob_bytes": int(blob)}
 
 
-def status(cfg: dict) -> dict:
-    return _db_status(Database.open(cfg), "remote" if cfg.get("database_url") else "local")
+def status(cfg: dict, db: Database | None = None) -> dict:
+    """The status of the configured database; with `db`, of that already-open one (the UI's own connection)."""
+    return _db_status(db or Database.open(cfg), "remote" if cfg.get("database_url") else "local")
 
 
 def _check(db: Database, mode: str) -> dict:

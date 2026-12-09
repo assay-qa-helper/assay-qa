@@ -559,6 +559,17 @@ def session_start(env=None) -> str:
     return line + ("\n" + found if found else "")
 
 
+def _db_mode(cfg: dict) -> str:
+    """`local`, or `remote host:port` from the configured URL (no user, no password, no connection)."""
+    url = cfg.get("database_url")
+    if not url:
+        return "local"
+    from assay import dbswitch
+
+    hostport = dbswitch.redact(url).rsplit("@", 1)[-1].split("/", 1)[0]
+    return f"remote {hostport}"
+
+
 def _status_line() -> str:
     try:
         from assay import config
@@ -569,7 +580,7 @@ def _status_line() -> str:
         if cfg.get("active_project"):
             settings = svc.get_project(cfg["active_project"]).settings
             driver = driver or settings.get("browser_driver")
-        db = "ok"
+        db = "ok (" + _db_mode(cfg) + ")"
     except Exception as exc:
         db = "unavailable: " + (getattr(exc, "message", None) or str(exc) or type(exc).__name__)
         project = locals().get("project", "none")

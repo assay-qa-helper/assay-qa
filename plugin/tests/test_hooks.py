@@ -925,3 +925,15 @@ def test_subagent_denied_db_use_backup_restore():
         assert not decide(bash(cmd, **SUB)).allow, cmd
         assert decide(bash(cmd)).allow, cmd
     assert decide(bash("assay db status", **SUB)).allow
+
+
+def test_status_line_shows_mode(svc, project, monkeypatch):
+    from assay import config
+
+    monkeypatch.setattr(hooks, "_default_backend", lambda: svc)
+    assert hooks._status_line().endswith("database ok (local)")
+    cfg = config.load()
+    cfg["database_url"] = "postgresql://qa:s3cret@127.0.0.1:5544/assay"
+    monkeypatch.setattr(config, "load", lambda: cfg)
+    line = hooks._status_line()
+    assert "database ok (remote 127.0.0.1:5544)" in line and "s3cret" not in line and "qa@" not in line
