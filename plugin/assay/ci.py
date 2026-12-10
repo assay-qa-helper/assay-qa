@@ -81,17 +81,29 @@ def prepare(env: Mapping[str, str], workspace: Path, repo: str, pr: int, head_sh
     url = (env.get("ASSAY_DATABASE_URL") or "").strip()
 
     reason = _probe(url, key) if url else "no ASSAY_DATABASE_URL"
-    if reason is None:
-        config.set_value("database_url", url)
     opts.pop("database_url", None)
-    plugin_config.apply(opts, _backend, replace=False)
-    config.set_value("active_project", key)
+    notes = []
+    if reason is None:
+        # The shared project is never written: only this machine's token, driver, active project and checkout.
+        config.set_value("database_url", url)
+        if opts.get("browser_driver"):
+            config.set_value("browser_driver", opts["browser_driver"].lower())
+        if opts.get("tracker_token"):
+            from assay import secrets
 
-    if reason is None:  # the checkout lives on this machine only: never in the shared project
+            tracker = ((_backend().get_project(key).settings or {}).get("tracker")) or {}
+            if tracker.get("token_alias"):
+                secrets.provider().set(tracker["token_alias"], opts["tracker_token"])
+            else:
+                notes.append("shared project has no tracker token alias")
+        config.set_value("active_project", key)
         cfg = config.load()
         cfg.setdefault("repo_paths", {})[repo] = str(workspace)
         config.save(cfg)
     else:
+        config.set_value("database_url", None)  # a reused ASSAY_HOME must not keep a stale shared url
+        plugin_config.apply(opts, _backend, replace=False)
+        config.set_value("active_project", key)
         svc = _backend()
         project = svc.get_project(key)
         settings = dict(project.settings or {})
@@ -103,7 +115,9 @@ def prepare(env: Mapping[str, str], workspace: Path, repo: str, pr: int, head_sh
 
     state = {"mode": "knowledge" if reason is None else "throwaway", "reason": reason, "project": key, "repo": repo,
              "pr": pr, "head_sha": head_sha, "started_at": datetime.now(timezone.utc).isoformat()}
-    f = state_file()
+    if notes:
+        state["notes"] = notes
+    f =state_file()
     f.parent.mkdir(parents=True, exist_ok=True)
     f.write_text(json.dumps(state, indent=2), encoding="utf-8")
     return state

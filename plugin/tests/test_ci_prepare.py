@@ -113,13 +113,46 @@ def test_reachable_with_project_is_knowledge_and_sets_repo_override(qa_home, rem
 
 def test_knowledge_mode_does_not_overwrite_shared_settings(qa_home, remote, tmp_path):
     shared = Service.for_local_user(Database.open({"database_url": remote}), "t")
-    shared.create_project("ACME", "Acme", {"tracker": {"type": "youtrack", "access": "api",
+    shared.create_project("ACME", "Acme", {"tracker": {"type": "youtrack", "access": "mcp",
                                                        "base_url": "https://shared.example.test"}})
+    before = shared.get_project("ACME")
     state = prepare(env_with(url=remote), tmp_path)
     assert state["mode"] == "knowledge"
-    stored = shared.get_project("ACME").settings["tracker"]["base_url"]
-    assert stored == "https://shared.example.test"
-    assert "code" not in shared.get_project("ACME").settings  # the checkout path is local only
+    after = shared.get_project("ACME")
+    assert after.settings == before.settings and after.settings_version == before.settings_version
+    assert not plugin_config.pending_changes()
+    assert state["notes"] == ["shared project has no tracker token alias"]
+
+
+def test_knowledge_mode_stores_token_under_the_shared_alias(qa_home, remote, tmp_path):
+    from assay import secrets
+
+    shared = Service.for_local_user(Database.open({"database_url": remote}), "t")
+    shared.create_project("ACME", "Acme", {"tracker": {"type": "youtrack", "access": "api",
+                                                       "token_alias": "team-yt"}})
+    state = prepare(env_with(url=remote), tmp_path)
+    assert "notes" not in state
+    assert secrets.provider().get("team-yt") == "perm:abc"
+    assert "perm:abc" not in ci.state_file().read_text()
+
+
+def test_throwaway_clears_a_stale_shared_url(local, tmp_path):
+    config.set_value("database_url", "postgresql://u@old.example.test/x")
+    prepare(env_with(), tmp_path)
+    assert not config.load().get("database_url")
+
+
+def test_empty_shared_database_is_throwaway_under_ci(local, pg_uri_b, tmp_path, monkeypatch):
+    monkeypatch.setenv("ASSAY_CI", "1")
+    name = f"ciprep_empty_{next(_counter)}"
+    with psycopg.connect(pg_uri_b, autocommit=True) as conn:
+        conn.execute(f"create database {name}")
+    try:
+        state = prepare(env_with(url=make_conninfo(pg_uri_b, dbname=name)), tmp_path)
+    finally:
+        with psycopg.connect(pg_uri_b, autocommit=True) as conn:
+            conn.execute(f"drop database if exists {name} with (force)")
+    assert state["mode"] == "throwaway" and "version 0" in state["reason"]
 
 
 def test_throwaway_writes_repo_into_project(local, tmp_path):
