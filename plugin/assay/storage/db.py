@@ -13,9 +13,10 @@ try:
     import fcntl
 except ImportError:  # Windows: no flock; concurrent first start is not serialised there
     fcntl = None
-from assay.errors import Unavailable
+from assay.errors import Invalid, Unavailable
 
 _SETUP_HINT = "run /assay:setup"
+_GUARD_STATES = {"AY001", "AY002"}  # project archived, knowledge item retired
 
 
 class Database:
@@ -89,8 +90,19 @@ class Database:
             conn = psycopg.connect(self.uri, row_factory=dict_row, **extra)
         except psycopg.OperationalError as exc:
             raise Unavailable(f"database unreachable: {exc}; {_SETUP_HINT}") from exc
-        with conn:
-            if self.budget_ms:
-                conn.execute("select set_config('statement_timeout', %s, true), set_config('lock_timeout', %s, true)",
-                             (str(self.budget_ms), str(self.budget_ms)))
-            yield conn
+        try:
+            # A session-level bypass (PGOPTIONS, a role setting) must not reach the guards; only restore's SET LOCAL
+            # inside its own transaction may. Autocommit, so the reset is not inside the caller's transaction.
+            conn.autocommit = True
+            conn.execute("select set_config('assay.bypass_guards', '', false)")
+            conn.autocommit = False
+            with conn:
+                if self.budget_ms:
+                    conn.execute("select set_config('statement_timeout', %s, true), "
+                                 "set_config('lock_timeout', %s, true)", (str(self.budget_ms), str(self.budget_ms)))
+                yield conn
+        except psycopg.Error as exc:
+            # the archive and retire triggers (migration 0032) refuse writes with their own SQLSTATEs and messages
+            if exc.sqlstate in _GUARD_STATES:
+                raise Invalid(str(exc.diag.message_primary)) from None
+            raise

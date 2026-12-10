@@ -57,13 +57,15 @@ def clear_marker_for_run(agent_run_id: str) -> bool:
 TEMPLATES = Path(__file__).resolve().parent / "templates" / "dispatch"
 
 
-def _template(agent: str) -> tuple[dict, str]:
+def _template(agent: str, mode: str | None = None) -> tuple[dict, str]:
     from assay._yaml import yaml
     from assay.errors import Invalid
 
-    path = TEMPLATES / f"{agent}.md"
+    path = TEMPLATES / f"{agent}.{mode}.md" if mode and mode.isalpha() else TEMPLATES / f"{agent}.md"
     if not path.is_file():
-        known = sorted(p.stem for p in TEMPLATES.glob("*.md"))
+        path = TEMPLATES / f"{agent}.md"  # a mode without its own template uses the agent's
+    if not path.is_file():
+        known = sorted(p.stem for p in TEMPLATES.glob("*.md") if "." not in p.stem)
         raise Invalid(f"unknown agent '{agent}'; known: {known}")
     text = path.read_text(encoding="utf-8")
     _, front, body = text.split("---", 2)
@@ -76,13 +78,15 @@ def build(agent: str, key: str, project: str, mode: str | None, params: dict,
     from assay import agent_models
     from assay.errors import Invalid
 
-    meta, body = _template(agent)
+    meta, body = _template(agent, mode)
     missing = [p for p in meta.get("required_params") or [] if not params.get(p)]
     if missing:
         raise Invalid(f"{agent} needs --param for: {', '.join(missing)}")
     chosen = agent_models.resolve(agent, project_agents, personal_agents)
     attempts = agent_models.attempts(agent, chosen["model"], chosen["effort"])
-    lines = [f"- project: {project}", f"- story: {key}", f"- agent run: {agent_run_id}"]
+    lines = [f"- project: {project}"]
+    lines += [] if (agent, mode) == ("test-reviewer", "pairs") else [f"- story: {key}"]  # pairs mode has no story
+    lines += [f"- agent run: {agent_run_id}"]
     lines += [f"- mode: {mode}"] if mode else []
     lines += [f"- browser session: {browser_session}"] if browser_session else []
     lines += [f"- {k}: {v}" for k, v in sorted(params.items())]

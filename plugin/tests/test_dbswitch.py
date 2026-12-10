@@ -224,4 +224,113 @@ def test_validation_connections_have_a_connect_timeout(local_is_test_db, pg_uri,
     monkeypatch.setattr(Database, "__init__", spy)
     dbswitch.use("remote", url=pg_uri)
     dbswitch.validate(pg_uri)
-    assert [t for uri, t in seen if uri == pg_uri] == [10, 10] == [dbswitch.CONNECT_TIMEOUT] * 2
+    assert [t for uri, t in seen if uri == pg_uri] == [10, 10, 10] == [dbswitch.CONNECT_TIMEOUT] * 3  # use (check, report) and validate
+
+
+# ---- the report after a switch (Phase 6.1) -------------------------------------------------------------------------
+
+
+def _two_databases(svc, db_b):
+    """Local (the `db` fixture) holds ACME, SHP ("Shop") and ZED; the remote (server B) holds ACME and SHOP ("Shop")."""
+    from assay.service import Service
+
+    svc_b = Service.for_local_user(db_b, "tester")
+    for s, key, name in ((svc, "ACME", "Acme Notes"), (svc, "SHP", "Shop"), (svc, "ZED", "Zed"),
+                         (svc_b, "ACME", "Acme Notes"), (svc_b, "SHOP", "Shop")):
+        s.create_project(key, name, {})
+    svc.draft_test("ACME", "One", "", [{"action": "a", "expected": "b"}])
+    svc.propose_knowledge("ACME", "domain_rule", "A rule", "Something is true", [])
+    return svc_b
+
+
+def test_use_reports_projects_and_suggestions(local_is_test_db, svc, db_b, pg_uri_b):
+    _two_databases(svc, db_b)
+    config.set_value("active_project", "ZED")
+    r = dbswitch.use("remote", url=pg_uri_b)
+    here = {p["key"]: p for p in r["projects"]["here"]}
+    left = {p["key"]: p for p in r["projects"]["left"]}
+    assert set(here) == {"ACME", "SHOP"} and set(left) == {"ACME", "SHP", "ZED"}
+    assert left["ACME"] == {"key": "ACME", "name": "Acme Notes", "tests": 1, "knowledge": 1, "archived": False,
+                            "archive_note": None}
+    assert here["SHOP"]["tests"] == 0 and here["SHOP"]["archived"] is False
+    assert r["active_project_missing"] is True  # ZED is not in the new database
+    assert r["suggestions"] == [
+        "assay import --from previous --map ACME=ACME --dry-run",
+        "assay import --from previous --map SHP=SHOP --dry-run",
+        "assay import --from previous --map ZED=new --dry-run"]
+
+
+def test_use_reports_active_project_missing(local_is_test_db, svc, db_b, pg_uri_b):
+    _two_databases(svc, db_b)
+    config.set_value("active_project", "ZED")
+    assert dbswitch.use("remote", url=pg_uri_b)["active_project_missing"] is True
+    config.set_value("active_project", "ACME")
+    assert dbswitch.use("remote", url=pg_uri_b)["active_project_missing"] is False
+
+
+def test_use_left_unreadable_still_switches(local_is_test_db, svc, db_b):
+    svc.create_project("ACME", "Acme", {})
+    config.set_value("database_url", "postgresql://u@127.0.0.1:1/x?connect_timeout=2")
+    r = dbswitch.use("local")  # the database being left cannot be read
+    assert r["to"]["mode"] == "local" and config.load()["database_url"] is None
+    assert "left_unreadable" in r and r["projects"]["left"] == []
+    assert [p["key"] for p in r["projects"]["here"]] == ["ACME"]
+
+
+def test_active_project_missing_message(run_cli, svc):
+    svc.create_project("ACME", "Acme", {})
+    config.set_value("active_project", "SHOP")
+    out = run_cli("test", "list", ok=False)
+    assert out["error"]["message"] == ("active project SHOP does not exist in this database; "
+                                       "choose one with: assay project use KEY")
+    assert run_cli("test", "list", "--project", "ACME") is not None  # an explicit project is not checked here
+    config.set_value("active_project", "ACME")
+    run_cli("test", "list")
+
+
+def test_status_lists_projects_archived_by_import(db, svc, pg_uri):
+    svc.create_project("ACME", "Acme", {})
+    svc.create_project("OLD", "Old", {})
+    svc.create_project("PLAIN", "Plain", {})
+    svc.archive_project("OLD", "imported into x@h:1/d ACME on 2026-01-02")
+    svc.archive_project("PLAIN", "done with it")
+    s = dbswitch.status({"database_url": pg_uri})
+    assert s["imported"] == [{"project": "OLD", "note": "imported into x@h:1/d ACME on 2026-01-02"}]
+
+
+def test_report_opening_a_database_failing_never_fails_the_switch(local_is_test_db, svc, db_b, pg_uri_b, monkeypatch):
+    """Opening the database just left happens inside the report's guard: a failure is a note, the switch stands."""
+    from assay.errors import Unavailable
+
+    _two_databases(svc, db_b)
+    config.set_value("database_url", None)  # the current database is the local one (the test db)
+    real = Database.open.__func__
+
+    def open_local(cls, cfg, budget_ms=None):
+        if not cfg.get("database_url") and budget_ms:  # the report's attach of the local database
+            raise Unavailable("the local database is not running")
+        return real(cls, cfg, budget_ms)
+
+    monkeypatch.setattr(Database, "open", classmethod(open_local))
+    # the checks open the target as before; only the report's own opening of the left database fails
+    r = dbswitch.use("remote", url=pg_uri_b)
+    assert config.load()["database_url"] == pg_uri_b
+    assert "not running" in r["left_unreadable"] and r["projects"]["left"] == []
+    assert {p["key"] for p in r["projects"]["here"]} == {"ACME", "SHOP"}
+
+
+def test_report_attaches_to_the_local_database_without_starting_or_migrating_it(local_is_test_db, svc, db_b, pg_uri_b,
+                                                                                monkeypatch):
+    _two_databases(svc, db_b)
+    opened = []
+
+    def spy(cls, cfg, budget_ms=None):
+        opened.append((cfg.get("database_url"), budget_ms))
+        return local_is_test_db
+
+    monkeypatch.setattr(Database, "open", classmethod(spy))
+    dbswitch.use("remote", url=pg_uri_b)  # leaves the local database
+    assert opened[-1] == (None, dbswitch.ATTACH_BUDGET_MS)  # the report is last; a budgeted open never starts or migrates
+    opened.clear()
+    dbswitch.ui_report(config.load(), local_is_test_db)  # the UI: previous is the local database
+    assert opened and all(budget for url, budget in opened if not url)

@@ -127,6 +127,32 @@ def test_dispatch_pr_mode_opens_a_pr_session(run_cli):
     assert run["id"] == out["agent_run_id"] and run["session_key"].startswith("ACME-W")
 
 
+def test_dispatch_pairs_mode_needs_no_session(run_cli, db, svc):
+    run_cli("project", "create", "ACME", "--name", "Acme")
+    run_cli("project", "use", "ACME")
+    out = run_cli("dispatch", "start", "test-reviewer", "ACME", "--project", "ACME", "--mode", "pairs")
+    assert "mode: pairs" in out["prompt"] and "assay mark list" in out["prompt"]
+    assert "draft tests" not in out["prompt"] and "story:" not in out["prompt"]
+    assert "draft" not in out["description"].lower()
+    with db.connect() as conn:
+        assert conn.execute("select count(*) as n from sessions").fetchone()["n"] == 0
+        row = conn.execute("select session_id, mode, item from agent_runs").fetchone()
+    assert row["session_id"] is None and row["mode"] == "pairs"
+    # a relabel by that run records the run id
+    from tests.test_pair_marks import _item, _record
+    a = _item(svc, "Delete allowed", "Users can delete any notebook they own")
+    b = _item(svc, "Delete refused", "Users can't delete a notebook once it is shared")
+    _record(svc, db, a.item_id, b.item_id)
+    mid = svc.list_pair_marks("ACME")[0]["id"]
+    svc.relabel_pair_mark(mid, "A: 'Users can delete any notebook'; B: 'Users can't delete a notebook'",
+                          agent_run_id=out["agent_run_id"])
+    with db.connect() as conn:
+        assert str(conn.execute("select agent_run_id from pair_marks").fetchone()["agent_run_id"]) == out["agent_run_id"]
+    # the plain reviewer dispatch still wants a story session
+    err = run_cli("dispatch", "start", "test-reviewer", "ACME-99", ok=False)
+    assert err["error"]["code"] == "not_found"
+
+
 def test_route_cli_single_level(run_cli):
     assert run_cli("route", "analyse ACME-12")["intent"] == "analyse"
 

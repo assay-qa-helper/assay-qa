@@ -118,3 +118,29 @@ def test_cli_area_test_and_accept_observed(run_cli, tmp_path):
     assert run_cli("test", "approve", t["key"], "--version", 1, ok=False)["error"]["code"] == "not_approved"
     assert run_cli("test", "approve", t["key"], "--version", 1, "--accept-observed")["test"]["status"] == "approved"
     assert len(run_cli("test", "list", "--project", "ACME", "--area", "ACME-A1")["tests"]) == 1
+
+
+# ---------------------------------------------------------------- 6.0 fix wave
+
+def test_new_test_version_refuses_citing_a_retired_revision_or_another_projects(svc, project):
+    from assay.errors import Invalid
+
+    steps = [Step("Open a notebook", "It opens")]
+    r = svc.propose_knowledge("ACME", "domain_rule", "Title rule", "A title may not exceed 80 characters", [])
+    svc.retire_knowledge(r.item_id, None, "obsolete")
+    with pytest.raises(Invalid, match="retired"):
+        svc.draft_test("ACME", "One", "", steps, story_ref="ACME-1", knowledge_revision_ids=[r.id])
+    svc.create_project("OTHER", "Other", {})
+    o = svc.propose_knowledge("OTHER", "domain_rule", "Other rule", "Another project's rule body text here", [])
+    with pytest.raises(Invalid, match="another project"):
+        svc.draft_test("ACME", "Two", "", steps, story_ref="ACME-1", knowledge_revision_ids=[o.id])
+
+
+def test_a_test_citing_knowledge_retired_later_can_still_be_revised_and_retired(svc, project):
+    steps = [Step("Open a notebook", "It opens")]
+    r = svc.propose_knowledge("ACME", "domain_rule", "Title rule", "A title may not exceed 80 characters", [])
+    t = svc.draft_test("ACME", "One", "", steps, story_ref="ACME-1", knowledge_revision_ids=[r.id])
+    svc.retire_knowledge(r.item_id, None, "obsolete")
+    t2 = svc.revise_test(t.key, t.version, title="One, renamed")
+    assert t2.knowledge_revision_ids == [r.id]
+    assert svc.retire_test(t.key, t2.version).status == "retired"

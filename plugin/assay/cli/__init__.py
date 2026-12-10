@@ -94,8 +94,18 @@ def main(argv: list[str] | None = None) -> int:
     if cmd is None:
         _emit({"ok": False, "error": {"code": "invalid", "message": "missing command; see assay --help-json"}})
         return 1
+    from assay.cli import _common
+
+    _common.BACKENDS.clear()
     try:
         result = cmd.handler(ns) or {}
+        notices = [f"{old} is now {new}" for svc in _common.BACKENDS for old, new in svc.alias_hits]
+        notices = list(dict.fromkeys(notices))
+        if notices and "_plain" in result:  # plain output has no place for them: stderr keeps stdout as it was
+            for n in notices:
+                sys.stderr.write(f"notice: {n}\n")
+        elif notices:
+            result = {**result, "notices": notices}
     except QAError as exc:
         _emit({"ok": False, "error": exc.to_dict()})
         return 1

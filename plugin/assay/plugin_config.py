@@ -196,7 +196,7 @@ def existing_install(svc) -> dict | None:
     """What a reinstall found: {projects: [{key, tests, runs}], config_from, database}, or None on a fresh install."""
     from assay import config
 
-    projects = svc.list_projects()
+    projects = svc.list_projects(include_archived=True)
     if not projects:
         return None
     counts = {}
@@ -217,7 +217,7 @@ def pending_message(svc) -> str | None:
     """The SessionStart sentence when install answers wait for a decision (exact wording)."""
     if not pending_changes():
         return None
-    projects = svc.list_projects()
+    projects = svc.list_projects(include_archived=True)
     keys = ", ".join(p.key for p in projects)
     return (f"Assay found your existing data ({len(projects)} project(s): {keys}). Some install answers differ from "
             "your saved settings; run /assay:setup to keep or replace them.")
@@ -367,7 +367,7 @@ def backup_settings(svc) -> Path:
     fd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as fh:
         json.dump({p.key: {"name": p.name, "settings_version": p.settings_version, "settings": p.settings}
-                   for p in svc.list_projects()}, fh, indent=2, sort_keys=True)
+                   for p in svc.list_projects(include_archived=True)}, fh, indent=2, sort_keys=True)
     return target
 
 

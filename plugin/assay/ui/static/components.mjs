@@ -56,6 +56,17 @@ export function Loading({ state, children }) {
   return children;
 }
 
+// An old key (merged, folded or renumbered by an import) answers {redirect: new_key, project}; follow it to the
+// record's page in the project it lives in now. Returns true while the page is only waiting to move.
+export function useAliasRedirect(d, section) {
+  const redirect = d && d.redirect;
+  const project = d && d.project;
+  useEffect(() => {
+    if (redirect) location.replace(`#/p/${enc(project)}/${section}/${enc(redirect)}`);
+  }, [redirect, project, section]);
+  return Boolean(redirect);
+}
+
 export async function copyText(text) {
   try {
     await navigator.clipboard.writeText(text);
@@ -431,6 +442,53 @@ function DbBadge() {
   return html`<span class="muted db-badge" title=${tip}>${d.mode === "remote" ? `DB: remote · ${dbHost(d.url)}` : "DB: local"}</span>`;
 }
 
+// ---- after a database switch ----
+
+// The address of the database this browser last saw is kept in localStorage; when it differs, the same summary
+// `assay db use` printed is shown once (projects here, projects left, the commands that would bring them over).
+const LAST_DB = "assay.lastDb";
+
+function lastDb() {
+  try { return localStorage.getItem(LAST_DB); } catch { return null; }
+}
+
+function rememberDb(url) {
+  try { localStorage.setItem(LAST_DB, url); } catch { /* the summary then shows again next time */ }
+}
+
+function ProjectLines({ title, projects }) {
+  if (!projects.length) return html`<p class="muted">${title}: no projects</p>`;
+  return html`<div><b>${title}</b><ul>${projects.map((p) => html`<li key=${p.key}>${p.key} · ${p.name}
+    <span class="muted">· ${p.tests} tests · ${p.knowledge} knowledge${p.archived ? ` · archived${p.archive_note ? ` (${p.archive_note})` : ""}` : ""}</span></li>`)}</ul></div>`;
+}
+
+function DbSwitchReport({ url, onClose }) {
+  const state = useFetch(`/api/db/report`);
+  const r = state.data;
+  return html`<div class="banner switched" role="note">
+    <b>The database changed.</b> Now using <code>${url}</code>. Nothing was copied.
+    ${r ? html`
+      ${r.active_project_missing ? html`<p class="error">The active project does not exist in this database; choose one with: <code>assay project use KEY</code></p>` : null}
+      <${ProjectLines} title="Projects here" projects=${r.projects.here} />
+      ${r.left_unreadable ? html`<p class="muted">${r.left_unreadable}</p>`
+        : html`<${ProjectLines} title="Projects in the database you left" projects=${r.projects.left} />`}
+      ${r.suggestions.length ? html`<div><b>To bring them over (a dry run changes nothing):</b>
+        <ul>${r.suggestions.map((s) => html`<li key=${s}><code>${s}</code></li>`)}</ul></div>` : null}`
+      : state.error ? html`<p class="muted">${state.error.message}</p>` : null}
+    <button type="button" class="btn" onClick=${onClose}>Dismiss</button>
+  </div>`;
+}
+
+function DbSwitchSummary() {
+  const db = useFetch(`/api/db`);
+  const [dismissed, setDismissed] = useState(false);
+  const url = db.data ? db.data.url : null;
+  const last = url ? lastDb() : null;
+  useEffect(() => { if (url && last === null) rememberDb(url); }, [url, last]);
+  if (!url || dismissed || last === null || last === url) return null;
+  return html`<${DbSwitchReport} url=${url} onClose=${() => { rememberDb(url); setDismissed(true); }} />`;
+}
+
 // ---- the project context the shell provides ----
 
 export const ProjectCtx = createContext({ key: null, name: null, environments: [], summary: null, user: null });
@@ -479,7 +537,10 @@ export function Shell({ project, tab, children }) {
     environments: sum.data ? sum.data.environments : [],
     summary,
     user,
+    archived: !!(sum.data && sum.data.project.archived_at),
   }), [project, sum.data, user]);
+  const archived = ctx.archived;
+  const archiveNote = sum.data ? sum.data.project.archive_note : null;
   const onSwitch = (e) => {
     const key = e.target.value;
     location.hash = key ? `#/p/${enc(key)}/tests` : "#/";
@@ -494,6 +555,8 @@ export function Shell({ project, tab, children }) {
       <select class="switcher" aria-label="Project" value=${project || ""} onChange=${onSwitch}>
         <option value="">All projects</option>
         ${list.map((p) => html`<option key=${p.key} value=${p.key}>${p.key} · ${p.name}</option>`)}
+        ${project && archived && !list.some((p) => p.key === project)
+          ? html`<option value=${project}>${project} · ${ctx.name} (archived)</option>` : null}
       </select>
       ${project ? html`<nav class="tabs">
         ${TABS.map(([id, label]) => html`<a key=${id} href=${`#/p/${enc(project)}/${id}`}
@@ -504,7 +567,11 @@ export function Shell({ project, tab, children }) {
       <${DbBadge} />
       ${user ? html`<span class="muted">${user}</span>` : null}
     </header>
-    <main>${sum.error && !sum.data ? html`<p class="error">${sum.error.message}</p>` : children}</main>
+    <${DbSwitchSummary} />
+    ${archived ? html`<div class="banner archived" role="note"><b>Archived, read-only.</b>
+      ${archiveNote ? ` ${archiveNote}` : ""} Unarchive it in Claude Code to change anything.</div>` : null}
+    <main>${sum.error && !sum.data ? html`<p class="error">${sum.error.message}</p>`
+      : archived ? html`<fieldset class="readonly" disabled>${children}</fieldset>` : children}</main>
     <${NoticeHost} />
     <${DialogHost} />
   <//>`;
@@ -551,6 +618,19 @@ export function useGuard() {
     }
   };
   return [busy, guard];
+}
+
+export const markLabel = (label) => String(label || "").replace(/_/g, " ");
+
+// The open pair marks on an item (a test or a knowledge item): what the other one is, why, and a way to the mark page.
+export function PairMarkBadges({ project, kind, marks }) {
+  if (!marks || !marks.length) return null;
+  return html`<div class="pair-marks">${marks.map((m) => html`<div class="card mark-badge" key=${m.id}>
+    <span class="pill warn">${markLabel(m.label)}</span> with
+    <a href=${kind === "test" ? `#/p/${enc(project)}/tests/${enc(m.other_key || "")}`
+      : `#/p/${enc(project)}/knowledge/${enc(m.other)}`}>${m.other_title || m.other_key || m.other}</a>
+    ${m.reason ? html`<span class="muted"> · ${m.reason}</span>` : null}
+    <a href=${`#/p/${enc(project)}/marks/${enc(m.id)}`}> Review the pair</a></div>`)}</div>`;
 }
 
 export function Marks({ marks }) {

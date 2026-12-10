@@ -129,6 +129,14 @@ def test_subagent_cannot_approve_or_post_artifacts_or_link_bugs():
     assert decide(bash("assay artifact save --session ACME-W1 --kind note --title T --file f.md", **SUB)).allow
 
 
+def test_subagent_import_dry_run_flag_cannot_be_faked_by_redirect_or_heredoc():
+    assert decide(bash("assay import x.assay --map A=B --dry-run", **SUB)).allow
+    for cmd in ("assay import x.assay --map A=B > --dry-run", "assay import x.assay --map A=B << --dry-run",
+                "assay import x.assay --map A=B < --dry-run", "assay import x.assay --map A=B >--dry-run"):
+        assert not decide(bash(cmd, **SUB)).allow, cmd
+        assert decide(bash(cmd)).allow, cmd
+
+
 @pytest.mark.parametrize("tool", ["mcp__plugin_atlassian_atlassian__createConfluenceContent",
                                   "mcp__atlassian__updateConfluenceContent"])
 def test_confluence_writes_denied_to_subagents_not_main(tool):
@@ -937,3 +945,17 @@ def test_status_line_shows_mode(svc, project, monkeypatch):
     monkeypatch.setattr(config, "load", lambda: cfg)
     line = hooks._status_line()
     assert "database ok (remote 127.0.0.1:5544)" in line and "s3cret" not in line and "qa@" not in line
+
+
+def test_test_reviewer_cannot_propose_revise_or_open_questions():
+    _bound("tr1", "test-reviewer")
+    _bound("ta1", "tech-analyst")
+    rev = dict(agent_id="tr1", agent_type="assay:test-reviewer")
+    for cmd in ("assay kb propose domain_rule T --body-file x", "assay kb revise ITEM --base-version 1 --title t",
+                'assay question open "why?"', '"${CLAUDE_PLUGIN_ROOT}/bin/assay" question open x'):
+        assert not decide(bash(cmd, **rev)).allow, cmd
+    for cmd in ("assay mark list", "assay mark show M1", "assay question list", "assay kb list",
+                "assay mark relabel M1 --contradiction --reason-file r.txt"):
+        assert decide(bash(cmd, **rev)).allow, cmd
+    # other agents are unchanged
+    assert decide(bash("assay question open x", agent_id="ta1", agent_type="assay:tech-analyst")).allow

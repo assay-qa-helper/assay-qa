@@ -19,6 +19,25 @@ def show(args):
     return {"project": svc.get_project(key).to_dict()}
 
 
+@command("project", "list", help="List projects (archived ones only with --archived)",
+         args=[arg("--archived", action="store_true", help="include archived projects")])
+def list_(args):
+    return {"projects": [p.to_dict() for p in backend().list_projects(include_archived=args.archived)]}
+
+
+@command("project", "archive", help="Make a project read-only for everyone; reads and backup still work "
+                                    "(user decision, main session only)",
+         args=[arg("key"), arg("--note", required=True, help="why it is archived (shown in every refusal)")])
+def archive(args):
+    return {"project": backend().archive_project(args.key, args.note).to_dict()}
+
+
+@command("project", "unarchive", help="Make an archived project writable again (user decision, main session only)",
+         args=[arg("key")])
+def unarchive(args):
+    return {"project": backend().unarchive_project(args.key).to_dict()}
+
+
 @command("project", "set", help="Set a project setting, e.g. tracker.base_url or browser_driver",
          args=[arg("key"), arg("path"), arg("value"), arg("--base-version", type=int, required=True)])
 def set_(args):

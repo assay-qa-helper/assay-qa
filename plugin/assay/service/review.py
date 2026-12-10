@@ -39,13 +39,14 @@ class ReviewMixin(ServiceBase):
         """The area as a reviewer sees it. In a story's session (`session`), the knowledge planned and approved for
         that story stands in for the current revisions; anywhere else the review reads plain current knowledge."""
         area = self.get_area(area_key)
+        area_key = area.key  # an old key resolved through an alias
         story = None
         if session:
             s = self.get_session(session)
             story = s.subject_ref if s.subject_kind == "story" else None
         with self.db.connect() as conn:
             reviewed_at = conn.execute("select clock_timestamp() as t").fetchone()["t"]
-            area_id = conn.execute("select id from areas where key = %s", (area_key,)).fetchone()["id"]
+            area_id = self._resolve_key(conn, "area", area_key, self._project_row(conn, area.project_key)["id"])["id"]
             blocked = self._review_blocked(conn, area_id)
             last = conn.execute("""select max(created_at) as t from approvals
                                    where subject_kind = 'area_review' and subject_id = %s""", (area_id,)).fetchone()["t"]
@@ -85,8 +86,9 @@ class ReviewMixin(ServiceBase):
         All or nothing: a stale area version changes nothing."""
         excepted = {str(self._uuid(i, "knowledge item id")) for i in except_items or ()}
         with self.db.connect() as conn:
-            area_row = conn.execute("select * from areas where key = %s for update", (area_key,)).fetchone()
-            current = _area(self._area_row(conn, area_key)[1])
+            area_row, area_cur = self._area_row(conn, area_key, lock=True)
+            area_key = area_row["key"]  # an old key resolved through an alias
+            current = _area(area_cur)
             if current.version != base_version:
                 raise Conflict(f"area {area_key} is at version {current.version}, not {base_version}",
                                current=current.to_dict())

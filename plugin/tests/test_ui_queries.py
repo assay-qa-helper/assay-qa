@@ -1225,3 +1225,54 @@ def test_run_page_flags_run_level_only(svc, project):
     svc.record_step(run2.id, 2, "assertion_failed", "bad", reason="differs")
     svc.finish_run(run2.id, "x", "fail", ["console error: TypeError"])
     assert q.run_page(svc, run2.id)["run_level_only"] is False
+
+
+def _kb_pair(svc):
+    a = svc.propose_knowledge("ACME", "domain_rule", "Price positive", "A price is positive", [])
+    b = svc.propose_knowledge("ACME", "domain_rule", "Price above zero", "A price is above zero", [])
+    mark = svc.add_pair_mark("ACME", "knowledge", a.item_id, b.item_id, "same rule")
+    return a, b, mark
+
+
+def test_mark_view_payload(svc, world):
+    a, b, mark = _kb_pair(svc)
+    t1 = world["t"][0]
+    svc.revise_test(t1.key, 1, title="Add item v2", knowledge_revision_ids=[a.id])
+    view = q.pair_mark_view(svc, mark["id"])
+    assert view["project"] == "ACME" and view["mark"]["id"] == mark["id"] and view["mark"]["status"] == "open"
+    assert view["kind"] == "knowledge"
+    by_id = {s["id"]: s for s in view["items"]}
+    assert set(by_id) == {mark["a"], mark["b"]}
+    side = by_id[str(a.item_id)]
+    assert (side["title"], side["body"], side["status"]) == ("Price positive", "A price is positive", "proposed")
+    assert {"type", "area_key", "area_name", "version", "retired_at", "tests"} <= set(side)
+    assert [t["key"] for t in side["tests"]] == [t1.key]
+    assert by_id[str(b.item_id)]["tests"] == []
+    detail = q.knowledge_detail(svc, str(a.item_id))
+    assert [m["id"] for m in detail["item"]["open_marks"]] == [mark["id"]]
+    listed = q.knowledge_list(svc, "ACME")["knowledge"]
+    assert {k["item_id"]: k["open_marks"] for k in listed} == {str(a.item_id): 1, str(b.item_id): 1}
+
+
+def test_mark_view_of_tests(svc, world):
+    t1, t2 = world["t"][0], world["t"][1]
+    mark = svc.add_pair_mark("ACME", "test", t1.key, t2.key, "look alike")
+    view = q.pair_mark_view(svc, mark["id"])
+    assert view["kind"] == "test"
+    assert sorted(s["key"] for s in view["items"]) == [t1.key, t2.key]
+    assert all(s["steps"] and "title" in s and "areas" in s for s in view["items"])
+    assert [m["id"] for m in svc.get_test(t1.key).open_marks] == [mark["id"]]
+
+
+def test_mark_view_unknown_id(svc, project):
+    with pytest.raises(NotFound):
+        q.pair_mark_view(svc, "00000000-0000-0000-0000-000000000000")
+
+
+def test_projects_archived_toggle(svc, world):
+    svc.create_project("OLD", "Old Shop", {})
+    svc.archive_project("OLD", "shipped and done")
+    assert [p["key"] for p in q.projects_overview(svc)] == ["ACME"]
+    shown = q.projects_overview(svc, include_archived=True)
+    assert [(p["key"], p["archived"]) for p in shown] == [("ACME", False), ("OLD", True)]
+    assert shown[1]["archive_note"] == "shipped and done"

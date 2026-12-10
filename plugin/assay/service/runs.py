@@ -311,10 +311,12 @@ class RunsMixin(ServiceBase):
         if not environment:
             raise Invalid("a run needs an environment")
         with self.db.connect() as conn:
+            tr = self._resolve_key(conn, "test", test_key, missing=f"test {test_key} has no version {version}")
+            test_key = tr["key"]  # an old key resolved through an alias
             v = conn.execute("""select v.id, v.test_id, v.status, t.origin, p.id as project_id,
                                        p.key as project_key
                                 from test_versions v join tests t on t.id = v.test_id join projects p on p.id = t.project_id
-                                where t.key = %s and v.version = %s""", (test_key, version)).fetchone()
+                                where t.id = %s and v.version = %s""", (tr["id"], version)).fetchone()
             if not v:
                 raise NotFound(f"test {test_key} has no version {version}")
             if kind == "trial":
@@ -349,10 +351,10 @@ class RunsMixin(ServiceBase):
 
     def _execution_item_for_run(self, conn, execution: str, test_key: str, version: int, environment: str):
         # `for share`: runs may start side by side, but the execution cannot be finished meanwhile.
-        e = conn.execute("select id, key, status, environment, standalone from executions where key = %s for share",
-                         (execution,)).fetchone()
-        if not e:
-            raise NotFound(f"execution {execution} does not exist")
+        found = self._resolve_key(conn, "execution", execution, missing=f"execution {execution} does not exist")
+        e = conn.execute("select id, key, status, environment, standalone from executions where id = %s for share",
+                         (found["id"],)).fetchone()
+        execution = e["key"]  # an old key resolved through an alias
         if e["standalone"]:
             raise Invalid(f"{execution} belongs to a single run; start an execution with assay execution start")
         if e["status"] != "open":
@@ -369,7 +371,8 @@ class RunsMixin(ServiceBase):
                               f"assay gate approve {execution} execution")
         item = conn.execute("""select i.id, v.version from execution_items i join tests t on t.id = i.test_id
                                join test_versions v on v.id = i.test_version_id
-                               where i.execution_id = %s and t.key = %s""", (e["id"], test_key)).fetchone()
+                               where i.execution_id = %s and t.key = %s and t.project_id = %s""",
+                            (e["id"], test_key, found["project_id"])).fetchone()
         if not item:
             raise Invalid(f"{test_key} is not an item of execution {execution}")
         if item["version"] != version:
@@ -633,7 +636,14 @@ class RunsMixin(ServiceBase):
 
     def list_runs(self, test_key: str | None = None, project: str | None = None, kind: str | None = "official") -> list[Run]:
         with self.db.connect() as conn:
-            rows = conn.execute(RUN_SELECT + """ where (%s::text is null or t.key = %s) and (%s::text is null or p.key = %s)
+            test_id = None
+            if test_key:
+                pid = self._project_row(conn, project)["id"] if project else None
+                try:
+                    test_id = self._resolve_key(conn, "test", test_key, pid)["id"]
+                except NotFound:
+                    return []  # an unknown test has no runs
+            rows = conn.execute(RUN_SELECT + """ where (%s::uuid is null or t.id = %s) and (%s::text is null or p.key = %s)
                                 and (%s::text is null or r.kind = %s)
-                                order by r.created_at desc""", (test_key, test_key, project, project, kind, kind)).fetchall()
+                                order by r.created_at desc""", (test_id, test_id, project, project, kind, kind)).fetchall()
             return self._runs(conn, rows)

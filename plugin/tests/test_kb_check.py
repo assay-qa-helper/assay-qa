@@ -280,10 +280,10 @@ def test_trgm_query_is_well_formed(svc, db, project):
     from assay.service import kbcheck
 
     for method in ("trgm", "lexeme"):
-        sql, floor = kbcheck._dup_sql(method)
+        sql = kbcheck._dup_sql(method, kbcheck._CUR_ITEMS, kbcheck._CUR_ITEMS)
         with db.connect() as conn:
             pid = conn.execute("select id from projects where key = 'ACME'").fetchone()["id"]
-            text = ClientCursor(conn).mogrify(sql, {"pid": pid, "limit": 500, "floor": floor, "max": 201})
+            text = ClientCursor(conn).mogrify(sql, {"pid": pid, "limit": 500, "floor_same": 0.6, "floor_cross": 0.75, "max": 201})
         assert ("a.txt % b.txt" in text) == (method == "trgm")
 
 
@@ -292,7 +292,7 @@ def test_trgm_client_side_error_is_not_swallowed(svc, project, monkeypatch):
 
     from assay.service import kbcheck
 
-    monkeypatch.setattr(kbcheck, "_dup_sql", lambda method: ("select %(pid)s % x", 0.6))
+    monkeypatch.setattr(kbcheck, "_dup_sql", lambda method, left, right, same_set=True: "select %(pid)s % x")
     with pytest.raises(psycopg.ProgrammingError):
         svc.kb_check("ACME", use_trgm=True)
 
@@ -334,3 +334,131 @@ def test_run_older_than_the_current_revision_is_not_a_contradiction(svc, db, pro
     assert svc.kb_check("ACME")["contradictions"] == []
     run = _run(db, t1, "fail", {1: "assertion_failed"}, day=1)
     assert [c["run"] for c in svc.kb_check("ACME")["contradictions"]] == [str(run)]
+
+
+# ---------------------------------------------------------------- Phase 6: marks, across areas, tests
+
+def _area(svc, name):
+    a = svc.propose_area("ACME", name)
+    return svc.confirm_area(a.key, a.version).key
+
+
+def _marks_rows(db, kind="knowledge"):
+    with db.connect() as conn:
+        return conn.execute("select * from pair_marks where subject_kind = %s order by created_at", (kind,)).fetchall()
+
+
+def test_kb_check_records_duplicate_marks(svc, db, project):
+    a = _item(svc, "Notebook title length", RULE)
+    b = _item(svc, "Notebook title length", RULE + " today")
+    out = svc.kb_check("ACME", use_trgm=False)
+    assert out["marks_recorded"] == 1
+    rows = _marks_rows(db)
+    assert len(rows) == 1 and rows[0]["origin"] == "kb_check" and rows[0]["label"] == "possible_duplicate"
+    assert {rows[0]["a_id"], rows[0]["b_id"]} == {a.item_id, b.item_id}
+    assert rows[0]["score"] is not None and rows[0]["method"] == "lexeme"
+    assert svc.kb_check("ACME", use_trgm=False)["marks_recorded"] == 0
+    assert len(_marks_rows(db)) == 1
+
+
+def test_cross_area_pair_needs_stricter_score(svc, db, project):
+    a1, a2 = _area(svc, "Sharing"), _area(svc, "Billing")
+    x = _item(svc, "Zork", "alpha beta gamma delta zeta", area=a1)
+    _item(svc, "Zork", "alpha beta gamma delta eta", area=a2)  # about 0.7: enough in one area, not across areas
+    out = svc.kb_check("ACME", use_trgm=False)
+    assert out["duplicates"] == [] and out["marks_recorded"] == 0
+    same = _item(svc, "Zork", "alpha beta gamma delta eta", area=a1)  # the same area: the lower floor applies
+    out = svc.kb_check("ACME", use_trgm=False)
+    assert {frozenset((d["a"], d["b"])) for d in out["duplicates"]} >= {frozenset((str(x.item_id), str(same.item_id)))}
+    y = _item(svc, "Zork", "alpha beta gamma delta zeta", area=a2)  # identical to x across areas: marked
+    out = svc.kb_check("ACME", use_trgm=False)
+    d = next(d for d in out["duplicates"] if {d["a"], d["b"]} == {str(x.item_id), str(y.item_id)})
+    assert d["area"] != d["area_b"] and d["similarity"] >= 0.75
+
+
+def test_test_duplicates_exact_and_similar(svc, db, project):
+    r = _item(svc, "Rule", RULE)
+    step = {"action": "Save a notebook with a title of 81 characters", "expected": "Error shown", "basis": "rule"}
+    t1 = _test(svc, r, [step])
+    t2 = _test(svc, r, [step])
+    t3 = svc.draft_test("ACME", "Title rule", "", [{**step, "action": step["action"] + " now"}], story_ref="ACME-1",
+                        knowledge_revision_ids=[r.id])
+    svc.draft_test("ACME", "Sharing email", "", [{"action": "Share", "expected": "Mail sent", "basis": "rule"}],
+                   story_ref="ACME-1", knowledge_revision_ids=[r.id])
+    out = svc.kb_check("ACME", use_trgm=False)
+    by = {frozenset((d["a_key"], d["b_key"])): d for d in out["test_duplicates"]}
+    assert by[frozenset((t1.key, t2.key))]["method"] == "exact"
+    assert by[frozenset((t1.key, t2.key))]["similarity"] == 1.0
+    assert frozenset((t1.key, t3.key)) in by and by[frozenset((t1.key, t3.key))]["method"] != "exact"
+    assert len(out["test_duplicates"]) == 3
+    assert len(_marks_rows(db, "test")) == 3 and out["marks_recorded"] == 3
+    obs = svc.mark_obsolete(t3.key)
+    assert obs["obsolete"] is True
+    assert len(svc.kb_check("ACME", use_trgm=False)["test_duplicates"]) == 1
+
+
+def test_dismissed_pair_not_marked_again_by_kb_check(svc, db, project):
+    _item(svc, "Notebook title length", RULE)
+    _item(svc, "Notebook title length", RULE + " today")
+    svc.kb_check("ACME", use_trgm=False)
+    mark = _marks_rows(db)[0]
+    svc.dismiss_pair_mark(mark["id"], "not the same rule")
+    out = svc.kb_check("ACME", use_trgm=False)
+    assert out["marks_recorded"] == 0 and len(out["duplicates"]) == 1
+    assert len(_marks_rows(db)) == 1 and _marks_rows(db)[0]["status"] == "dismissed"
+
+
+def test_retired_items_excluded(svc, db, project):
+    a = _item(svc, "Notebook title length", RULE)
+    _item(svc, "Notebook title length", RULE + " today")
+    svc.retire_knowledge(a.item_id, None, "obsolete")
+    out = svc.kb_check("ACME", use_trgm=False)
+    assert out["duplicates"] == [] and out["marks_recorded"] == 0
+
+
+def test_archived_project_checks_but_records_nothing(svc, db, project):
+    _item(svc, "Notebook title length", RULE)
+    _item(svc, "Notebook title length", RULE + " today")
+    svc.archive_project("ACME", "done")
+    out = svc.kb_check("ACME", use_trgm=False)
+    assert len(out["duplicates"]) == 1 and out["marks_recorded"] == 0
+    assert _marks_rows(db) == []
+
+
+# ---------------------------------------------------------------- 6.0 fix wave
+
+def _dup_test(svc, r, title):
+    step = {"action": "Save a notebook with a long title", "expected": "Error shown", "basis": "rule"}
+    return svc.draft_test("ACME", title, "", [step], story_ref="ACME-1", knowledge_revision_ids=[r.id])
+
+
+def test_oversized_test_group_is_skipped_and_reported(svc, project, monkeypatch):
+    from assay.service import kbcheck
+
+    monkeypatch.setattr(kbcheck, "DUP_GROUP_LIMIT", 2)
+    r = _item(svc, "Rule", RULE)
+    for i in range(3):
+        _dup_test(svc, r, f"Dup {i}")
+    out = svc.kb_check("ACME", use_trgm=False)
+    assert out["test_duplicates"] == []
+    assert out["test_skipped_groups"] == [{"area": None, "items": 3}]
+    assert out["test_truncated"] is False
+    assert "Not compared: 3 tests in no area" in kbcheck._body({k: v for k, v in out.items() if k != "artifact"})
+
+
+def test_test_duplicates_truncated_flag(svc, project, monkeypatch):
+    from assay.service import kbcheck
+
+    monkeypatch.setattr(kbcheck, "MAX_DUP_PAIRS", 2)
+    r = _item(svc, "Rule", RULE)
+    for i in range(3):
+        _dup_test(svc, r, f"Dup {i}")
+    out = svc.kb_check("ACME", use_trgm=False)
+    assert len(out["test_duplicates"]) == 2 and out["test_truncated"] is True and out["test_skipped_groups"] == []
+
+
+def test_kb_check_on_archived_project_with_session_skips_the_artifact(svc, project):
+    svc.open_session("ACME", "ACME-1", "A", "analysis")
+    svc.archive_project("ACME", "done")
+    out = svc.kb_check("ACME", session="ACME-1", use_trgm=False)
+    assert out["artifact"] is None and out["artifact_skipped"] == "project is archived"

@@ -5,6 +5,7 @@ from psycopg.types.json import Jsonb
 from assay.errors import Conflict, Invalid, NotApproved, NotFound
 from assay.models import Citation, Step, TestVersion, _plain
 from assay.service.base import ServiceBase
+from assay.service.pairmarks import open_marks_of
 
 TV_SELECT = """select v.*, t.key, p.key as project_key, u.name as author,
                  ap.approver as approved_by, ap.created_at as approved_at
@@ -42,7 +43,8 @@ class TestsMixin(ServiceBase):
                            [Step(**s) for s in r["steps"]], r["story_ref"], r["status"], kids, r["author"],
                            r["approved_by"], r["approved_at"], r["created_at"], r.get("area_ref"), self._marks(conn, r["test_id"]),
                            [a["key"] for a in self._areas_of(conn, r["test_id"])],
-                           r.get("origin_session"), r.get("origin_provenance"), r.get("agent_run_id"))
+                           r.get("origin_session"), r.get("origin_provenance"), r.get("agent_run_id"),
+                           open_marks_of(conn, "test", r["test_id"]))
 
     # ---- areas: a membership beside the test; changing it makes no new version and needs no approval ----
 
@@ -61,9 +63,10 @@ class TestsMixin(ServiceBase):
         if not isinstance(area_keys, (list, tuple)) or not all(isinstance(k, str) and k for k in area_keys):
             raise Invalid("areas are a list of area keys")
         keys = list(dict.fromkeys(area_keys))
-        found = {r["key"]: r for r in conn.execute("select id, key, project_id from areas where key = any(%s)", (keys,))}
+        found = {r["key"]: r for r in conn.execute(
+            "select id, key, project_id from areas where key = any(%s) and project_id = %s", (keys, project_id))}
         for k in keys:
-            if k not in found or found[k]["project_id"] != project_id:
+            if k not in found:
                 raise Invalid(f"area {k} is not an area of this project")
         return {k: found[k]["id"] for k in keys}
 
@@ -120,9 +123,7 @@ class TestsMixin(ServiceBase):
     def test_area_changes(self, key: str) -> list[dict]:
         """Every membership change of a test, oldest first: who added or removed which area, and when."""
         with self.db.connect() as conn:
-            t = conn.execute("select id from tests where key = %s", (key,)).fetchone()
-            if not t:
-                raise NotFound(f"test {key} does not exist")
+            t = self._resolve_key(conn, "test", key, missing=f"test {key} does not exist")
             return self._area_changes(conn, t["id"])
 
     @staticmethod
@@ -135,9 +136,7 @@ class TestsMixin(ServiceBase):
 
     def test_areas(self, key: str) -> list[dict]:
         with self.db.connect() as conn:
-            t = conn.execute("select id from tests where key = %s", (key,)).fetchone()
-            if not t:
-                raise NotFound(f"test {key} does not exist")
+            t = self._resolve_key(conn, "test", key, missing=f"test {key} does not exist")
             return self._areas_of(conn, t["id"])
 
     def add_test_areas(self, key: str, area_keys: list[str]) -> list[dict]:
@@ -161,16 +160,11 @@ class TestsMixin(ServiceBase):
                                  if t["needs_change_at"] is not None else None)}
 
     def _test_row(self, conn, key: str):
-        t = conn.execute("select * from tests where key = %s for update", (key,)).fetchone()
-        if not t:
-            raise NotFound(f"test {key} does not exist")
-        return t
+        return self._resolve_key(conn, "test", key, missing=f"test {key} does not exist", lock=True)
 
     def test_marks(self, key: str) -> dict:
         with self.db.connect() as conn:
-            t = conn.execute("select id from tests where key = %s", (key,)).fetchone()
-            if not t:
-                raise NotFound(f"test {key} does not exist")
+            t = self._resolve_key(conn, "test", key, missing=f"test {key} does not exist")
             return _plain(self._marks(conn, t["id"]))
 
     def mark_obsolete(self, key: str) -> dict:
@@ -254,18 +248,28 @@ class TestsMixin(ServiceBase):
                               values (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) returning id""",
                            (test_id, version, title, preconditions or "", Jsonb([s.to_dict() for s in steps]),
                             story_ref, status, self.actor.id, session_id, run_id, provenance)).fetchone()["id"]
+        # A revision the test already cited stays (carried into a new version or a retire); only a new citation is checked.
+        inherited = {r["knowledge_revision_id"] for r in conn.execute(
+            """select k.knowledge_revision_id from test_version_knowledge k join test_versions v on v.id = k.test_version_id
+               where v.test_id = %s and v.id <> %s""", (test_id, vid))}
         for kid in knowledge_ids or []:
             kid = self._uuid(kid, "knowledge revision id")
-            if not conn.execute("select 1 from knowledge_revisions where id = %s", (kid,)).fetchone():
+            kr = conn.execute("""select i.project_id, i.retired_at from knowledge_revisions r
+                                 join knowledge_items i on i.id = r.item_id where r.id = %s""", (kid,)).fetchone()
+            if not kr:
                 raise Invalid(f"knowledge revision {kid} does not exist")
+            if kid in inherited:
+                pass
+            elif kr["project_id"] != project_id:
+                raise Invalid(f"knowledge revision {kid} belongs to another project")
+            elif kr["retired_at"] is not None:
+                raise Invalid(f"knowledge revision {kid} is of a retired knowledge item; cite its replacement")
             conn.execute("insert into test_version_knowledge values (%s,%s)", (vid, kid))
         return self._tv(conn, conn.execute(TV_SELECT + " where v.id = %s", (vid,)).fetchone())
 
     def _latest(self, conn, key: str, lock: bool = False):
-        t = conn.execute("select * from tests where key = %s" + (" for update" if lock else ""), (key,)).fetchone()
-        if not t:
-            raise NotFound(f"test {key} does not exist")
-        row = conn.execute(TV_SELECT + " where t.key = %s order by v.version desc limit 1", (key,)).fetchone()
+        t = self._resolve_key(conn, "test", key, missing=f"test {key} does not exist", lock=lock)
+        row = conn.execute(TV_SELECT + " where t.id = %s order by v.version desc limit 1", (t["id"],)).fetchone()
         return t, row
 
     def draft_test(self, project: str, title: str, preconditions: str, steps, story_ref=None,
@@ -319,12 +323,11 @@ class TestsMixin(ServiceBase):
 
     def set_test_origin(self, key: str, session_ref: str) -> TestVersion:
         """The user's correction of where a test came from: version 1's session, provenance `set_by_user`."""
-        from assay.service.sessions import resolve_session
 
         with self.db.connect() as conn:
             t, _ = self._latest(conn, key, lock=True)
             project = conn.execute("select key from projects where id = %s", (t["project_id"],)).fetchone()["key"]
-            session = resolve_session(conn, session_ref, project)
+            session = self._session_row(conn, session_ref, project)
             conn.execute("update test_versions set session_id = %s, provenance = 'set_by_user' "
                          "where test_id = %s and version = 1", (session["id"], t["id"]))
         return self.get_test(key)
@@ -369,7 +372,8 @@ class TestsMixin(ServiceBase):
             if version is None:
                 _, row = self._latest(conn, key)
             else:
-                row = conn.execute(TV_SELECT + " where t.key = %s and v.version = %s", (key, version)).fetchone()
+                t = self._resolve_key(conn, "test", key, missing=f"test {key} does not exist")
+                row = conn.execute(TV_SELECT + " where t.id = %s and v.version = %s", (t["id"], version)).fetchone()
                 if not row:
                     raise NotFound(f"test {key} has no version {version}")
             return self._tv(conn, row)
@@ -379,7 +383,7 @@ class TestsMixin(ServiceBase):
         if marks not in (None, "obsolete", "needs_change"):
             raise Invalid("marks must be obsolete or needs_change")
         with self.db.connect() as conn:
-            self._project_row(conn, project)
+            area = self._area_filter_key(conn, self._project_row(conn, project)["id"], area)
             rows = conn.execute(f"""select * from (select distinct on (x.test_id) x.* from ({TV_SELECT}) x
                                     where x.project_key = %s order by x.test_id, x.version desc) cur
                                     where (%s::text is null or status = %s)
@@ -387,7 +391,9 @@ class TestsMixin(ServiceBase):
                                          or (%s = 'none' and not exists (select 1 from test_areas ta
                                                                          where ta.test_id = cur.test_id))
                                          or exists (select 1 from test_areas ta join areas a on a.id = ta.area_id
-                                                    where ta.test_id = cur.test_id and a.key = %s))
+                                                    where ta.test_id = cur.test_id and a.key = %s
+                                                      and a.project_id = (select project_id from tests
+                                                                          where id = cur.test_id)))
                                     and (%s::text is null
                                          or (%s = 'obsolete' and exists (select 1 from tests m where m.id = cur.test_id
                                                                          and m.obsolete_at is not null))
@@ -399,6 +405,6 @@ class TestsMixin(ServiceBase):
 
     def test_history(self, key: str) -> list[TestVersion]:
         with self.db.connect() as conn:
-            self._latest(conn, key)
-            rows = conn.execute(TV_SELECT + " where t.key = %s order by v.version", (key,)).fetchall()
+            t, _ = self._latest(conn, key)
+            rows = conn.execute(TV_SELECT + " where t.id = %s order by v.version", (t["id"],)).fetchall()
             return [self._tv(conn, r) for r in rows]

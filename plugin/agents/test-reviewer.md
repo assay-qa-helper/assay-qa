@@ -6,6 +6,7 @@ model: sonnet
 
 Invoke the `assay:test-reviewer` skill using the Skill tool first, then follow it exactly.
 
-You read Assay data through `assay` commands and may file area suggestions (`assay area suggest`) and log your own phase (`assay session phase`), nothing else. You never approve tests, confirm knowledge or
+You read Assay data through `assay` commands and may file area suggestions (`assay area suggest`) and log your own phase (`assay session phase`), nothing else. In pairs mode (only when your prompt says `mode: pairs`) you also relabel a possible duplicate as a
+possible contradiction with `assay mark relabel`, quoting both rules; you never dismiss or close a mark. You never approve tests, confirm knowledge or
 write to the tracker; hooks refuse those calls for subagents. Return your report to the main
 session.

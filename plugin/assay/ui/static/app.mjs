@@ -1,5 +1,5 @@
 // The page's entry: a hash router over the shell. Routes: #/ home, #/p/KEY/tests[/T], #/p/KEY/areas[/A],
-// #/p/KEY/knowledge[/ITEM | /in/AREA | /from-sessions], #/p/KEY/sets[/S], #/p/KEY/plans[/P], #/p/KEY/executions[/E | /trial/R] and
+// #/p/KEY/knowledge[/ITEM | /in/AREA | /from-sessions], #/p/KEY/marks/MARK, #/p/KEY/sets[/S], #/p/KEY/plans[/P], #/p/KEY/executions[/E | /trial/R] and
 // #/p/KEY/bugs[/B], #/p/KEY/sessions[/W], #/p/KEY/artifacts/D, #/p/KEY/approvals and #/runs/ID[/step/N] (the run page, which opens in a tab of its own).
 import { render, useEffect, useState } from "./vendor/htm-preact-standalone.mjs";
 import { html, Shell } from "./components.mjs";
@@ -9,7 +9,7 @@ import { SetsPage, SetDetailPage } from "./pages-sets.mjs";
 import { PlansPage, PlanDetailPage } from "./pages-plans.mjs";
 import { ExecutionsPage, ExecutionDetailPage, TrialRoundPage } from "./pages-executions.mjs";
 import { ApprovalsPage } from "./pages-approvals.mjs";
-import { KnowledgePage } from "./pages-knowledge.mjs";
+import { KnowledgePage, MarkPage } from "./pages-knowledge.mjs";
 import { BugsPage } from "./pages-bugs.mjs";
 import { RunPage } from "./pages-run.mjs";
 import { SessionsPage, SessionPage } from "./pages-sessions.mjs";
@@ -41,6 +41,8 @@ const ROUTES = [
    (p) => html`<${Shell} project=${p} tab="knowledge"><${KnowledgePage} key=${p + "/from-sessions"} project=${p} view="sessions" /><//>`],
   [new RegExp(`^/p/${KEY}/knowledge/${KEY}$`),
    (p, i) => html`<${Shell} project=${p} tab="knowledge"><${KnowledgePage} key=${i} project=${p} itemId=${i} /><//>`],
+  [new RegExp(`^/p/${KEY}/marks/${KEY}$`),
+   (p, m) => html`<${Shell} project=${p} tab="knowledge"><${MarkPage} key=${m} project=${p} markId=${m} /><//>`],
   [new RegExp(`^/p/${KEY}/sets$`), (p) => html`<${Shell} project=${p} tab="sets"><${SetsPage} key=${p} project=${p} /><//>`],
   [new RegExp(`^/p/${KEY}/sets/${KEY}$`),
    (p, s) => html`<${Shell} project=${p} tab="sets"><${SetDetailPage} key=${s} project=${p} setKey=${s} /><//>`],

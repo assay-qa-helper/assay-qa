@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from assay.errors import Invalid, NotFound
 from assay.models import REF_KINDS, REF_RELS, RefTarget, parse_ref
-from assay.service.base import ServiceBase
+from assay.service.base import KIND_TABLE, ServiceBase
 
 # kind -> sql giving (project_id) for an id
 _PROJECT_OF = {
@@ -37,20 +37,23 @@ class RefsMixin(ServiceBase):
             raise Invalid(f"agent run {rid} belongs to another project")
         return rid, row["session_id"]
 
-    def _resolve_key(self, conn, project_id, kind: str, key: str):
+    def _resolve_ref_key(self, conn, project_id, kind: str, key: str):
         table = _KEY_TABLE.get(kind)
         if not table:
             raise Invalid(f"a {kind} is named by its id, not a key: '{key}'")
+        missing = f"{kind} {key} does not exist in this project"
+        if kind in KIND_TABLE:
+            return self._resolve_key(conn, kind, key, project_id, missing)["id"]
         row = conn.execute(f"select id from {table} where project_id = %s and key = %s", (project_id, key)).fetchone()
         if not row:
-            raise NotFound(f"{kind} {key} does not exist in this project")
+            raise NotFound(missing)
         return row["id"]
 
     def parse_ref(self, project: str, text: str) -> tuple[RefTarget, str]:
         """parse_ref with keys (ACME-T3, ACME-B2, ...) resolved in `project`."""
         with self.db.connect() as conn:
             pid = self._project_row(conn, project)["id"]
-            return parse_ref(text, lambda kind, key: self._resolve_key(conn, pid, kind, key))
+            return parse_ref(text, lambda kind, key: self._resolve_ref_key(conn, pid, kind, key))
 
     def _check_target(self, conn, project_id, t: RefTarget) -> None:
         if t.kind not in REF_KINDS:

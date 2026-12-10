@@ -40,12 +40,16 @@ def _db_status(db: Database, mode: str) -> dict:
         schema = conn.execute("select coalesce(max(version), 0) as v from schema_migrations").fetchone()["v"] \
             if has("schema_migrations") else 0
         projects = conn.execute("select count(*) as n from projects").fetchone()["n"] if has("projects") else 0
+        imported = [{"project": r["key"], "note": r["archive_note"]} for r in conn.execute(
+            """select key, archive_note from projects where archived_at is not null
+               and (archive_note like 'imported into %%' or archive_note like 'merged into %%') order by key""")
+            ] if has("projects") else []
         size = conn.execute("select pg_database_size(current_database()) as n").fetchone()["n"]
         blob = conn.execute("select coalesce(sum(size_bytes), 0)::bigint as n from evidence_blobs").fetchone()["n"] \
             if has("evidence_blobs") else 0
     return {"mode": mode, "url": redact(db.uri), "server_version": version, "schema_version": int(schema),
             "latest_schema": migrate._migrations()[-1][0], "projects": int(projects), "size_bytes": int(size),
-            "blob_bytes": int(blob)}
+            "blob_bytes": int(blob), "imported": imported}
 
 
 def status(cfg: dict, db: Database | None = None) -> dict:
@@ -162,7 +166,127 @@ def use(target: str, url: str | None = None, allow_missing_evidence: bool = Fals
     result = {"from": result_from, "to": after}
     if skipped:
         result["sync_skipped"] = skipped
+    # The report never fails the switch, which is already done: opening the databases is inside its guard too.
+    result.update(report(_opener(new, new_pw, cfg), _opener(current, current_pw, cfg) if new != current else None,
+                         cfg.get("active_project")))
     return result
+
+
+# The report only reads. A local database is attached to if it is already running (a budgeted open never starts the
+# server, waits on its lock or migrates), else it is reported as unreadable.
+ATTACH_BUDGET_MS = 10000
+
+
+def _opener(url: str, password: str | None, cfg: dict):
+    if url == "local":
+        return lambda: Database.open({**cfg, "database_url": None}, budget_ms=ATTACH_BUDGET_MS)
+    return lambda: Database(url, password, connect_timeout=CONNECT_TIMEOUT)
+
+
+def project_summaries(db: Database) -> list[dict]:
+    """Every project of a database (archived ones too, marked): key, name, test and knowledge counts."""
+    with db.connect() as conn:
+        rows = conn.execute("""
+            select p.key, p.name, p.archived_at, p.archive_note,
+                   (select count(*) from tests t where t.project_id = p.id) as tests,
+                   (select count(*) from knowledge_items i where i.project_id = p.id
+                     and i.retired_at is null) as knowledge
+            from projects p order by p.key""").fetchall()
+    return [{"key": r["key"], "name": r["name"], "tests": int(r["tests"]), "knowledge": int(r["knowledge"]),
+             "archived": r["archived_at"] is not None, "archive_note": r["archive_note"]} for r in rows]
+
+
+def suggest_imports(here: list[dict], left: list[dict]) -> list[str]:
+    """One dry-run import command per live project of the database just left: onto the project with the same key,
+    else with the same name, else as a new project. Nothing is copied by suggesting."""
+    live = [p for p in here if not p["archived"]]
+    keys = {p["key"] for p in live}
+    names = {" ".join(p["name"].lower().split()): p["key"] for p in reversed(live)}
+    out = []
+    for p in left:
+        if p["archived"]:
+            continue
+        dst = p["key"] if p["key"] in keys else names.get(" ".join(p["name"].lower().split()), "new")
+        out.append(f"assay import --from previous --map {p['key']}={dst} --dry-run")
+    return out
+
+
+def report(here_db, left_db, active_project: str | None) -> dict:
+    """What the switch leaves: the projects here, the projects of the database just left, whether the active project
+    exists here, and the import commands that would bring the left ones over. `here_db` and `left_db` are a Database,
+    a function that opens one, or (left only) None. A left database that cannot be opened or read adds
+    `left_unreadable`; nothing here ever raises."""
+    out: dict = {"projects": {"here": [], "left": []}, "active_project_missing": False, "suggestions": []}
+    try:
+        out["projects"]["here"] = project_summaries(here_db() if callable(here_db) else here_db)
+    except Exception as exc:  # noqa: BLE001 - a report must not fail a switch
+        out["here_unreadable"] = str(exc)
+    if active_project and "here_unreadable" not in out:
+        out["active_project_missing"] = active_project not in {p["key"] for p in out["projects"]["here"]}
+    if left_db is not None:
+        try:
+            out["projects"]["left"] = project_summaries(left_db() if callable(left_db) else left_db)
+        except Exception as exc:  # noqa: BLE001
+            out["left_unreadable"] = f"the database just left could not be read: {exc}"
+        out["suggestions"] = suggest_imports(out["projects"]["here"], out["projects"]["left"])
+    return out
+
+
+def open_other(which: str) -> Database:
+    """The database `db use local|previous` would switch to, opened without switching the configuration. The local
+    one is opened with `Database.open`, which starts it and brings its schema up to date (migrates it); a remote
+    previous database is connected to as it is (`Database(url, password)`, no migration). Refused when it is the
+    database in use."""
+    if which not in ("local", "previous"):
+        raise Invalid("--from must be local or previous")
+    cfg = config.load()
+    current = _current(cfg)
+    if which == "local":
+        new, new_pw = "local", None
+    else:
+        new = cfg.get("database_previous")
+        if not new:
+            raise Invalid("there is no previous database setting to import from")
+        new_pw = config.stored_secret(PREVIOUS_PASSWORD_ALIAS) if new != "local" else None
+    if _identity(new) == _identity(current):
+        raise Invalid(f"--from {which} is the current database ({redact(current)}); nothing to import from it")
+    other = Database.open({**cfg, "database_url": None}) if new == "local" \
+        else Database(new, new_pw, connect_timeout=CONNECT_TIMEOUT)
+    mine, theirs = _db_uid_of(lambda: Database.open(cfg)), _db_uid_of(lambda: other)
+    if mine and mine == theirs:
+        raise Invalid(f"--from {which} is the same database as the current one (same database uid, reached as "
+                      f"{redact(new)}); nothing to import from it")
+    return other
+
+
+_LOOPBACK = {"localhost", "127.0.0.1", "::1"}
+
+
+def _identity(url: str) -> tuple:
+    """(host, port, dbname, user) of a database URL; the password and the options are ignored and loopback names are
+    one host."""
+    if not url or url == "local":
+        return ("local",)
+    try:
+        p = psycopg.conninfo.conninfo_to_dict(url)
+    except Exception:
+        return ("unparsable", url)
+    host = (p.get("host") or p.get("hostaddr") or "localhost").split(",")[0].strip("[]")
+    host = "localhost" if host in _LOOPBACK else host
+    port = (p.get("port") or "5432").split(",")[0]
+    user = p.get("user")
+    return (host, port, p.get("dbname") or user or "postgres", user)
+
+
+def _db_uid_of(open_db) -> str | None:
+    """The database's own uid (`assay_meta.db_uid`, written by the first backup); None when it has none or the
+    database cannot be read."""
+    try:
+        with open_db().connect() as conn:
+            r = conn.execute("select value from assay_meta where key = 'db_uid'").fetchone()
+        return r["value"] if r else None
+    except Exception:
+        return None
 
 
 def _put_secret(alias: str, value: str | None) -> None:
@@ -170,3 +294,13 @@ def _put_secret(alias: str, value: str | None) -> None:
         config.set_secret(alias, value)
     else:
         config.delete_secret(alias)
+
+
+def ui_report(cfg: dict, db: Database) -> dict:
+    """The same summary `db use` printed, for the UI after it sees the database change: this UI's own database, and the
+    one `database_previous` names (the one the switch left), when that is another database."""
+    previous = cfg.get("database_previous")
+    left = None
+    if previous and _identity(previous) != _identity(_current(cfg)):
+        left = _opener(previous, config.stored_secret(PREVIOUS_PASSWORD_ALIAS) if previous != "local" else None, cfg)
+    return report(db, left, cfg.get("active_project"))

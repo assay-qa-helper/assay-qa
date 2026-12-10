@@ -14,10 +14,10 @@ from assay.errors import Invalid, NotFound
 from assay.models import Artifact, ArtifactVersion, RefTarget, parse_ref
 from assay.secrets import known_values, scrub
 from assay.service.base import ServiceBase
-from assay.service.sessions import resolve_session
 
 KINDS = ("analysis", "grooming", "test_design", "review", "coverage", "pr_check", "handoff_spec",
          "execution_report", "exploration_report", "note", "kb_check")
+IMPORT_KINDS = ("import_preview", "import_applied")  # written by `assay import` only, never saved by hand
 MAX_BODY_BYTES = 1024 * 1024
 KEY_RE = re.compile(r"^(.+)-D(\d+)$")
 PR_REF_RE = re.compile(r"^[^/\s#]+/[^/\s#]+#\d+$")
@@ -71,6 +71,13 @@ class ArtifactsMixin(ServiceBase):
             conn.execute("""select 1 from artifacts a join projects p on p.id = a.project_id
                             where p.key = %s and a.seq = %s for update of a""", (project, seq))
         row = conn.execute(A_SELECT + " where p.key = %s and a.seq = %s", (project, seq)).fetchone()
+        if not row:  # an old key (an import renumbered it) follows its alias, as every other kind does
+            try:
+                found = self._resolve_key(conn, "artifact", key, project_id)
+            except NotFound:
+                found = None
+            if found:
+                row = conn.execute(A_SELECT + " where a.id = %s", (found["id"],)).fetchone()
         if not row or (project_id is not None and row["project_id"] != project_id):
             raise NotFound(f"artifact {key} does not exist")
         return row
@@ -89,7 +96,7 @@ class ArtifactsMixin(ServiceBase):
             if not isinstance(texts, list) or not all(isinstance(t, str) for t in texts):
                 raise Invalid(f"data.findings[{i}].refs must be a list of strings")
             for text in texts:
-                target, rel = parse_ref(text, lambda kind, key: self._resolve_key(conn, project_id, kind, key))
+                target, rel = parse_ref(text, lambda kind, key: self._resolve_ref_key(conn, project_id, kind, key))
                 out.append((target, rel, f"finding:{finding.get('id', i)}"))
         return out
 
@@ -128,7 +135,7 @@ class ArtifactsMixin(ServiceBase):
                 art_id, version, key = row["id"], row["version"] + 1, row["key"]
             else:
                 if session:
-                    session_id = resolve_session(conn, session, project)["id"]
+                    session_id = self._session_row(conn, session, project)["id"]
                 else:
                     session_id = run_session
                     if session_id is None:
@@ -152,6 +159,27 @@ class ArtifactsMixin(ServiceBase):
             for target, rel, note in found:
                 self._insert_ref(conn, p["id"], source, rel, target, note)
             return _artifact(self._artifact_row(conn, key)), False
+
+    def _write_import_artifact(self, conn, project_id, kind: str, title: str, body_md: str, data: dict) -> str:
+        """An `import_preview` or `import_applied` artifact (no session), inside the caller's transaction; its key.
+        Takes the project's next artifact seq at the time of the call."""
+        if kind not in IMPORT_KINDS:
+            raise Invalid(f"an import artifact is one of {list(IMPORT_KINDS)}")
+        known = known_values()
+        title, body_md, data = scrub(title, known), scrub(body_md, known), _scrub_json(data, known)
+        if len(body_md.encode("utf-8")) > MAX_BODY_BYTES:
+            body_md = body_md.encode("utf-8")[:MAX_BODY_BYTES - 200].decode("utf-8", "ignore") + \
+                "\n\n(truncated: the full plan is in the artifact's data)\n"
+        p = conn.execute("select key from projects where id = %s for update", (project_id,)).fetchone()
+        seq = conn.execute("select coalesce(max(seq), 0) + 1 as n from artifacts where project_id = %s",
+                           (project_id,)).fetchone()["n"]
+        key = f"{p['key']}-D{seq}"
+        art_id = conn.execute("insert into artifacts (project_id, kind, key, seq) values (%s,%s,%s,%s) returning id",
+                              (project_id, kind, key, seq)).fetchone()["id"]
+        conn.execute("""insert into artifact_versions (artifact_id, version, title, body_md, data, status, author_id)
+                        values (%s, 1, %s, %s, %s, 'draft', %s)""",
+                     (art_id, title, body_md, Jsonb(data), self.actor.id))
+        return key
 
     def _link_pr_session(self, conn, project_id, pr_session_id, data: dict, body_md: str) -> None:
         """A pull-request check that names a story (`data.items`, else the comment's `**Item:**` line) relates its PR
@@ -201,7 +229,7 @@ class ArtifactsMixin(ServiceBase):
             where, params = ["a.project_id = %s"], [p["id"]]
             if session:
                 where.append("a.session_id = %s")
-                params.append(resolve_session(conn, session, project)["id"])
+                params.append(self._session_row(conn, session, project)["id"])
             if kind:
                 where.append("a.kind = %s")
                 params.append(kind)
@@ -326,7 +354,7 @@ class ArtifactsMixin(ServiceBase):
 
     def _draft_imported(self, session: str, project: str, digest: str) -> str | None:
         with self.db.connect() as conn:
-            sid = resolve_session(conn, session, project)["id"]
+            sid = self._session_row(conn, session, project)["id"]
             row = conn.execute("""select a.key from artifacts a join artifact_versions v on v.artifact_id = a.id
                                   where a.session_id = %s and a.kind = 'pr_check'
                                     and (v.data->>'sha256' = %s

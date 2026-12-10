@@ -41,11 +41,10 @@ class AgentRunsMixin(ServiceBase):
 
     def start_agent_run(self, project: str, agent: str, item: str, mode: str | None, session_ref: str | None,
                         browser: str | None, run_id=None) -> AgentRun:
-        from assay.service.sessions import resolve_session
 
         with self.db.connect() as conn:
             p = self._project_row(conn, project)
-            session_id = resolve_session(conn, session_ref, project)["id"] if session_ref else None
+            session_id = self._session_row(conn, session_ref, project)["id"] if session_ref else None
             rid = conn.execute("""insert into agent_runs (id, project_id, session_id, agent, mode, item, browser, host,
                                                           started_by)
                                   values (coalesce(%s, gen_random_uuid()), %s, %s, %s, %s, %s, %s, %s, %s) returning id""",

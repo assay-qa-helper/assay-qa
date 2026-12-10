@@ -49,11 +49,10 @@ class BugsMixin(ServiceBase):
                    row["status"], row["tracker_key"], row["tracker_url"], row["note"], runs, tests,
                    row["created_by_name"], row["created_at"], row["decided_by_name"], row["decided_at"])
 
-    def _bug_row(self, conn, key: str, lock: bool = False):
-        row = conn.execute(BUG_SELECT + " where b.key = %s" + (" for update of b" if lock else ""), (key,)).fetchone()
-        if not row:
-            raise NotFound(f"bug {key} does not exist")
-        return row
+    def _bug_row(self, conn, key: str, lock: bool = False, project_id=None):
+        b = self._resolve_key(conn, "bug", key, project_id, f"bug {key} does not exist")
+        return conn.execute(BUG_SELECT + " where b.id = %s" + (" for update of b" if lock else ""),
+                            (b["id"],)).fetchone()
 
     def _link_bug(self, conn, bug_id, project_id, run_ids, test_keys) -> None:
         tests = set()
@@ -69,11 +68,8 @@ class BugsMixin(ServiceBase):
                          (bug_id, run["id"]))
             tests.add(run["test_id"])  # the test a run tried is the bug's test too
         for key in test_keys or ():
-            t = conn.execute("select id, project_id from tests where key = %s", (key,)).fetchone()
-            if not t:
-                raise NotFound(f"test {key} does not exist")
-            if t["project_id"] != project_id:
-                raise Invalid(f"test {key} belongs to another project")
+            t = self._resolve_in_project(conn, "test", key, project_id, f"test {key} does not exist",
+                                         f"test {key} belongs to another project")
             tests.add(t["id"])
         for tid in tests:
             conn.execute("insert into bug_tests (bug_id, test_id) values (%s,%s) on conflict do nothing", (bug_id, tid))
@@ -151,8 +147,9 @@ class BugsMixin(ServiceBase):
             bug = self._new_bug(conn, project, summary, description, None, run_ids, test_keys, status="filed",
                                 tracker_key=tracker_key.strip(), tracker_url=tracker_url, agent_run_id=agent_run_id)
             if note:
-                conn.execute("update bugs set note = %s where key = %s", (note, bug.key))
-                bug = self._bug(conn, self._bug_row(conn, bug.key))
+                pid = self._project_row(conn, project)["id"]
+                conn.execute("update bugs set note = %s where key = %s and project_id = %s", (note, bug.key, pid))
+                bug = self._bug(conn, self._bug_row(conn, bug.key, project_id=pid))
             return bug
 
     def dismiss_bug(self, key: str, note: str | None = None) -> Bug:
@@ -183,10 +180,9 @@ class BugsMixin(ServiceBase):
             known: dict[tuple[str, str], str] = {}  # (kind, key) -> Assay bug key
             for (kind, key) in parsed:
                 if kind == "assay":
-                    row = self._bug_row(conn, key)
-                    if row["project_id"] != run["project_id"]:
-                        raise Invalid(f"bug {key} belongs to another project")
-                    known[(kind, key)] = key
+                    row = self._resolve_in_project(conn, "bug", key, run["project_id"], f"bug {key} does not exist",
+                                                   f"bug {key} belongs to another project")
+                    known[(kind, key)] = row["key"]
                 else:
                     row = conn.execute("select key from bugs where project_id = %s and tracker_key = %s order by seq",
                                        (run["project_id"], key)).fetchone()
@@ -222,7 +218,7 @@ class BugsMixin(ServiceBase):
                     bug_key = bug.key
                 else:
                     bug_key = known[(kind, key)]
-                bug_id = self._bug_row(conn, bug_key)["id"]
+                bug_id = self._bug_row(conn, bug_key, project_id=run["project_id"])["id"]
                 inserted = conn.execute(
                     """insert into bug_runs (bug_id, run_id, step, note, manual, linked_by)
                        values (%s,%s,%s,%s,true,%s) on conflict do nothing returning bug_id""",
@@ -238,9 +234,10 @@ class BugsMixin(ServiceBase):
         with self.db.connect() as conn:
             run = self._run_row(conn, run_id)
             if _ASSAY_KEY.fullmatch((bug or "").strip()):
-                row = conn.execute("select id from bugs where key = %s and project_id = %s",
-                                   (bug.strip(), run["project_id"])).fetchone()
-                ids = [row["id"]] if row else []
+                try:
+                    ids = [self._resolve_key(conn, "bug", bug.strip(), run["project_id"])["id"]]
+                except NotFound:
+                    ids = []
             else:
                 ids = [r["id"] for r in conn.execute(
                     "select id from bugs where tracker_key = %s and project_id = %s", ((bug or "").strip(),
@@ -267,7 +264,12 @@ class BugsMixin(ServiceBase):
         if status is not None and status not in BUG_STATUSES:
             raise Invalid(f"bug status must be one of {list(BUG_STATUSES)}")
         with self.db.connect() as conn:
-            self._project_row(conn, project)
+            pid = self._project_row(conn, project)["id"]
+            if test_key:
+                try:  # an old test key finds the bugs of the test it became; an unknown one finds none
+                    test_key = self._resolve_key(conn, "test", test_key, pid)["key"]
+                except NotFound:
+                    pass
             rows = conn.execute(BUG_SELECT + """
                 where p.key = %s and (%s::text is null or b.status = %s)
                   and (%s::text is null or exists (select 1 from bug_tests bt join tests t on t.id = bt.test_id
@@ -306,10 +308,11 @@ class BugsMixin(ServiceBase):
                 for k in keys:
                     r = conn.execute("""select r.id from runs r join test_versions v on v.id = r.test_version_id
                                         join tests t on t.id = v.test_id
-                                        where t.key = %s and r.verdict in ('fail', 'blocked', 'mismatch', 'not_runnable')
+                                        where t.key = %s and t.project_id = %s
+                                          and r.verdict in ('fail', 'blocked', 'mismatch', 'not_runnable')
                                           and r.voided_at is null
                                           and r.created_at <= %s order by r.created_at desc limit 1""",
-                                     (k, s["created_at"])).fetchone()
+                                     (k, p["id"], s["created_at"])).fetchone()
                     if r:
                         runs.append(str(r["id"]))
                 found.append({"tracker_key": m.group(1), "summary": m.group(2).strip(), "tracker_url": s["origin"],

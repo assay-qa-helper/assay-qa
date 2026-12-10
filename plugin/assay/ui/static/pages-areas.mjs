@@ -4,7 +4,7 @@
 import { useState } from "./vendor/htm-preact-standalone.mjs";
 import { get, post, query } from "./api.mjs";
 import {
-  html, enc, plural, useFetch, useGuard, Loading, notify, confirmDialog, nameDialog, openDialog,
+  html, enc, plural, useFetch, useGuard, useAliasRedirect, Loading, notify, confirmDialog, nameDialog, openDialog,
 } from "./components.mjs";
 import { KNOWLEDGE_TYPES } from "./pages-knowledge.mjs";
 import { TestList, COLUMNS, AreaChips, bulk, treeOrder, pickArea, areaPath } from "./testlist.mjs";
@@ -235,7 +235,8 @@ function AreaDetail({ project, areaKey, list }) {
   const [subs, setSubs] = useState(false);
   const [busy, guard] = useGuard();
   const d = state.data;
-  if (!d) return html`<${Loading} state=${state} />`;
+  const moving = useAliasRedirect(d, "areas");
+  if (!d || moving) return html`<${Loading} state=${state} />`;
   const a = d.area;
   const retired = a.status === "retired";
   const nameOf = (key) => (list.find((x) => x.key === key) || { name: key }).name;

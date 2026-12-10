@@ -50,6 +50,8 @@ def _dispatch_session(svc, args, project, params):
         if not params.get("change"):
             raise Invalid("a pr check needs --param change=<pull request URL, number or branch>")
         return svc.open_session(project, pr_subject(params["change"], params.get("repo")), flow="pr", mode="pr", subject_kind="pr").key
+    if args.agent == "test-reviewer" and args.mode == "pairs":  # about the project's marks, not a story: no session
+        return None
     ref = args.key
     if args.agent == "explorer" and args.mode == "survey":
         try:  # an exploration's own session, which for a story's exploration is the story's

@@ -5,7 +5,7 @@ import re
 
 from psycopg.types.json import Jsonb
 
-from assay.errors import Invalid, NotFound
+from assay.errors import Invalid
 from assay.models import Execution, ExecutionItem
 from assay.service.base import ServiceBase
 
@@ -73,10 +73,9 @@ class ExecutionsMixin(ServiceBase):
                          row["standalone"])
 
     def _execution_row(self, conn, key: str, lock: bool = False):
-        row = conn.execute(EXEC_SELECT + " where e.key = %s" + (" for update of e" if lock else ""), (key,)).fetchone()
-        if not row:
-            raise NotFound(f"execution {key} does not exist")
-        return row
+        e = self._resolve_key(conn, "execution", key, missing=f"execution {key} does not exist")
+        return conn.execute(EXEC_SELECT + " where e.id = %s" + (" for update of e" if lock else ""),
+                            (e["id"],)).fetchone()
 
     def get_execution(self, key: str) -> Execution:
         with self.db.connect() as conn:
@@ -86,9 +85,9 @@ class ExecutionsMixin(ServiceBase):
         if status is not None and status not in EXEC_STATUSES:
             raise Invalid(f"status must be one of {list(EXEC_STATUSES)}")
         with self.db.connect() as conn:
-            self._project_row(conn, project)
-            if plan is not None and not conn.execute("select 1 from test_plans where key = %s", (plan,)).fetchone():
-                raise NotFound(f"plan {plan} does not exist")
+            pid = self._project_row(conn, project)["id"]
+            if plan is not None:
+                plan = self._resolve_key(conn, "test_plan", plan, pid, f"plan {plan} does not exist")["key"]
             rows = conn.execute(EXEC_SELECT + """ where p.key = %s and (%s::text is null or e.status = %s)
                                 and (%s::text is null or exists (
                                      select 1 from execution_plans x join test_plans pl on pl.id = x.plan_id
@@ -99,16 +98,15 @@ class ExecutionsMixin(ServiceBase):
     def test_executions(self, test_key: str) -> list[dict]:
         """Every execution the test was an item of, newest first."""
         with self.db.connect() as conn:
-            if not conn.execute("select 1 from tests where key = %s", (test_key,)).fetchone():
-                raise NotFound(f"test {test_key} does not exist")
+            test_id = self._resolve_key(conn, "test", test_key, missing=f"test {test_key} does not exist")["id"]
             rows = conn.execute(f"""select e.key as execution, pe.key as parent, v.version, e.created_at,
                                            {ITEM_VERDICT} as verdict, {ITEM_RUN_IDS} as run_ids
                                     from execution_items i join tests t on t.id = i.test_id
                                     join test_versions v on v.id = i.test_version_id
                                     join executions e on e.id = i.execution_id
                                     left join executions pe on pe.id = e.parent_execution_id
-                                    where t.key = %s order by e.created_at desc, e.seq desc""",
-                                (test_key,)).fetchall()
+                                    where t.id = %s order by e.created_at desc, e.seq desc""",
+                                (test_id,)).fetchall()
         return [{"execution": r["execution"], "parent": r["parent"], "version": r["version"], "verdict": r["verdict"],
                  "run_ids": list(r["run_ids"]), "created_at": r["created_at"]} for r in rows]
 
@@ -133,12 +131,9 @@ class ExecutionsMixin(ServiceBase):
             m = KEY_RE.match(key or "")
             if not m:
                 raise Invalid(f"{key} is not a test, set or plan key")
-            kind, table = {"T": ("test", "tests"), "S": ("set", "test_sets"), "P": ("plan", "test_plans")}[m["kind"]]
-            row = conn.execute(f"select * from {table} where key = %s", (key,)).fetchone()
-            if not row:
-                raise NotFound(f"{kind} {key} does not exist")
-            if row["project_id"] != project_row["id"]:
-                raise Invalid(f"{kind} {key} belongs to another project than {project_row['key']}")
+            kind, rkind = {"T": ("test", "test"), "S": ("set", "test_set"), "P": ("plan", "test_plan")}[m["kind"]]
+            row = self._resolve_in_project(conn, rkind, key, project_row["id"], f"{kind} {key} does not exist",
+                                           f"{kind} {key} belongs to another project than {project_row['key']}")
             if kind != "test" and row["archived_at"] is not None:
                 raise Invalid(f"{kind} {key} is archived")
             if kind == "test":

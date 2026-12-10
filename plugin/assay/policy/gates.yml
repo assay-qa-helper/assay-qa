@@ -87,6 +87,9 @@ profiles:
       - '\bassay["'']?\s+flag\s+set\b(?![^|;&\n]*\s--observed-run[\s=]+[0-9a-fA-F-]{4,})'
       - '\bassay["'']?\s+secret\s+(set|forget|env)\b'
       - '\bassay["'']?\s+(db\s+use|backup|restore)\b'
+      - '\bassay["'']?\s+import\b(?![^|;&\n]*\s--dry-run(?=\s|$))'
+      - '\bassay["'']?\s+import\b[^|;&\n]*(["''`#<>]|\$\(|\s--(\s|$))'
+      - '\bassay["'']?\s+(project\s+(archive|unarchive)|mark\s+(dismiss|close|add)|kb\s+(retire|unretire))\b'
       - '\bassay["'']?\s+credential\s+(add|remove)\b'
       - '\bassay["'']?\s+evidence\s+attach\b'
       - 'python[0-9.]*\s+(-c\b|-\s|-$|<<)'
@@ -110,7 +113,11 @@ profiles:
 
   test-reviewer:
     deny_tools: [$browser, Agent]
-    deny_bash: [$browser, $secret_fill, $flag_set]
+    deny_bash:
+      - $browser
+      - $secret_fill
+      - $flag_set
+      - '\bassay["'']?\s+(kb\s+(propose|revise)|question\s+open)\b'
 
   analyst:
     deny_tools: [$browser, Agent]

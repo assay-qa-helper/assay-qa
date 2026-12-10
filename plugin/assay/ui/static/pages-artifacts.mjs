@@ -19,6 +19,23 @@ function Posts({ v }) {
     ? html`<a href=${p.url} target="_blank" rel="noopener">${p.target}</a>` : html`<b>${p.target}</b>`} by ${p.posted_by} on ${when(p.posted_at)}</li>`)}</ul>`;
 }
 
+// An import preview (or the record of an import): what each table would get, as a table per category, then the
+// conflicts, renumbered keys and rows left out. Read-only; it only shows the summary the import wrote.
+function ImportSummary({ v }) {
+  const data = v.data || {};
+  const tables = data.tables && typeof data.tables === "object" ? Object.entries(data.tables) : [];
+  if (!tables.length) return null;
+  const actions = [...new Set(tables.flatMap(([, c]) => Object.keys(c)))].sort();
+  const list = (title, items, row) => (items && items.length ? html`<section><h2>${title}</h2><ul>${items.map(row)}</ul></section>` : null);
+  return html`<section><h2>Rows by table</h2>
+    <table class="grid"><thead><tr><th>Table</th>${actions.map((a) => html`<th key=${a}>${words(a)}</th>`)}</tr></thead>
+      <tbody>${tables.map(([t, c]) => html`<tr key=${t}><td>${t}</td>
+        ${actions.map((a) => html`<td key=${a}>${c[a] || ""}</td>`)}</tr>`)}</tbody></table></section>
+    ${list("Conflicts", data.conflicts, (c, i) => html`<li key=${i}>${c.summary} — <b>${c.decision || "needs a decision"}</b></li>`)}
+    ${list("Renumbered keys", data.renumbered, (r, i) => html`<li key=${i}>${r.old_key} → ${r.new_key}</li>`)}
+    ${list("Not imported", data.omitted, (o, i) => html`<li key=${i}>${o.summary}</li>`)}`;
+}
+
 function Findings({ project, v, refs }) {
   const findings = v.data && Array.isArray(v.data.findings) ? v.data.findings : [];
   if (!findings.length) return null;
@@ -68,6 +85,7 @@ export function ArtifactPage({ project, artifactKey }) {
     </div>
     <${Posts} v=${v} />
     <${Markdown} text=${v.body_md} />
+    <${ImportSummary} v=${v} />
     <${Findings} project=${project} v=${v} refs=${d.refs.from} />
     <${ReferencedBy} project=${project} refs=${d.refs.to} />
   </div>`;

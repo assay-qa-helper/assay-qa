@@ -108,10 +108,14 @@ def _filters(query: dict) -> dict:
 # ---- reads ----
 
 def _test_detail(svc, key: str) -> dict:
+    with svc.db.connect() as conn:
+        redirect = queries.alias_redirect(conn, "test", key)
+    if redirect:  # an old key: the page follows to the test's new key
+        return redirect
     latest = svc.get_test(key)
     versions = [{"version": v.version, "status": v.status} for v in svc.test_history(key)]
     with svc.db.connect() as conn:
-        tid = conn.execute("select id from tests where key = %s", (key,)).fetchone()["id"]
+        tid = queries.resolve_key(conn, "test", key)["id"]
         sets = queries._memberships(conn, "test_set_members", "set_id", "test_id", "test_sets", [tid]).get(tid, [])
         plans = queries._memberships(conn, "test_plan_entries", "plan_id", "ref_id", "test_plans", [tid]).get(tid, [])
         areas = svc._areas_of(conn, tid)
@@ -121,6 +125,7 @@ def _test_detail(svc, key: str) -> dict:
                                     where r.id = any(%s) order by r.title""",
                                  (list(latest.knowledge_revision_ids),)).fetchall()
     test = latest.to_dict()
+    test["open_marks"] = queries.mark_badges(svc, "test", test.get("open_marks") or [])
     return {"test": test, "test_id": str(tid), "versions": sorted(versions, key=lambda v: v["version"]),
             "sets": sets, "plans": plans,
             "marks": test.get("marks"), "areas": areas, "area_changes": area_changes,
@@ -131,28 +136,32 @@ def _summary(svc, key: str) -> dict:
     summary = queries.project_summary(svc, key)
     project = svc.get_project(key)
     envs = (project.settings or {}).get("environments") or {}
-    return {"summary": summary, "project": {"key": project.key, "name": project.name},
+    return {"summary": summary, "project": {"key": project.key, "name": project.name,
+                                                      "archived_at": _plain(project.archived_at),
+                                                      "archive_note": project.archive_note},
             "environments": sorted(envs) if isinstance(envs, dict) else []}
 
 
 def _plan(svc, key: str) -> dict:
     """The plan, its tests (with when each was added), where it stands, and its rounds; each round lists its reruns
     (sub-executions)."""
-    history = _plain(svc.plan_history(key))
+    plan = svc.get_plan(key)  # an old key resolves to the plan's new one
+    history = _plain(svc.plan_history(plan.key))
     with svc.db.connect() as conn:
+        pid = queries.resolve_key(conn, "test_plan", plan.key, svc._project_row(conn, plan.project_key)["id"])
         added = {r["key"]: r["added_at"] for r in conn.execute(
             """select t.key, e.added_at from test_plan_entries e join tests t on t.id = e.ref_id
-               join test_plans pl on pl.id = e.plan_id where pl.key = %s""", (key,))}
+               where e.plan_id = %s""", (pid["id"],))}
         rows = conn.execute("""select pe.key as parent, e.key from executions e
                                join executions pe on pe.id = e.parent_execution_id
-                               where pe.key = any(%s) order by e.created_at, e.seq""",
-                            ([r["execution"] for r in history],)).fetchall()
+                               where pe.key = any(%s) and pe.project_id = %s order by e.created_at, e.seq""",
+                            ([r["execution"] for r in history], pid["project_id"])).fetchall()
     reruns: dict[str, list[str]] = {}
     for r in rows:
         reruns.setdefault(r["parent"], []).append(r["key"])
     for r in history:
         r["reruns"] = reruns.get(r["execution"], [])
-    return {"plan": svc.get_plan(key).to_dict(), "tests": svc.plan_tests(key), "standing": svc.plan_standing(key),
+    return {"plan": plan.to_dict(), "tests": svc.plan_tests(plan.key), "standing": svc.plan_standing(plan.key),
             "history": history, "added": _plain(added)}
 
 
@@ -167,8 +176,9 @@ def _execution(svc, key: str) -> dict:
                                where run_id = any(%s::uuid[]) order by created_at, id""", (run_ids,)).fetchall()
         titles = {r["key"]: r["title"] for r in conn.execute(
             """select distinct on (v.test_id) t.key, v.title from test_versions v join tests t on t.id = v.test_id
-               where t.key = any(%s) order by v.test_id, v.version desc""",
-            (list({i.test_key for i in execution.items}),))}
+               where t.key = any(%s) and t.project_id = (select id from projects where key = %s)
+               order by v.test_id, v.version desc""",
+            (list({i.test_key for i in execution.items}), execution.project_key))}
         bugs = queries._bugs_by_run(conn, run_ids)
         summaries = queries.run_summaries(svc, conn, run_ids)
     evidence: dict[str, list[dict]] = {}
@@ -226,6 +236,12 @@ def _sessions(svc, project: str, q: dict) -> dict:
                           "created_by": s.created_by, "last_activity": _plain(s.updated_at)} for s in rows]}
 
 
+def _db_report(svc) -> dict:
+    from assay import config, dbswitch
+
+    return dbswitch.ui_report(config.load(), svc.db)
+
+
 def _db_status(svc) -> dict:
     """The database this UI is reading: mode, URL (redacted) and figures all from its own connection."""
     from assay import config, dbswitch
@@ -234,8 +250,12 @@ def _db_status(svc) -> dict:
 
 
 GET_ROUTES: list[tuple[str, Callable[..., Any]]] = [
-    (r"/api/projects", lambda svc, q: {"projects": queries.projects_overview(svc), "user": svc.actor.name}),
+    (r"/api/projects", lambda svc, q: {"projects": queries.projects_overview(svc, _flag(q, "archived")),
+                                       "archived_count": len(svc.list_projects(True)) - len(svc.list_projects()),
+                                       "user": svc.actor.name}),
+    (rf"/api/marks/{ID}", lambda svc, q, i: queries.pair_mark_view(svc, i)),
     (r"/api/db", lambda svc, q: _db_status(svc)),
+    (r"/api/db/report", lambda svc, q: _db_report(svc)),
     (rf"/api/p/{KEY}/summary", lambda svc, q, p: _summary(svc, p)),
     (rf"/api/p/{KEY}/tests", lambda svc, q, p: _search(svc, p, q)),
     (rf"/api/p/{KEY}/groups", lambda svc, q, p: {"groups": queries.group_counts(
@@ -248,9 +268,9 @@ GET_ROUTES: list[tuple[str, Callable[..., Any]]] = [
     (rf"/api/p/{KEY}/trial-rounds/{KEY}", lambda svc, q, p, r: queries.trial_round(svc, p, r)),
     (rf"/api/p/{KEY}/sets", lambda svc, q, p: {"sets": [s.to_dict() for s in svc.list_sets(p)]}),
     (rf"/api/p/{KEY}/sets/suggested", lambda svc, q, p: {"suggestions": svc.suggest_sets(p)}),
-    (rf"/api/sets/{KEY}", lambda svc, q, s: {"set": svc.get_set(s).to_dict()}),
+    (rf"/api/sets/{KEY}", queries.following_alias("test_set", lambda svc, s: {"set": svc.get_set(s).to_dict()})),
     (rf"/api/p/{KEY}/plans", lambda svc, q, p: {"plans": [x.to_dict() for x in svc.list_plans(p)]}),
-    (rf"/api/plans/{KEY}", lambda svc, q, p: _plan(svc, p)),
+    (rf"/api/plans/{KEY}", queries.following_alias("test_plan", _plan)),
     (rf"/api/p/{KEY}/executions", lambda svc, q, p: {"executions": [e.to_dict() for e in svc.list_executions(
         p, _one(q, "plan"), _one(q, "status"))]}),
     (rf"/api/executions/{KEY}", lambda svc, q, e: _execution(svc, e)),
@@ -259,7 +279,7 @@ GET_ROUTES: list[tuple[str, Callable[..., Any]]] = [
     (rf"/api/evidence/{ID}/view", lambda svc, q, e: _page_html_view(svc, e)),
     (rf"/api/p/{KEY}/approvals", lambda svc, q, p: queries.approvals(svc, p)),
     (rf"/api/p/{KEY}/areas", lambda svc, q, p: queries.area_overview(svc, p, _flag(q, "include_retired"))),
-    (rf"/api/areas/{KEY}", lambda svc, q, a: queries.area_detail(svc, a)),
+    (rf"/api/areas/{KEY}", queries.following_alias("area", queries.area_detail)),
     (rf"/api/p/{KEY}/area-suggestions", lambda svc, q, p: {"suggestions": queries.area_suggestions(
         svc, p, _one(q, "status") or "open")}),
     (rf"/api/p/{KEY}/knowledge", lambda svc, q, p: queries.knowledge_list(
@@ -269,7 +289,7 @@ GET_ROUTES: list[tuple[str, Callable[..., Any]]] = [
     (rf"/api/knowledge/{ID}", lambda svc, q, i: queries.knowledge_detail(svc, i)),
     (rf"/api/p/{KEY}/bugs", lambda svc, q, p: {"bugs": [b.to_dict() for b in svc.list_bugs(
         p, _one(q, "status") or None, _one(q, "test") or None, _one(q, "run") or None)]}),
-    (rf"/api/bugs/{KEY}", lambda svc, q, b: queries.bug_detail(svc, b)),
+    (rf"/api/bugs/{KEY}", queries.following_alias("bug", queries.bug_detail)),
     (rf"/api/p/{KEY}/sessions", lambda svc, q, p: _sessions(svc, p, q)),
     (rf"/api/sessions/{KEY}", lambda svc, q, k: queries.session_page(svc, k)),
     (rf"/api/artifacts/{KEY}", lambda svc, q, k: queries.artifact_page(svc, k, _opt_int(q, "v"))),
@@ -554,6 +574,10 @@ POST_ROUTES: list[tuple[str, Callable[..., Any]]] = [
     (rf"/api/plans/{KEY}/link", lambda svc, b, p: {"plan": svc.link_plan(
         p, _text(b, "key"), _text(b, "kind", required=False) or "story").to_dict()}),
     (rf"/api/plans/{KEY}/unlink", lambda svc, b, p: {"plan": svc.unlink_plan(p, _text(b, "key")).to_dict()}),
+    (rf"/api/marks/{ID}/dismiss", lambda svc, b, i: {"mark": svc.dismiss_pair_mark(i, _text(b, "note"))}),
+    (rf"/api/marks/{ID}/close", lambda svc, b, i: {"mark": svc.close_pair_mark(i, _text(b, "note"))}),
+    (rf"/api/knowledge/{ID}/retire", lambda svc, b, i: svc.retire_knowledge(
+        i, _text(b, "into", required=False) or None, _text(b, "note"))),
     (rf"/api/knowledge/{ID}/confirm", _knowledge("confirmed")),
     (rf"/api/knowledge/{ID}/dispute", _knowledge("disputed")),
     (rf"/api/knowledge/{ID}/area", _knowledge_area),
@@ -593,6 +617,7 @@ def handle(svc_factory: Callable[[], Any], method: str, path: str, query_string:
         m = rx.match(path)
         if m:
             svc = svc_factory()
+            getattr(svc, "alias_hits", []).clear()  # only the CLI reads alias_hits; the long-lived UI service must not grow it
             if method == "GET":
                 return fn(svc, parse_qs(query_string, keep_blank_values=True), *m.groups())
             return fn(svc, body or {}, *m.groups())

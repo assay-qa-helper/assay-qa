@@ -36,6 +36,8 @@ class Project(Record):
     name: str
     settings: dict
     settings_version: int
+    archived_at: datetime | None = None
+    archive_note: str | None = None
 
 
 @dataclass(frozen=True)
@@ -94,6 +96,9 @@ class KnowledgeRevision(Record):
     planned_when: str | None = None  # free text: a flag or a fix version
     planned_flag: str | None = None
     planned_removal: bool = False
+    retired_at: datetime | None = None  # the item was retired; it takes no new revision
+    retired_into: UUID | None = None  # the item it was merged into, when retired into one
+    open_marks: list = field(default_factory=list)  # [{id, label, other, reason}] pair marks still open on the item
 
     @property
     def decision(self) -> str | None:
@@ -150,6 +155,7 @@ class TestVersion(Record):
     origin_session: str | None = None  # key of the session the test came from (version 1's)
     provenance: str | None = None  # how that is known: recorded, exact, story, inferred, unknown, set_by_user
     agent_run_id: UUID | None = None  # the agent run that wrote this version
+    open_marks: list = field(default_factory=list)  # [{id, label, other, reason}] pair marks still open on the test
 
 
 @dataclass(frozen=True)

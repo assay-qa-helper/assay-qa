@@ -133,7 +133,12 @@ def _populate(conn, pid, u, shared_sha, shared_bytes):
     add("bug_tests", bug_id=bug["id"], test_id=test["id"])
     add("flag_states", project_id=pid, state="on", basis="declared")
     add("refs", project_id=pid, rel="about", created_by=u, from_id=uuid.uuid4(), to_id=uuid.uuid4())
+    lo, hi = sorted((item["id"], uuid.uuid4()))
+    add("pair_marks", project_id=pid, subject_kind="knowledge", a_id=lo, b_id=hi, label="possible_duplicate",
+        origin="user", created_by=u, session_id=session["id"], agent_run_id=agent["id"])
     add("credentials", project_id=pid, alias="login-" + str(pid)[:8], type="login", fields=["username"], created_by=u)
+    imp = add("imports", project_id=pid, applied_by=u)
+    add("key_aliases", project_id=pid, kind="test", old_key="OLD-1", new_key="NEW-1", import_id=imp["id"])
     art = add("artifacts", project_id=pid, kind="note", session_id=session["id"])
     av = add("artifact_versions", artifact_id=art["id"], status="draft", author_id=u)
     add("artifact_posts", artifact_version_id=av["id"], posted_by=u)
@@ -198,7 +203,8 @@ def test_restore_order_respects_fks(db):
             select c.conrelid::regclass::text as t, a.attname as col from pg_constraint c
             join pg_attribute a on a.attrelid = c.conrelid and a.attnum = any(c.conkey)
             where c.contype = 'f' and c.conrelid = c.confrelid and c.connamespace = 'public'::regnamespace""")}
-    assert selfrefs == {("executions", "parent_execution_id"), ("knowledge_revisions", "supersedes"),
+    assert selfrefs == {("executions", "parent_execution_id"), ("knowledge_items", "retired_into"),
+                        ("knowledge_revisions", "supersedes"),
                         ("runs", "replaced_by"), ("sessions", "merged_into")}, \
         "a self-referencing foreign key changed: note it in assay/storage/registry.py and handle it in restore"
     for fk in fks:
@@ -211,3 +217,85 @@ def test_restore_order_respects_fks(db):
         for p in t.parents:
             if name in pos and p in pos:
                 assert pos[p] < pos[name], f"{p} must be restored before {name}"
+
+
+def test_every_project_table_has_merge_policy():
+    for name, t in registry.TABLES.items():
+        if t.scope == "project":
+            assert t.merge in ("append_only", "mutable", "link"), f"{name} has no merge policy"
+        else:
+            assert t.merge is None, f"{name} is not project-scoped and needs no merge policy"
+
+
+def test_ignore_columns_exist(db):
+    with db.connect() as conn:
+        for name, t in registry.TABLES.items():
+            cols = {r["column_name"] for r in conn.execute(
+                "select column_name from information_schema.columns where table_schema='public' and table_name=%s",
+                (name,))}
+            for c in t.ignore:
+                assert c in cols, f"{name}.ignore lists {c}, which is not a column"
+
+
+def test_compare_columns_leave_out_key_and_bookkeeping(db):
+    with db.connect() as conn:
+        sessions = registry.compare_columns(conn, "sessions")
+        assert "id" not in sessions and "updated_at" not in sessions and "updated_by" not in sessions
+        assert "story_key" in sessions and "state" in sessions
+        # a composite key: neither key column is compared
+        assert registry.compare_columns(conn, "bug_runs") == ["step", "note", "manual", "linked_by", "linked_at"]
+        assert "tsv" not in registry.compare_columns(conn, "knowledge_revisions")
+        assert "tsv" not in registry.compare_columns(conn, "sources")
+
+
+def test_lifecycle_columns_are_real_and_only_on_append_only(db):
+    with db.connect() as conn:
+        for name, t in registry.TABLES.items():
+            cols = {r["column_name"] for r in conn.execute(
+                "select column_name from information_schema.columns where table_schema='public' and table_name=%s",
+                (name,))}
+            for c in t.lifecycle:
+                assert c in cols, f"{name}.lifecycle lists {c}, which is not a column"
+                assert c not in t.ignore, f"{name}.{c} is both lifecycle and ignored"
+                assert c not in t.key, f"{name}.{c} is a key column"
+            if t.lifecycle:
+                assert t.merge == "append_only", f"{name} has lifecycle columns but is {t.merge}"
+        assert set(registry.lifecycle_columns("runs")) >= {"status", "verdict", "voided_at", "replaced_by"}
+        # a step's action is what the step is, not how it went: content; its expected result stays lifecycle
+        assert "action" in registry.content_columns(conn, "run_steps")
+        assert "expected" in registry.lifecycle_columns("run_steps")
+        content = registry.content_columns(conn, "knowledge_revisions")
+        assert "body" in content and "title" in content and "status" not in content and "decided_at" not in content
+        assert registry.content_columns(conn, "sources") == registry.compare_columns(conn, "sources")
+
+
+def _update_texts(source: str, table: str) -> list[str]:
+    """The SET clauses of every UPDATE of `table` (and every ON CONFLICT ... DO UPDATE of an insert into it) in `source`."""
+    import re
+
+    out = []
+    for m in re.finditer(rf"(?is)\bupdate\s+(?:public\.)?{table}\b(.*?)(?:\bwhere\b|\"\"\"|\breturning\b)", source):
+        out.append(m.group(1))
+    for m in re.finditer(rf"(?is)\binsert\s+into\s+(?:public\.)?{table}\b.*?\bon\s+conflict\b(.*?)(?:\"\"\"|\breturning\b|;)",
+                         source):
+        out.append(m.group(1))
+    return out
+
+
+def test_every_lifecycle_column_is_written_by_some_service_statement():
+    """Guard: a lifecycle column (the part of an append-only row an import compares as 'how it went') that no UPDATE or
+    upsert in the service ever sets is dead weight, or the registry names the wrong column."""
+    import re
+    from pathlib import Path
+
+    import assay.service
+
+    source = "\n".join(p.read_text() for p in sorted(Path(assay.service.__file__).parent.rglob("*.py")))
+    missing = []
+    for name, t in registry.TABLES.items():
+        texts = _update_texts(source, name) if t.lifecycle else []
+        assert texts or not t.lifecycle, f"{name} has lifecycle columns but no UPDATE of it was found in the service"
+        for c in t.lifecycle:
+            if not any(re.search(rf"\b{c}\b", x) for x in texts):
+                missing.append(f"{name}.{c}")
+    assert not missing, f"lifecycle columns that no service UPDATE or upsert sets: {missing}"

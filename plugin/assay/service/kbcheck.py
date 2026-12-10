@@ -12,6 +12,10 @@ from assay.service.knowledge import REV_SELECT
 
 DUP_TRGM = 0.6
 DUP_LEXEME = 0.6
+# Across areas (same type, different area or one side with none) the bar is higher; Task 16 tunes these on real data.
+DUP_TRGM_CROSS_AREA = 0.75
+DUP_LEXEME_CROSS_AREA = 0.75
+TEST_DUP = 0.7  # two active tests whose title + steps text is at least this similar are a possible duplicate
 MAX_DUP_PAIRS = 200
 # A (type, area) group with more current items than this is not compared pair by pair; the result names it.
 DUP_GROUP_LIMIT = 500
@@ -44,35 +48,92 @@ _CUR_ITEMS = """select c.item_id, c.title || ' ' || coalesce(c.body, '') as txt,
                where i.project_id = %(pid)s and c.status <> 'disputed'"""
 
 
-def _dup_sql(method: str) -> tuple[str, float]:
-    """(query, similarity floor) comparing every pair of current items of one (type, area) group. Each item's text and
-    lexemes are computed once; the similarity once per pair. Groups larger than DUP_GROUP_LIMIT are left out (see
-    `_kb_skipped_groups`). Parameters: pid, limit, floor, max."""
+def _dup_sql(method: str, left_sql: str, right_sql: str, same_set: bool = True) -> str:
+    """The pair query over two item sets. `left_sql` and `right_sql` are SQL giving item_id, txt, lex, type, area_id
+    (they may use the caller's named parameters). Two items pair when they have the same type and their similarity
+    reaches the floor for them: `floor_same` in one area (no area counts as one area), `floor_cross` across areas. When
+    both sets are the same set (`same_set`), each pair appears once (a.item_id < b.item_id); otherwise every
+    (left, right) pair is considered. Each item's text and lexemes are computed once; the similarity once per pair.
+    (type, area) groups larger than `limit` are left out (see `_kb_skipped_groups`). Parameters: limit, floor_same,
+    floor_cross, max."""
     if method == "trgm":
-        sim, pre, floor = "similarity(a.txt, b.txt)", "a.txt %% b.txt", DUP_TRGM  # %% is the literal % operator
+        sim, pre = "similarity(a.txt, b.txt)", "a.txt %% b.txt"  # %% is the literal % operator
     else:
         sim = ("cardinality(array(select unnest(a.lex) intersect select unnest(b.lex)))::float8"
                " / nullif(cardinality(array(select unnest(a.lex) union select unnest(b.lex))), 0)")
-        pre, floor = "a.lex && b.lex", DUP_LEXEME
+        pre = "a.lex && b.lex"
+    order = "a.item_id < b.item_id and " if same_set else ""
     return f"""
-        with cur as ({_CUR_ITEMS}),
-             sized as (select cur.*, count(*) over (partition by cur.type, cur.area_id) as n from cur),
-             small as (select * from sized where n <= %(limit)s)
-        select a.item_id as a, b.item_id as b, a.type, ar.key as area, s.sim as similarity
-        from small a join small b on a.item_id < b.item_id and a.type = b.type
-                                     and a.area_id is not distinct from b.area_id and {pre}
+        with lcur as ({left_sql}),
+             rcur as ({right_sql}),
+             l as (select * from (select lcur.*, count(*) over (partition by lcur.type, lcur.area_id) as n
+                                  from lcur) x where n <= %(limit)s),
+             r as (select * from (select rcur.*, count(*) over (partition by rcur.type, rcur.area_id) as n
+                                  from rcur) x where n <= %(limit)s)
+        select a.item_id as a, b.item_id as b, a.type, ara.key as area_a, arb.key as area_b, s.sim as similarity
+        from l a join r b on {order}a.type = b.type and {pre}
              cross join lateral (select ({sim})::float8 as sim offset 0) s
-             left join areas ar on ar.id = a.area_id
-        where s.sim >= %(floor)s order by similarity desc, a.item_id, b.item_id limit %(max)s""", floor
+             left join areas ara on ara.id = a.area_id
+             left join areas arb on arb.id = b.area_id
+        where s.sim >= case when a.area_id is not distinct from b.area_id then %(floor_same)s
+                            else %(floor_cross)s end
+        order by similarity desc, a.item_id, b.item_id limit %(max)s"""
+
+
+def knowledge_floors(method: str) -> tuple[float, float]:
+    """(floor in one area, floor across areas) for knowledge items under `method`."""
+    return (DUP_TRGM, DUP_TRGM_CROSS_AREA) if method == "trgm" else (DUP_LEXEME, DUP_LEXEME_CROSS_AREA)
+
+
+# Active tests of project %(pid)s (not obsolete, latest version not retired): item_id, key, txt (title + steps), type,
+# area_id (the first membership). Unqualified table names: it runs on whichever schema the search_path names.
+TESTS_SQL = """select t.id as item_id, t.key,
+                      v.title || ' ' || coalesce((select string_agg(coalesce(s->>'action', '') || ' '
+                            || coalesce(s->>'expected', ''), ' ' order by o)
+                            from jsonb_array_elements(case when jsonb_typeof(v.steps) = 'array' then v.steps
+                                                          else '[]'::jsonb end) with ordinality as x(s, o)), '') as txt,
+                      'test'::text as type,
+                      (select ta.area_id from test_areas ta where ta.test_id = t.id
+                       order by ta.area_id limit 1) as area_id
+               from tests t join test_versions v on v.test_id = t.id
+               where t.project_id = %(pid)s and t.obsolete_at is null and v.status <> 'retired'
+                     and v.version = (select max(version) from test_versions where test_id = t.id)"""
+
+
+def items_of_tests(tests_sql: str = TESTS_SQL) -> str:
+    """A test set as `dup_candidates` takes it (item_id, txt, lex, type, area_id)."""
+    return f"""select item_id, txt, tsvector_to_array(to_tsvector('simple', txt)) as lex, type, area_id
+               from ({tests_sql}) q"""
+
+
+def dup_candidates(conn, left_sql: str, right_sql: str, method: str, floor_same: float, floor_cross: float,
+                   params: dict | None = None, same_set: bool = True, max_pairs: int = MAX_DUP_PAIRS + 1,
+                   group_limit: int | None = None) -> list[dict]:
+    """Pairs of items with the same type whose text is similar: the shared core of `kb check` (one set against
+    itself, `same_set=True`) and the importer (incoming against target). `method` is "trgm" or "lexeme". The pair
+    dicts hold {a, b, type, area_a, area_b, similarity, method}, most similar first; at most `max_pairs`."""
+    if method == "trgm":
+        conn.execute("select set_config('pg_trgm.similarity_threshold', %s, true)",
+                     (str(min(floor_same, floor_cross)),))
+    sql = _dup_sql(method, left_sql, right_sql, same_set)
+    limit = DUP_GROUP_LIMIT if group_limit is None else group_limit
+    rows = conn.execute(sql, {**(params or {}), "limit": limit, "floor_same": floor_same,
+                              "floor_cross": floor_cross, "max": max_pairs}).fetchall()
+    return [{"a": r["a"], "b": r["b"], "type": r["type"], "area_a": r["area_a"], "area_b": r["area_b"],
+             "similarity": r["similarity"], "method": method} for r in rows]
 
 
 class KbCheckMixin:
+    def _dup_candidates(self, conn, left_sql: str, right_sql: str, method: str, floor_same: float, floor_cross: float,
+                        params: dict | None = None, same_set: bool = True, max_pairs: int = MAX_DUP_PAIRS + 1,
+                        group_limit: int | None = None) -> list[dict]:
+        """`dup_candidates`, kept as a method for the mixin's callers."""
+        return dup_candidates(conn, left_sql, right_sql, method, floor_same, floor_cross, params, same_set,
+                              max_pairs, group_limit)
+
     def _kb_duplicate_rows(self, conn, pid, method: str):
-        if method == "trgm":
-            conn.execute("select set_config('pg_trgm.similarity_threshold', %s, true)", (str(DUP_TRGM),))
-        sql, floor = _dup_sql(method)
-        return conn.execute(sql, {"pid": pid, "limit": DUP_GROUP_LIMIT, "floor": floor,
-                                  "max": MAX_DUP_PAIRS + 1}).fetchall()
+        return self._dup_candidates(conn, _CUR_ITEMS, _CUR_ITEMS, method, *knowledge_floors(method),
+                                    params={"pid": pid}, max_pairs=MAX_DUP_PAIRS + 1)
 
     def _kb_skipped_groups(self, conn, pid) -> list[dict]:
         """(type, area) groups too large to compare pair by pair: they are not checked, and the result says so."""
@@ -105,10 +166,42 @@ class KbCheckMixin:
                                        and to_kind = 'knowledge' and project_id = %s
                                        and from_id = any(%s) and to_id = any(%s)""", (pid, ids, ids)):
                 linked.add(frozenset((x["from_id"], x["to_id"])))
-        out = [{"a": str(r["a"]), "b": str(r["b"]), "type": r["type"], "area": r["area"],
-                "similarity": round(r["similarity"], 3), "already_linked": frozenset((r["a"], r["b"])) in linked}
+        out = [{"a": str(r["a"]), "b": str(r["b"]), "type": r["type"], "area": r["area_a"],
+                "area_b": r["area_b"], "similarity": round(r["similarity"], 3), "already_linked": frozenset((r["a"], r["b"])) in linked}
                for r in rows]
         return out, truncated, method
+
+    def _kb_test_duplicates(self, conn, pid, method: str) -> tuple[list[dict], bool, list[dict]]:
+        """(pairs, truncated, skipped groups). Pairs of active tests (not obsolete, latest version not retired) in the
+        same area whose latest version's title + steps text is the same (score 1.0, method `exact`) or at least
+        TEST_DUP similar: {a, b} test ids, {a_key, b_key}. A test's area is its first membership (none = a group of its
+        own); groups of more than DUP_GROUP_LIMIT tests are not compared and are reported, as for knowledge items.
+        Pairs across areas are not compared. At most MAX_DUP_PAIRS pairs; `truncated` says more were found."""
+        tests_sql = TESTS_SQL
+        items = items_of_tests(tests_sql)
+        limit = DUP_GROUP_LIMIT
+        small = f"""select * from (select q.*, count(*) over (partition by q.area_id) as n from ({tests_sql}) q) x
+                    where n <= %(limit)s"""
+        exact = conn.execute(f"""select a.item_id as a, b.item_id as b from ({small}) a
+                                 join ({small}) b on a.item_id < b.item_id and a.area_id is not distinct from b.area_id
+                                 and md5(a.txt) = md5(b.txt) and a.txt = b.txt
+                                 order by a.item_id, b.item_id limit %(max)s""",
+                             {"pid": pid, "limit": limit, "max": MAX_DUP_PAIRS + 1}).fetchall()
+        pairs = {(r["a"], r["b"]): {"a": r["a"], "b": r["b"], "similarity": 1.0, "method": "exact"} for r in exact}
+        # floor_cross above any similarity: pairs across areas never qualify
+        for c in self._dup_candidates(conn, items, items, method, TEST_DUP, 1.1, params={"pid": pid},
+                                      max_pairs=MAX_DUP_PAIRS + 1):
+            pairs.setdefault((c["a"], c["b"]), {"a": c["a"], "b": c["b"], "similarity": round(c["similarity"], 3),
+                                                "method": method})
+        truncated = len(pairs) > MAX_DUP_PAIRS
+        ordered = sorted(pairs.values(), key=lambda p: (-p["similarity"], str(p["a"]), str(p["b"])))[:MAX_DUP_PAIRS]
+        keys = {r["id"]: r["key"] for r in conn.execute("select id, key from tests where project_id = %s", (pid,))}
+        skipped = conn.execute(f"""select ar.key as area, count(*) as items from ({tests_sql}) q
+                                   left join areas ar on ar.id = q.area_id group by ar.key
+                                   having count(*) > %(limit)s order by ar.key""",
+                               {"pid": pid, "limit": limit}).fetchall()
+        return ([{**p, "a": str(p["a"]), "b": str(p["b"]), "a_key": keys[p["a"]], "b_key": keys[p["b"]]}
+                 for p in ordered], truncated, [{"area": r["area"], "items": r["items"]} for r in skipped])
 
     def _approved_planned(self, conn, pid) -> list[dict]:
         """Approved planned revisions that still matter: pending, planned for a story, confirmed, not stale and not
@@ -224,6 +317,18 @@ class KbCheckMixin:
             order by c.item_id""", (pid,)).fetchall()
         for r in retired:
             out.append({"item": str(r["item_id"]), "reason": "tests_retired", "source": None, "newer_source": None})
+        # a test whose latest version cites a revision of a retired item: it needs to follow the item it moved to
+        for r in conn.execute("""
+            select distinct t.key, t.seq, i.id as item, i.retired_into
+            from (select distinct on (test_id) id, test_id from test_versions order by test_id, version desc) lt
+                 join tests t on t.id = lt.test_id
+                 join test_version_knowledge k on k.test_version_id = lt.id
+                 join knowledge_revisions kr on kr.id = k.knowledge_revision_id
+                 join knowledge_items i on i.id = kr.item_id
+            where t.project_id = %s and i.retired_at is not null
+            order by t.seq, i.id""", (pid,)):
+            out.append({"reason": "cites_retired", "test": r["key"], "item": str(r["item"]),
+                        "into": str(r["retired_into"]) if r["retired_into"] else None})
         return out
 
     def _kb_story_done(self, conn, pid, story_key: str) -> bool:
@@ -278,7 +383,21 @@ class KbCheckMixin:
                               "flag": p["planned_flag"], "signal": "story_done"}
                              for p in planned if self._kb_story_done(conn, pid, p["planned_for"])]
             dups, truncated, method = self._kb_duplicates(conn, pid, method)
-            result = {"duplicates": dups, "truncated": truncated,
+            test_dups, test_truncated, test_skipped = self._kb_test_duplicates(conn, pid, method)
+            # An archived project refuses writes: the check still reads, and records no marks.
+            archived = conn.execute("select archived_at from projects where id = %s", (pid,)).fetchone()[
+                "archived_at"] is not None
+            recorded = 0
+            if not archived:
+                for d in dups:
+                    recorded += self._record_pair_mark(conn, pid, "knowledge", d["a"], d["b"], score=d["similarity"],
+                                                       method=method, origin="kb_check")
+                for d in test_dups:
+                    recorded += self._record_pair_mark(conn, pid, "test", d["a"], d["b"], score=d["similarity"],
+                                                       method=d["method"], origin="kb_check")
+            result = {"duplicates": dups, "test_duplicates": test_dups, "marks_recorded": recorded,
+                      "truncated": truncated, "test_truncated": test_truncated,
+                      "test_skipped_groups": test_skipped,
                       "skipped_groups": self._kb_skipped_groups(conn, pid),
                       "contradictions": run_found + self._kb_ref_contradictions(conn, pid),
                       "outdated": self._kb_outdated(conn, pid),
@@ -287,7 +406,9 @@ class KbCheckMixin:
                       "method": method}
             _, run_session = self._provenance(conn, pid, agent_run_id)
         result["artifact"] = None
-        if session or run_session:
+        if (session or run_session) and archived:
+            result["artifact_skipped"] = "project is archived"
+        elif session or run_session:
             data = {k: v for k, v in result.items() if k != "artifact"}
             art, _ = self.save_artifact(project, session=session, kind="kb_check",
                                         title=f"Knowledge check {date.today().isoformat()}",
@@ -306,6 +427,11 @@ def _body(data: dict) -> str:
                    + (" - already linked" if d["already_linked"] else ""))
     if data.get("truncated"):
         parts.append(f"- Only the {MAX_DUP_PAIRS} most similar pairs are listed.")
+    if data.get("test_truncated"):
+        parts.append(f"- Only the {MAX_DUP_PAIRS} most similar test pairs are listed.")
+    for g in data.get("test_skipped_groups") or []:
+        parts.append(f"- Not compared: {g['items']} tests in {g['area'] or 'no area'} "
+                     f"(more than {DUP_GROUP_LIMIT} in one group).")
     for g in data.get("skipped_groups") or []:
         parts.append(f"- Not compared: {g['items']} {g['type']} items in {g['area'] or 'no area'} "
                      f"(more than {DUP_GROUP_LIMIT} in one group).")
