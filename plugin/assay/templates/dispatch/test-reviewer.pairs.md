@@ -16,4 +16,5 @@ Context:
 
 Read the pairs with `assay mark list --label possible_duplicate --status open --kind knowledge` and `assay mark show ID`.
 Relabel only a pair that conflicts, with `assay mark relabel ID --contradiction --reason-file PATH --agent-run {agent_run_id}`,
-quoting both rules. You cannot dismiss or close marks, retire, confirm, revise or propose knowledge; the user decides.
+quoting both rules, then open one question per relabelled pair (see the skill). You cannot dismiss or close marks,
+retire, confirm, revise or propose knowledge; the user decides.

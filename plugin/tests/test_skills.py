@@ -291,8 +291,18 @@ def test_agents_flag_conflicts_not_revise(name):
 def test_reviewer_reports_conflicts_and_stays_read_only():
     text = _skill("test-reviewer")
     assert "never revise a confirmed rule" in text
-    for forbidden in ("kb propose", "question open", "ref add"):
+    for forbidden in ("kb propose", "ref add"):
         assert forbidden not in text
+
+
+def test_reviewer_opens_questions_after_checking_for_duplicates():
+    text = _skill("test-reviewer")
+    assert "assay question list" in text and "assay question open" in text
+    assert "--agent-run <agent run>" in text
+    assert text.index("assay question list` and") < text.index('assay question open "<what a person')
+    assert "## Questions opened" in text
+    pairs = text[text.index("## Pairs mode"):]
+    assert "assay question open" in pairs and "--knowledge <A item> --knowledge" in pairs
 
 
 @pytest.mark.parametrize("name", AGENT_SKILLS)
