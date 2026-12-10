@@ -10,12 +10,13 @@ from __future__ import annotations
 import json
 import os
 import re
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Mapping
 
 from assay import config, paths, plugin_config
-from assay.errors import Invalid, SchemaMismatch, Unavailable
+from assay.errors import Invalid, SchemaMismatch
 
 CONNECT_TIMEOUT_S = "10"
 _URL_PASSWORD = re.compile(r"(postgres(?:ql)?://[^:/@\s]*:)[^@\s]*@", re.IGNORECASE)
@@ -47,6 +48,24 @@ def _short(exc: Exception, url: str) -> str:
     return redact(line)[:300]
 
 
+def _category(detail: str) -> str:
+    """A short, host- and user-free category for a connection failure: it goes into a public PR comment."""
+    text = detail.lower()
+    if "timeout" in text or "timed out" in text:
+        return "timeout"
+    if "authentication failed" in text or "no password supplied" in text or "password" in text:
+        return "authentication failed"
+    if "connection refused" in text:
+        return "connection refused"
+    return "unreachable"
+
+
+def _unreachable(exc: Exception, url: str) -> str:
+    detail = _short(exc, url)
+    sys.stderr.write(f"assay ci prepare: database not reachable: {detail}\n")  # the job log only, redacted
+    return "database not reachable: " + _category(detail)
+
+
 def _probe(url: str, key: str) -> str | None:
     """None when the shared database is usable for this project, else the reason it is not."""
     from assay.storage.db import Database
@@ -59,10 +78,8 @@ def _probe(url: str, key: str) -> str | None:
             found = conn.execute("select 1 from projects where key = %s", (key,)).fetchone()
     except SchemaMismatch as exc:
         return _short(exc, url)
-    except Unavailable as exc:
-        return "database not reachable: " + _short(exc, url)
     except Exception as exc:  # a connection or query failure is "not usable", never a failed CI run
-        return "database not reachable: " + _short(exc, url)
+        return _unreachable(exc, url)
     finally:
         if previous is None:
             os.environ.pop("PGCONNECT_TIMEOUT", None)
@@ -92,9 +109,10 @@ def prepare(env: Mapping[str, str], workspace: Path, repo: str, pr: int, head_sh
 
 def _prepare(env: Mapping[str, str], workspace: Path, repo: str, pr: int, head_sha: str, started: str) -> dict:
     opts = plugin_config.read_options(env)
-    for option in ("project_key", "tracker_url"):
+    for option, action_input in (("project_key", "project"), ("tracker_url", "tracker-url")):
         if not opts.get(option):
-            raise Invalid(f"{plugin_config.PREFIX}{option.upper()} is not set; the Assay PR check needs it")
+            raise Invalid(f"{action_input} is not set (action input `{action_input}`, variable "
+                          f"{plugin_config.PREFIX}{option.upper()}); the Assay PR check needs it")
     key = opts["project_key"].upper()
     workspace = Path(workspace)
     url = (env.get("ASSAY_DATABASE_URL") or "").strip()
@@ -147,11 +165,16 @@ DISCLAIMER = ("> ⚠️ **Not knowledge-aware.** This check ran without Assay's 
 
 
 def find_pr_check(svc, state: dict):
-    """The newest pr_check artifact version for this PR that this run saved, else None."""
-    title = f"PR check {state['repo']}#{state['pr']}"
+    """The newest pr_check artifact version for this PR that this run saved, else None. The title is matched without
+    regard to case; in throwaway mode, where the database holds only this run, any pr_check saved since the run
+    started is taken when none has the expected title."""
+    title = f"PR check {state['repo']}#{state['pr']}".casefold()
     started = datetime.fromisoformat(state["started_at"])
-    found = [a.latest for a in svc.list_artifacts(state["project"], kind="pr_check")
-             if a.latest.title == title and a.latest.created_at >= started]
+    recent = [a.latest for a in svc.list_artifacts(state["project"], kind="pr_check")
+              if a.latest.created_at >= started]
+    found = [v for v in recent if (v.title or "").strip().casefold() == title]
+    if not found and state.get("mode") == "throwaway":
+        found = recent
     return max(found, key=lambda v: v.created_at, default=None)
 
 
@@ -182,5 +205,5 @@ def publish(svc, state: dict, token: str, out_dir: Path, failure: str | None = N
     url = GitHubComments(token, state["repo"], transport=transport).upsert(state["pr"], text, COMMENT_MARKER)
     if version and state.get("mode") == "knowledge":
         svc.record_post(version.artifact_key, version.version, bare, f"{state['repo']}#{state['pr']}", url)
-    return {"url": url, "mode": state.get("mode"), "artifact": version.artifact_key if version else None,
-            "version": version.version if version else None}
+    return {"url": url, "mode": state.get("mode"), "completed": version is not None,
+            "artifact": version.artifact_key if version else None, "version": version.version if version else None}

@@ -93,14 +93,18 @@ runs:
       shell: bash
       run: python -m pip install "$ASSAY_PLUGIN_SRC"
 
+    # An npm or Node hiccup must not turn the job red: the Claude step then fails and publish posts
+    # "could not complete".
     - name: Set up Node
       if: steps.guard.outputs.skip != 'true'
+      continue-on-error: true
       uses: actions/setup-node@v5
       with:
         node-version: "22"
 
     - name: Install Claude Code
       if: steps.guard.outputs.skip != 'true'
+      continue-on-error: true
       shell: bash
       run: npm i -g @anthropic-ai/claude-code@2.1.341
 
@@ -174,6 +178,8 @@ runs:
         echo "$result"
         if ! printf '%s' "$result" | grep -Eq '"ok": *true'; then
           echo "::warning::Assay could not post the PR check comment"
+        elif printf '%s' "$result" | grep -Eq '"completed": *false'; then
+          echo "::warning::Assay PR check could not complete"
         fi
 
     - name: Upload Assay output

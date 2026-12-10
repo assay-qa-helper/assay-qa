@@ -20,6 +20,20 @@ def test_unmatched_override_is_added_as_local_repo():
     assert repos["app"]["path"] == "/laptop/app"
 
 
+def test_override_matches_remote_case_insensitively():
+    repos = repo_paths.effective_repos(_settings(), {"repo_paths": {"O/App": "/runner/app"}})
+    assert repos["app"] == {"path": "/runner/app", "remote": "o/app"}
+    assert len(repos) == 2
+
+
+def test_local_entry_never_overwrites_a_shared_repo_of_the_same_name():
+    repos = repo_paths.effective_repos(_settings(), {"repo_paths": {"fork/app": "/runner/fork-app"}})
+    assert repos["app"] == {"path": "/laptop/app", "remote": "o/app"}
+    added = [k for k, r in repos.items() if r.get("remote") == "fork/app"]
+    assert added and added[0] != "app"
+    assert repos[added[0]] == {"path": "/runner/fork-app", "remote": "fork/app", "local": True}
+
+
 def test_no_override_returns_stored_repos():
     assert repo_paths.effective_repos(_settings(), {}) == _settings()["code"]["repos"]
     assert repo_paths.effective_repos({}, {}) == {}

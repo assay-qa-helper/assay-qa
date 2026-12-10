@@ -230,32 +230,42 @@ jobs:
           database-url: ${{ secrets.ASSAY_DATABASE_URL }}   # optional
 ```
 
-Secrets: `ANTHROPIC_API_KEY` and the tracker token (here `TRACKER_TOKEN`) are required. `ASSAY_DATABASE_URL` is optional,
-and so is the tracker email, which Jira Cloud needs (`tracker-email`).
+Only `anthropic-api-key` is required by the action itself. The check also needs `project` and `tracker-url`: without
+them the prepare step fails and the comment says the check could not complete. The tracker token (here the
+`TRACKER_TOKEN` secret) is needed for API access to the tracker (`tracker-access: api`, the default).
+`ASSAY_DATABASE_URL` is optional, and so is the tracker email, which Jira Cloud needs (`tracker-email`).
 
 | Input | Default | Meaning |
 |---|---|---|
 | `anthropic-api-key` | required | Anthropic API key for the Claude Code run |
-| `github-token` | `${{ github.token }}` | reads the pull request and posts the comment |
+| `github-token` | `${{ github.token }}` | reads the pull request and posts the comment; keep the default `GITHUB_TOKEN` or use a bot or GitHub App token (a personal access token works too: the comment is matched by its login) |
 | `database-url` | empty | Postgres URL of the shared Assay database; empty means a throwaway database |
 | `tracker` | empty | tracker kind, for example `youtrack` or `jira` |
 | `tracker-access` | `api` | how Assay reaches the tracker |
-| `tracker-url` | empty | tracker base URL |
+| `tracker-url` | empty | tracker base URL; **required for the check to run** |
 | `tracker-email` | empty | tracker account email (Jira Cloud) |
-| `tracker-token` | empty | tracker API token |
-| `project` | empty | Assay project key |
+| `tracker-token` | empty | tracker API token; needed for API access |
+| `project` | empty | Assay project key; **required for the check to run** |
 | `max-turns` | `80` | maximum Claude Code turns |
 | `assay-ref` | empty | git ref of assay-qa to install instead of the action's own checkout |
 
 When the check cannot use the shared database, the comment starts with **Not knowledge-aware**: the run did not use
 approved analyses, product knowledge, Assay tests or recorded bugs, and judged the change against the diff, the code and
 the tracker item only. It appears when no database is configured, when the configured one is unreachable, when its
-version does not match, or when the project is not in the shared database. A database newer than the plugin is refused
-with: "The Assay database is at version N; this Assay knows up to M. Update the plugin: /plugin marketplace update, then
-/plugin update assay@assay." (the message also names the running Assay version).
+version does not match, or when the project is not in the shared database. An unreachable database is named only by a
+short category (`timeout`, `authentication failed`, `connection refused` or `unreachable`); the details, without the
+password, are in the job log. A database newer than the plugin is refused with: "The Assay database is at version N;
+this Assay knows up to M. Update the plugin: /plugin marketplace update, then /plugin update assay@assay." (the message
+also names the running Assay version). In CI the fix is the action ref instead, so the message there ends: "In the
+workflow, update the Assay action ref (uses: assay-qa-helper/assay-qa/.github/actions/pr-check@<newer ref>)."
+
+When the check could not complete (no PR check was produced), the comment says so and the job shows the warning
+"Assay PR check could not complete"; the job itself stays green.
 
 Notes:
 
+- Pin the action to a release tag rather than `@main` once releases exist, so a new Assay version does not reach your
+  pull requests unannounced.
 - Linux runners only; the action uses GNU `timeout`.
 - Keep the `concurrency` block in your workflow: an action cannot set it, and it cancels a superseded run on a new push.
 - Pull requests from forks and events other than `pull_request` are skipped with a notice.

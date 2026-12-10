@@ -571,6 +571,23 @@ def _db_mode(cfg: dict) -> str:
     return f"remote {hostport}"
 
 
+def _upgrade_note(svc) -> tuple[int, int] | None:
+    """The shared-database upgrade to announce once: this open's own, or one an earlier process recorded (the
+    background bootstrap, or this session's import_legacy_marker / apply opens). Consumes the record."""
+    from assay.storage import db as storage_db
+
+    try:
+        recorded = storage_db.pop_upgrade()
+    except Exception:  # never block the session over the announcement
+        recorded = None
+    old = getattr(getattr(svc, "db", None), "upgraded_from", None)
+    if old:
+        from assay.storage import migrate
+
+        return old, migrate.bundled_version()
+    return recorded
+
+
 def _status_line() -> str:
     from assay.errors import SchemaMismatch
 
@@ -584,8 +601,10 @@ def _status_line() -> str:
             settings = svc.get_project(cfg["active_project"]).settings
             driver = driver or settings.get("browser_driver")
         db = "ok (" + _db_mode(cfg) + ")"
-        if svc.db.upgraded_from:
-            db += f", upgraded from version {svc.db.upgraded_from}; teammates on older Assay must update the plugin"
+        upgrade = _upgrade_note(svc)
+        if upgrade:
+            db += (f", upgraded from version {upgrade[0]} to {upgrade[1]}; "
+                   "teammates on older Assay must update the plugin")
     except SchemaMismatch as exc:
         if exc.db_version > exc.client_version:
             from assay.storage.db import Database

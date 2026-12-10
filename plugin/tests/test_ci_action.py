@@ -38,6 +38,20 @@ def test_claude_and_publish_steps_continue_on_error():
     assert "timeout 20m claude -p" in step_by_id("claude")["run"]
 
 
+def test_node_and_claude_install_continue_on_error():
+    for name in ("Set up Node", "Install Claude Code"):
+        assert next(s for s in steps() if s["name"] == name)["continue-on-error"] is True
+    # the Claude step still runs only after a successful prepare; without Claude Code it fails and publish
+    # posts "could not complete"
+    assert "steps.prepare.outcome == 'success'" in step_by_id("claude")["if"]
+
+
+def test_publish_warns_when_the_check_could_not_complete():
+    run = step_by_id("publish")["run"]
+    assert '"completed": *false' in run
+    assert "::warning::Assay PR check could not complete" in run
+
+
 def test_no_composite_step_has_timeout_minutes():
     assert not [s for s in steps() if "timeout-minutes" in s]
 
@@ -92,6 +106,20 @@ def test_prompt_mentions_no_posting():
     prompt = (ACTION_DIR / "prompt.md").read_text()
     assert "do not post" in prompt.lower()
     assert "{repo}" in prompt and "{pr}" in prompt
+
+
+def test_readme_pr_check_section_states_requirements_and_ci_hint(monkeypatch):
+    from assay.storage.db import Database
+
+    readme = (ROOT / "README.md").read_text()
+    section = readme.split("## PR check in CI", 1)[1].split("\n## ", 1)[0]
+    assert "Only `anthropic-api-key` is required by the action itself" in section
+    assert "`project` and `tracker-url`" in section and "prepare step fails" in section
+    assert "needed for API access" in section
+    assert "GitHub App token" in section and "personal access token works too" in section
+    assert "rather than `@main` once releases exist" in section
+    monkeypatch.setenv("ASSAY_CI", "1")
+    assert Database.update_hint() in section.replace("\n", " ")
 
 
 def test_skill_step10_names_ci_publish():

@@ -35,4 +35,6 @@ def publish(args):
     if not token:
         raise Invalid("GITHUB_TOKEN is not set")
     state = json.loads(ci.state_file().read_text(encoding="utf-8"))
-    return ci.publish(backend(), state, token, Path(args.out).expanduser(), args.failure)
+    # A failed prepare may have left no usable database: the 'could not complete' comment needs none.
+    svc = None if state.get("mode") == "failed" else backend()
+    return ci.publish(svc, state, token, Path(args.out).expanduser(), args.failure)

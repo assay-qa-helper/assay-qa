@@ -62,14 +62,36 @@ def test_empty_url_is_throwaway(local, tmp_path):
     assert state["mode"] == "throwaway" and state["reason"] == "no ASSAY_DATABASE_URL"
 
 
-def test_unreachable_url_is_throwaway_with_redacted_reason(local, tmp_path, monkeypatch):
+def test_unreachable_url_is_throwaway_with_redacted_reason(local, tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("PGCONNECT_TIMEOUT", "3")
     state = prepare(env_with(url="postgresql://u:pw@127.0.0.1:1/x"), tmp_path)
     assert state["mode"] == "throwaway"
-    assert state["reason"].startswith("database not reachable: ")
-    assert "pw" not in state["reason"]
-    assert "pw" not in ci.state_file().read_text()
+    assert state["reason"] == "database not reachable: connection refused"
+    assert "pw" not in ci.state_file().read_text() and "127.0.0.1" not in ci.state_file().read_text()
+    err = capsys.readouterr().err
+    assert "127.0.0.1" in err and ":pw@" not in err  # the detail goes to the job log only, redacted
     assert os.environ["PGCONNECT_TIMEOUT"] == "3"  # restored
+
+
+@pytest.mark.parametrize("message, category", [
+    ('connection to server at "db.corp.example" (10.0.0.5), port 5432 failed: timeout expired', "timeout"),
+    ('connection to server at "db.corp.example" (10.0.0.5), port 5432 failed: FATAL:  password authentication '
+     'failed for user "assay_admin"', "authentication failed"),
+    ('connection to server at "db.corp.example" (10.0.0.5), port 5432 failed: Connection refused',
+     "connection refused"),
+    ('could not translate host name "db.corp.example" to address: nodename nor servname provided', "unreachable"),
+])
+def test_unreachable_reason_is_a_short_category(local, tmp_path, monkeypatch, capsys, message, category):
+    from assay.storage import db as dbmod
+
+    def boom(*a, **k):
+        raise dbmod.Unavailable(f"database unreachable: {message}; run /assay:setup")
+
+    monkeypatch.setattr(dbmod.Database, "open", boom)
+    state = prepare(env_with(url="postgresql://assay_admin:pw@db.corp.example/x"), tmp_path)
+    assert state["reason"] == f"database not reachable: {category}"
+    assert "db.corp.example" not in ci.state_file().read_text() and "assay_admin" not in state["reason"]
+    assert "db.corp.example" in capsys.readouterr().err
 
 
 def test_redact():
@@ -168,11 +190,15 @@ def test_missing_project_key_fails_naming_variable(local, tmp_path):
     from assay.errors import Invalid
 
     env = {k: v for k, v in OPTS.items() if "PROJECT_KEY" not in k}
-    with pytest.raises(Invalid, match="CLAUDE_PLUGIN_OPTION_PROJECT_KEY"):
+    with pytest.raises(Invalid) as exc:
         prepare(env, tmp_path)
+    assert ("project is not set (action input `project`, variable CLAUDE_PLUGIN_OPTION_PROJECT_KEY)"
+            in exc.value.message)
     env = {k: v for k, v in OPTS.items() if "TRACKER_URL" not in k}
-    with pytest.raises(Invalid, match="CLAUDE_PLUGIN_OPTION_TRACKER_URL"):
+    with pytest.raises(Invalid) as exc:
         prepare(env, tmp_path)
+    assert ("tracker-url is not set (action input `tracker-url`, variable CLAUDE_PLUGIN_OPTION_TRACKER_URL)"
+            in exc.value.message)
 
 
 def test_prepare_creates_the_tmp_dir(local, tmp_path):
@@ -212,7 +238,7 @@ def test_cli_prepare_missing_setting_fails(local, tmp_path, run_cli, monkeypatch
     monkeypatch.delenv("CLAUDE_PLUGIN_OPTION_PROJECT_KEY", raising=False)
     out = run_cli("ci", "prepare", "--workspace", str(tmp_path), "--repo", REPO, "--pr", "7",
                   "--head-sha", "abc123", ok=False)
-    assert "CLAUDE_PLUGIN_OPTION_PROJECT_KEY" in out["error"]["message"]
+    assert "action input `project`, variable CLAUDE_PLUGIN_OPTION_PROJECT_KEY" in out["error"]["message"]
 
 
 def test_ci_marker_skips_bootstrap_and_apply(qa_home, monkeypatch):

@@ -20,6 +20,47 @@ _SETUP_HINT = "run /assay:setup"
 _GUARD_STATES = {"AY001", "AY002"}  # project archived, knowledge item retired
 
 
+def upgrade_file():
+    """Written when an open migrated a remote database from an older version, so the announcement reaches the user
+    even when the migrating process was the background bootstrap (whose output only goes to the setup log)."""
+    return paths.home() / "state" / "db-upgraded"
+
+
+def upgrade_message(old: int, new: int) -> str:
+    return (f"upgraded the shared Assay database from version {old} to {new}; "
+            "teammates on older Assay must update the plugin")
+
+
+def _record_upgrade(old: int, new: int) -> None:
+    import json
+
+    try:
+        f = upgrade_file()
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(json.dumps({"from": old, "to": new}), encoding="utf-8")
+    except OSError:  # the in-process notice still announces it
+        pass
+
+
+def pop_upgrade() -> tuple[int, int] | None:
+    """(from, to) of a recorded upgrade, deleting the record; None when there is none (or it is unreadable). Not
+    while the setup runs: its output only reaches the setup log, so the record waits for the next session or command."""
+    import json
+
+    from assay import plugin_config
+
+    f = upgrade_file()
+    if not f.exists() or plugin_config.setup_running():
+        return None
+    try:
+        data = json.loads(f.read_text(encoding="utf-8"))
+        found = (int(data["from"]), int(data["to"]))
+    except (OSError, ValueError, KeyError, TypeError):
+        found = None
+    f.unlink(missing_ok=True)
+    return found
+
+
 class Database:
     def __init__(self, uri: str, password: str | None = None, budget_ms: int | None = None,
                  connect_timeout: int | None = None):
@@ -36,6 +77,9 @@ class Database:
 
     @staticmethod
     def update_hint() -> str:
+        if os.environ.get("ASSAY_CI") == "1":  # in CI the Assay version is the action ref, not an installed plugin
+            return ("In the workflow, update the Assay action ref "
+                    "(uses: assay-qa-helper/assay-qa/.github/actions/pr-check@<newer ref>).")
         return "Update the plugin: /plugin marketplace update, then /plugin update assay@assay."
 
     def _refuse_newer(self) -> int:
@@ -86,6 +130,7 @@ class Database:
                         migrate.apply(db)
                         if have:
                             db.upgraded_from = have
+                            _record_upgrade(have, known)
                 except psycopg.OperationalError as exc:
                     raise Unavailable(f"database unreachable: {exc}; {_SETUP_HINT}") from exc
                 return db
@@ -125,6 +170,7 @@ class Database:
         try:
             from assay.storage import migrate
 
+            db._refuse_newer()  # a newer local database (an older Assay reinstalled) is refused, never migrated
             migrate.apply(db)
         except psycopg.OperationalError as exc:
             raise Unavailable(f"database unreachable: {exc}; {_SETUP_HINT}") from exc
