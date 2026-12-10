@@ -105,8 +105,10 @@ mark for you to resolve later.
 4. **Import.** The same command without `--dry-run`: one transaction per project, in dependency order. A key that is
    taken is renumbered with an alias, so old keys still work (commands print `OLD is now NEW`, UI pages and text
    links follow them). Rules that repeat, reword or contradict each other all stay, unchanged and still confirmed, and
-   are marked `possible_duplicate`. Importing the same bundle again changes nothing, and a later import
-   (`--map SHOP=ACME` again) brings only what is new.
+   are marked `possible_duplicate`. Importing the same bundle again changes nothing. To bring in work done later in
+   the same source, reopen it first (`assay db use previous && assay project unarchive SHOP`, then switch back), since
+   `--from` refuses an archived project; then `--map SHOP=ACME` brings only what is new. Or use the file route
+   described in step 6.
 5. **Your local project is archived** right after its own import (note `imported into <address> ACME on <date>`), so
    work continues in the shared database only; `assay db status` lists such projects with their note. Nothing is
    deleted: `assay db use previous` shows them, `assay project unarchive SHOP` undoes it. `--map SHOP=new` is refused

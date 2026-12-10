@@ -296,3 +296,41 @@ def test_status_lists_projects_archived_by_import(db, svc, pg_uri):
     svc.archive_project("PLAIN", "done with it")
     s = dbswitch.status({"database_url": pg_uri})
     assert s["imported"] == [{"project": "OLD", "note": "imported into x@h:1/d ACME on 2026-01-02"}]
+
+
+def test_report_opening_a_database_failing_never_fails_the_switch(local_is_test_db, svc, db_b, pg_uri_b, monkeypatch):
+    """Opening the database just left happens inside the report's guard: a failure is a note, the switch stands."""
+    from assay.errors import Unavailable
+
+    _two_databases(svc, db_b)
+    config.set_value("database_url", None)  # the current database is the local one (the test db)
+    real = Database.open.__func__
+
+    def open_local(cls, cfg, budget_ms=None):
+        if not cfg.get("database_url") and budget_ms:  # the report's attach of the local database
+            raise Unavailable("the local database is not running")
+        return real(cls, cfg, budget_ms)
+
+    monkeypatch.setattr(Database, "open", classmethod(open_local))
+    # the checks open the target as before; only the report's own opening of the left database fails
+    r = dbswitch.use("remote", url=pg_uri_b)
+    assert config.load()["database_url"] == pg_uri_b
+    assert "not running" in r["left_unreadable"] and r["projects"]["left"] == []
+    assert {p["key"] for p in r["projects"]["here"]} == {"ACME", "SHOP"}
+
+
+def test_report_attaches_to_the_local_database_without_starting_or_migrating_it(local_is_test_db, svc, db_b, pg_uri_b,
+                                                                                monkeypatch):
+    _two_databases(svc, db_b)
+    opened = []
+
+    def spy(cls, cfg, budget_ms=None):
+        opened.append((cfg.get("database_url"), budget_ms))
+        return local_is_test_db
+
+    monkeypatch.setattr(Database, "open", classmethod(spy))
+    dbswitch.use("remote", url=pg_uri_b)  # leaves the local database
+    assert opened[-1] == (None, dbswitch.ATTACH_BUDGET_MS)  # the report is last; a budgeted open never starts or migrates
+    opened.clear()
+    dbswitch.ui_report(config.load(), local_is_test_db)  # the UI: previous is the local database
+    assert opened and all(budget for url, budget in opened if not url)

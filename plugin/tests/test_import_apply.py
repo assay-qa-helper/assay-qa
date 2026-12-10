@@ -659,3 +659,19 @@ def test_reimport_after_an_area_was_folded_is_a_no_op(db, svc, svc_b, tmp_path):
     assert [t.key for t in svc.list_tests("WEBSHOP", area=target_area.key)] == ["WEBSHOP-T1", "WEBSHOP-T2"]
     again = importer.import_bundle(svc, _file(svc_b, tmp_path, ["SHOP"], "again.assay"), {"SHOP": "WEBSHOP"}, False, None)
     assert "create" not in _project(again, "SHOP")["counts"]
+
+
+def test_row_pointing_at_a_folded_area_with_another_changed_column_is_still_refused(db, svc, svc_b, tmp_path):
+    """The provisional refusal is only lifted when the folded area explains the difference."""
+    from assay.models import Step
+
+    svc_b.create_project("SHOP", "Shop", {})
+    area = svc_b.create_area("SHOP", "Check  Out")
+    svc_b.draft_test("SHOP", "Pay", "", [Step("pay", "paid")], area_ref=area.key, story_ref="S-1")
+    svc.create_project("WEBSHOP", "Web shop", {})
+    svc.create_area("WEBSHOP", "check out")
+    importer.import_bundle(svc, _file(svc_b, tmp_path, ["SHOP"], "first.assay"), {"SHOP": "WEBSHOP"}, False, None)
+    with db.connect() as conn:
+        conn.execute("update test_area_events set action = 'removed'")  # another content column now differs
+    with pytest.raises(Invalid, match="refusing the import.*test_area_events.*action"):
+        importer.import_bundle(svc, _file(svc_b, tmp_path, ["SHOP"], "again.assay"), {"SHOP": "WEBSHOP"}, False, None)

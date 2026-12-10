@@ -527,7 +527,7 @@ def _areas(conn, staging: Staging, plan: Plan) -> None:
                       "policy_differs": a["action_policy"] != hit["action_policy"]}
     for table, rid, subject in history:
         row = plan.row(table, back.get(rid, rid))
-        if row is None:
+        if row is None or row.action == "refused":  # a provisional refusal is not cleared by omitting the row
             continue
         a, hit, _how = folded[subject]
         row.action, row.conflict_id = "omitted", None

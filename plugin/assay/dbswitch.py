@@ -166,15 +166,21 @@ def use(target: str, url: str | None = None, allow_missing_evidence: bool = Fals
     result = {"from": result_from, "to": after}
     if skipped:
         result["sync_skipped"] = skipped
-    # The report never fails the switch, which is already done.
-    here_db = Database(new, new_pw, connect_timeout=CONNECT_TIMEOUT) if new != "local" \
-        else Database.open({**cfg, "database_url": None})
-    left_db = None
-    if new != current:
-        left_db = Database(current, current_pw, connect_timeout=CONNECT_TIMEOUT) if current != "local" \
-            else Database.open({**cfg, "database_url": None})
-    result.update(report(here_db, left_db, cfg.get("active_project")))
+    # The report never fails the switch, which is already done: opening the databases is inside its guard too.
+    result.update(report(_opener(new, new_pw, cfg), _opener(current, current_pw, cfg) if new != current else None,
+                         cfg.get("active_project")))
     return result
+
+
+# The report only reads. A local database is attached to if it is already running (a budgeted open never starts the
+# server, waits on its lock or migrates), else it is reported as unreadable.
+ATTACH_BUDGET_MS = 10000
+
+
+def _opener(url: str, password: str | None, cfg: dict):
+    if url == "local":
+        return lambda: Database.open({**cfg, "database_url": None}, budget_ms=ATTACH_BUDGET_MS)
+    return lambda: Database(url, password, connect_timeout=CONNECT_TIMEOUT)
 
 
 def project_summaries(db: Database) -> list[dict]:
@@ -205,20 +211,21 @@ def suggest_imports(here: list[dict], left: list[dict]) -> list[str]:
     return out
 
 
-def report(here_db: Database, left_db: Database | None, active_project: str | None) -> dict:
+def report(here_db, left_db, active_project: str | None) -> dict:
     """What the switch leaves: the projects here, the projects of the database just left, whether the active project
-    exists here, and the import commands that would bring the left ones over. A left database that cannot be read
-    adds `left_unreadable`; reading either one never raises."""
+    exists here, and the import commands that would bring the left ones over. `here_db` and `left_db` are a Database,
+    a function that opens one, or (left only) None. A left database that cannot be opened or read adds
+    `left_unreadable`; nothing here ever raises."""
     out: dict = {"projects": {"here": [], "left": []}, "active_project_missing": False, "suggestions": []}
     try:
-        out["projects"]["here"] = project_summaries(here_db)
+        out["projects"]["here"] = project_summaries(here_db() if callable(here_db) else here_db)
     except Exception as exc:  # noqa: BLE001 - a report must not fail a switch
         out["here_unreadable"] = str(exc)
     if active_project and "here_unreadable" not in out:
         out["active_project_missing"] = active_project not in {p["key"] for p in out["projects"]["here"]}
     if left_db is not None:
         try:
-            out["projects"]["left"] = project_summaries(left_db)
+            out["projects"]["left"] = project_summaries(left_db() if callable(left_db) else left_db)
         except Exception as exc:  # noqa: BLE001
             out["left_unreadable"] = f"the database just left could not be read: {exc}"
         out["suggestions"] = suggest_imports(out["projects"]["here"], out["projects"]["left"])
@@ -293,9 +300,5 @@ def ui_report(cfg: dict, db: Database) -> dict:
     previous = cfg.get("database_previous")
     left = None
     if previous and _identity(previous) != _identity(_current(cfg)):
-        try:
-            left = Database.open({**cfg, "database_url": None}) if previous == "local" else Database(
-                previous, config.stored_secret(PREVIOUS_PASSWORD_ALIAS), connect_timeout=CONNECT_TIMEOUT)
-        except Exception as exc:  # noqa: BLE001
-            return {**report(db, None, cfg.get("active_project")), "left_unreadable": str(exc)}
+        left = _opener(previous, config.stored_secret(PREVIOUS_PASSWORD_ALIAS) if previous != "local" else None, cfg)
     return report(db, left, cfg.get("active_project"))

@@ -271,13 +271,18 @@ def test_two_people_import_into_a_shared_database(world, tmp_path):
     assert coupon["id"] not in {m["id"] for m in _marks(svc)}  # still dismissed, not open
 
     # ---- re-importing either bundle changes nothing ------------------------------------------------------------------
-    before = _snapshot(svc)
+    ignored = ("artifacts", "artifact_versions", "imports")  # what an import records about itself
+    before = _snapshot(svc, ignore=ignored)
     for file, src in ((file1, "SHOP"), (file2, "WEB")):
         again = run("import", str(file), "--map", f"{src}=SHOP")
         [pr] = again["projects"]
         assert pr["status"] == "applied" and "create" not in pr["counts"] and pr["marks"] == 0, pr
-    assert _snapshot(svc, ignore=("artifacts", "artifact_versions", "imports")) == \
-        {k: v for k, v in before.items() if k not in ("artifacts", "artifact_versions", "imports")}
+    assert _snapshot(svc, ignore=ignored) == before  # every table: same rows, same content
+    assert [m["status"] for m in _marks(svc, status=None) if m["id"] == coupon["id"]] == ["dismissed"]
+    for src, ids in ((alice, ids1), (bob, ids2)):
+        for name in ("coupon", "cancel", "delivery", "password", "refund", "only"):
+            assert [(r.version, r.title, r.body, r.status) for r in svc.knowledge_history(ids[name])] == \
+                [(r.version, r.title, r.body, r.status) for r in src.knowledge_history(ids[name])], name
     assert len(svc.list_tests("SHOP")) == 5 and len(svc.list_knowledge("SHOP")) == 12
     # and `--from` refuses what is archived at the source
     refused = run("import", "--from", "previous", "--map", "WEB=SHOP", ok=False)
@@ -313,11 +318,13 @@ def _test_id(svc, key):
 
 
 def _snapshot(svc, ignore=()):
-    """Row counts of every table of the shared database."""
+    """Row count and an md5 of the content of every table of the shared database."""
     with svc.db.connect() as conn:
         tables = [r["tablename"] for r in conn.execute(
             "select tablename from pg_tables where schemaname = 'public' order by tablename")]
-        return {t: conn.execute(f'select count(*) n from "{t}"').fetchone()["n"] for t in tables if t not in ignore}
+        sql = "select count(*) n, md5(coalesce(string_agg(x::text, '|' order by x::text), '')) h from \"{}\" x"
+        return {t: tuple(conn.execute(sql.format(t)).fetchone().values())
+                for t in tables if t not in ignore}
 
 
 # ---- after the cut-over: a later bundle, and a project merged inside the shared database ------------------------------
