@@ -1,0 +1,185 @@
+"""`assay ci prepare`: pick the knowledge database or a throwaway one, and configure Assay for a headless CI run."""
+import itertools
+import json
+import os
+
+import psycopg
+import pytest
+from psycopg.conninfo import make_conninfo
+
+from assay import ci, config, hooks, plugin_config
+from assay.service import Service
+from assay.storage import migrate
+from assay.storage.db import Database
+
+_counter = itertools.count()
+REPO = "o/app.js"
+OPTS = {"CLAUDE_PLUGIN_OPTION_PROJECT_KEY": "ACME", "CLAUDE_PLUGIN_OPTION_TRACKER_URL": "https://yt.example.test",
+        "CLAUDE_PLUGIN_OPTION_TRACKER_TOKEN": "perm:abc"}
+
+
+def env_with(url=None, **extra):
+    env = dict(OPTS)
+    if url is not None:
+        env["ASSAY_DATABASE_URL"] = url
+    env.update(extra)
+    return env
+
+
+@pytest.fixture
+def remote(pg_uri_b):
+    """A new, current-version database on the 'remote' server."""
+    name = f"ciprep_{next(_counter)}"
+    with psycopg.connect(pg_uri_b, autocommit=True) as conn:
+        conn.execute(f"create database {name}")
+    uri = make_conninfo(pg_uri_b, dbname=name)
+    Database.open({"database_url": uri})
+    yield uri
+    with psycopg.connect(pg_uri_b, autocommit=True) as conn:
+        conn.execute(f"drop database if exists {name} with (force)")
+
+
+@pytest.fixture
+def local(qa_home, db, monkeypatch):
+    """The shared test database stands in for the local throwaway pgserver."""
+    svc = Service.for_local_user(db, "tester")
+    monkeypatch.setattr(ci, "_backend", lambda: svc)
+    return svc
+
+
+def prepare(env, tmp_path):
+    return ci.prepare(env, tmp_path / "ws", REPO, 7, "abc123")
+
+
+def test_absent_url_is_throwaway(local, tmp_path):
+    state = prepare(env_with(), tmp_path)
+    assert state["mode"] == "throwaway" and state["reason"] == "no ASSAY_DATABASE_URL"
+    assert not config.load().get("database_url")
+
+
+def test_empty_url_is_throwaway(local, tmp_path):
+    state = prepare(env_with(url=""), tmp_path)
+    assert state["mode"] == "throwaway" and state["reason"] == "no ASSAY_DATABASE_URL"
+
+
+def test_unreachable_url_is_throwaway_with_redacted_reason(local, tmp_path, monkeypatch):
+    monkeypatch.setenv("PGCONNECT_TIMEOUT", "3")
+    state = prepare(env_with(url="postgresql://u:pw@127.0.0.1:1/x"), tmp_path)
+    assert state["mode"] == "throwaway"
+    assert state["reason"].startswith("database not reachable: ")
+    assert "pw" not in state["reason"]
+    assert "pw" not in ci.state_file().read_text()
+    assert os.environ["PGCONNECT_TIMEOUT"] == "3"  # restored
+
+
+def test_redact():
+    assert ci.redact("connect postgresql://u:s3cret@h:5432/d failed") == "connect postgresql://u:***@h:5432/d failed"
+    assert ci.redact("postgres://u:p%40ss@h/d") == "postgres://u:***@h/d"
+    assert ci.redact("nothing here") == "nothing here"
+
+
+def test_newer_schema_is_throwaway_with_versions(local, remote, tmp_path):
+    bundled = migrate.bundled_version()
+    with psycopg.connect(remote, autocommit=True) as conn:
+        conn.execute("insert into schema_migrations (version, name) values (%s, 'future')", (bundled + 2,))
+    state = prepare(env_with(url=remote), tmp_path)
+    assert state["mode"] == "throwaway"
+    assert f"version {bundled + 2}" in state["reason"] and f"knows up to {bundled}" in state["reason"]
+
+
+def test_older_schema_is_throwaway_and_not_migrated(local, remote, tmp_path):
+    with psycopg.connect(remote, autocommit=True) as conn:
+        conn.execute("delete from schema_migrations where version = (select max(version) from schema_migrations)")
+    before = migrate.db_version(Database(remote))
+    state = prepare(env_with(url=remote), tmp_path)
+    assert state["mode"] == "throwaway" and "expects" in state["reason"]
+    assert migrate.db_version(Database(remote)) == before
+
+
+def test_missing_project_is_throwaway(local, remote, tmp_path):
+    state = prepare(env_with(url=remote), tmp_path)
+    assert state["mode"] == "throwaway" and state["reason"] == "project ACME not in the database"
+
+
+def test_reachable_with_project_is_knowledge_and_sets_repo_override(qa_home, remote, tmp_path):
+    Service.for_local_user(Database.open({"database_url": remote}), "t").create_project("ACME", "Acme", {})
+    ws = tmp_path / "ws"
+    state = prepare(env_with(url=remote), tmp_path)
+    assert state["mode"] == "knowledge" and state["reason"] is None
+    cfg = config.load()
+    assert cfg["database_url"] == remote and cfg["active_project"] == "ACME"
+    assert cfg["repo_paths"] == {REPO: str(ws)}
+
+
+def test_knowledge_mode_does_not_overwrite_shared_settings(qa_home, remote, tmp_path):
+    shared = Service.for_local_user(Database.open({"database_url": remote}), "t")
+    shared.create_project("ACME", "Acme", {"tracker": {"type": "youtrack", "access": "api",
+                                                       "base_url": "https://shared.example.test"}})
+    state = prepare(env_with(url=remote), tmp_path)
+    assert state["mode"] == "knowledge"
+    stored = shared.get_project("ACME").settings["tracker"]["base_url"]
+    assert stored == "https://shared.example.test"
+    assert "code" not in shared.get_project("ACME").settings  # the checkout path is local only
+
+
+def test_throwaway_writes_repo_into_project(local, tmp_path):
+    ws = tmp_path / "ws"
+    state = prepare(env_with(), tmp_path)
+    settings = local.get_project("ACME").settings
+    assert settings["code"]["repos"]["app.js"] == {"path": str(ws), "remote": REPO}
+    assert settings["tracker"]["base_url"] == "https://yt.example.test"
+    assert config.load()["active_project"] == "ACME" and state["project"] == "ACME"
+
+
+def test_missing_project_key_fails_naming_variable(local, tmp_path):
+    from assay.errors import Invalid
+
+    env = {k: v for k, v in OPTS.items() if "PROJECT_KEY" not in k}
+    with pytest.raises(Invalid, match="CLAUDE_PLUGIN_OPTION_PROJECT_KEY"):
+        prepare(env, tmp_path)
+    env = {k: v for k, v in OPTS.items() if "TRACKER_URL" not in k}
+    with pytest.raises(Invalid, match="CLAUDE_PLUGIN_OPTION_TRACKER_URL"):
+        prepare(env, tmp_path)
+
+
+def test_state_file_written(local, tmp_path):
+    state = prepare(env_with(), tmp_path)
+    assert ci.state_file() == config.paths.home() / "ci" / "state.json"
+    assert json.loads(ci.state_file().read_text()) == state
+    assert set(state) == {"mode", "reason", "project", "repo", "pr", "head_sha", "started_at"}
+    assert (state["repo"], state["pr"], state["head_sha"]) == (REPO, 7, "abc123")
+    assert state["started_at"].endswith("+00:00") or state["started_at"].endswith("Z")
+
+
+def test_cli_prepare(local, tmp_path, run_cli, monkeypatch):
+    for k, v in env_with().items():
+        monkeypatch.setenv(k, v)
+    out = run_cli("ci", "prepare", "--workspace", str(tmp_path / "ws"), "--repo", REPO, "--pr", "7",
+                  "--head-sha", "abc123")
+    assert out["state"]["mode"] == "throwaway" and out["state"]["pr"] == 7
+
+
+def test_cli_prepare_missing_setting_fails(local, tmp_path, run_cli, monkeypatch):
+    monkeypatch.delenv("CLAUDE_PLUGIN_OPTION_PROJECT_KEY", raising=False)
+    out = run_cli("ci", "prepare", "--workspace", str(tmp_path), "--repo", REPO, "--pr", "7",
+                  "--head-sha", "abc123", ok=False)
+    assert "CLAUDE_PLUGIN_OPTION_PROJECT_KEY" in out["error"]["message"]
+
+
+def test_ci_marker_skips_bootstrap_and_apply(qa_home, monkeypatch):
+    monkeypatch.setenv("ASSAY_CI", "1")
+    assert plugin_config.bootstrap_needed() is False
+    calls = []
+    monkeypatch.setattr(plugin_config, "save_options", lambda o: calls.append("save"))
+    monkeypatch.setattr(plugin_config, "apply", lambda *a, **k: calls.append("apply"))
+    monkeypatch.setattr(plugin_config, "start_bootstrap", lambda: calls.append("bootstrap"))
+    monkeypatch.setattr(hooks, "_default_backend", lambda: None)
+    hooks.session_start(env=dict(OPTS))
+    assert calls == []
+
+
+def test_real_throwaway_starts_local_database(qa_home, tmp_path):
+    state = prepare(env_with(), tmp_path)
+    assert state["mode"] == "throwaway"
+    assert "database_url" not in config.load() or not config.load()["database_url"]
+    assert Service.for_local_user(Database.open(config.load()), "t").get_project("ACME")

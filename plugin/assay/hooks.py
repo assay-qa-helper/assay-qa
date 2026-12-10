@@ -528,7 +528,8 @@ def session_start(env=None) -> str:
     from assay import plugin_config
 
     env = os.environ if env is None else env
-    opts = plugin_config.read_options(env)
+    in_ci = os.environ.get("ASSAY_CI") == "1"  # `assay ci prepare` already saved and applied the options
+    opts = {} if in_ci else plugin_config.read_options(env)
     if opts:  # kept for a later `assay setup finish` outside hooks, where Claude Code does not pass them
         try:
             plugin_config.save_options(opts)
