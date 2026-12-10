@@ -20,6 +20,7 @@ DEFAULTS: dict[str, Any] = {
     "database_url": None,
     "database_previous": None,
     "secrets": {"provider": "file"},
+    "repo_paths": {},  # {"owner/name": "/this/machine/path"}: local folder for a repo, never stored in the project
 }
 ALLOWED: dict[str, tuple | None] = {
     "mode": ("solo",),
@@ -123,6 +124,11 @@ def _positive_hours(dotted: str, value: str) -> float:
 
 
 def set_value(dotted: str, value: str | None) -> dict:
+    if dotted.startswith("repo_paths.") and len(dotted) > len("repo_paths."):
+        cfg = load()  # the repo name (owner/name) may contain dots, so it is one key
+        cfg.setdefault("repo_paths", {})[dotted[len("repo_paths."):]] = _coerce(value)
+        save(cfg)
+        return cfg
     if dotted not in ALLOWED:
         raise Invalid(f"unknown setting '{dotted}'; allowed: {', '.join(ALLOWED)}")
     v = _coerce(value)

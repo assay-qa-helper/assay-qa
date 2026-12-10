@@ -1,4 +1,4 @@
-from assay import connectors
+from assay import config, connectors, repo_paths
 from assay.cli import arg, command
 from assay.cli._common import PROJECT_ARG, backend, project_key, read_text
 
@@ -73,7 +73,7 @@ def changes(args):
         if not (tracker.get("fields") or {}).get("branch") and not (tracker.get("fields") or {}).get("pull_request"):
             notes.append("no branch or pull request field configured (tracker.fields.branch, "
                          "tracker.fields.pull_request)")
-    repos = (settings.get("code") or {}).get("repos") or {}
+    repos = repo_paths.effective_repos(settings, config.load())
     if args.no_search:
         pass
     elif repos:

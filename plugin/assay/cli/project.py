@@ -1,6 +1,6 @@
 import copy
 
-from assay import config
+from assay import config, repo_paths
 from assay.cli import arg, command
 from assay.cli._common import backend, coerce, set_dotted
 
@@ -16,7 +16,11 @@ def show(args):
     svc = backend()
     if not key:
         return {"projects": [p.to_dict() for p in svc.list_projects()]}
-    return {"project": svc.get_project(key).to_dict()}
+    project = svc.get_project(key).to_dict()
+    repos = repo_paths.effective_repos(project.get("settings") or {}, config.load())
+    if repos:
+        project["settings"] = {**project["settings"], "code": {**(project["settings"].get("code") or {}), "repos": repos}}
+    return {"project": project}
 
 
 @command("project", "list", help="List projects (archived ones only with --archived)",

@@ -18,6 +18,7 @@ def test_defaults_when_missing():
         "database_url": None,
         "database_previous": None,
         "secrets": {"provider": "file"},
+        "repo_paths": {},
     }
 
 
