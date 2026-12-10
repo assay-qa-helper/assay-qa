@@ -1513,6 +1513,14 @@ def session_page(svc, key: str) -> dict:
             "proposals": [dict(p) for p in proposals], "timeline": timeline, "now": now}
     if pr_checks is not None:
         page["pr_checks"] = pr_checks
+    if session.subject_kind == "story":
+        # The tech analyst saves its report as a code source, not a session artifact: show it here, oldest first.
+        page["code_reports"] = [
+            {"id": s.id, "title": s.title, "content": s.content, "origin": s.origin, "author": s.author,
+             "created_at": s.created_at}
+            for origin in (f"code-forecast:{session.subject_ref}", f"code-analysis:{session.subject_ref}")
+            for s in svc.find_sources(project, origin)]
+        page["code_reports"].sort(key=lambda r: r["created_at"])
     page.update(_session_output(svc, session))
     return _plain(page)
 

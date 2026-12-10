@@ -811,6 +811,19 @@ def test_story_session_page_lists_pr_checks(svc, project):
     assert "pr_checks" not in q.session_page(svc, pr.key)
 
 
+def test_story_session_page_shows_code_reports(svc, project):
+    story = svc.open_session("ACME", "ACME-12", "A", "analysis")
+    svc.add_source("ACME", "code", "Impact forecast ACME-12", "# forecast", "code-forecast:ACME-12")
+    svc.add_source("ACME", "code", "Impact analysis ACME-12", "# analysis", "code-analysis:ACME-12")
+    svc.add_source("ACME", "code", "Impact analysis ACME-13", "# other", "code-analysis:ACME-13")
+    page = q.session_page(svc, story.key)
+    assert [(r["title"], r["content"]) for r in page["code_reports"]] == [
+        ("Impact forecast ACME-12", "# forecast"), ("Impact analysis ACME-12", "# analysis")]
+    assert page["code_reports"][0]["id"] and page["code_reports"][0]["created_at"]
+    pr = svc.open_session("ACME", "acme/web#7", "pr", "pr", subject_kind="pr")
+    assert "code_reports" not in q.session_page(svc, pr.key)
+
+
 def test_key_number_beyond_integer_range_is_ignored():
     assert q._key_number("ACME", "T94") == 94
     assert q._key_number("ACME", "12345678901") is None

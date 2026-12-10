@@ -8,6 +8,7 @@ import {
   ExportButton, verdictClass, EvidenceStrip,
 } from "./components.mjs";
 import { EvidenceBlock } from "./refs.mjs";
+import { Markdown } from "./md.mjs";
 import { TrialCounts } from "./pages-executions.mjs";
 import { EditKnowledgeBody, KNOWLEDGE_TYPES } from "./pages-knowledge.mjs";
 
@@ -254,6 +255,15 @@ function verdictCounts(verdicts) {
   return n;
 }
 
+// The tech analyst's reports on the story (impact analysis and forecast), saved as code sources. The newest is open.
+function CodeReports({ reports }) {
+  return html`<section><h2>Code analysis</h2>
+    ${reports.length ? reports.map((r, i) => html`<details key=${r.id} open=${i === reports.length - 1}>
+      <summary>${r.title} <span class="muted">${r.author} · ${when(r.created_at)}</span></summary>
+      <${Markdown} text=${r.content} /></details>`)
+      : html`<p class="muted">No code analysis yet.</p>`}</section>`;
+}
+
 function TrialRounds({ project, rounds }) {
   return html`<section><h2>Trial rounds</h2>
     ${rounds.length ? rounds.map((r) => html`<div class="row" key=${r.key}>
@@ -308,6 +318,7 @@ export function SessionPage({ project, sessionKey }) {
     ${made ? html`${(d.explorations || []).map((x) => html`<${ExplorationHeader} key=${x.id} x=${x} />`)}
       <${TestsCreated} project=${project} sessionKey=${s.key} tests=${d.tests_created} />
       <${ExplorationKnowledge} project=${project} items=${d.knowledge} />` : null}
+    ${d.code_reports ? html`<${CodeReports} reports=${d.code_reports} />` : null}
     <${Timeline} project=${project} items=${d.timeline} />
     <${Questions} project=${project} questions=${d.questions} busy=${busy} guard=${guard} />
     ${made ? html`<${TrialRounds} project=${project} rounds=${d.trial_rounds} />
