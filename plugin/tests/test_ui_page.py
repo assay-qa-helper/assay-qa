@@ -1368,6 +1368,20 @@ def test_sessions_tab_and_page_render(session_world):
     assert "Done" in filtered["after"]
 
 
+def test_code_report_listed_on_session_and_opens_its_own_page(session_world, svc):
+    w = session_world
+    src = svc.add_source("ACME", "code", "Impact analysis ACME-7", "# Technical analysis\n\nThe flag gates it.",
+                         "code-analysis:ACME-7")
+    result = _render(w, [{"hash": f"#/p/ACME/sessions/{w['session']}"}, {"hash": f"#/p/ACME/sources/{src.id}"}])
+    page, report = result["steps"]
+    assert "Code analysis" in page["text"] and "Impact analysis ACME-7" in page["text"]
+    assert f"#/p/ACME/sources/{src.id}" in [a["href"] for a in page["anchors"]]
+    for want in ("Impact analysis ACME-7", "Technical analysis", "The flag gates it.", w["session"]):
+        assert want in report["text"], want
+    assert "Export .md" in report["buttons"]
+    assert f"#/p/ACME/sessions/{w['session']}" in [a["href"] for a in report["anchors"]]
+
+
 def test_question_from_failed_step_shows_everything_inline(session_world):
     w = session_world
     result = _render(w, [{"hash": f"#/p/ACME/sessions/{w['session']}", "click": ["▸", "▸", "▸"]}])

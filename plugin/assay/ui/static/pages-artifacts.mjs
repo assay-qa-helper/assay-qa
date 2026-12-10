@@ -90,3 +90,21 @@ export function ArtifactPage({ project, artifactKey }) {
     <${ReferencedBy} project=${project} refs=${d.refs.to} />
   </div>`;
 }
+
+// One source on a page of its own: the tech analyst's code report (impact analysis or forecast), like an artifact:
+// its text and Export .md, with a link back to the story's session.
+export function SourcePage({ project, sourceId }) {
+  const state = useFetch(`/api/sources/${enc(sourceId)}`);
+  const d = state.data;
+  if (!d) return html`<${Loading} state=${state} />`;
+  const src = d.source;
+  const kind = src.origin.split(":")[0];
+  return html`<div class="detail">
+    <div class="muted crumbs">${d.session ? html`<a href=${`#/p/${enc(project)}/sessions/${enc(d.session)}`}>${d.session}</a> › `
+      : null}${src.origin}</div>
+    <div class="headline"><h1>${src.title}</h1><span class="pill">${words(kind.replace(/-/g, "_"))}</span></div>
+    <div class="row muted">${src.origin} · by ${src.author}, ${when(src.created_at)}</div>
+    <div class="actions"><${ExportButton} kind="source" id=${src.id} /></div>
+    <${Markdown} text=${src.content} />
+  </div>`;
+}

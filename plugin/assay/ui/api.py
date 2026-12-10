@@ -293,6 +293,7 @@ GET_ROUTES: list[tuple[str, Callable[..., Any]]] = [
     (rf"/api/p/{KEY}/sessions", lambda svc, q, p: _sessions(svc, p, q)),
     (rf"/api/sessions/{KEY}", lambda svc, q, k: queries.session_page(svc, k)),
     (rf"/api/artifacts/{KEY}", lambda svc, q, k: queries.artifact_page(svc, k, _opt_int(q, "v"))),
+    (rf"/api/sources/{ID}", lambda svc, q, i: queries.source_page(svc, i)),
     (rf"/api/export/{KEY}/{KEY}", lambda svc, q, k, r: _export(svc, k, r, _opt_int(q, "v"))),
     (rf"/api/refs/preview/{KEY}/{ID}", lambda svc, q, k, i: {"preview": queries.ref_preview(
         svc, k, i, _opt_int(q, "v"), _opt_int(q, "step"))}),
