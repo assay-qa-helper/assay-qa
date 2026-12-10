@@ -18,11 +18,17 @@
   - Plan: `docs/superpowers/plans/2026-12-09-phase6-merge.md` (gitignored).
   - SDD ledger: `/Users/dianaandre/git/qa-helper-phase6/.superpowers/sdd/2026-12-09-phase6-merge/progress.md`. It holds every ruling and deferred minor. It disappears with that worktree, so the minors that matter are copied below.
 
-## What is left, most useful first
+## What is left, most useful first (item 1 is waiting for a remote database)
 
-### 1. The real cut-over (dogfood Phase 6). Do this before more code.
+### 1. The real cut-over (dogfood Phase 6). Skipped for now: no remote database exists yet.
 
-The point of Phase 6 is moving two local databases into the remote one. That has only run on fixtures.
+The user decided on 2026-12-10 to skip this until a remote database exists. Do it when one appears, before building
+more on Phase 6.
+
+The point of Phase 6 is moving two local databases into the remote one. So far it has only run on fixtures:
+
+- `test_phase6_e2e.py` imports two pgserver databases into a shared one;
+- that covers the flow, but not real data or real thresholds.
 
 - Follow the README cut-over procedure:
   1. `assay db use <remote>`. The report lists the projects on both sides and suggests the import commands.
