@@ -175,6 +175,22 @@ def test_missing_project_key_fails_naming_variable(local, tmp_path):
         prepare(env, tmp_path)
 
 
+def test_prepare_creates_the_tmp_dir(local, tmp_path):
+    from assay import paths
+
+    prepare(env_with(), tmp_path)
+    assert paths.tmp_dir().is_dir()
+
+
+def test_failed_validation_leaves_a_failed_state_with_the_reason(local, tmp_path):
+    env = {k: v for k, v in OPTS.items() if "PROJECT_KEY" not in k}
+    with pytest.raises(Exception):
+        prepare(env, tmp_path)
+    state = json.loads(ci.state_file().read_text())
+    assert state["mode"] == "failed" and "PROJECT_KEY" in state["reason"]
+    assert (state["repo"], state["pr"], state["head_sha"]) == (REPO, 7, "abc123") and state["started_at"]
+
+
 def test_state_file_written(local, tmp_path):
     state = prepare(env_with(), tmp_path)
     assert ci.state_file() == config.paths.home() / "ci" / "state.json"

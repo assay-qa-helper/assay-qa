@@ -141,6 +141,18 @@ def test_no_artifact_without_failure_text_still_explains(svc, project, tmp_path)
     assert "could not complete" in json.loads(fake.writes[0][2])["body"]
 
 
+def test_failed_state_posts_could_not_complete_with_reason(svc, tmp_path):
+    fake = Fake()
+    failed = {"mode": "failed", "reason": "CLAUDE_PLUGIN_OPTION_PROJECT_KEY is not set", "repo": REPO, "pr": 7,
+              "head_sha": "abcdef1234567890", "started_at": datetime.now(timezone.utc).isoformat()}
+    result = ci.publish(svc, failed, TOKEN, tmp_path, failure="Prepare step failure",
+                        transport=httpx.MockTransport(fake))
+    posted = json.loads(fake.writes[0][2])["body"]
+    assert "could not complete" in posted and "PROJECT_KEY is not set" in posted
+    assert "Not knowledge-aware" not in posted
+    assert result["artifact"] is None
+
+
 def test_older_artifact_from_previous_run_not_reposted(svc, pr_session, tmp_path):
     save_check(svc, pr_session)
     fake = Fake()

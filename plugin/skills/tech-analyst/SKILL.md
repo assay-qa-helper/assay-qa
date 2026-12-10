@@ -341,7 +341,7 @@ analysis, Assay question, proposed knowledge or test design comes out of this ch
    <owner/name>#<n>" --origin pr-check:<owner/name>#<n> --content-file <file>`. Then write the
    **comment draft** to a file of its own for this run — never reuse a name, so two checks (another repo's
    PR with the same number, or a re-run) can never overwrite each other:
-   `F=$(mktemp ${ASSAY_HOME:-$HOME/.assay}/tmp/pr-check-<owner>-<name>-<n>-XXXXXX)`. Save that file as an artifact:
+   `mkdir -p "${ASSAY_HOME:-$HOME/.assay}/tmp" && F=$(mktemp "${ASSAY_HOME:-$HOME/.assay}/tmp/pr-check-<owner>-<name>-<n>-XXXXXX")`. Save that file as an artifact:
    `assay artifact save --session <W> --kind pr_check --title "PR check <owner/name>#<n>" --file "$F"
    --data '{"verdict": "<verdict>", "items": ["<item KEY>"]}'` (`items`: the tracker keys step 2 found, none when
    there is no item; a key that has a story session links this PR session to it). Return the path, the artifact key and the version, then the text in

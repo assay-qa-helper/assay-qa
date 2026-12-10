@@ -29,13 +29,34 @@ def test_action_inputs():
     assert inputs["github-token"]["default"] == "${{ github.token }}"
     assert inputs["tracker-access"]["default"] == "api"
     assert inputs["max-turns"]["default"] == "80"
-    assert inputs["assay-ref"]["default"] == "main"
+    assert inputs["assay-ref"]["default"] == ""
 
 
 def test_claude_and_publish_steps_continue_on_error():
     for step_id in ("prepare", "claude", "publish"):
         assert step_by_id(step_id)["continue-on-error"] is True
-    assert step_by_id("claude")["timeout-minutes"] == 20
+    assert "timeout 20m claude -p" in step_by_id("claude")["run"]
+
+
+def test_no_composite_step_has_timeout_minutes():
+    assert not [s for s in steps() if "timeout-minutes" in s]
+
+
+def test_assay_comes_from_the_action_checkout_by_default():
+    text = ACTION.read_text()
+    assert "../../../plugin" in text
+    assert "--plugin-dir \"$ASSAY_PLUGIN_SRC\"" in step_by_id("claude")["run"]
+    assert "ASSAY_PLUGIN_SRC" in next(s for s in steps() if s["name"] == "Install Assay")["run"]
+
+
+def test_publish_warns_and_artifact_name_is_unique():
+    assert "::warning::Assay could not post the PR check comment" in step_by_id("publish")["run"]
+    upload = next(s for s in steps() if s.get("uses", "").startswith("actions/upload-artifact"))
+    assert "github.job" in upload["with"]["name"] and "github.run_attempt" in upload["with"]["name"]
+
+
+def test_non_pull_request_notice():
+    assert "not a pull_request event" in step_by_id("guard")["run"]
 
 
 def test_claude_step_has_no_plugin_option_env():

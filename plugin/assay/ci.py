@@ -71,7 +71,26 @@ def _probe(url: str, key: str) -> str | None:
     return None if found else f"project {key} not in the database"
 
 
+def _write_state(state: dict) -> None:
+    f = state_file()
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(json.dumps(state, indent=2), encoding="utf-8")
+
+
 def prepare(env: Mapping[str, str], workspace: Path, repo: str, pr: int, head_sha: str) -> dict:
+    """Write a 'failed' state first so `publish` can always report; the full state replaces it on success."""
+    started = datetime.now(timezone.utc).isoformat()
+    failed = {"mode": "failed", "reason": None, "repo": repo, "pr": pr, "head_sha": head_sha, "started_at": started}
+    _write_state(failed)
+    paths.tmp_dir().mkdir(parents=True, exist_ok=True)
+    try:
+        return _prepare(env, workspace, repo, pr, head_sha, started)
+    except Exception as exc:
+        _write_state({**failed, "reason": redact(getattr(exc, "message", None) or str(exc))[:300]})
+        raise
+
+
+def _prepare(env: Mapping[str, str], workspace: Path, repo: str, pr: int, head_sha: str, started: str) -> dict:
     opts = plugin_config.read_options(env)
     for option in ("project_key", "tracker_url"):
         if not opts.get(option):
@@ -114,12 +133,10 @@ def prepare(env: Mapping[str, str], workspace: Path, repo: str, pr: int, head_sh
         svc.update_project_settings(key, project.settings_version, settings)
 
     state = {"mode": "knowledge" if reason is None else "throwaway", "reason": reason, "project": key, "repo": repo,
-             "pr": pr, "head_sha": head_sha, "started_at": datetime.now(timezone.utc).isoformat()}
+             "pr": pr, "head_sha": head_sha, "started_at": started}
     if notes:
         state["notes"] = notes
-    f =state_file()
-    f.parent.mkdir(parents=True, exist_ok=True)
-    f.write_text(json.dumps(state, indent=2), encoding="utf-8")
+    _write_state(state)
     return state
 
 
@@ -150,7 +167,11 @@ def publish(svc, state: dict, token: str, out_dir: Path, failure: str | None = N
     """Post (or edit) the PR's one Assay comment and write what was posted into `out_dir`."""
     from assay.connectors.github_comments import GitHubComments
 
-    version = find_pr_check(svc, state)
+    if state.get("mode") == "failed":
+        failure = state.get("reason") or failure
+        version = None
+    else:
+        version = find_pr_check(svc, state)
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     text = render_comment(version.body_md if version else None, state, failure)
