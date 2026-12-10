@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import datetime
 
+import pytest
+
 from assay import config, dbswitch
 from assay.bundle.backup import backup
 from tests.test_hooks import SUB, bash, decide
@@ -46,8 +48,8 @@ def test_import_from_previous_archives_source(run_cli, db, db_b, svc_b, tmp_path
     assert out["source_archive"] == [] and out["projects"][0]["source_archived"] == arch["archive_note"]
     assert _archive(db, "ACME")["archived_at"] is None
     # a dry run archives nothing
-    again = run_cli("import", "--from", "previous", "--map", "ACME=new", "--dry-run", ok=False)
-    assert "archived" in again["error"]["message"]
+    again = run_cli("import", "--from", "previous", "--map", "ACME=new", "--dry-run")
+    assert [p["status"] for p in again["projects"]] == ["already_imported"] and "source_archive" not in again
 
 
 def test_import_from_previous_dry_run_archives_nothing(run_cli, db, db_b, svc_b, tmp_path):
@@ -123,6 +125,64 @@ def test_source_archived_right_after_its_own_project_commits(run_cli, db, db_b, 
     assert _archive(db_b, "TWO")["archived_at"] is None
 
 
+def _second_fails(monkeypatch):
+    from assay.bundle import importer
+
+    real, calls = importer.merge_apply.apply_plan, []
+
+    def second_fails(*a, **kw):
+        calls.append(1)
+        if len(calls) == 2:
+            raise importer.Invalid("second project refused")
+        return real(*a, **kw)
+
+    monkeypatch.setattr(importer.merge_apply, "apply_plan", second_fails)
+    return lambda: monkeypatch.setattr(importer.merge_apply, "apply_plan", real)
+
+
+def test_retry_after_a_partial_failure_skips_the_project_already_imported(run_cli, db, db_b, svc_b, monkeypatch):
+    _two_sources(svc_b)
+    config.set_value("database_previous", db_b.uri)
+    undo = _second_fails(monkeypatch)
+    run_cli("import", "--from", "previous", "--map", "ONE=new", "--map", "TWO=new", ok=False)
+    undo()
+    assert _archive(db_b, "ONE")["archived_at"] is not None
+    out = run_cli("import", "--from", "previous", "--map", "ONE=new", "--map", "TWO=new")
+    by = {p["src"]: p for p in out["projects"]}
+    assert by["ONE"]["status"] == "already_imported" and by["ONE"]["dst"] == "ONE"
+    assert "imported into" in by["ONE"]["detail"] and by["TWO"]["status"] == "applied"
+    assert _archive(db_b, "TWO")["archived_at"] is not None
+    # everything already imported: nothing to do, nothing written
+    again = run_cli("import", "--from", "previous", "--map", "ONE=new", "--map", "TWO=new")
+    assert [p["status"] for p in again["projects"]] == ["already_imported", "already_imported"]
+    assert again["source_archive"] == []
+
+
+def test_retry_still_refuses_a_source_archived_for_another_reason(run_cli, db, db_b, svc_b):
+    _two_sources(svc_b)
+    svc_b.archive_project("ONE", "retired by hand")
+    config.set_value("database_previous", db_b.uri)
+    out = run_cli("import", "--from", "previous", "--map", "ONE=new", ok=False)
+    assert "archived in the previous database (retired by hand)" in out["error"]["message"]
+    svc_b.unarchive_project("ONE")
+    svc_b.archive_project("ONE", "imported into somewhere-else ONE on 2026-01-01")
+    out = run_cli("import", "--from", "previous", "--map", "ONE=new", ok=False)
+    assert "archived in the previous database" in out["error"]["message"]
+
+
+def test_failure_after_a_partial_from_import_carries_the_source_archive(svc, db, db_b, svc_b, monkeypatch):
+    from assay.bundle import importer
+
+    _two_sources(svc_b)
+    config.set_value("database_previous", db_b.uri)
+    _second_fails(monkeypatch)
+    with pytest.raises(importer.Invalid) as e:
+        importer.import_from(svc, "previous", {"ONE": "new", "TWO": "new"})
+    assert e.value.result["source_archive"] == []
+    [one] = e.value.result["projects"]
+    assert one["src"] == "ONE" and one["source_archived"].startswith("imported into ")
+
+
 def test_from_with_conflicts_points_at_the_file_route(run_cli, db, db_b, svc, svc_b, tmp_path):
     from tests.test_import_apply import _conflicted
 
@@ -131,7 +191,10 @@ def test_from_with_conflicts_points_at_the_file_route(run_cli, db, db_b, svc, sv
     out = run_cli("import", "--from", "previous", "--map", "ACME=ACME", ok=False)
     msg = out["error"]["message"]
     assert "conflicts need decisions, which --from cannot carry" in msg
-    assert "assay import ACME.assay --map ACME=ACME --decisions decisions.json" in msg
+    dry, real = (msg.index("assay import ACME.assay --map ACME=ACME --dry-run"),
+                 msg.index("assay import ACME.assay --map ACME=ACME --decisions decisions.json"))
+    assert msg.index("assay backup --project ACME") < dry < msg.index("decisions.json from") < real
+    assert "conflict ids" in msg and "bundle sha" in msg
     assert _archive(db_b, "ACME")["archived_at"] is None
     # a dry run still shows the conflicts
     assert run_cli("import", "--from", "previous", "--map", "ACME=ACME", "--dry-run")["projects"][0]["conflicts"]

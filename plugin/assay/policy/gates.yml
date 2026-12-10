@@ -88,7 +88,7 @@ profiles:
       - '\bassay["'']?\s+secret\s+(set|forget|env)\b'
       - '\bassay["'']?\s+(db\s+use|backup|restore)\b'
       - '\bassay["'']?\s+import\b(?![^|;&\n]*\s--dry-run(?=\s|$))'
-      - '\bassay["'']?\s+import\b[^|;&\n]*(["''`#]|\$\(|\s--(\s|$))'
+      - '\bassay["'']?\s+import\b[^|;&\n]*(["''`#<>]|\$\(|\s--(\s|$))'
       - '\bassay["'']?\s+(project\s+(archive|unarchive)|mark\s+(dismiss|close|add)|kb\s+(retire|unretire))\b'
       - '\bassay["'']?\s+credential\s+(add|remove)\b'
       - '\bassay["'']?\s+evidence\s+attach\b'

@@ -206,7 +206,7 @@ def test_two_people_import_into_a_shared_database(world, tmp_path):
     # the marks it would record: duplicates, reworded, contradictory, the same rule in two areas, and the tests
     [art_key] = preview["preview_artifacts"]
     art, version = svc.get_artifact(art_key)
-    planned = [r for r in version.data["rows"] if r["action"] == "mark"]
+    planned = version.data["rows"]["mark"]
     assert len(planned) == p["marks"] and p["marks"] >= 5
     assert _archived(two, "WEB") is None
 
@@ -284,9 +284,10 @@ def test_two_people_import_into_a_shared_database(world, tmp_path):
             assert [(r.version, r.title, r.body, r.status) for r in svc.knowledge_history(ids[name])] == \
                 [(r.version, r.title, r.body, r.status) for r in src.knowledge_history(ids[name])], name
     assert len(svc.list_tests("SHOP")) == 5 and len(svc.list_knowledge("SHOP")) == 12
-    # and `--from` refuses what is archived at the source
-    refused = run("import", "--from", "previous", "--map", "WEB=SHOP", ok=False)
-    assert "archived" in refused["error"]["message"]
+    # and `--from` reports what an earlier run imported and archived as already imported (it refuses any other archived
+    # source)
+    again = run("import", "--from", "previous", "--map", "WEB=SHOP")
+    assert [(p["src"], p["status"]) for p in again["projects"]] == [("WEB", "already_imported")]
 
     # ---- the sources are archived; agent commands there refuse ------------------------------------------------------
     config.set_value("database_url", two.uri)
@@ -395,6 +396,41 @@ def test_later_bundle_appends_and_a_conflict_is_decided(world, tmp_path):
     # a file import leaves the source as it was: archiving it is the person's own step
     assert _archived(two, "WEB") is None
     bob.archive_project("WEB", f"imported into {dbswitch.redact(world['a'].uri)} SHOP on {TODAY}")
+
+
+def test_same_prefix_import_writes_no_shadowed_alias(world, tmp_path):
+    """SHOP into SHOP: the incoming SHOP-T3 becomes SHOP-T6, but SHOP-T3 is the target's live key, so no alias is written
+    (it could never be used) and the preview and the artifact say what SHOP-T3 now means."""
+    svc, run, alice, one = world["svc"], world["run"], world["alice"], world["one"]
+    _cut_over(world)
+    alice.unarchive_project("SHOP")
+    _test(alice, "SHOP", "Track a parcel", [("Open the tracking link", "The parcel position is shown")],
+          world["ids1"]["area"])  # Alice's SHOP-T3; the shared SHOP has its own SHOP-T3
+    file = tmp_path / "same.assay"
+    backup(alice, file, ["SHOP"], False)
+    config.set_value("database_url", world["a"].uri)
+
+    dry = run("import", str(file), "--map", "SHOP=SHOP", "--dry-run")
+    p = dry["projects"][0]
+    assert p["renumbered"] == []
+    [s] = p["shadowed"]
+    assert (s["old_key"], s["new_key"], s["existing"]) == ("SHOP-T3", "SHOP-T6", "target")
+    assert "SHOP-T3 in imported text now means the existing SHOP-T3; the imported item is SHOP-T6" in s["summary"]
+    [art_key] = dry["preview_artifacts"]
+    art, version = svc.get_artifact(art_key)
+    assert "SHOP-T3 in imported text now means the existing SHOP-T3" in version.body_md
+    assert version.data["shadowed"] == p["shadowed"]
+
+    done = run("import", str(file), "--map", "SHOP=SHOP")
+    out = done["projects"][0]
+    assert out["status"] == "applied" and out["aliases_written"] == 0 and len(out["shadowed"]) == 1
+    keys = [t.key for t in svc.list_tests("SHOP")]
+    assert keys[-1] == "SHOP-T6" and keys.count("SHOP-T3") == 1
+    with svc.db.connect() as conn:
+        assert conn.execute("select count(*) as n from key_aliases where old_key = 'SHOP-T3'").fetchone()["n"] == 0
+    _art, applied = svc.get_artifact(out["artifact"])
+    assert "SHOP-T3 in imported text now means the existing SHOP-T3" in applied.body_md
+    assert applied.data["shadowed"][0]["new_key"] == "SHOP-T6"
 
 
 def test_project_merged_inside_the_shared_database(world, tmp_path):

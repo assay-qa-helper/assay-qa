@@ -233,8 +233,10 @@ def report(here_db, left_db, active_project: str | None) -> dict:
 
 
 def open_other(which: str) -> Database:
-    """The database `db use local|previous` would switch to, opened without switching and without migrating it.
-    Refused when it is the database in use."""
+    """The database `db use local|previous` would switch to, opened without switching the configuration. The local
+    one is opened with `Database.open`, which starts it and brings its schema up to date (migrates it); a remote
+    previous database is connected to as it is (`Database(url, password)`, no migration). Refused when it is the
+    database in use."""
     if which not in ("local", "previous"):
         raise Invalid("--from must be local or previous")
     cfg = config.load()

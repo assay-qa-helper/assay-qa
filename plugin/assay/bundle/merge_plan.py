@@ -20,7 +20,7 @@ public.
     lifecycle columns differ -> `conflict`.
 
 "Equal" has one definition here: column by column `IS DISTINCT FROM` in SQL, after the user remap (staging) and the
-id remap (this module). `rowhash.row_hash` is not used by the planner.
+id remap (this module); equality is defined only there.
 
 - `_areas`: an incoming area with the key, else the normalised name, of a target area folds onto it (`map` row,
   `id_remap`, references re-pointed and their rows judged again; its revisions and area approvals are `omitted`).
@@ -296,7 +296,8 @@ def _derived_id(seed: str) -> str:
 
 
 def _fresh_ids(conn, staging: Staging, plan: Plan) -> dict[str, str]:
-    """Staged uuid identities that exist in the target table outside the row's target project -> a fresh uuid."""
+    """Staged uuid identities that exist in the target table outside the row's target project -> a fresh uuid. The ids are derived deterministically (md5 of the
+    bundle's id, see `_derived_id`), not random: planning twice gives the same ids."""
     s = _q(staging.schema)
     conn.execute(f"drop table if exists {s}._scope")
     conn.execute(f"create table {s}._scope (side text, tbl text, pid uuid, ident uuid)")
@@ -546,7 +547,10 @@ _KEYED = {"tests": ("T", "test"), "areas": ("A", "area"), "executions": ("E", "e
 def _keys(conn, staging: Staging, plan: Plan) -> None:
     """Every row the import creates takes the target project's prefix and the next seq after the target's highest
     (SHOP-T3 -> WEBSHOP-T58), rewritten in staging; a `renumber` row per key that changes tells the apply step which
-    alias to write. A new project whose key was taken is announced with one `map` row."""
+    alias to write. A new project keeps the incoming numbers where they do not collide. When the old key is a live key
+    of the target project (or becomes one of another imported row) no alias is written, the resolver ranking a live key
+    above an alias: an `omitted` row (alias_shadowed) says what the old key now means. A new project whose key was
+    taken is announced with one `map` row."""
     s = _q(staging.schema)
     prefix = {r.target_id: r.detail["key"] for r in plan.rows if r.table == "projects" and r.target_id}
     for r in [r for r in plan.rows if r.table == "projects" and r.action == "create"
@@ -555,6 +559,7 @@ def _keys(conn, staging: Staging, plan: Plan) -> None:
                          f"project key {r.detail['source_key']} is taken: the new project is {r.detail['key']}",
                          detail={"old_key": r.detail["source_key"], "new_key": r.detail["key"], "kind": "project"}))
     taken = _claim_aliases(conn, staging, plan)
+    new_pids = {r.target_id for r in plan.rows if r.table == "projects" and r.action == "create"}
     moved: dict[tuple[str, str, str], str] = {}  # (project, kind, old key) -> the key it now has
     for table, (letter, kind) in _KEYED.items():
         created = {r.target_id: r for r in plan.rows if r.table == table and r.action == "create"}
@@ -562,29 +567,61 @@ def _keys(conn, staging: Staging, plan: Plan) -> None:
             continue
         rows = conn.execute(f"select id::text as id, project_id::text as pid, key, seq from {s}.{_q(table)} "
                             "where id = any(%s::uuid[]) order by project_id, seq, id", (list(created),)).fetchall()
-        nxt: dict[str, int] = {}
+        by_pid: dict[str, list[dict]] = {}
         for r in rows:
-            pid = r["pid"]
-            if pid not in nxt:
-                nxt[pid] = conn.execute(f"select coalesce(max(seq), 0) as n from public.{_q(table)} "
-                                        "where project_id = %s", (pid,)).fetchone()["n"]
-            nxt[pid] += 1
-            seq, key = nxt[pid], f"{prefix[pid]}-{letter}{nxt[pid]}"
-            conn.execute(f"update {s}.{_q(table)} set key = %s, seq = %s where project_id = %s and id = %s",
-                         (key, seq, pid, r["id"]))
-            created[r["id"]].detail = {**created[r["id"]].detail, "key": key, "seq": seq, "old_key": r["key"]}
-            if key == r["key"]:
+            by_pid.setdefault(r["pid"], []).append(r)
+        changed: list[tuple[str, dict, str]] = []  # (project, staged row, its final key)
+        final_keys: dict[str, set[str]] = {}
+        for pid, group in by_pid.items():
+            pub = conn.execute(f"select coalesce(max(seq), 0) as n from public.{_q(table)} where project_id = %s",
+                               (pid,)).fetchone()["n"]
+            seqs: dict[str, int] = {}
+            if pid in new_pids:  # a new project: the incoming numbers stay where they do not collide
+                used: set[int] = set()
+                for r in group:
+                    if r["seq"] is not None and r["seq"] > pub and r["seq"] not in used:
+                        seqs[r["id"]] = r["seq"]
+                        used.add(r["seq"])
+                top = max(used | {pub})
+                for r in group:
+                    if r["id"] not in seqs:
+                        top += 1
+                        seqs[r["id"]] = top
+            else:
+                for n, r in enumerate(group, pub + 1):
+                    seqs[r["id"]] = n
+            for r in group:
+                seq, key = seqs[r["id"]], f"{prefix[pid]}-{letter}{seqs[r['id']]}"
+                conn.execute(f"update {s}.{_q(table)} set key = %s, seq = %s where project_id = %s and id = %s",
+                             (key, seq, pid, r["id"]))
+                created[r["id"]].detail = {**created[r["id"]].detail, "key": key, "seq": seq, "old_key": r["key"]}
+                final_keys.setdefault(pid, set()).add(key)
+                if key != r["key"]:
+                    changed.append((pid, r, key))
+        live: dict[str, set[str]] = {}
+        for pid, r, key in changed:
+            if pid not in live:
+                live[pid] = {x["key"] for x in conn.execute(
+                    f"select key from public.{_q(table)} where project_id = %s", (pid,)).fetchall()}
+            old = r["key"]
+            moved[(pid, kind, old)] = key
+            where = "target" if old in live[pid] else "imported" if old in final_keys[pid] else None
+            if where:  # the live key outranks an alias: the old key keeps naming the item that has it
+                names = "the existing" if where == "target" else "the imported"
+                plan.add(PlanRow("omitted", "key_aliases", f"{kind}:{old}", None,
+                                 f"{old} in imported text now means {names} {old}; the imported item is {key}",
+                                 detail={"reason": "alias_shadowed", "old_key": old, "new_key": key, "kind": kind,
+                                         "existing": where}))
                 continue
-            moved[(pid, kind, r["key"])] = key
-            if (pid, kind, r["key"]) in taken:  # the old key already points somewhere: that alias stays
-                plan.add(PlanRow("omitted", "key_aliases", f"{kind}:{r['key']}", None,
-                                 f"alias {r['key']} not written: it already points elsewhere",
-                                 detail={"reason": "alias_taken", "key": r["key"], "kind": kind, "new_key": key}))
+            if (pid, kind, old) in taken:  # the old key already points somewhere: that alias stays
+                plan.add(PlanRow("omitted", "key_aliases", f"{kind}:{old}", None,
+                                 f"alias {old} not written: it already points elsewhere",
+                                 detail={"reason": "alias_taken", "key": old, "kind": kind, "new_key": key}))
                 continue
-            taken.add((pid, kind, r["key"]))
-            plan.add(PlanRow("renumber", "key_aliases", f"{kind}:{r['key']}", key,
-                             f"{kind} {r['key']} becomes {key}",
-                             detail={"old_key": r["key"], "new_key": key, "kind": kind}))
+            taken.add((pid, kind, old))
+            plan.add(PlanRow("renumber", "key_aliases", f"{kind}:{old}", key,
+                             f"{kind} {old} becomes {key}",
+                             detail={"old_key": old, "new_key": key, "kind": kind}))
     # aliases the bundle carries point at the final key, not at a key that was just renumbered
     for a in conn.execute(f"select id::text as id, project_id::text as pid, kind, new_key from {s}.key_aliases").fetchall():
         row = plan.row("key_aliases", a["id"])

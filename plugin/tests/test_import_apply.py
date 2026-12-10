@@ -3,14 +3,15 @@ from __future__ import annotations
 
 import json
 
+import psycopg
 import pytest
 
 from assay.bundle import importer, merge_apply
 from assay.bundle.restore import restore
-from assay.errors import Invalid
+from assay.errors import Invalid, NotFound
 from assay.storage import registry
-from tests.test_merge_plan import (_insert, _mk, _no_leftover_schemas, _pid, _public_digest, make_bundle,  # noqa: F401
-                                   svc_b)
+from tests.test_merge_plan import (_insert, _mk, _no_leftover_schemas, _pid, _plan, _public_digest,  # noqa: F401
+                                   make_bundle, svc_b)
 from tests.test_merge_plan_knowledge import _file, _item, _pid_of, _question, _rev, _test
 
 
@@ -430,6 +431,27 @@ def test_refusal_in_a_later_project_reports_the_committed_ones(db, svc, svc_b, t
     assert [(p["src"], p["status"]) for p in e.value.result["projects"]] == [("ACME", "applied")]
 
 
+@pytest.mark.parametrize("make", [lambda: NotFound("project gone"), lambda: psycopg.OperationalError("connection lost"),
+                                  lambda: RuntimeError("boom")])
+def test_any_failure_in_a_later_project_keeps_the_committed_list(db, svc, svc_b, tmp_path, monkeypatch, make):
+    file = _two_projects(svc_b, tmp_path)
+    real = merge_apply.apply_plan
+
+    def fail(*args, **kwargs):
+        if kwargs["project"] == "BETA":
+            raise make()
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(merge_apply, "apply_plan", fail)
+    expected = type(make())
+    with pytest.raises(expected) as e:
+        importer.import_bundle(svc, file, {"ACME": "new", "BETA": "new"}, False, None)
+    assert type(e.value) is expected  # the original type
+    assert [(p["src"], p["status"]) for p in e.value.result["projects"]] == [("ACME", "applied")]
+    if expected is NotFound:
+        assert "project gone" in str(e.value) and "projects imported before it stay imported: ACME -> ACME" in str(e.value)
+
+
 def test_bundle_changed_mid_run_refused(db, svc, svc_b, tmp_path, monkeypatch):
     from dataclasses import replace
 
@@ -487,15 +509,34 @@ def test_cross_project_ref_follows_the_fresh_id(db, svc, svc_b, tmp_path):
     assert [(r["f"], r["t"]) for r in refs] == [(acme_rule, beta_rule)]
 
 
+def test_import_artifacts_keep_counts_and_capped_rows(db, svc, svc_b, tmp_path, monkeypatch):
+    """Per-table counts by action always; full rows only for conflict, mark, renumber, omitted and append, each list cut
+    at the cap with the number left out."""
+    monkeypatch.setattr(merge_apply, "ROW_CAP", 2)
+    src = _mk(svc_b, "ACME")
+    for seq in (1, 2, 3):
+        _insert(svc_b, "tests", project_id=src, key=f"ACME-T{seq}", seq=seq, origin="story")
+    web = _mk(svc, "WEBSHOP")
+    file = _file(svc_b, tmp_path, ["ACME"], "acme.assay")
+    dry = importer.import_bundle(svc, file, {"ACME": "WEBSHOP"}, True, None)
+    done = importer.import_bundle(svc, file, {"ACME": "WEBSHOP"}, False, None)
+    assert dry["projects"][0]["tables"]["tests"] == {"create": 3}
+    for kind in ("import_preview", "import_applied"):
+        data = _artifact(db, web, kind)[0]["data"]
+        assert data["tables"]["tests"] == {"create": 3} and "create" not in data["rows"]
+        assert [r["detail"]["old_key"] for r in data["rows"]["renumber"]] == ["ACME-T1", "ACME-T2"]
+        assert data["rows_more"] == {"renumber": 1}
+    assert done["projects"][0]["aliases_written"] == 3  # the cap trims the record, not the import
+
+
 def test_preview_ids_are_the_applied_ids(db, svc, svc_b, tmp_path):
     """Fresh ids are deterministic: the preview's planned ids are the ids the import writes."""
     _item(svc_b, _mk(svc_b, "ACME"), "Coupons", "two coupons per order")
     file = _file(svc_b, tmp_path, ["ACME"], "acme.assay")
     restore(svc, file)  # its rows exist here, in ACME: into WEBSHOP they get fresh ids
     web = _mk(svc, "WEBSHOP")
-    importer.import_bundle(svc, file, {"ACME": "WEBSHOP"}, True, None)
-    preview = _artifact(db, web, "import_preview")[0]["data"]["rows"]
-    planned = {r["target_id"] for r in preview if r["table"] == "knowledge_items" and r["action"] == "create"}
+    plan, _staged = _plan(db, file, {"ACME": "WEBSHOP"})
+    planned = {r.target_id for r in plan.rows if r.table == "knowledge_items" and r.action == "create"}
     importer.import_bundle(svc, file, {"ACME": "WEBSHOP"}, False, None)
     with db.connect() as conn:
         written = {r["id"] for r in conn.execute("select id::text as id from knowledge_items where project_id = %s",
@@ -636,7 +677,7 @@ def test_diverged_confirmed_intermediate_never_current(db, svc, svc_b, tmp_path)
         assert str(conn.execute("select resolved_revision_id from questions where id = %s",
                                 (q,)).fetchone()["resolved_revision_id"]) == s3
     data = _artifact(db, _pid(db, "ACME"), "import_applied")[0]["data"]
-    skipped = [s for r in data["rows"] if r["detail"].get("as_pending") for s in r["detail"]["skipped"]]
+    skipped = [s for r in data["rows"]["append"] if r["detail"].get("as_pending") for s in r["detail"]["skipped"]]
     assert [(s["id"], s["body"]) for s in skipped] == [(s2, "Source: two coupons per order.")]
 
 

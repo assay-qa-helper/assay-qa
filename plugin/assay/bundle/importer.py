@@ -21,8 +21,8 @@
 """
 from __future__ import annotations
 
+import re
 import tempfile
-from dataclasses import asdict
 from datetime import date
 from pathlib import Path
 
@@ -31,7 +31,7 @@ import psycopg
 from assay.bundle import merge_apply, staging
 from assay.bundle.merge_plan import NEW, _check_mapping, build_plan
 from assay.bundle.restore import verify_and_open
-from assay.errors import Invalid, NotFound
+from assay.errors import Invalid, NotFound, QAError
 
 
 def _already_imported(conn, sha: str, project: dict, dst: str) -> dict | None:
@@ -145,7 +145,7 @@ def import_bundle(svc, file, mapping: dict[str, str], dry_run: bool = False, dec
                 s = previews[p["key"]]
                 data = {"bundle_sha": sha, "source_project": {"key": p["key"], "uid": p["uid"]}, "project": key,
                         "mapping": mapping[p["key"]], **s, "decisions": decisions,
-                        "rows": [asdict(r) for r in rows[p["key"]]]}
+                        **merge_apply.artifact_rows(rows[p["key"]])}
                 title = f"Import preview: {p['key']} into {key}"
                 result["preview_artifacts"].append(svc._write_import_artifact(
                     conn, pid, "import_preview", title, merge_apply.body_md(title, key, s), data))
@@ -184,10 +184,11 @@ def import_bundle(svc, file, mapping: dict[str, str], dry_run: bool = False, dec
                     if arch:
                         out["source_archive"] = arch
                 staging.drop(conn, st)
-        except (Invalid, psycopg.errors.Error) as exc:
-            if isinstance(exc, psycopg.OperationalError):
+        except Exception as exc:
+            stopped = _stopped(exc, p["key"], dst, result)
+            if stopped is exc:
                 raise
-            raise _stopped(exc, p["key"], dst, result) from None
+            raise stopped from None
         effective[p["key"]] = out["dst"]
         result["projects"].append({"src": p["key"], "status": "applied", **out})
         if after_project:
@@ -233,14 +234,25 @@ def import_from(svc, which: str, mapping: dict[str, str], dry_run: bool = False,
         raise Invalid(_file_route(mapping, "conflict decisions are not supported, --from cannot carry them"))
     other = dbswitch.open_other(which)
     src = Service.for_local_user(other, svc.actor.name)
+    target = dbswitch.redact(svc.db.uri)
+    earlier_run: dict[str, dict] = {}  # mapped projects an earlier run of this command imported and archived
     with other.connect() as conn:
         for key in mapping:
             r = conn.execute("select archived_at, archive_note from projects where key = %s", (key,)).fetchone()
             if r is None:
                 raise NotFound(f"project {key} does not exist in the {which} database")
             if r["archived_at"] is not None:
-                raise Invalid(f"project {key} is archived in the {which} database ({r['archive_note'] or 'no note'}): "
-                              "it was imported already, or was retired")
+                note = r["archive_note"] or ""
+                m = re.match(rf"imported into {re.escape(target)} (\S+) on \S+$", note)
+                if m is None:
+                    raise Invalid(f"project {key} is archived in the {which} database ({note or 'no note'}): "
+                                  "it was imported already, or was retired")
+                earlier_run[key] = {"src": key, "dst": m.group(1), "status": "already_imported",
+                                    "detail": f"already imported by an earlier run ({note})"}
+        mapping = {k: v for k, v in mapping.items() if k not in earlier_run}
+        if not mapping:
+            return {"bundle_sha": None, "dry_run": dry_run, "projects": [earlier_run[k] for k in sorted(earlier_run)],
+                    "preview_artifacts": [], "from": which, **({} if dry_run else {"source_archive": []})}
         uids = {r["key"]: r["uid"] for r in conn.execute(
             "select key, uid from projects where key = any(%s)", (sorted(mapping),)).fetchall()}
     # a source project this database already took in (by file, or by an earlier run) must not come in again as a new
@@ -261,7 +273,6 @@ def import_from(svc, which: str, mapping: dict[str, str], dry_run: bool = False,
     with tempfile.TemporaryDirectory(prefix="assay-import-") as tmp:
         file = Path(tmp) / "from.assay"
         backup(src, file, sorted(mapping), False)
-        target = dbswitch.redact(svc.db.uri)
         today = date.today().isoformat()
         failures: list[dict] = []
 
@@ -276,8 +287,16 @@ def import_from(svc, which: str, mapping: dict[str, str], dry_run: bool = False,
                                  "hint": f"assay db use previous && assay project archive {p['src']} --note \"{note}\""})
 
         hint = _file_route(mapping, "conflicts need decisions, which --from cannot carry")
-        result = import_bundle(svc, file, mapping, dry_run, None, archive_merged=False,
-                               after_project=None if dry_run else archive_source, conflict_hint=hint)
+        try:
+            result = import_bundle(svc, file, mapping, dry_run, None, archive_merged=False,
+                                   after_project=None if dry_run else archive_source, conflict_hint=hint)
+        except Exception as exc:  # the projects committed before the failure keep their source archive report
+            partial = getattr(exc, "result", None)
+            if isinstance(partial, dict) and not dry_run:
+                partial["projects"] = [*earlier_run.values(), *partial["projects"]]
+                partial["source_archive"] = failures
+            raise
+    result["projects"] = [*earlier_run.values(), *result["projects"]]
     result["from"] = which
     if not dry_run:
         result["source_archive"] = failures
@@ -286,9 +305,11 @@ def import_from(svc, which: str, mapping: dict[str, str], dry_run: bool = False,
 
 def _file_route(mapping: dict[str, str], why: str) -> str:
     s, d = next(iter(sorted(mapping.items())), ("SRC", "DST"))
-    return (f"{why}; export the source and import the file: assay db use previous && assay backup --project {s} "
-            f"--out {s}.assay && assay db use previous && assay import {s}.assay --map {s}={d} --decisions "
-            f"decisions.json - then archive {s} in the source database by hand")
+    return (f"{why}; go by file: export the source (assay db use previous && assay backup --project {s} --out "
+            f"{s}.assay), switch back (assay db use previous), preview to get the conflict ids and the bundle sha "
+            f"(assay import {s}.assay --map {s}={d} --dry-run), write decisions.json from them, then import "
+            f"(assay import {s}.assay --map {s}={d} --decisions decisions.json) and archive {s} in the source "
+            f"database by hand")
 
 
 def _skipped(src: str, dst: str, done: dict) -> dict:
@@ -300,16 +321,23 @@ def _skipped(src: str, dst: str, done: dict) -> dict:
             "detail": detail}
 
 
-def _stopped(exc: Exception, src: str, dst: str, result: dict) -> Invalid:
-    """The refusal of one project's transaction, naming the projects committed before it; `.result` carries their
-    results."""
+def _stopped(exc: Exception, src: str, dst: str, result: dict) -> Exception:
+    """The failure of one project's transaction, carrying the results of the projects committed before it on `.result`.
+    A refusal (`Invalid`) or a database error becomes an `Invalid` naming them; any other error (NotFound, a lost
+    connection, a bug) is returned as it is, its own type kept, with the list added to the message of an Assay error."""
+    committed = [f"{r['src']} -> {r['dst']}" for r in result["projects"] if r["status"] == "applied"]
+    stay = (f"projects imported before it stay imported: {', '.join(committed)}" if committed
+            else "no project of this bundle was imported before it")
+    if isinstance(exc, psycopg.OperationalError) or not isinstance(exc, (Invalid, psycopg.errors.Error)):
+        if isinstance(exc, QAError):
+            exc.message = f"{exc.message} ({stay})"
+            exc.args = (exc.message,)
+        exc.result = result
+        return exc
     if isinstance(exc, psycopg.errors.Error):
         msg = "import refused by the database: " + ((exc.diag.message_primary if exc.diag else None) or str(exc))
     else:
         msg = str(exc)
-    committed = [f"{r['src']} -> {r['dst']}" for r in result["projects"] if r["status"] == "applied"]
-    stay = (f"projects imported before it stay imported: {', '.join(committed)}" if committed
-            else "no project of this bundle was imported before it")
     into = f"{src} (new)" if dst == NEW else dst
     err = Invalid(f"{msg}; nothing was imported into {into} ({stay})")
     err.result = result

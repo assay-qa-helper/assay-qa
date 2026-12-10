@@ -277,9 +277,30 @@ def summary(rows: list[PlanRow], decisions: dict[str, str] | None = None) -> dic
         "renumbered": [{"kind": r.detail["kind"], "old_key": r.detail["old_key"], "new_key": r.detail["new_key"]}
                        for r in rows if r.action == "renumber"],
         "marks": sum(1 for r in rows if r.action == "mark"),
+        "shadowed": [{"kind": r.detail["kind"], "old_key": r.detail["old_key"], "new_key": r.detail["new_key"],
+                      "existing": r.detail["existing"], "summary": r.summary}
+                     for r in rows if r.action == "omitted" and r.detail.get("reason") == "alias_shadowed"],
         "omitted": [{"table": r.table, "id": r.id, "summary": r.summary, "reason": r.detail.get("reason")}
                     for r in rows if r.action == "omitted"],
     }
+
+
+ROW_CAP = 500  # rows per action kept in full in an import artifact
+_FULL_ROWS = ("conflict", "mark", "renumber", "omitted", "append")
+
+
+def artifact_rows(rows: list[PlanRow]) -> dict:
+    """What an import artifact keeps of the plan's rows: the counts by table and action are in the summary; the rows
+    themselves in full only for the actions a person has to look at (conflict, mark, renumber, omitted, append), each
+    list cut at `ROW_CAP` with the number left out in `rows_more`."""
+    out, more = {}, {}
+    for action in _FULL_ROWS:
+        picked = [r for r in rows if r.action == action]
+        if picked:
+            out[action] = [asdict(r) for r in picked[:ROW_CAP]]
+        if len(picked) > ROW_CAP:
+            more[action] = len(picked) - ROW_CAP
+    return {"rows": out, "rows_more": more}
 
 
 def body_md(title: str, project_key: str, s: dict, extra: list[str] = ()) -> str:
@@ -291,9 +312,13 @@ def body_md(title: str, project_key: str, s: dict, extra: list[str] = ()) -> str
     if s["renumbered"]:
         lines += ["", "## Renumbered keys", ""]
         lines += [f"- {r['old_key']} -> {r['new_key']}" for r in s["renumbered"]]
-    if s["omitted"]:
+    if s["shadowed"]:
+        lines += ["", "## Old keys that now mean another item (no alias written)", ""]
+        lines += [f"- {x['summary']}" for x in s["shadowed"]]
+    rest = [o for o in s["omitted"] if o["reason"] != "alias_shadowed"]
+    if rest:
         lines += ["", "## Not imported", ""]
-        lines += [f"- {o['summary']}" for o in s["omitted"]]
+        lines += [f"- {o['summary']}" for o in rest]
     lines += list(extra)
     return "\n".join(lines) + "\n"
 
@@ -479,7 +504,7 @@ def apply_plan(svc, conn, staging: Staging, plan: Plan, decisions: dict[str, str
     data = {"bundle_sha": staging.bundle_sha, "source_project": {"key": project, "uid": str(src["uid"])},
             "project": key, "mapping": plan.mapping.get(project), **s, "decisions": mine_decisions,
             "overwritten": overwritten, "kept": kept, "outcome": outcome,
-            "rows": [asdict(r) for r in mine + groups.get(None, [])]}
+            **artifact_rows(mine + groups.get(None, []))}
     extra = ["", "## Outcome", "", f"- rows inserted: {sum(inserted.values())}", f"- aliases written: {aliases}",
              f"- marks written: {marks}", f"- conflicts overwritten (take_incoming): {len(overwritten)}",
              f"- conflicts kept (keep_target): {len(kept)}"]

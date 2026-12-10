@@ -550,6 +550,52 @@ def test_alias_taken_by_bundle_alias_wins(db, svc, svc_b, tmp_path):
     assert [r.detail["key"] for r in plan.rows if r.detail.get("reason") == "alias_taken"] == ["SHOP-T3"]
 
 
+def test_same_prefix_old_key_live_in_target_is_not_aliased(db, svc, svc_b, tmp_path):
+    """SHOP into SHOP: the live exact key outranks an alias, so an alias SHOP-T1 -> SHOP-T6 would never be used (every old
+    key would silently name the target's item). No alias; an `omitted` row says what the old key now means."""
+    src = _mk(svc_b, "SHOP")
+    for seq in (1, 2):
+        _insert(svc_b, "tests", project_id=src, key=f"SHOP-T{seq}", seq=seq, origin="story")
+    tgt = _mk(svc, "SHOP")
+    for seq in (1, 2, 3, 4, 5):
+        _insert(svc, "tests", project_id=tgt, key=f"SHOP-T{seq}", seq=seq, origin="story")
+    file, _m = _bundle(svc_b, tmp_path, ["SHOP"])
+    plan, _ = _plan(db, file, {"SHOP": "SHOP"})
+    assert _renumbers(plan, "test") == {}
+    shadowed = sorted((r.detail["old_key"], r.detail["new_key"]) for r in plan.rows
+                      if r.action == "omitted" and r.detail.get("reason") == "alias_shadowed")
+    assert shadowed == [("SHOP-T1", "SHOP-T6"), ("SHOP-T2", "SHOP-T7")]
+    row = next(r for r in plan.rows if r.detail.get("reason") == "alias_shadowed")
+    assert row.table == "key_aliases" and row.detail["existing"] == "target" and row.detail["kind"] == "test"
+    assert "SHOP-T1 in imported text now means the existing SHOP-T1; the imported item is SHOP-T6" in row.summary
+
+
+def test_old_key_that_becomes_another_imported_key_is_shadowed(db, svc, svc_b, tmp_path):
+    src = _mk(svc_b, "SHOP")
+    for seq in (3, 6):
+        _insert(svc_b, "tests", project_id=src, key=f"SHOP-T{seq}", seq=seq, origin="story")
+    tgt = _mk(svc, "SHOP")
+    for seq in (1, 2, 3, 4, 5):
+        _insert(svc, "tests", project_id=tgt, key=f"SHOP-T{seq}", seq=seq, origin="story")
+    file, _m = _bundle(svc_b, tmp_path, ["SHOP"])
+    plan, _ = _plan(db, file, {"SHOP": "SHOP"})
+    # SHOP-T3 -> SHOP-T6 (shadowed by the live SHOP-T3); SHOP-T6 -> SHOP-T7 (SHOP-T6 is now the imported first item)
+    assert _renumbers(plan, "test") == {}
+    got = {r.detail["old_key"]: (r.detail["new_key"], r.detail["existing"]) for r in plan.rows
+           if r.detail.get("reason") == "alias_shadowed"}
+    assert got == {"SHOP-T3": ("SHOP-T6", "target"), "SHOP-T6": ("SHOP-T7", "imported")}
+
+
+def test_new_project_keeps_incoming_seqs(db, svc, svc_b, tmp_path):
+    src = _mk(svc_b, "SHOP")
+    for seq in (3, 7):
+        _insert(svc_b, "tests", project_id=src, key=f"SHOP-T{seq}", seq=seq, origin="story")
+    file, _m = _bundle(svc_b, tmp_path, ["SHOP"])
+    plan, staged = _plan(db, file, {"SHOP": "new"})
+    assert sorted((r["key"], r["seq"]) for r in staged["tests"]) == [("SHOP-T3", 3), ("SHOP-T7", 7)]
+    assert _renumbers(plan, "test") == {}
+
+
 def test_two_sources_folding_onto_one_dedupe_citations(db, svc, svc_b, tmp_path):
     src = _mk(svc_b, "ACME")
     u = svc_b.actor.id

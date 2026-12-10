@@ -101,7 +101,12 @@ mark for you to resolve later.
    exists; several sources can map to one project: `--map A=ACME --map B=ACME`). The preview lists, per kind of row,
    what would be created, what is already there, which areas fold onto the same-key or same-name area (the target's
    name and policy stay), which keys are renumbered, which pairs would be marked, what is left out and every conflict.
-   The target gets an `import_preview` artifact (the UI shows it as tables); nothing else is written.
+   Mapped onto an existing project, the target gets an `import_preview` artifact (the UI shows it as tables) with the
+   counts per table and the rows that need a look (conflicts, marks, renumbered keys, left-out rows, appended
+   revisions; long lists are cut with an "N more" count) and nothing else is written. With `=new` the project does not
+   exist yet, so the preview is only printed and nothing is saved. When the incoming project has the same key as the
+   target (`--map SHOP=SHOP`), an old key that is also a live key there (SHOP-T1) is not given an alias: the preview
+   lists it ("SHOP-T1 in imported text now means the existing SHOP-T1; the imported item is SHOP-T6").
 4. **Import.** The same command without `--dry-run`: one transaction per project, in dependency order. A key that is
    taken is renumbered with an alias, so old keys still work (commands print `OLD is now NEW`, UI pages and text
    links follow them). Rules that repeat, reword or contradict each other all stay, unchanged and still confirmed, and

@@ -129,6 +129,14 @@ def test_subagent_cannot_approve_or_post_artifacts_or_link_bugs():
     assert decide(bash("assay artifact save --session ACME-W1 --kind note --title T --file f.md", **SUB)).allow
 
 
+def test_subagent_import_dry_run_flag_cannot_be_faked_by_redirect_or_heredoc():
+    assert decide(bash("assay import x.assay --map A=B --dry-run", **SUB)).allow
+    for cmd in ("assay import x.assay --map A=B > --dry-run", "assay import x.assay --map A=B << --dry-run",
+                "assay import x.assay --map A=B < --dry-run", "assay import x.assay --map A=B >--dry-run"):
+        assert not decide(bash(cmd, **SUB)).allow, cmd
+        assert decide(bash(cmd)).allow, cmd
+
+
 @pytest.mark.parametrize("tool", ["mcp__plugin_atlassian_atlassian__createConfluenceContent",
                                   "mcp__atlassian__updateConfluenceContent"])
 def test_confluence_writes_denied_to_subagents_not_main(tool):

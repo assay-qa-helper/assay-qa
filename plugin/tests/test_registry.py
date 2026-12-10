@@ -267,3 +267,35 @@ def test_lifecycle_columns_are_real_and_only_on_append_only(db):
         content = registry.content_columns(conn, "knowledge_revisions")
         assert "body" in content and "title" in content and "status" not in content and "decided_at" not in content
         assert registry.content_columns(conn, "sources") == registry.compare_columns(conn, "sources")
+
+
+def _update_texts(source: str, table: str) -> list[str]:
+    """The SET clauses of every UPDATE of `table` (and every ON CONFLICT ... DO UPDATE of an insert into it) in `source`."""
+    import re
+
+    out = []
+    for m in re.finditer(rf"(?is)\bupdate\s+(?:public\.)?{table}\b(.*?)(?:\bwhere\b|\"\"\"|\breturning\b)", source):
+        out.append(m.group(1))
+    for m in re.finditer(rf"(?is)\binsert\s+into\s+(?:public\.)?{table}\b.*?\bon\s+conflict\b(.*?)(?:\"\"\"|\breturning\b|;)",
+                         source):
+        out.append(m.group(1))
+    return out
+
+
+def test_every_lifecycle_column_is_written_by_some_service_statement():
+    """Guard: a lifecycle column (the part of an append-only row an import compares as 'how it went') that no UPDATE or
+    upsert in the service ever sets is dead weight, or the registry names the wrong column."""
+    import re
+    from pathlib import Path
+
+    import assay.service
+
+    source = "\n".join(p.read_text() for p in sorted(Path(assay.service.__file__).parent.rglob("*.py")))
+    missing = []
+    for name, t in registry.TABLES.items():
+        texts = _update_texts(source, name) if t.lifecycle else []
+        assert texts or not t.lifecycle, f"{name} has lifecycle columns but no UPDATE of it was found in the service"
+        for c in t.lifecycle:
+            if not any(re.search(rf"\b{c}\b", x) for x in texts):
+                missing.append(f"{name}.{c}")
+    assert not missing, f"lifecycle columns that no service UPDATE or upsert sets: {missing}"
