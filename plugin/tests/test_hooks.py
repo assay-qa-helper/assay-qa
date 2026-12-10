@@ -945,3 +945,17 @@ def test_status_line_shows_mode(svc, project, monkeypatch):
     monkeypatch.setattr(config, "load", lambda: cfg)
     line = hooks._status_line()
     assert "database ok (remote 127.0.0.1:5544)" in line and "s3cret" not in line and "qa@" not in line
+
+
+def test_test_reviewer_cannot_propose_revise_or_open_questions():
+    _bound("tr1", "test-reviewer")
+    _bound("ta1", "tech-analyst")
+    rev = dict(agent_id="tr1", agent_type="assay:test-reviewer")
+    for cmd in ("assay kb propose domain_rule T --body-file x", "assay kb revise ITEM --base-version 1 --title t",
+                'assay question open "why?"', '"${CLAUDE_PLUGIN_ROOT}/bin/assay" question open x'):
+        assert not decide(bash(cmd, **rev)).allow, cmd
+    for cmd in ("assay mark list", "assay mark show M1", "assay question list", "assay kb list",
+                "assay mark relabel M1 --contradiction --reason-file r.txt"):
+        assert decide(bash(cmd, **rev)).allow, cmd
+    # other agents are unchanged
+    assert decide(bash("assay question open x", agent_id="ta1", agent_type="assay:tech-analyst")).allow

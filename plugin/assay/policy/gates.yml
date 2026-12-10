@@ -113,7 +113,11 @@ profiles:
 
   test-reviewer:
     deny_tools: [$browser, Agent]
-    deny_bash: [$browser, $secret_fill, $flag_set]
+    deny_bash:
+      - $browser
+      - $secret_fill
+      - $flag_set
+      - '\bassay["'']?\s+(kb\s+(propose|revise)|question\s+open)\b'
 
   analyst:
     deny_tools: [$browser, Agent]

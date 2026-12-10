@@ -8,7 +8,7 @@ from assay.errors import Invalid
 from assay.models import RefTarget, Step
 
 RULE = "A notebook title may not be longer than 80 characters and may not be empty when saving a notebook"
-QUOTED = "A says 'Title length' and B says 'Title limit'"
+QUOTED = "A says 'A notebook title may not be longer than 80 characters'; B says 'empty when saving a notebook today'"
 SUB = {"agent_id": "a1", "agent_type": "general-purpose"}
 
 
@@ -75,29 +75,56 @@ def test_relabel_needs_reason(svc, db, project):
     assert row["status"] == "open"
 
 
-def test_relabel_reason_must_quote_both_items(svc, db, project):
-    a, b = _pair(svc)
+def _conflict_pair(svc, db, a_body="Users can delete any notebook they own", b_body="Users can't delete a notebook once it is shared"):
+    a = _item(svc, "Delete allowed", a_body)
+    b = _item(svc, "Delete refused", b_body)
     _record(svc, db, a.item_id, b.item_id)
-    mid = svc.list_pair_marks("ACME")[0]["id"]
+    return svc.list_pair_marks("ACME")[-1]["id"], a, b
+
+
+def test_relabel_reason_must_quote_both_items(svc, db, project):
+    mid, a, b = _conflict_pair(svc, db)
     bad = [
-        "they conflict",                                             # no quotes
-        "A says 'Title length'",                                     # one passage
-        "A says 'Title length' and B says 'invented words here'",    # not in either item
-        "A says 'Title length' and B says 'title limit'",            # case differs
+        "they conflict",                                                           # no quotes
+        "A says 'Users can delete any notebook'",                                  # one passage
+        "A says 'Users can delete any notebook' and B says 'invented words here'",  # not in either item
+        "A says 'Users can delete any notebook' and B says 'users can\'t delete'",  # case differs
+        "A says 'Users can delete any notebook' and again 'any notebook they own'",  # both from A only
+        "A says 'Delete allowed' and B says 'Delete refused'",                     # titles only, no body text
     ]
     for reason in bad:
-        with pytest.raises(Invalid, match="quot|verbatim|found"):
+        with pytest.raises(Invalid, match="quot|verbatim|found|both"):
             svc.relabel_pair_mark(mid, reason)
-    # both passages from the same item only: refused, names the missing side
-    with pytest.raises(Invalid, match="both|each"):
-        svc.relabel_pair_mark(mid, "A says 'Title length' and again 'Title length'")
     assert svc.show_pair_mark(mid)["label"] == "possible_duplicate"
-    # whitespace collapses; double and typographic quotes are accepted
-    out = svc.relabel_pair_mark(mid, 'A says \u201cTitle   length\u201d; B says "Title\nlimit"')
+    out = svc.relabel_pair_mark(mid, 'A says \u201cUsers   can delete\u201d; B says "delete a\nnotebook once"')
     assert out["label"] == "possible_contradiction"
 
 
-def test_relabel_quotes_tests_title_and_steps(svc, db, project):
+def test_relabel_accepts_apostrophes_inside_quotes(svc, db, project):
+    mid, a, b = _conflict_pair(svc, db, "Only the user's notebook may be shared", "Users can't delete a notebook")
+    out = svc.relabel_pair_mark(mid, "A says 'the user's notebook may be shared'; B says 'Users can't delete a notebook'")
+    assert out["label"] == "possible_contradiction"
+    mid2, *_ = _conflict_pair(svc, db, "Admins can't edit the user's notebook now", "Admins can edit every notebook now")
+    assert svc.relabel_pair_mark(mid2, "A: 'Admins can't edit the user's notebook'; B: 'Admins can edit every notebook'")
+
+
+def test_relabel_error_states_minimum_length(svc, db, project):
+    mid, *_ = _conflict_pair(svc, db)
+    with pytest.raises(Invalid, match="at least 4 characters"):
+        svc.relabel_pair_mark(mid, "A allows 'any' and B refuses '80'")
+    with pytest.raises(Invalid, match="at least 4 characters"):
+        svc.relabel_pair_mark(mid, "A says 'Users can delete any notebook'")
+
+
+def test_show_mark_has_both_bodies(svc, db, project):
+    mid, a, b = _conflict_pair(svc, db)
+    shown = svc.show_pair_mark(mid)
+    assert {shown["a_body"], shown["b_body"]} == {"Users can delete any notebook they own",
+                                                  "Users can't delete a notebook once it is shared"}
+    assert "a_body" not in svc.list_pair_marks("ACME")[0]
+
+
+def test_relabel_quotes_tests_steps_not_titles(svc, db, project):
     t1 = svc.draft_test("ACME", "Pay one", "", [Step("Press the pay button", "Order is paid")], story_ref="ACME-1")
     t2 = svc.draft_test("ACME", "Pay two", "", [Step("Press the pay button", "Order stays open")], story_ref="ACME-1")
     with db.connect() as conn:
@@ -105,10 +132,24 @@ def test_relabel_quotes_tests_title_and_steps(svc, db, project):
         ids = {r["key"]: r["id"] for r in conn.execute("select id, key from tests")}
         svc._record_pair_mark(conn, pid, "test", ids[t1.key], ids[t2.key], origin="user")
     mid = svc.list_pair_marks("ACME", kind="test")[0]["id"]
-    with pytest.raises(Invalid, match="both|each"):
-        svc.relabel_pair_mark(mid, "'Order is paid' and 'Pay one'")
+    assert "Order is paid" in svc.show_pair_mark(mid)["a_body"] + svc.show_pair_mark(mid)["b_body"]
+    with pytest.raises(Invalid, match="found|both"):
+        svc.relabel_pair_mark(mid, "'Pay one' versus 'Pay two'")
     out = svc.relabel_pair_mark(mid, "'Order is paid' versus 'Order stays open'")
     assert out["label"] == "possible_contradiction"
+
+
+def test_cli_reason_file(svc, db, project, run_cli, tmp_path):
+    mid, *_ = _conflict_pair(svc, db)
+    f = tmp_path / "reason.txt"
+    f.write_text("A says 'Users can delete any notebook'; B says 'Users can't delete a notebook' $(x) `y` $100",
+                 encoding="utf-8")
+    both = run_cli("mark", "relabel", mid, "--contradiction", "--reason", "x", "--reason-file", str(f), ok=False)
+    assert "only one of" in both["error"]["message"] or "not both" in both["error"]["message"]
+    neither = run_cli("mark", "relabel", mid, "--contradiction", ok=False)
+    assert "reason" in neither["error"]["message"]
+    out = run_cli("mark", "relabel", mid, "--contradiction", "--reason-file", str(f))
+    assert out["mark"]["label"] == "possible_contradiction" and "$(x) `y` $100" in out["mark"]["reason"]
 
 
 def test_relabel_records_agent_run(svc, db, project):

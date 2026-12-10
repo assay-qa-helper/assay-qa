@@ -19,7 +19,9 @@ _TITLE_SQL = {
 }
 
 
-_QUOTE_RE = re.compile(r"\"([^\"]+)\"|“([^”]+)”|(?<!\w)'([^']+)'(?!\w)|‘([^’]+)’")
+# Double and typographic quotes are exact. A single quote opens after a non-word character and closes at the first
+# quote not followed by a word character, so an inner apostrophe ("can't", "the user's") stays inside the passage.
+_QUOTE_RE = re.compile(r"\"([^\"]+)\"|“([^”]+)”|(?<![\w'])'([^\n]+?)'(?![\w'])|‘([^’]+)’")
 MIN_QUOTE = 4  # shorter passages ("80") prove nothing and are not counted
 
 
@@ -120,8 +122,13 @@ class PairMarksMixin(ServiceBase):
             return [self._mark_dict(conn, r) for r in rows]
 
     def show_pair_mark(self, mark_id) -> dict:
+        """The mark with both items' current bodies (a_body, b_body): the text a reason must quote."""
         with self.db.connect() as conn:
-            return self._mark_dict(conn, self._mark_row(conn, mark_id))
+            row = self._mark_row(conn, mark_id)
+            out = self._mark_dict(conn, row)
+            out["a_body"] = self._item_body(conn, row["subject_kind"], row["a_id"])
+            out["b_body"] = self._item_body(conn, row["subject_kind"], row["b_id"])
+            return out
 
     def _item_id(self, conn, project_id, kind: str, ref):
         """The id of a knowledge item (an id) or a test (a key or an id) of the project."""
@@ -176,29 +183,29 @@ class PairMarksMixin(ServiceBase):
         return self._decide_pair_mark(mark_id, "closed", note)
 
     @staticmethod
-    def _item_text(conn, kind: str, item_id) -> str:
-        """The current text of an item: title + body (knowledge) or title + steps (test), whitespace collapsed."""
+    def _item_body(conn, kind: str, item_id) -> str:
+        """The current body of an item as plain text: the rule's body (knowledge) or the steps (test), whitespace
+        collapsed. Titles are not part of it: a quote must come from the rule itself."""
         if kind == "knowledge":
-            r = conn.execute("""select title, body from knowledge_revisions where item_id = %s
+            r = conn.execute("""select body from knowledge_revisions where item_id = %s
                                 order by pending, version desc limit 1""", (item_id,)).fetchone()
-            parts = [r["title"], r["body"]] if r else []
-        else:
-            r = conn.execute("""select title, steps from test_versions where test_id = %s
-                                order by version desc limit 1""", (item_id,)).fetchone()
-            parts = [r["title"]] + [f"{s.get('action', '')} {s.get('expected', '')}" for s in r["steps"]] if r else []
-        return _collapse(" ".join(p or "" for p in parts))
+            return _collapse(r["body"]) if r else ""
+        r = conn.execute("select steps from test_versions where test_id = %s order by version desc limit 1",
+                         (item_id,)).fetchone()
+        return _collapse(" ".join(f"{s.get('action', '')} {s.get('expected', '')}" for s in r["steps"])) if r else ""
 
     def _check_reason_quotes(self, conn, row, reason: str) -> None:
         """The reason must quote both items: two passages, each verbatim in A's or B's text, one from each."""
         passages = _quoted_passages(reason)
         if len(passages) < 2:
-            raise Invalid("the reason must quote both rules: two passages in quotes ('…' or \"…\"), "
-                          "one from each item, copied exactly")
-        text_a = self._item_text(conn, row["subject_kind"], row["a_id"])
-        text_b = self._item_text(conn, row["subject_kind"], row["b_id"])
+            raise Invalid("the reason must quote both rules: two passages in quotes ('…' or \"…\"), one from each "
+                          f"item's body, copied exactly, each at least {MIN_QUOTE} characters, e.g. "
+                          "'at most 80 characters' (shorter quotes such as '80' are not counted)")
+        text_a = self._item_body(conn, row["subject_kind"], row["a_id"])
+        text_b = self._item_body(conn, row["subject_kind"], row["b_id"])
         missing = [p for p in passages if p not in text_a and p not in text_b]
         if missing:
-            raise Invalid("quoted text not found verbatim in either item (case-sensitive, whitespace collapsed): "
+            raise Invalid("quoted text not found verbatim in either item's body (titles do not count; case-sensitive, whitespace collapsed): "
                           + "; ".join(f"'{p}'" for p in missing))
         in_a = [p for p in passages if p in text_a]
         in_b = [p for p in passages if p in text_b]
