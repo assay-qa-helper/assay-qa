@@ -100,6 +100,13 @@ def main(argv: list[str] | None = None) -> int:
     try:
         result = cmd.handler(ns) or {}
         notices = [f"{old} is now {new}" for svc in _common.BACKENDS for old, new in svc.alias_hits]
+        for svc in _common.BACKENDS:
+            old = getattr(getattr(svc, "db", None), "upgraded_from", None)
+            if old:
+                from assay.storage import migrate
+
+                notices.append(f"upgraded the shared Assay database from version {old} to {migrate.bundled_version()}; "
+                               "teammates on older Assay must update the plugin")
         notices = list(dict.fromkeys(notices))
         if notices and "_plain" in result:  # plain output has no place for them: stderr keeps stdout as it was
             for n in notices:

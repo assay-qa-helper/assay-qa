@@ -571,6 +571,8 @@ def _db_mode(cfg: dict) -> str:
 
 
 def _status_line() -> str:
+    from assay.errors import SchemaMismatch
+
     try:
         from assay import config
 
@@ -581,6 +583,18 @@ def _status_line() -> str:
             settings = svc.get_project(cfg["active_project"]).settings
             driver = driver or settings.get("browser_driver")
         db = "ok (" + _db_mode(cfg) + ")"
+        if svc.db.upgraded_from:
+            db += f", upgraded from version {svc.db.upgraded_from}; teammates on older Assay must update the plugin"
+    except SchemaMismatch as exc:
+        if exc.db_version > exc.client_version:
+            from assay.storage.db import Database
+
+            db = (f"is newer than this Assay (version {exc.db_version}, this Assay knows up to "
+                  f"{exc.client_version}). " + Database.update_hint())
+        else:
+            db = "unavailable: " + exc.message
+        project = locals().get("project", "none")
+        driver = locals().get("driver")
     except Exception as exc:
         db = "unavailable: " + (getattr(exc, "message", None) or str(exc) or type(exc).__name__)
         project = locals().get("project", "none")

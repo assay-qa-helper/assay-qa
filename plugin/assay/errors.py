@@ -45,6 +45,15 @@ class Unavailable(QAError):
     code = "unavailable"
 
 
+class SchemaMismatch(Unavailable):
+    """The shared database's schema version does not match this Assay (too new, or too old to migrate here)."""
+    code = "schema_mismatch"
+
+    def __init__(self, message: str, db_version: int, client_version: int):
+        super().__init__(message)
+        self.db_version, self.client_version = db_version, client_version
+
+
 class PartiallyCreated(QAError):
     """The tracker created the issue, but some later steps (fields, links, attachments) failed. The key exists:
     never create the issue again; finish only `problems`."""
