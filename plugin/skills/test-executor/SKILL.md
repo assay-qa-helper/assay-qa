@@ -63,11 +63,12 @@ main session does that.
    2. attach the screenshot with `--step n`;
    3. record the step with `--actual` saying what was seen.
 
-   **Two shell calls per step, not one per command** (driver reference, **Fewer calls per step**): call 1
-   chains the video chapter, the action and a snapshot; you read the snapshot and judge the step; call 2 chains
-   the step's evidence, its network list and `assay run step`. Element refs for the next step come from the
-   snapshot of call 1, so do not take another snapshot before acting unless the page changed on its own. Known
-   `locator` and `flow` knowledge picks the element; use it instead of exploring the page.
+   **Two calls per step, not one per command** (driver reference, **Fewer calls per step**): call 1 is the
+   action and a snapshot; you read the snapshot and judge the step; call 2 records it. With the CLI driver, call 2
+   is `assay run step … --capture --session <session> --label "…"`: Assay takes and attaches the step's evidence
+   itself, so you do not. Element refs for the next step come from the snapshot of call 1, so do not take another
+   snapshot before acting unless the page changed on its own. Known `locator` and `flow` knowledge picks the
+   element; use it instead of exploring the page.
 
    **Evidence per step** (project setting `evidence.steps`, `light` by default, or `full`): a **passed** step
    gets its screenshot and network list; with `full` also its page HTML. A step that **fails, mismatches or

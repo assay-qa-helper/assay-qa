@@ -49,35 +49,32 @@ file exists (`ls`); if the CLI saved it under `.playwright-cli/` instead, use th
 evidence: `playwright-cli -s=$S snapshot --filename=<absolute path>.yml`. Then attach it:
 `assay run evidence <run_id> <path> --label "step 3: share dialog" --step 3 --kind screenshot`.
 
-**Page HTML** (on a failing step; after every step only with `evidence.steps: full`): `playwright-cli -s=$S eval "() => document.documentElement.outerHTML" --filename ~/.assay/tmp/<run_id>/step-NN.html`
+**Page HTML** (taken by `assay run step --capture`; by hand only for evidence outside a step record): `playwright-cli -s=$S eval "() => document.documentElement.outerHTML" --filename ~/.assay/tmp/<run_id>/step-NN.html`
 (NN = 01, 02, …; `eval --filename` saves the result to a file instead of printing it). Attach it with
 `assay run evidence <run_id> ~/.assay/tmp/<run_id>/step-NN.html --label "step 3: page HTML" --step 3 --kind page_html`.
 Never open or print that file: Assay redacts secrets on attach, and page HTML is never sent outside Assay.
 
 ## Fewer calls per step
 
-Every tool call is a model turn, so chain a step's commands with `&&` in one Bash call. `D` is
-`~/.assay/tmp/<run_id>`, `NN` the step number with two digits; shell variables do not carry over between calls,
-so start each call with `S=<session>; D=~/.assay/tmp/<run_id>;`. Before step 1, `mkdir -p $D/net` (in the same call
-as `video-start`).
+Every tool call is a model turn. A step takes two calls; Assay captures and attaches its evidence itself.
 
-1. **Act and look** (one call): the video chapter (when the video runs), the action(s) and a snapshot.
-   `playwright-cli -s=$S video-chapter "Step 3: <action>" && playwright-cli -s=$S click e12 && playwright-cli -s=$S snapshot`
+1. **Act and look** (one Bash call, chained with `&&`): the video chapter (when the video runs), the action(s)
+   and a snapshot.
+   `playwright-cli -s=<session> video-chapter "Step 3: <action>" && playwright-cli -s=<session> click e12 && playwright-cli -s=<session> snapshot`
    (a step with several actions, e.g. fill two fields and click, chains them all before the snapshot). Read the
    snapshot and judge the step against its expected result (browser-judgment). If the page is still loading,
    take one more snapshot; that is not a failure.
-2. **Evidence and record** (one call), only after you judged the step:
-   - passed: `playwright-cli -s=$S screenshot --filename=$D/step-NN.png && playwright-cli -s=$S requests --all > $D/net/step-NN.txt && assay run evidence <run_id> $D/step-NN.png --label "step 3: <what it shows>" --step 3 --kind screenshot && assay run step <run_id> 3 --status passed --actual "<what you saw>"`
-     (with `evidence.steps: full`, add the **Page HTML** save and attach before `assay run step`; with
-     `evidence.network: off`, leave out `requests`).
-   - failed, mismatched or blocked: the same chain plus the page HTML, `snapshot --filename=$D/step-NN-snapshot.yml`
-     and `console error > $D/step-NN-console.txt`, each attached with `--step NN`, then `assay run step` with the
-     failing status, `--actual` and `--reason`.
+2. **Record with capture** (one call), only after you judged the step:
+   `assay run step <run_id> 3 --status <status> --actual "<what you saw>" [--reason "…"] --capture --session <session> --label "<what the page shows>"`.
+   Assay takes the screenshot and the step's network list, the page HTML (with `evidence.steps: full`, or on a
+   failure), and on a failure, mismatch or block also the page snapshot and console errors; it attaches them to
+   the step, then records it. The output lists the `evidence` attached and anything `not_captured`. A passed step
+   whose screenshot could not be taken is refused and not recorded: check the browser session is open, then
+   record again. Do not take screenshots, page HTML or network lists yourself for a step recorded this way.
 
-   If the chain stops on an error (a refusal from `assay`, a missing file), read it, fix what it names, and
-   rerun only the remaining commands.
-
-The snapshot from call 1 gives the element refs for the next step's call 1.
+The snapshot from call 1 gives the element refs for the next step's call 1. At the end, `assay run network
+<run_id> --dir ~/.assay/tmp/<run_id>/net --cli-session <session>` turns the captured network lists into evidence
+(see below).
 
 ## Video and failure evidence
 
@@ -93,14 +90,15 @@ Verified with `@playwright/cli` (`video-start`, `video-chapter`, `video-show-act
   Step records are refused until one of the two is set (unless `evidence.video` is `off`).
 - **Network, every run** (project setting `evidence.network`: `full` by default, or `off`). Never print
   these files or read them: they hold secrets until Assay redacts them. `N` = `~/.assay/tmp/<run_id>/net`.
-  - After each step: `playwright-cli -s=<session> requests --all > N/step-<NN>.txt` (NN = 01, 02, …; the
-    list command has no `--filename`, so redirect it — never let it print).
+  - After each step: `assay run step --capture` saves the list as N/step-<NN>.txt itself (by hand:
+    `playwright-cli -s=<session> requests --all > N/step-<NN>.txt` — redirect it, never let it print).
   - After the last step: `assay run network <run_id> --dir N --cli-session <session>`. Assay fetches
     every request's details and bodies itself, assigns requests to steps, redacts secrets
     (authorization, cookies, tokens, passwords, card data — presence is kept), attaches it and deletes N.
-- **On a failure, mismatch or block** (and for every step when `evidence.video` is `always`): a final
-  screenshot; the page snapshot saved as text (`snapshot` output into `snapshot.txt`); console errors
-  (`playwright-cli -s=<session> console error` into `console.txt`).
+- **On a failure, mismatch or block**: `assay run step --capture` takes the final screenshot, page HTML, page
+  snapshot and console errors itself. By hand (evidence outside a step record, or every step when
+  `evidence.video` is `always`): `snapshot --filename=…` and `playwright-cli -s=<session> console error` into
+  `console.txt`.
 - **Trace** (optional, for developers): `tracing-start` before step 1 and `tracing-stop` at the end; attach
   the trace file only for failures.
 - Attach each file: `assay run evidence <run_id> <file> --label "<what it shows>"`. Keep the video when the

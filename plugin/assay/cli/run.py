@@ -32,12 +32,38 @@ def evidence(args):
 @command("run", "step", help="Record one step's result: status, expected/actual, reason, credential",
          args=[arg("run_id"), arg("n", type=int), arg("--status", required=True), arg("--expected"),
                arg("--actual-file"), arg("--actual", default=""), arg("--reason", default=""),
-               arg("--credential"), arg("--data-note", default="")])
+               arg("--credential"), arg("--data-note", default=""),
+               arg("--capture", action="store_true",
+                   help="Assay takes and attaches the step's evidence from the Playwright CLI session first "
+                        "(screenshot, network list; page HTML with evidence.steps full or on a failure; snapshot "
+                        "and console errors on a failure)"),
+               arg("--session", help="the Playwright CLI browser session (with --capture)"),
+               arg("--label", default="", help="what the step's evidence shows (with --capture)")])
 def step_(args):
+    from assay.errors import Invalid
+
     actual = read_text(args.actual_file) if args.actual_file else args.actual
-    st = backend().record_step(args.run_id, args.n, args.status, actual, args.reason, args.expected,
-                               args.credential, args.data_note)
-    return {"step": st.to_dict()}
+    svc = backend()
+    attached, missing = [], []
+    if args.capture:
+        from assay import capture
+
+        if not args.session:
+            raise Invalid("--capture needs --session <the Playwright CLI browser session>")
+        files, missing = capture.capture_step(args.run_id, args.session, args.n, args.status, args.label,
+                                              svc.run_evidence_settings(args.run_id))
+        for f in files:
+            attached.append(svc.add_evidence(args.run_id, f.path, f.label, args.n, f.kind).to_dict())
+    elif args.session or args.label:
+        raise Invalid("--session and --label go with --capture")
+    st = svc.record_step(args.run_id, args.n, args.status, actual, args.reason, args.expected,
+                         args.credential, args.data_note)
+    out = {"step": st.to_dict()}
+    if args.capture:
+        out["evidence"] = [{"kind": e["kind"], "label": e["label"]} for e in attached]
+        if missing:
+            out["not_captured"] = missing
+    return out
 
 
 @command("run", "video", help="Say whether the run's video is started or unavailable (needed before step 1)",
