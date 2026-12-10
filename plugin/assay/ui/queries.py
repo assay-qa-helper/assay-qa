@@ -1525,6 +1525,23 @@ def session_page(svc, key: str) -> dict:
     return _plain(page)
 
 
+def source_page(svc, source_id: str) -> dict:
+    """One source on a page of its own (the tech analyst's code report): its text, and for a code report the story
+    session it belongs to (the newest story session of that item), so the page can link back."""
+    src = svc.get_source(source_id)
+    session = None
+    kind, _, item = src.origin.partition(":")
+    if kind in ("code-analysis", "code-forecast") and item:
+        with svc.db.connect() as conn:
+            row = conn.execute("""select s.key from sessions s join projects p on p.id = s.project_id
+                                  where p.key = %s and s.subject_kind = 'story' and s.subject_ref = %s
+                                  order by s.created_at desc limit 1""", (src.project_key, item)).fetchone()
+        session = row["key"] if row else None
+    return _plain({"source": {"id": src.id, "project": src.project_key, "kind": src.kind, "title": src.title,
+                              "content": src.content, "origin": src.origin, "author": src.author,
+                              "created_at": src.created_at}, "session": session})
+
+
 def _session_output(svc, session) -> dict:
     """What any session made: its explorations (a story's session can hold several) with their budget used, the tests
     created in it (at their latest version), the knowledge it recorded, the trial rounds of its explorations with

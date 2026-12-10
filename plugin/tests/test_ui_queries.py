@@ -824,6 +824,16 @@ def test_story_session_page_shows_code_reports(svc, project):
     assert "code_reports" not in q.session_page(svc, pr.key)
 
 
+def test_source_page_links_a_code_report_back_to_its_story_session(svc, project):
+    story = svc.open_session("ACME", "ACME-12", "A", "analysis")
+    src = svc.add_source("ACME", "code", "Impact analysis ACME-12", "# analysis", "code-analysis:ACME-12")
+    page = q.source_page(svc, str(src.id))
+    assert (page["source"]["title"], page["source"]["content"], page["session"]) == (
+        "Impact analysis ACME-12", "# analysis", story.key)
+    doc = svc.add_source("ACME", "document", "Help", "text", "doc:help")
+    assert q.source_page(svc, str(doc.id))["session"] is None
+
+
 def test_key_number_beyond_integer_range_is_ignored():
     assert q._key_number("ACME", "T94") == 94
     assert q._key_number("ACME", "12345678901") is None

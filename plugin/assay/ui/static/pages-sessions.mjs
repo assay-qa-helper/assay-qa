@@ -8,7 +8,6 @@ import {
   ExportButton, verdictClass, EvidenceStrip,
 } from "./components.mjs";
 import { EvidenceBlock } from "./refs.mjs";
-import { Markdown } from "./md.mjs";
 import { TrialCounts } from "./pages-executions.mjs";
 import { EditKnowledgeBody, KNOWLEDGE_TYPES } from "./pages-knowledge.mjs";
 
@@ -255,12 +254,15 @@ function verdictCounts(verdicts) {
   return n;
 }
 
-// The tech analyst's reports on the story (impact analysis and forecast), saved as code sources. The newest is open.
-function CodeReports({ reports }) {
+// The tech analyst's reports on the story (impact analysis and forecast), saved as code sources: listed like
+// artifacts, each a link to a page of its own with its text, and Export .md.
+function CodeReports({ project, reports }) {
   return html`<section><h2>Code analysis</h2>
-    ${reports.length ? reports.map((r, i) => html`<details key=${r.id} open=${i === reports.length - 1}>
-      <summary>${r.title} <span class="muted">${r.author} · ${when(r.created_at)}</span></summary>
-      <${Markdown} text=${r.content} /></details>`)
+    ${reports.length ? reports.map((r) => html`<div class="row" key=${r.id}>
+      <a href=${`#/p/${enc(project)}/sources/${enc(r.id)}`}>${r.title}</a>
+      <span class="pill">${r.origin.split(":")[0].replace(/-/g, " ")}</span>
+      <span class="muted">${r.author} · ${when(r.created_at)}</span>
+      <${ExportButton} kind="source" id=${r.id} /></div>`)
       : html`<p class="muted">No code analysis yet.</p>`}</section>`;
 }
 
@@ -318,7 +320,7 @@ export function SessionPage({ project, sessionKey }) {
     ${made ? html`${(d.explorations || []).map((x) => html`<${ExplorationHeader} key=${x.id} x=${x} />`)}
       <${TestsCreated} project=${project} sessionKey=${s.key} tests=${d.tests_created} />
       <${ExplorationKnowledge} project=${project} items=${d.knowledge} />` : null}
-    ${d.code_reports ? html`<${CodeReports} reports=${d.code_reports} />` : null}
+    ${d.code_reports ? html`<${CodeReports} project=${project} reports=${d.code_reports} />` : null}
     <${Timeline} project=${project} items=${d.timeline} />
     <${Questions} project=${project} questions=${d.questions} busy=${busy} guard=${guard} />
     ${made ? html`<${TrialRounds} project=${project} rounds=${d.trial_rounds} />

@@ -19,7 +19,7 @@ from assay import __version__, config, network, paths, secrets
 from assay.errors import Invalid, NotFound
 from assay.ui import queries
 
-KINDS = ("artifact", "run", "execution", "questions", "session", "test", "tests")
+KINDS = ("artifact", "run", "execution", "questions", "session", "source", "test", "tests")
 EXCERPT_MAX = 200
 _KEYED = ("test", "artifact", "session", "bug", "execution", "area")  # kinds whose page is addressed by key
 
@@ -338,6 +338,15 @@ def _questions_doc(svc, key, now) -> tuple[str, str]:
     return f"{s['key']}-questions.md", "\n".join(out)
 
 
+def _source_doc(svc, ref, now) -> tuple[str, str]:
+    """A source verbatim (the tech analyst's code report), one file named after its origin and when it was saved."""
+    src = svc.get_source(ref)
+    stamp = src.created_at.astimezone(timezone.utc).strftime("%Y%m%d-%H%M")
+    name = re.sub(r"[^A-Za-z0-9_-]+", "-", src.origin).strip("-") + f"-{stamp}.md"
+    return name, "\n".join([_front(src.project_key, src.origin, None, None, src.author, now),
+                            src.content.strip(), ""])
+
+
 def _session_docs(svc, key, now) -> dict[str, str]:
     page = queries.session_page(svc, key)
     s = page["session"]
@@ -360,6 +369,13 @@ def _session_docs(svc, key, now) -> dict[str, str]:
         out.append(f"| {refs.ref('artifact', a['key'], key=a['key'], version=a['latest_version'], title=a['title'])} | "
                    f"{a['kind']} | {a['latest_version']} | {a['status']} | {_cell(a['title'])} | {name} |")
     out.append("")
+    if page.get("code_reports"):
+        out += ["## Code analysis", ""]
+        for r in page["code_reports"]:
+            name, text = _source_doc(svc, r["id"], now)
+            files[f"{s['key']}/{name}"] = text
+            out.append(f"- {_cell(r['title'])} ({r['author']}): {name}")
+        out.append("")
     out += _questions_body(page, refs, "## Questions")
     if page["proposals"]:
         out += ["## Proposed knowledge", ""]
@@ -495,6 +511,8 @@ def _build(svc, kind, ref, version, now, assets=None, project=None, area=None) -
         name, text = _execution_doc(svc, ref, now)
     elif kind == "questions":
         name, text = _questions_doc(svc, ref, now)
+    elif kind == "source":
+        name, text = _source_doc(svc, ref, now)
     else:
         return _session_docs(svc, ref, now)
     return {name: text}
