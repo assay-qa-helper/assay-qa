@@ -128,6 +128,8 @@ mark for you to resolve later.
    `assay mark dismiss ID --note …` when two are not the same (the pair is never marked again, not even by
    `assay kb check`), `assay mark close ID --note …` when you dealt with it, `assay kb retire ITEM --into OTHER --note …` to fold a repeated
    rule into one. `assay kb check` records the same marks for anything the import did not pair.
+   On request only ("check the duplicates for contradictions"), an agent reads the open `possible_duplicate` pairs and
+   relabels the ones that conflict as `possible_contradiction`, with a reason quoting both rules. It only flags; you decide.
 
 `import` is yours to run, not a helper agent's; an agent may only `--dry-run` it.
 

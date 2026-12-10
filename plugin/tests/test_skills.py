@@ -481,3 +481,13 @@ def test_knowledge_skill_covers_marks():
     text = _skill("knowledge")
     assert "open_marks" in text
     assert "Never run `assay mark dismiss`" in text
+
+
+def test_reviewer_pairs_mode_never_dismisses():
+    skill = _skill("test-reviewer")
+    section = skill.split("## Pairs mode", 1)[1].split("\n## ", 1)[0]
+    assert "assay mark list --label possible_duplicate --status open --kind knowledge" in section
+    assert "assay mark relabel" in section and "--contradiction" in section
+    for banned in ("mark dismiss", "mark close", "kb retire", "kb confirm", "kb revise", "kb propose", "mark add"):
+        assert banned not in section, banned
+    assert "--mode pairs" in _skill("orchestrator") and "On request only" in _skill("orchestrator")

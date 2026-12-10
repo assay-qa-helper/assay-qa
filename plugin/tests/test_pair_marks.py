@@ -8,6 +8,7 @@ from assay.errors import Invalid
 from assay.models import RefTarget, Step
 
 RULE = "A notebook title may not be longer than 80 characters and may not be empty when saving a notebook"
+QUOTED = "A says 'Title length' and B says 'Title limit'"
 SUB = {"agent_id": "a1", "agent_type": "general-purpose"}
 
 
@@ -67,11 +68,47 @@ def test_relabel_needs_reason(svc, db, project):
     for bad in (None, "", "   "):
         with pytest.raises(Invalid, match="reason"):
             svc.relabel_pair_mark(mid, bad)
-    out = svc.relabel_pair_mark(mid, "one allows 80, the other 100")
-    assert out["label"] == "possible_contradiction" and out["reason"] == "one allows 80, the other 100"
+    out = svc.relabel_pair_mark(mid, QUOTED)
+    assert out["label"] == "possible_contradiction" and out["reason"] == QUOTED
     row = _rows(db)[0]
     assert row["relabelled_by"] == svc.actor.id and row["relabelled_at"] is not None
     assert row["status"] == "open"
+
+
+def test_relabel_reason_must_quote_both_items(svc, db, project):
+    a, b = _pair(svc)
+    _record(svc, db, a.item_id, b.item_id)
+    mid = svc.list_pair_marks("ACME")[0]["id"]
+    bad = [
+        "they conflict",                                             # no quotes
+        "A says 'Title length'",                                     # one passage
+        "A says 'Title length' and B says 'invented words here'",    # not in either item
+        "A says 'Title length' and B says 'title limit'",            # case differs
+    ]
+    for reason in bad:
+        with pytest.raises(Invalid, match="quot|verbatim|found"):
+            svc.relabel_pair_mark(mid, reason)
+    # both passages from the same item only: refused, names the missing side
+    with pytest.raises(Invalid, match="both|each"):
+        svc.relabel_pair_mark(mid, "A says 'Title length' and again 'Title length'")
+    assert svc.show_pair_mark(mid)["label"] == "possible_duplicate"
+    # whitespace collapses; double and typographic quotes are accepted
+    out = svc.relabel_pair_mark(mid, 'A says \u201cTitle   length\u201d; B says "Title\nlimit"')
+    assert out["label"] == "possible_contradiction"
+
+
+def test_relabel_quotes_tests_title_and_steps(svc, db, project):
+    t1 = svc.draft_test("ACME", "Pay one", "", [Step("Press the pay button", "Order is paid")], story_ref="ACME-1")
+    t2 = svc.draft_test("ACME", "Pay two", "", [Step("Press the pay button", "Order stays open")], story_ref="ACME-1")
+    with db.connect() as conn:
+        pid = conn.execute("select id from projects where key = 'ACME'").fetchone()["id"]
+        ids = {r["key"]: r["id"] for r in conn.execute("select id, key from tests")}
+        svc._record_pair_mark(conn, pid, "test", ids[t1.key], ids[t2.key], origin="user")
+    mid = svc.list_pair_marks("ACME", kind="test")[0]["id"]
+    with pytest.raises(Invalid, match="both|each"):
+        svc.relabel_pair_mark(mid, "'Order is paid' and 'Pay one'")
+    out = svc.relabel_pair_mark(mid, "'Order is paid' versus 'Order stays open'")
+    assert out["label"] == "possible_contradiction"
 
 
 def test_relabel_records_agent_run(svc, db, project):
@@ -80,7 +117,7 @@ def test_relabel_records_agent_run(svc, db, project):
     mid = svc.list_pair_marks("ACME")[0]["id"]
     sess = svc.open_session("ACME", "ACME-12", "A", "analysis")
     agent = svc.start_agent_run("ACME", "explorer", "ACME-12", "story", sess.key, None)
-    svc.relabel_pair_mark(mid, "they conflict", agent_run_id=str(agent.id))
+    svc.relabel_pair_mark(mid, QUOTED, agent_run_id=str(agent.id))
     row = _rows(db)[0]
     assert row["agent_run_id"] == agent.id
     with db.connect() as conn:
@@ -133,10 +170,10 @@ def test_item_read_shows_open_marks(svc, db, project):
     a, b = _pair(svc)
     _record(svc, db, a.item_id, b.item_id, score=0.8)
     mid = svc.list_pair_marks("ACME")[0]["id"]
-    svc.relabel_pair_mark(mid, "conflict")
+    svc.relabel_pair_mark(mid, QUOTED)
     [ra] = [r for r in svc.list_knowledge("ACME") if r.item_id == a.item_id]
     assert ra.open_marks == [{"id": mid, "label": "possible_contradiction", "other": str(b.item_id),
-                              "reason": "conflict"}]
+                              "reason": QUOTED}]
     assert ra.to_dict()["open_marks"][0]["other"] == str(b.item_id)
     assert svc.knowledge_history(b.item_id)[-1].open_marks[0]["other"] == str(a.item_id)
     svc.dismiss_pair_mark(mid, "fine")
@@ -173,7 +210,7 @@ def test_cli_roundtrip(svc, db, project, run_cli):
     assert len(listed) == 1
     mid = listed[0]["id"]
     assert run_cli("mark", "show", mid)["mark"]["id"] == mid
-    out = run_cli("mark", "relabel", mid, "--contradiction", "--reason", "they conflict")
+    out = run_cli("mark", "relabel", mid, "--contradiction", "--reason", QUOTED)
     assert out["mark"]["label"] == "possible_contradiction"
     assert run_cli("mark", "list", "--project", "ACME", "--label", "possible_duplicate")["marks"] == []
     assert run_cli("mark", "dismiss", mid, "--note", "fine")["mark"]["status"] == "dismissed"

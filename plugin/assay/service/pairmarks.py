@@ -19,6 +19,24 @@ _TITLE_SQL = {
 }
 
 
+_QUOTE_RE = re.compile(r"\"([^\"]+)\"|“([^”]+)”|(?<!\w)'([^']+)'(?!\w)|‘([^’]+)’")
+MIN_QUOTE = 4  # shorter passages ("80") prove nothing and are not counted
+
+
+def _collapse(text: str) -> str:
+    return re.sub(r"\s+", " ", text or "").strip()
+
+
+def _quoted_passages(reason: str) -> list[str]:
+    """The distinct quoted passages of a reason, whitespace collapsed, in order."""
+    out: list[str] = []
+    for m in _QUOTE_RE.finditer(reason or ""):
+        p = _collapse(next(g for g in m.groups() if g is not None))
+        if len(p) >= MIN_QUOTE and p not in out:
+            out.append(p)
+    return out
+
+
 def open_marks_of(conn, kind: str, item_id) -> list[dict]:
     """The open marks on one item: [{id, label, other, reason}], oldest first."""
     rows = conn.execute("""select id, label, reason, case when a_id = %(i)s then b_id else a_id end as other
@@ -157,14 +175,47 @@ class PairMarksMixin(ServiceBase):
         """The pair was dealt with by other means (a revision, say)."""
         return self._decide_pair_mark(mark_id, "closed", note)
 
+    @staticmethod
+    def _item_text(conn, kind: str, item_id) -> str:
+        """The current text of an item: title + body (knowledge) or title + steps (test), whitespace collapsed."""
+        if kind == "knowledge":
+            r = conn.execute("""select title, body from knowledge_revisions where item_id = %s
+                                order by pending, version desc limit 1""", (item_id,)).fetchone()
+            parts = [r["title"], r["body"]] if r else []
+        else:
+            r = conn.execute("""select title, steps from test_versions where test_id = %s
+                                order by version desc limit 1""", (item_id,)).fetchone()
+            parts = [r["title"]] + [f"{s.get('action', '')} {s.get('expected', '')}" for s in r["steps"]] if r else []
+        return _collapse(" ".join(p or "" for p in parts))
+
+    def _check_reason_quotes(self, conn, row, reason: str) -> None:
+        """The reason must quote both items: two passages, each verbatim in A's or B's text, one from each."""
+        passages = _quoted_passages(reason)
+        if len(passages) < 2:
+            raise Invalid("the reason must quote both rules: two passages in quotes ('…' or \"…\"), "
+                          "one from each item, copied exactly")
+        text_a = self._item_text(conn, row["subject_kind"], row["a_id"])
+        text_b = self._item_text(conn, row["subject_kind"], row["b_id"])
+        missing = [p for p in passages if p not in text_a and p not in text_b]
+        if missing:
+            raise Invalid("quoted text not found verbatim in either item (case-sensitive, whitespace collapsed): "
+                          + "; ".join(f"'{p}'" for p in missing))
+        in_a = [p for p in passages if p in text_a]
+        in_b = [p for p in passages if p in text_b]
+        if not any(p != q for p in in_a for q in in_b):
+            raise Invalid("the reason must quote both items: need one passage found in item A and a different one "
+                          f"found in item B; found in A: {len(in_a)}, in B: {len(in_b)}")
+
     def relabel_pair_mark(self, mark_id, reason: str, agent_run_id=None) -> dict:
-        """Say the pair conflicts rather than repeats. Needs a reason. An agent run's id and session are recorded."""
+        """Say the pair conflicts rather than repeats. The reason must quote both items verbatim. An agent run's id
+        and session are recorded."""
         if not reason or not reason.strip():
             raise Invalid("relabelling a mark as a possible contradiction needs a reason: say how the two conflict")
         with self.db.connect() as conn:
             row = self._mark_row(conn, mark_id, lock=True)
             if row["status"] != "open":
                 raise Invalid(f"mark {row['id']} is not open (it is {row['status']})")
+            self._check_reason_quotes(conn, row, reason)
             run_id, session_id = self._provenance(conn, row["project_id"], agent_run_id)
             conn.execute("""update pair_marks set label = 'possible_contradiction', reason = %s, relabelled_by = %s,
                             relabelled_at = now(), agent_run_id = coalesce(%s, agent_run_id),

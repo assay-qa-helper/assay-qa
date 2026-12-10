@@ -291,8 +291,9 @@ UI labels, derived:
   (`ts_rank` on the existing `tsv`; trigram if `pg_trgm` is available). These are suggestions, never
   merges.
 - **Contradictions.** Flagged only by evidence: a rule `verifies`-linked to a test whose latest
-  official run failed on a `rule` step. Plus agent-opened `contradicts` refs. No LLM-only
-  contradiction flags are stored as findings.
+  official run failed on a `rule` step. Plus agent-opened `contradicts` refs. LLM-only contradiction flags
+  may be stored as **marks** for a human to resolve; they are never findings, never block anything, and never change
+  knowledge.
 - **Outdated.** Confirmed rules whose cited source has a newer snapshot (same `origin`, later
   `created_at`), or whose linked tests were retired.
 - Results are a `kb_check` artifact in the session. Nothing is changed automatically.
