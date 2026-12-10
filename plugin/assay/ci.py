@@ -121,3 +121,45 @@ def prepare(env: Mapping[str, str], workspace: Path, repo: str, pr: int, head_sh
     f.parent.mkdir(parents=True, exist_ok=True)
     f.write_text(json.dumps(state, indent=2), encoding="utf-8")
     return state
+
+
+COMMENT_MARKER = "<!-- assay:pr-check -->"
+DISCLAIMER = ("> ⚠️ **Not knowledge-aware.** This check ran without Assay's database ({reason}), so it did not use "
+              "approved analyses, product knowledge, Assay tests or recorded bugs. It judged the change against the "
+              "diff, the code and the tracker item only.")
+
+
+def find_pr_check(svc, state: dict):
+    """The newest pr_check artifact version for this PR that this run saved, else None."""
+    title = f"PR check {state['repo']}#{state['pr']}"
+    started = datetime.fromisoformat(state["started_at"])
+    found = [a.latest for a in svc.list_artifacts(state["project"], kind="pr_check")
+             if a.latest.title == title and a.latest.created_at >= started]
+    return max(found, key=lambda v: v.created_at, default=None)
+
+
+def render_comment(body: str | None, state: dict, failure: str | None = None) -> str:
+    parts = []
+    if state.get("mode") == "throwaway":
+        parts.append(DISCLAIMER.format(reason=state.get("reason") or "unavailable"))
+    parts.append(body if body is not None else f"**Assay PR check could not complete:** {failure or 'no result was produced'}")
+    return "\n\n".join(parts) + f"\n\n{COMMENT_MARKER}\n<sub>Assay reviewed {state['head_sha'][:7]}</sub>"
+
+
+def publish(svc, state: dict, token: str, out_dir: Path, failure: str | None = None, transport=None) -> dict:
+    """Post (or edit) the PR's one Assay comment and write what was posted into `out_dir`."""
+    from assay.connectors.github_comments import GitHubComments
+
+    version = find_pr_check(svc, state)
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    text = render_comment(version.body_md if version else None, state, failure)
+    (out_dir / "pr-check.md").write_bytes(text.encode("utf-8"))
+    bare = out_dir / "pr-check-artifact.md"
+    if version:
+        bare.write_bytes(version.body_md.encode("utf-8"))
+    url = GitHubComments(token, state["repo"], transport=transport).upsert(state["pr"], text, COMMENT_MARKER)
+    if version and state.get("mode") == "knowledge":
+        svc.record_post(version.artifact_key, version.version, bare, f"{state['repo']}#{state['pr']}", url)
+    return {"url": url, "mode": state.get("mode"), "artifact": version.artifact_key if version else None,
+            "version": version.version if version else None}

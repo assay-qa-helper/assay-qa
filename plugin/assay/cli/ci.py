@@ -1,7 +1,9 @@
+import json
 import os
 from pathlib import Path
 
 from assay.cli import arg, command
+from assay.errors import Invalid
 
 
 @command("ci", "prepare",
@@ -17,3 +19,20 @@ def prepare(args):
 
     state = ci.prepare(os.environ, Path(args.workspace).expanduser().resolve(), args.repo, args.pr, args.head_sha)
     return {"state": state}
+
+
+@command("ci", "publish",
+         help="Post the PR check artifact from this CI run as the pull request's one Assay comment (edited in place), "
+              "and write the posted Markdown into --out. Reads GITHUB_TOKEN. Never fails because of Assay or Claude: "
+              "without an artifact from this run it posts a 'could not complete' comment.",
+         args=[arg("--out", required=True, help="folder for pr-check.md and pr-check-artifact.md"),
+               arg("--failure", help="why the run did not produce a PR check, for the 'could not complete' comment")])
+def publish(args):
+    from assay import ci
+    from assay.cli._common import backend
+
+    token = os.environ.get("GITHUB_TOKEN", "")
+    if not token:
+        raise Invalid("GITHUB_TOKEN is not set")
+    state = json.loads(ci.state_file().read_text(encoding="utf-8"))
+    return ci.publish(backend(), state, token, Path(args.out).expanduser(), args.failure)
