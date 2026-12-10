@@ -6,7 +6,7 @@ A synthetic notes app used in Assay's documentation and tests. It has one story,
 
 ## The running app (for trying Assay end to end)
 
-A real, runnable version lives in its own private repository, `assay-qa-helper/acme-notes-demo`:
+A real, runnable version lives in its own repository, `assay-qa-helper/acme-notes-demo`:
 `git clone` it, then `python3 server.py` (http://127.0.0.1:8765, users `olivia@acme.test`,
 `eddie@acme.test`, `mia@acme.test`, `otto@acme.test`, password `demo`; no dependencies). `main` has
 seven known bugs; pull request #1 is ACME-12 half done. What a good run should find is in

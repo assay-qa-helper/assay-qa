@@ -1,7 +1,7 @@
 # Acme Notes demo — answer key
 
 **For people grading Assay, not for agents.** Never ingest this file, never point an agent at it. The
-app lives in its own repository (`assay-qa-helper/acme-notes-demo`, private); this key stays here so
+app lives in its own repository (`assay-qa-helper/acme-notes-demo`); this key stays here so
 nothing that checks the app can read it.
 
 Expected behaviour: `docs/notes.md` and `docs/sharing.md`; story ACME-12 (`youtrack-ACME-12.json`).

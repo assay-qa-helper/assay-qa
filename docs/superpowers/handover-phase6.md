@@ -18,10 +18,10 @@
   - **CI does not run** (billing). The local full suite is the only check.
 - **Phase 5 plan, with its rulings:** `docs/superpowers/plans/2026-12-09-phase5-db-evidence-bundles.md` (gitignored).
   - The SDD ledger with every ruling and deferred minor is in
-    `/Users/dianaandre/git/qa-helper-phase5/.superpowers/sdd/2026-12-09-phase5-db-evidence-bundles/progress.md`,
+    `~/git/qa-helper-phase5/.superpowers/sdd/2026-12-09-phase5-db-evidence-bundles/progress.md`,
     if that worktree still exists.
 - **Leftovers the user has not ruled on yet. Ask, don't act:**
-  - the worktrees `/Users/dianaandre/git/qa-helper-phase5` and `/Users/dianaandre/git/qa-helper-fix-verdict`
+  - the worktrees `~/git/qa-helper-phase5` and `~/git/qa-helper-fix-verdict`
     can be removed, along with the remote branches `feature/phase5-db-evidence` and `fix/precondition-verdict`;
   - the old worktrees `qa-helper-phase1` and `qa-helper-phase2` are still registered.
   - The T90 run (JETPROFILE) still has to be voided from the main session (`assay run void <id> --reason
@@ -166,7 +166,7 @@ the main topic, not a confirm-only list.
   2. a design or addendum in `docs/superpowers/specs/`, committed with `git add -f`;
   3. a plan in `docs/superpowers/plans/` (gitignored, stays uncommitted) via superpowers:writing-plans;
   4. the user reviews it;
-  5. subagent-driven execution in a sibling worktree, e.g. `/Users/dianaandre/git/qa-helper-phase6`.
+  5. subagent-driven execution in a sibling worktree, e.g. `~/git/qa-helper-phase6`.
   - The user often says "go autonomous": run the whole plan through review and the full suite without stopping,
     ledger every ruling, and list the rulings at the end.
 - **No AI attribution** in commits or PRs: no Co-Authored-By, no "Generated with".
@@ -177,7 +177,7 @@ the main topic, not a confirm-only list.
   - Opus for the final review of each part, and as implementer for safety-critical, judgment-heavy tasks (as with
     restore);
   - one fix wave after each final review, then one scoped re-review.
-- **Tests:** `cd plugin && /Users/dianaandre/git/qa-helper-public/.venv/bin/python -m pytest <files> -q`.
+- **Tests:** `cd plugin && ~/git/qa-helper-public/.venv/bin/python -m pytest <files> -q`.
   - Run `test_ui_page.py` only with `-k`.
   - Subagents use this venv and never create their own.
 - **The installed Assay gate also applies to subagents.**

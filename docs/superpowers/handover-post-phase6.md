@@ -16,7 +16,7 @@
 - **CI does not run** (billing). The local full suite is the only check.
 - **Phase 6 records:**
   - Plan: `docs/superpowers/plans/2026-12-09-phase6-merge.md` (gitignored).
-  - SDD ledger: `/Users/dianaandre/git/qa-helper-phase6/.superpowers/sdd/2026-12-09-phase6-merge/progress.md`. It holds every ruling and deferred minor. It disappears with that worktree, so the minors that matter are copied below.
+  - SDD ledger: `~/git/qa-helper-phase6/.superpowers/sdd/2026-12-09-phase6-merge/progress.md`. It holds every ruling and deferred minor. It disappears with that worktree, so the minors that matter are copied below.
 
 ## What is left, most useful first (item 1 is waiting for a remote database)
 
