@@ -117,7 +117,7 @@ profiles:
       - $browser
       - $secret_fill
       - $flag_set
-      - '\bassay["'']?\s+(kb\s+(propose|revise)|question\s+open)\b'
+      - '\bassay["'']?\s+kb\s+(propose|revise)\b'
 
   analyst:
     deny_tools: [$browser, Agent]
