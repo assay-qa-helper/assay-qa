@@ -255,12 +255,14 @@ function verdictCounts(verdicts) {
   return n;
 }
 
-// The tech analyst's reports on the story (impact analysis and forecast), saved as code sources. The newest is open.
+// The tech analyst's reports on the story (impact analysis and forecast), saved as code sources: each one is its own
+// .md file to download; its text can be previewed here.
 function CodeReports({ reports }) {
   return html`<section><h2>Code analysis</h2>
-    ${reports.length ? reports.map((r, i) => html`<details key=${r.id} open=${i === reports.length - 1}>
-      <summary>${r.title} <span class="muted">${r.author} · ${when(r.created_at)}</span></summary>
-      <${Markdown} text=${r.content} /></details>`)
+    ${reports.length ? reports.map((r) => html`<div key=${r.id}>
+      <div class="row">${r.title} <span class="muted">${r.author} · ${when(r.created_at)}</span>
+        ${" "}<${ExportButton} kind="source" id=${r.id} /></div>
+      <details><summary class="muted">Preview</summary><${Markdown} text=${r.content} /></details></div>`)
       : html`<p class="muted">No code analysis yet.</p>`}</section>`;
 }
 

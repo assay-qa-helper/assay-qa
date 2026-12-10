@@ -198,6 +198,11 @@ def test_ui_export_download_headers(ui, svc, world):
     assert sorted(zipfile.ZipFile(io.BytesIO(payload)).namelist()) == ["ACME-W1/ACME-D1-v1.md", "ACME-W1/index.md"]
     resp, _ = get(port, f"/api/export/execution/{world['execution']}", cookie)
     assert resp.status == 200
+    src = svc.add_source("ACME", "code", "Impact analysis ACME-12", "# report", "code-analysis:ACME-12")
+    resp, payload = get(port, f"/api/export/source/{src.id}", cookie)
+    assert resp.status == 200 and resp.getheader("Content-Type") == "text/markdown; charset=utf-8"
+    assert resp.getheader("Content-Disposition").startswith('attachment; filename="code-analysis-ACME-12-')
+    assert payload.decode().rstrip().endswith("# report")
     resp, _ = get(port, "/api/export/artifact/ACME-D9", cookie)
     assert resp.status == 404
     resp, _ = get(port, "/api/export/bogus/ACME-D1", cookie)
@@ -376,3 +381,15 @@ def test_export_route_new_kinds(ui, svc, explored):
     assert names == sorted(f"{explored['session']}/tests/{n}" for n in
                            ("index.md", f"{explored['t1']}.md", f"{explored['t2']}.md"))
     assert get(port, "/api/export/test/ACME-T99", cookie)[0].status == 404
+
+
+def test_export_code_report_as_its_own_file_and_in_the_session_zip(svc, project):
+    s = svc.open_session("ACME", "ACME-12", "A", "analysis")
+    src = svc.add_source("ACME", "code", "Impact analysis ACME-12", "# Technical analysis\n\nbody",
+                         "code-analysis:ACME-12")
+    [(name, text)] = export_md.render(svc, "source", str(src.id), now=NOW).items()
+    assert re.fullmatch(r"code-analysis-ACME-12-\d{8}-\d{4}\.md", name)
+    assert text.startswith("---\n") and "key: \"code-analysis:ACME-12\"" in text and "# Technical analysis\n\nbody" in text
+    files = export_md.render(svc, "session", s.key, now=NOW)
+    assert files[f"{s.key}/{name}"] == text
+    assert "## Code analysis" in files[f"{s.key}/index.md"] and name in files[f"{s.key}/index.md"]
