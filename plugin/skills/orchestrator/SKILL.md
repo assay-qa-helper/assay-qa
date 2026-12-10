@@ -95,6 +95,15 @@ user asks about knowledge health and show its findings (duplicates, contradictio
 6. Explorer and test-executor runs with the MCP browser driver: one per Claude Code session (the MCP
    browser is shared; a second one is refused). Otherwise use the CLI driver, where each run gets
    its own browser session.
+7. **An expired login is the user's to fix, never a result.** When a test-executor or explorer returns
+   `LOGIN NEEDED: <role> on <environment>` (or "session expired: <role>"), do not present it as a
+   verdict or ask whether to continue: say plainly "The saved <role> login on <environment> has expired;
+   please sign in", open the browser window for that environment right away and ask the user to sign in
+   as the role there (driver reference, **Saved sessions**: you open it, the user types; never ask for a
+   password or code in chat). Once they say they are signed in, save the session, then re-dispatch the
+   same tests (the same execution, or a new trial round for the same drafts). A run the executor finished
+   only because the login expired is voided after the rerun (`assay run void <run> --reason "login
+   expired: <role>" --replaced-by <rerun>`), with the user's agreement as for any void.
 
 ## 4. Gates
 

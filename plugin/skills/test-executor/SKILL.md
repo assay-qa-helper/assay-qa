@@ -29,6 +29,16 @@ Then log the phase: `assay session phase KEY execution --step "running <N> tests
    `references/driver-cli.md` (only the one that matches) and `references/browser-judgment.md`.
 2. `assay project show` → `settings.environments[environment]` is the base URL. Missing → stop and
    report that the environment has no URL.
+3. **Check every saved login before any run.** For each role the tests use, load its saved session
+   (driver reference, **Saved sessions**) and open the base URL. A redirect to a login or SSO page, a
+   sign-in form, or a 401 means the login has expired (or was never saved). Then **start no run** for any
+   test that needs that role: an expired login is not a test result, never `not_runnable`, `blocked` or
+   `data_issue`. Return at once (tests needing other, working roles may still run), starting your return
+   with `LOGIN NEEDED: <role> on <environment>` per role, and do not try to sign in yourself.
+4. **A login that expires mid-run** (the app suddenly shows the login page): stop that run at once, do not
+   record the remaining steps, finish it `blocked` (trial: `not_runnable`) with
+   `--observation "login expired: <role>"`, and return with `LOGIN NEEDED: <role> on <environment>` and the
+   run id. The main session voids that run after the rerun; it is not a result.
 
 ## Each test, one at a time
 
@@ -141,7 +151,8 @@ a trial round (`round`), its draft test keys and an environment (`assay trial sh
   below it; any other line is an action — never perform it. A step that needs one is not performed: stop the
   run with verdict `not_runnable` and record "excluded in <area>: <exclusion>" as an observation.
 - Verdicts: `runnable` (every step could be followed and matched), `mismatch` (the app differed from an
-  expected result), `not_runnable` (a step could not be performed).
+  expected result), `not_runnable` (a step could not be performed). An expired login is never a verdict:
+  check logins before starting trial runs and return `LOGIN NEEDED` as in **Before the first test**.
 - A `mismatch` on a step whose basis is `rule`: `assay question open "<what differs>" --source <observation>`
   — the app may be wrong. On a step whose basis is `observed`: report it for the designer to revise.
 - `assay run finish <run id> --verdict runnable|mismatch|not_runnable --actual-file <file> [--observation "…"]`.
