@@ -40,11 +40,17 @@ reports a different saved path, use that one. Then attach it:
 `assay run evidence <run_id> <path> --label "step 3: share dialog" --step 3 --kind screenshot`. Save a snapshot as evidence
 the same way when text matters more than pixels (write the snapshot text to a `.md` file first).
 
-**Page HTML**, after each step: `browser_evaluate` with `function: "() => document.documentElement.outerHTML"`
+**Page HTML** (on a failing step; after every step only with `evidence.steps: full`): `browser_evaluate` with `function: "() => document.documentElement.outerHTML"`
 and `filename: ~/.assay/tmp/<run_id>/step-NN.html` (NN = 01, 02, …). The result is saved as a JSON string;
 Assay unquotes it on attach. Attach it with
 `assay run evidence <run_id> ~/.assay/tmp/<run_id>/step-NN.html --label "step 3: page HTML" --step 3 --kind page_html`.
 Never open or print that file: Assay redacts secrets on attach, and page HTML is never sent outside Assay.
+
+## Fewer calls per step
+
+Browser tools cannot be chained, but the `assay` side can: after you judged a step, attach its evidence and
+record it in one Bash call (`assay run evidence … && assay run step …`). Use the snapshot the action tool returns
+to judge the step instead of taking a separate one, and act on refs from it for the next step.
 
 ## Video and failure evidence
 

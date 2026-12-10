@@ -49,10 +49,35 @@ file exists (`ls`); if the CLI saved it under `.playwright-cli/` instead, use th
 evidence: `playwright-cli -s=$S snapshot --filename=<absolute path>.yml`. Then attach it:
 `assay run evidence <run_id> <path> --label "step 3: share dialog" --step 3 --kind screenshot`.
 
-**Page HTML**, after each step: `playwright-cli -s=$S eval "() => document.documentElement.outerHTML" --filename ~/.assay/tmp/<run_id>/step-NN.html`
+**Page HTML** (on a failing step; after every step only with `evidence.steps: full`): `playwright-cli -s=$S eval "() => document.documentElement.outerHTML" --filename ~/.assay/tmp/<run_id>/step-NN.html`
 (NN = 01, 02, …; `eval --filename` saves the result to a file instead of printing it). Attach it with
 `assay run evidence <run_id> ~/.assay/tmp/<run_id>/step-NN.html --label "step 3: page HTML" --step 3 --kind page_html`.
 Never open or print that file: Assay redacts secrets on attach, and page HTML is never sent outside Assay.
+
+## Fewer calls per step
+
+Every tool call is a model turn, so chain a step's commands with `&&` in one Bash call. `D` is
+`~/.assay/tmp/<run_id>`, `NN` the step number with two digits; shell variables do not carry over between calls,
+so start each call with `S=<session>; D=~/.assay/tmp/<run_id>;`. Before step 1, `mkdir -p $D/net` (in the same call
+as `video-start`).
+
+1. **Act and look** (one call): the video chapter (when the video runs), the action(s) and a snapshot.
+   `playwright-cli -s=$S video-chapter "Step 3: <action>" && playwright-cli -s=$S click e12 && playwright-cli -s=$S snapshot`
+   (a step with several actions, e.g. fill two fields and click, chains them all before the snapshot). Read the
+   snapshot and judge the step against its expected result (browser-judgment). If the page is still loading,
+   take one more snapshot; that is not a failure.
+2. **Evidence and record** (one call), only after you judged the step:
+   - passed: `playwright-cli -s=$S screenshot --filename=$D/step-NN.png && playwright-cli -s=$S requests --all > $D/net/step-NN.txt && assay run evidence <run_id> $D/step-NN.png --label "step 3: <what it shows>" --step 3 --kind screenshot && assay run step <run_id> 3 --status passed --actual "<what you saw>"`
+     (with `evidence.steps: full`, add the **Page HTML** save and attach before `assay run step`; with
+     `evidence.network: off`, leave out `requests`).
+   - failed, mismatched or blocked: the same chain plus the page HTML, `snapshot --filename=$D/step-NN-snapshot.yml`
+     and `console error > $D/step-NN-console.txt`, each attached with `--step NN`, then `assay run step` with the
+     failing status, `--actual` and `--reason`.
+
+   If the chain stops on an error (a refusal from `assay`, a missing file), read it, fix what it names, and
+   rerun only the remaining commands.
+
+The snapshot from call 1 gives the element refs for the next step's call 1.
 
 ## Video and failure evidence
 

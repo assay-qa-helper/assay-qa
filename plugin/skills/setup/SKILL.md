@@ -88,6 +88,9 @@ settings already saved (see step 0).
    `failures` (default — kept only when something went wrong), `always`, or `off`:
    `assay project set KEY evidence.video failures --base-version N`. With the Playwright MCP driver,
    video needs the server started with `--caps devtools`; the Playwright CLI records out of the box.
+   Evidence per passed step: `light` (default — screenshot and network list; faster) or `full` (also the page
+   HTML after every step, for audits): `assay project set KEY evidence.steps full --base-version N`. Failing
+   steps always get the full failure evidence.
 10. **Code and automation (optional).** If the user wants code-level analysis, ask for local clones
    of the relevant repositories and save each: `assay project set KEY code.repos.<name>.path <path>
    --base-version N` (plus `code.repos.<name>.remote owner/name` for GitHub pull requests). If they
