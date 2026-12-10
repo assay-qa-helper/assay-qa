@@ -248,6 +248,14 @@ class RunsMixin(ServiceBase):
                           actual or "", reason, credential_alias, data_note))
             return next(x for x in self._run(conn, run).steps if x.step == step)
 
+    def run_evidence_settings(self, run_id) -> dict:
+        """The project's `evidence` settings for this run (`steps`: light|full, `network`: full|off, `video`, …)."""
+        with self.db.connect() as conn:
+            run = self._run_row(conn, run_id)
+            settings = conn.execute("select settings from projects where id = %s",
+                                    (run["project_id"],)).fetchone()["settings"]
+        return dict((settings or {}).get("evidence") or {})
+
     def _check_video_state(self, conn, run) -> None:
         settings = conn.execute("select settings from projects where id = %s", (run["project_id"],)).fetchone()["settings"]
         mode = ((settings or {}).get("evidence") or {}).get("video", "failures")

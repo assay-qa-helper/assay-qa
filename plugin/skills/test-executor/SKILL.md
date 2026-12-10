@@ -63,6 +63,17 @@ main session does that.
    2. attach the screenshot with `--step n`;
    3. record the step with `--actual` saying what was seen.
 
+   **Two calls per step, not one per command** (driver reference, **Fewer calls per step**): call 1 is the
+   action and a snapshot; you read the snapshot and judge the step; call 2 records it. With the CLI driver, call 2
+   is `assay run step … --capture --session <session> --label "…"`: Assay takes and attaches the step's evidence
+   itself, so you do not. Element refs for the next step come from the snapshot of call 1, so do not take another
+   snapshot before acting unless the page changed on its own. Known `locator` and `flow` knowledge picks the
+   element; use it instead of exploring the page.
+
+   **Evidence per step** (project setting `evidence.steps`, `light` by default, or `full`): a **passed** step
+   gets its screenshot and network list; with `full` also its page HTML. A step that **fails, mismatches or
+   blocks** always gets the full failure evidence (screenshot, page HTML, page snapshot, console errors).
+
    Never write a script that records steps or verdicts; record each step yourself after looking at it.
    Announce `▶ Step n/total: <action>`, add a video chapter, act, verify
    (browser-judgment), compare with the expected result, attach a screenshot as evidence (driver
@@ -76,9 +87,9 @@ main session does that.
      The rails (evidence at the step, `--actual`, video state, data issues) are enforced by `assay`: read the
      refusal message when one comes, and fix what it names instead of working around it.
    - **Attach evidence to its step:** `assay run evidence <run_id> <file> --label "…" --step <n> --kind screenshot|a11y|console|video|page_html`.
-   - **Page HTML after each step** (driver reference, **Page HTML**): save it under `~/.assay/tmp/<run_id>/step-NN.html`
-     and attach it with `--step <n> --kind page_html`. Never read that file; Assay redacts it on attach, and it
-     never leaves Assay.
+   - **Page HTML** (driver reference, **Page HTML**), on a failing step and, with `evidence.steps: full`, after
+     every step: save it under `~/.assay/tmp/<run_id>/step-NN.html` and attach it with `--step <n> --kind page_html`.
+     Never read that file; Assay redacts it on attach, and it never leaves Assay.
    - **Feature flags.** A step's `rule.planned` (in `assay run show`) lists approved planned revisions behind a
      flag and whether each `applies` in this environment (`true`, `false` or `"partial"`). When a step shows which
      variant is live (the new or the old screen, behaviour or text), record it as a fact with this run as the
