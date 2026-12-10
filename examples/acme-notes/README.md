@@ -6,7 +6,7 @@ A synthetic notes app used in Assay's documentation and tests. It has one story,
 
 ## The running app (for trying Assay end to end)
 
-A real, runnable version lives in its own private repository, `tagiranara-max/acme-notes-demo`:
+A real, runnable version lives in its own private repository, `assay-qa-helper/acme-notes-demo`:
 `git clone` it, then `python3 server.py` (http://127.0.0.1:8765, users `olivia@acme.test`,
 `eddie@acme.test`, `mia@acme.test`, `otto@acme.test`, password `demo`; no dependencies). `main` has
 seven known bugs; pull request #1 is ACME-12 half done. What a good run should find is in
@@ -14,7 +14,7 @@ seven known bugs; pull request #1 is ACME-12 half done. What a good run should f
 
 To try Assay on it: create a project (`assay project create ACME --name "Acme Notes"`), add the
 environment `local=http://127.0.0.1:8765` (exploration allowed), ingest `docs/`, and add the clone as
-a code repo (`code.repos.app.path <clone>`, `code.repos.app.remote tagiranara-max/acme-notes-demo`)
+a code repo (`code.repos.app.path <clone>`, `code.repos.app.remote assay-qa-helper/acme-notes-demo`)
 for "check PR 1".
 
 ## Walkthrough (solo mode)
