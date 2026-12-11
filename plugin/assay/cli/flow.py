@@ -252,6 +252,11 @@ def check(args):
     else:
         settings = svc.get_project(out["project"]).settings
         out["browser_driver"] = out["browser_driver"] or settings.get("browser_driver")
+        tm = settings.get("test_management")
+        if isinstance(tm, dict) and tm.get("tool"):
+            from assay import integrations
+
+            out["test_management"] = integrations.status_line(tm)
         tracker = settings.get("tracker") or {}
         if tracker.get("type") and tracker.get("access") == "mcp":
             out["tracker"] = "mcp"

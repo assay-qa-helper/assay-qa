@@ -5,6 +5,7 @@ map is not available through it."""
 from __future__ import annotations
 
 import copy
+import re
 from functools import lru_cache
 from pathlib import Path
 
@@ -128,3 +129,197 @@ def match(category: str, configured: list[tuple[str, str]]) -> list[dict]:
                 found.append({"tool": tool, "server_id": s["id"], "level": s["level"],
                               "capabilities": s["capabilities"]})
     return found
+
+
+# --- detection, "Other" servers and the capability report ----------------------------------------------------------
+
+def _tokens(name: str) -> list[str]:
+    spaced = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", name)
+    return [t for t in re.split(r"[^A-Za-z0-9]+", spaced.lower()) if t]
+
+
+def _bare(name: str) -> str:
+    """The tool's own name: `mcp__server__create_test` is `create_test`."""
+    return name.rsplit("__", 1)[-1] if name.startswith("mcp__") else name
+
+
+_CREATE = {"create", "add", "new", "make"}
+_ANY_TEST = {"test", "tests", "case", "cases", "testcase", "testcases"}
+_OTHER_THINGS = {"step", "steps", "set", "sets", "plan", "plans", "execution", "executions", "run", "runs", "cycle",
+                 "result", "results", "folder", "suite", "suites", "requirement", "requirements"}
+_DIRECTION = {"to", "into", "from", "in", "of"}
+_RESULTS = {"result", "results", "report", "reports", "file", "files", "junit", "xml", "testng", "cucumber",
+            "execution", "executions", "run", "runs"}
+# operation -> (verbs, nouns, forbidden tokens, at least one of these tokens must be present)
+_RULES: dict[str, tuple[set, set, set, set]] = {
+    "upload_results_file": ({"upload", "import"}, _RESULTS, {"feature", "evidence", "screenshot", "attachment"}, set()),
+    "attach_evidence": ({"attach", "upload", "add"}, {"evidence", "attachment", "attachments", "screenshot",
+                                                       "screenshots"}, {"result", "results", "import"}, set()),
+    "add_to_set": ({"add", "assign", "include", "move"}, {"set", "sets", "suite", "suites"}, {"create", "remove"},
+                   {"to", "into"}),
+    "add_to_plan": ({"add", "assign", "include", "move"}, {"plan", "plans"}, {"create", "remove"}, {"to", "into"}),
+    "add_steps": ({"add", "create", "set", "replace", "write"}, {"step", "steps"}, _DIRECTION | {"edit"}, set()),
+    "create_test": (_CREATE, _ANY_TEST, _OTHER_THINGS | _DIRECTION | {"feature"}, set()),
+    "update_test": ({"update", "edit", "modify", "patch"}, _ANY_TEST, _OTHER_THINGS | {"lifecycle", "type"}, set()),
+    "mark_obsolete": ({"obsolete", "archive", "deprecate", "retire"}, set(), {"project", "set", "plan"}, set()),
+    "create_set": (_CREATE, {"set", "suite", "collection"}, _DIRECTION | {"step", "run", "plan", "execution"}, set()),
+    "create_plan": (_CREATE, {"plan"}, _DIRECTION | {"step", "run", "set"}, set()),
+    "create_execution": (_CREATE | {"start"}, {"execution", "run", "cycle"}, _DIRECTION | {"result", "results"},
+                         set()),
+    "report_results": ({"report", "submit", "record", "post", "update"}, {"result", "results", "run"},
+                       {"file", "import", "upload", "create", "add", "list", "get"}, set()),
+    "link_requirement": ({"link", "add", "associate"}, {"requirement", "requirements", "coverage"}, {"get", "list"},
+                         set()),
+    "list_projects": ({"list", "get", "search", "find"}, {"project", "projects"}, {"create", "update"}, set()),
+}
+_PATH_WORDS = ("path", "file", "filename")
+_READ_VERBS = {"get", "list", "search", "find", "read"}
+# a name that starts like a read but also names a change (get_or_create_test) stays gated
+_WRITE_WORDS = {"create", "add", "update", "delete", "remove", "set", "import", "upload", "edit", "modify", "move",
+                "execute", "post", "submit", "attach", "link", "assign", "mark", "archive", "publish", "send",
+                "write", "save", "start", "trigger", "or", "and", "then", "clone", "copy", "sync", "apply", "replace"}
+
+
+def _fits(op: str, name: str) -> bool:
+    verbs, nouns, forbidden, needs = _RULES[op]
+    toks = _tokens(name)
+    if not toks or not set(toks) & verbs or (nouns and not set(toks) & nouns):
+        return False
+    return not set(toks) & forbidden and (not needs or bool(needs & set(toks)))
+
+
+def _takes_path(schema) -> bool | None:
+    """True/False when the argument schema says whether the tool takes a file path; None when it is not known."""
+    if not isinstance(schema, dict) or not schema:
+        return None
+    props = schema.get("properties") if isinstance(schema.get("properties"), dict) else schema
+    return any(w in str(k).lower() for k in props for w in _PATH_WORDS)
+
+
+def _is_read_name(name: str) -> bool:
+    toks = _tokens(_bare(name))
+    return bool(toks) and toks[0] in _READ_VERBS and not set(toks[1:]) & _WRITE_WORDS
+
+
+def map_other(category: str, server_name: str, tool_names: list[str], schemas: dict | None = None) -> dict:
+    """Propose how an unlisted ("Other") server's tools serve the contract, by name.
+
+    Capabilities come only from what mapped; a file-upload operation maps only when the tool's argument schema
+    (if known) takes a path, and is `unverified` when no schema is known. read_tools is deliberately narrow: only
+    names that plainly read (get_, list_, search_, find_, read_); every other tool stays gated as a write."""
+    _category(category)
+    names = sorted({_bare(str(n)) for n in tool_names if str(n).strip()})
+    schemas = {_bare(k): v for k, v in (schemas or {}).items()}
+    mapping: dict[str, str] = {}
+    notes: list[str] = []
+    used: set[str] = set()
+    for op in _RULES:
+        if op not in CONTRACTS[category]:
+            continue
+        candidates = [n for n in names if n not in used and _fits(op, n)]
+        if op in ("upload_results_file", "attach_evidence"):
+            usable = []
+            for n in candidates:
+                if _takes_path(schemas.get(n)) is False:
+                    notes.append(f"{n}: takes content, not a file path; not used for {op}")
+                else:
+                    usable.append(n)
+            candidates = usable
+        if candidates:
+            pick = min(candidates, key=lambda n: (len(_tokens(n)), n))
+            mapping[op] = pick
+            used.add(pick)
+    order = {op: i for i, op in enumerate(CONTRACTS[category])}
+    mapping = dict(sorted(mapping.items(), key=lambda kv: order[kv[0]]))
+    capabilities = {}
+    for op, tool in mapping.items():
+        unverified = op in ("upload_results_file", "attach_evidence") and _takes_path(schemas.get(tool)) is None
+        capabilities[op] = {"unverified": True} if unverified else {}
+    return {"category": category, "server": server_name, "mapping": mapping, "capabilities": capabilities,
+            "read_tools": [n for n in names if _is_read_name(n)],
+            "unmapped_tools": [n for n in names if n not in used], "notes": notes,
+            "report": capability_report(capabilities)}
+
+
+def capability_report(capabilities: dict) -> str:
+    """'tests ✓ sets ✓ plans ✓ executions ✓ evidence ✓'; ✗ for what the server lacks, ? for what is unverified."""
+    def mark(*ops: str) -> str:
+        have = [capabilities[o] for o in ops if o in capabilities]
+        if not have:
+            return "✗"
+        return "✓" if any(not c.get("unverified") for c in have) else "?"
+
+    return (f"tests {mark('create_test')} sets {mark('create_set')} plans {mark('create_plan')} "
+            f"executions {mark('create_execution')} evidence {mark('upload_results_file', 'attach_evidence')}")
+
+
+def custom(category: str) -> dict:
+    """The custom ("Other") servers saved in this machine's Assay config: {server_name: entry}."""
+    from assay import config
+
+    _category(category)
+    entries = ((config.load().get("integrations") or {}).get("custom") or {}).get(category) or {}
+    return copy.deepcopy(entries) if isinstance(entries, dict) else {}
+
+
+def save_custom(category: str, tool: str, server_name: str, mapping: dict, read_tools: list[str] | None = None,
+                unverified: list[str] | None = None) -> dict:
+    """Save an "Other" server's mapping in the local Assay config (integrations.custom), never in a project:
+    project settings live in the database and may be shared by a team."""
+    from assay import config
+
+    _category(category)
+    if not tool or not server_name:
+        raise Invalid("a custom integration needs a tool name and a server name")
+    unknown = set(mapping) - set(CONTRACTS[category])
+    if unknown:
+        raise Invalid(f"operations not in the {category} contract: {sorted(unknown)}")
+    if not all(isinstance(v, str) and v for v in mapping.values()):
+        raise Invalid("every mapped operation needs a tool name")
+    mapped = {op: _bare(t) for op, t in mapping.items()}
+    reads = sorted({_bare(r) for r in read_tools or ()})
+    bad = [r for r in reads if not _is_read_name(r)]
+    if bad:
+        raise Invalid(f"not plainly read tools (get_, list_, search_, find_, read_), they stay gated: {bad}")
+    clash = [r for r in reads if any(t == r and op != "list_projects" for op, t in mapped.items())]
+    if clash:
+        raise Invalid(f"read_tools overlap mapped operations: {clash}")
+    notverified = sorted(set(unverified or ()) & set(mapped))
+    cfg = config.load()
+    node = cfg.setdefault("integrations", {}).setdefault("custom", {}).setdefault(category, {})
+    node[server_name] = {"tool": tool, "tools": mapped, "read_tools": reads, "unverified": notverified}
+    config.save(cfg)
+    return node[server_name]
+
+
+def detect(category: str) -> list[dict]:
+    """The catalog and custom servers that are configured in Claude Code, with what each can do.
+
+    One entry per server: {tool, server_id, level, server (the configured name), capabilities, report}."""
+    from assay import plugin_config
+
+    configured = plugin_config._mcp_servers()
+    out = []
+    for hit in match(category, configured):
+        hints = [h.lower() for h in next(s for s in servers(category, hit["tool"])
+                                         if s["id"] == hit["server_id"])["recognise"]]
+        name = next(n for n, where in configured if any(h in f"{n} {where}".lower() for h in hints))
+        out.append({**hit, "server": name, "report": capability_report(hit["capabilities"])})
+    names = {n for n, _ in configured}
+    for server_name, entry in custom(category).items():
+        if server_name in names:
+            caps = {op: ({"unverified": True} if op in entry.get("unverified", ()) else {})
+                    for op in entry.get("tools", {})}
+            out.append({"tool": entry.get("tool"), "server_id": server_name, "level": "custom", "server": server_name,
+                        "capabilities": caps, "report": capability_report(caps)})
+    return out
+
+
+def status_line(setting: dict) -> str:
+    """The `assay setup check` line for a project's test_management setting."""
+    tool = setting.get("tool") or "?"
+    wanted = setting.get("server")
+    for found in detect("test_management"):
+        if found["tool"] == tool and wanted in (None, found["server_id"], found["server"]):
+            return f"{tool} via {found['server']} ({found['report']})"
+    return f"{tool} via {wanted or 'no server chosen'} (not detected in Claude Code: run /assay:setup test-management)"
