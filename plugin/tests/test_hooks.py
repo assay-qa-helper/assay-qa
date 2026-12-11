@@ -132,7 +132,8 @@ def test_subagent_cannot_approve_or_post_artifacts_or_link_bugs():
 def test_subagent_cannot_post_a_pr_check(monkeypatch):
     monkeypatch.delenv("ASSAY_CI", raising=False)
     for cmd in ("assay pr post --repo o/r --pr 1 --artifact ACME-D1", "assay ci publish --repo o/r --pr 1",
-                "assay ci outdated --repo o/r --pr 1", "assay ci react --repo o/r --comment-id 9 --kind inline"):
+                "assay ci outdated --repo o/r --pr 1", "assay ci react --repo o/r --comment-id 9 --kind inline",
+                "assay ci cleanup"):
         assert not decide(bash(cmd, **SUB)).allow, cmd
     assert decide(bash("assay pr post --repo o/r --pr 1 --artifact ACME-D1")).allow  # the main session may
     assert decide(bash("assay pr discussion --repo o/r --pr 1 --out d.md", **SUB)).allow

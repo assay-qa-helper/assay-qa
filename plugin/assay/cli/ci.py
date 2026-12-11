@@ -22,8 +22,8 @@ def prepare(args):
 
 
 @command("ci", "outdated",
-         help="Mark the PR's Assay review outdated after new commits: its reviewed line gets the commit count and a "
-              "neutral 'Assay verdict' check is created. Reads GITHUB_TOKEN. No database, no AI.",
+         help="Mark the PR's Assay review outdated after new commits: its reviewed line gets the commit count and the "
+              "'Assay verdict' status turns pending. Reads GITHUB_TOKEN. No database, no AI.",
          args=[arg("--repo", required=True, help="OWNER/NAME of the repository"),
                arg("--pr", required=True, type=int, help="pull request number")])
 def outdated(args):
@@ -91,3 +91,12 @@ def publish(args):
     # A failed prepare may have left no usable database: the 'could not complete' comment needs none.
     svc = None if state.get("mode") == "failed" else backend()
     return ci.publish(svc, state, token, Path(args.out).expanduser(), args.failure)
+
+
+
+@command("ci", "cleanup", help="Stop the throwaway local database this CI run started (for self-hosted runners, where "
+                               "the machine outlives the job). Does nothing when none is running.")
+def cleanup(args):
+    from assay import ci
+
+    return ci.stop_local_database()
