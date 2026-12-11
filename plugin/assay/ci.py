@@ -7,6 +7,7 @@ ASSAY_HOME, with the project created from the install settings. The result is wr
 """
 from __future__ import annotations
 
+import base64
 import json
 import os
 import re
@@ -164,6 +165,31 @@ DISCLAIMER = ("> ⚠️ **Not knowledge-aware.** This check ran without Assay's 
               "diff, the code and the tracker item only.")
 
 
+FINDINGS_RE = re.compile(r"<!-- assay:findings (?P<b64>[A-Za-z0-9+/=]+) -->")
+FINDINGS_VERSION = 1
+
+
+def encode_findings(sha: str, findings: list[dict]) -> str:
+    """The hidden comment line carrying the review's finding IDs, kinds and summaries (never statuses or resolutions)."""
+    kept = [{k: f.get(k) for k in ("id", "kind", "summary")} for f in findings]
+    payload = json.dumps({"v": FINDINGS_VERSION, "sha": sha, "findings": kept}, ensure_ascii=False)
+    return f"<!-- assay:findings {base64.b64encode(payload.encode('utf-8')).decode('ascii')} -->"
+
+
+def decode_findings(comment_body: str) -> dict | None:
+    """{"v", "sha", "findings"} from the comment's findings block; None when absent or unreadable."""
+    match = FINDINGS_RE.search(comment_body or "")
+    if not match:
+        return None
+    try:
+        data = json.loads(base64.b64decode(match["b64"], validate=True).decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        return None
+    if not isinstance(data, dict) or data.get("v") != FINDINGS_VERSION or not isinstance(data.get("findings"), list):
+        return None
+    return data
+
+
 def find_pr_check(svc, state: dict):
     """The newest pr_check artifact version for this PR that this run saved, else None. The title is matched without
     regard to case; in throwaway mode, where the database holds only this run, any pr_check saved since the run
@@ -198,6 +224,10 @@ def publish(svc, state: dict, token: str, out_dir: Path, failure: str | None = N
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     text = render_comment(version.body_md if version else None, state, failure)
+    if version:
+        block = encode_findings(state["head_sha"], (version.data or {}).get("findings") or [])
+        at = text.rfind(f"\n{COMMENT_MARKER}\n")
+        text = f"{text[:at]}\n{block}{text[at:]}"
     (out_dir / "pr-check.md").write_bytes(text.encode("utf-8"))
     bare = out_dir / "pr-check-artifact.md"
     if version:
