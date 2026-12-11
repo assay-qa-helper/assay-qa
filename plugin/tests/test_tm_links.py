@@ -98,6 +98,10 @@ def test_validation(svc, items):
         svc.tm_link("ACME", "xray-cloud", "test", "ACME-T1", "QA-1", version=0)
     with pytest.raises(Invalid):
         svc.tm_links("ACME", kind="story")
+    for tool in ("xray", "acme", "jira"):  # the catalog's test_management tool keys only
+        with pytest.raises(Invalid, match="xray-cloud"):
+            svc.tm_link("ACME", tool, "test", "ACME-T1", "QA-1")
+    assert svc.tm_links("ACME") == []
 
 
 def test_archived_project_refuses_writes(svc, items):

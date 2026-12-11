@@ -6,7 +6,7 @@ _KINDS = ["test", "set", "plan", "execution"]
 
 @command("tm", "link", help="Record which test-management tool key an Assay test, set, plan or execution was published as "
                             "(republishing updates the link; --version records a published test version)",
-         args=[PROJECT_ARG, arg("--tool", required=True, help="integration tool name, e.g. xray-cloud, testrail"),
+         args=[PROJECT_ARG, arg("--tool", required=True, help="the catalog tool: xray-cloud, testrail or allure-testops"),
                arg("--kind", required=True, choices=_KINDS), arg("--assay", required=True, help="the Assay key"),
                arg("--tool-key", required=True, help="the key in the tool"),
                arg("--version", type=int, help="the test version published (tests only)")])

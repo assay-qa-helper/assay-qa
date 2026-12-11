@@ -124,7 +124,7 @@ def test_configured_server_with_a_chosen_name_is_recognised(monkeypatch):
 
 def test_custom_server_write_tools_gated(monkeypatch):
     mapping = {"create_test": "make_case", "update_test": "change_case"}
-    integrations.save_custom("test_management", "acme", "acme-tcm", mapping, read_tools=["get_case"])
+    integrations.save_custom("test_management", "testrail", "acme-tcm", mapping, read_tools=["get_case"])
     assert not decide(call("mcp__acme-tcm__make_case")).allow
     assert not decide(call("mcp__acme-tcm__delete_everything")).allow  # not on the allow-list
     assert not decide(call("mcp__plugin_acme_acme-tcm__make_case")).allow

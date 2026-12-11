@@ -1,6 +1,6 @@
 """Test-management links: which key in a test-management tool (Xray, TestRail, Allure TestOps, ...) an Assay test, set,
-plan or execution was published as, and the history of the test versions published. `tool` is the integration
-catalog's tool name.
+plan or execution was published as, and the history of the test versions published. `tool` is one of the integration
+catalog's test_management tool keys (xray-cloud, testrail, allure-testops); any other name is refused.
 
 A link refers to its item by id (`item_id`, polymorphic by kind), never by key text: a merge renumbers keys, and a
 link keyed by text would then name another item. The Assay key is resolved on write (in the project, through
@@ -9,6 +9,7 @@ Republishing the same (project, tool, kind, item) updates the one row; a version
 refreshes its published_at."""
 from __future__ import annotations
 
+from assay import integrations
 from assay.errors import Invalid, NotFound
 from assay.service.base import KIND_TABLE, ServiceBase
 
@@ -31,6 +32,9 @@ class TmLinksMixin(ServiceBase):
         for value, what in ((tool, "tool"), (assay_key, "Assay key"), (tool_key, "tool key")):
             if not value:
                 raise Invalid(f"a test-management link needs a {what}")
+        known = list(integrations.tools("test_management"))
+        if tool not in known:
+            raise Invalid(f"a test-management link's tool is one of {known}, not '{tool}'")
         if version is not None:
             if kind != "test":
                 raise Invalid("only a test has published versions")

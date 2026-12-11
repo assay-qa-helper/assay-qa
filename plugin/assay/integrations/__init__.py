@@ -265,9 +265,11 @@ def save_custom(category: str, tool: str, server_name: str, mapping: dict, read_
     (the caller confirmed the tool's schema takes a path); `unverified` flags any other operation too."""
     from assay import config
 
-    _category(category)
+    known = list(_category(category))
     if not tool or not server_name:
         raise Invalid("a custom integration needs a tool name and a server name")
+    if tool not in known:
+        raise Invalid(f"a custom {category} server is for one of the tools {known}, not '{tool}'")
     unknown = set(mapping) - set(CONTRACTS[category])
     if unknown:
         raise Invalid(f"operations not in the {category} contract: {sorted(unknown)}")

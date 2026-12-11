@@ -63,17 +63,17 @@ def test_only_an_exact_path_property_verifies_an_upload(prop, expected):
 
 def test_save_custom_evidence_operations_are_unverified_by_default():
     mapping = {"upload_results_file": "import_results", "attach_evidence": "attach_file", "create_test": "create_case"}
-    saved = integrations.save_custom("test_management", "acme", "acme-tcm", mapping)
+    saved = integrations.save_custom("test_management", "testrail", "acme-tcm", mapping)
     assert saved["unverified"] == ["attach_evidence", "upload_results_file"]
-    saved = integrations.save_custom("test_management", "acme", "acme-tcm", mapping, verified=["upload_results_file"])
+    saved = integrations.save_custom("test_management", "testrail", "acme-tcm", mapping, verified=["upload_results_file"])
     assert saved["unverified"] == ["attach_evidence"]
-    saved = integrations.save_custom("test_management", "acme", "acme-tcm", mapping, unverified=["create_test"],
+    saved = integrations.save_custom("test_management", "testrail", "acme-tcm", mapping, unverified=["create_test"],
                                      verified=["upload_results_file", "attach_evidence", "create_test"])
     assert saved["unverified"] == ["create_test"]  # --unverified still honoured for any operation
 
 
 def test_cli_save_custom_verified_flag(run_cli):
-    base = ["integrations", "save-custom", "--category", "test_management", "--tool", "acme", "--server", "acme-tcm",
+    base = ["integrations", "save-custom", "--category", "test_management", "--tool", "testrail", "--server", "acme-tcm",
             "--mapping", json.dumps({"upload_results_file": "import_results"})]
     run_cli(*base)
     assert config.load()["integrations"]["custom"]["test_management"]["acme-tcm"]["unverified"] == ["upload_results_file"]
@@ -105,21 +105,25 @@ def test_custom_mapping_saved_locally_only(run_cli):
     run_cli("project", "create", "ACME", "--name", "Acme")
     before = run_cli("project", "show", "ACME")
     out = integrations.map_other("test_management", "acme-tcm", ["create_test_case", "get_test_case"])
-    integrations.save_custom("test_management", "acme-tcm-tool", "acme-tcm", out["mapping"], out["read_tools"])
+    integrations.save_custom("test_management", "testrail", "acme-tcm", out["mapping"], out["read_tools"])
     custom = config.load()["integrations"]["custom"]["test_management"]["acme-tcm"]
-    assert custom["tool"] == "acme-tcm-tool" and custom["tools"] == {"create_test": "create_test_case"}
+    assert custom["tool"] == "testrail" and custom["tools"] == {"create_test": "create_test_case"}
     assert custom["read_tools"] == ["get_test_case"]
     assert run_cli("project", "show", "ACME") == before  # nothing went to the shared project settings
     assert "integrations" not in json.dumps(before)
     with pytest.raises(Invalid):
-        integrations.save_custom("test_management", "t", "s", {"not_an_operation": "x"})
+        integrations.save_custom("test_management", "testrail", "s", {"not_an_operation": "x"})
     with pytest.raises(Invalid):
-        integrations.save_custom("test_management", "t", "s", {"create_test": "create_test_case"}, ["create_test_case"])
+        integrations.save_custom("test_management", "testrail", "s", {"create_test": "create_test_case"}, ["create_test_case"])
+    for tool in ("acme", "xray", "jira"):  # the tool is one of the catalog's test_management tool keys
+        with pytest.raises(Invalid, match="xray-cloud"):
+            integrations.save_custom("test_management", tool, "s", {"create_test": "create_test_case"})
+    assert "s" not in config.load()["integrations"]["custom"]["test_management"]
     assert integrations.detect("test_management") == []  # saved but not configured in Claude Code: not detected
 
 
 def test_custom_server_is_detected_when_configured(monkeypatch):
-    integrations.save_custom("test_management", "acme-tcm-tool", "acme-tcm", {"create_test": "create_test_case"})
+    integrations.save_custom("test_management", "testrail", "acme-tcm", {"create_test": "create_test_case"})
     _configured(monkeypatch, [("acme-tcm", "https://tcm.acme.test/mcp")])
     found = integrations.detect("test_management")
     assert len(found) == 1 and found[0]["level"] == "custom" and found[0]["server"] == "acme-tcm"
@@ -151,6 +155,6 @@ def test_cli_commands(run_cli, monkeypatch, tmp_path):
                   "--tools-file", str(f))
     assert out["mapping"] == {"create_test": "create_test_case", "upload_results_file": "import_results"}
     assert out["capabilities"]["upload_results_file"] == {}
-    run_cli("integrations", "save-custom", "--category", "test_management", "--tool", "acme", "--server", "acme-tcm",
+    run_cli("integrations", "save-custom", "--category", "test_management", "--tool", "testrail", "--server", "acme-tcm",
             "--mapping", json.dumps(out["mapping"]), "--read-tools", json.dumps(out["read_tools"]))
     assert config.load()["integrations"]["custom"]["test_management"]["acme-tcm"]["read_tools"] == ["get_test_case"]
