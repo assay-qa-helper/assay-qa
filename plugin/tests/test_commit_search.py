@@ -1,5 +1,6 @@
 import os
 import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -43,14 +44,13 @@ def clone(tmp_path):
 
 @pytest.fixture
 def clone_never_fetched(clone):
-    fh = Path_fetch_head(clone)
+    fh = fetch_head_path(clone)
     if fh.exists():
         fh.unlink()
     return clone
 
 
-def Path_fetch_head(clone):
-    from pathlib import Path
+def fetch_head_path(clone):
     out = subprocess.run(["git", "-C", str(clone), "rev-parse", "--git-path", "FETCH_HEAD"],
                          capture_output=True, text=True, check=True).stdout.strip()
     p = Path(out)
@@ -92,6 +92,43 @@ def test_failing_git_log_on_a_clone_is_reported(clone, monkeypatch):
     failed = [e for e in out if e.get("found_by") == "commit_message"]
     assert len(failed) == 1
     assert {"kind": "search_failed", "found_by": "commit_message", "reason": "fatal: boom"}.items() <= failed[0].items()
+
+
+def test_origin_head_alias_is_not_listed_as_a_branch(clone):
+    found = [c for c in branches.search_repos("BAD-12", {"app": {"path": str(clone)}}, use_gh=False)
+             if c["kind"] == "commit"]
+    assert found and all("->" not in b and b != "origin/HEAD" for c in found for b in c["branches"])
+
+
+def test_commit_message_with_invalid_utf8_is_found_without_raising(tmp_path):
+    origin, work = tmp_path / "o.git", tmp_path / "w"
+    git("init", "-q", "--bare", "-b", "main", str(origin))
+    git("clone", "-q", str(origin), str(work))
+    (work / "f.txt").write_text("x")
+    git("add", ".", cwd=work)
+    msg = tmp_path / "msg.txt"
+    msg.write_bytes(b"BAD-12 caf\xe9\n")
+    git("commit", "-q", "-F", str(msg), cwd=work)
+    git("push", "-q", "origin", "HEAD:refs/heads/main", cwd=work)
+    found = branches.search_repos("BAD-12", {"app": {"path": str(work)}}, use_gh=False)
+    commits = [c for c in found if c["kind"] == "commit"]
+    assert len(commits) == 1 and commits[0]["subject"].startswith("BAD-12 caf")
+
+
+def test_failing_contains_keeps_commits_already_collected(clone, monkeypatch):
+    real = subprocess.run
+    calls = []
+
+    def fake(cmd, *a, **kw):
+        if "--contains" in cmd:
+            calls.append(cmd)
+            if len(calls) == 2:
+                raise subprocess.TimeoutExpired(cmd, 1)
+        return real(cmd, *a, **kw)
+
+    monkeypatch.setattr(branches.subprocess, "run", fake)
+    out = branches.search_repos("BAD-12", {"app": {"path": str(clone)}}, use_gh=False)
+    assert [e["kind"] for e in out if e.get("found_by") == "commit_message"] == ["commit", "search_failed"]
 
 
 def test_commit_search_never_fetched_clone_still_finds_commits(clone_never_fetched):

@@ -77,13 +77,13 @@ def _commits(repo: str, path: str, pattern: re.Pattern, needle: str) -> list[dic
     if not (Path(path) / ".git").exists() and not (Path(path) / "HEAD").exists():
         return []  # the branch pass already reports a path that is not a clone
     env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+    found: list[dict] = []
     try:
         out = subprocess.run(["git", "-C", path, "log", "--remotes=origin", "-F", "-i", f"--grep={needle}",
                               "-n", "2000", "--format=%H%x1f%cI%x1f%s%x1f%B%x1e"],
-                             capture_output=True, text=True, timeout=TIMEOUT, env=env)
+                             capture_output=True, encoding="utf-8", errors="replace", timeout=TIMEOUT, env=env)
         if out.returncode != 0:
             return failed((out.stderr.strip().splitlines() or ["git log failed"])[-1])
-        found = []
         for record in out.stdout.split("\x1e"):
             record = record.lstrip("\n")
             if not record:
@@ -94,7 +94,8 @@ def _commits(repo: str, path: str, pattern: re.Pattern, needle: str) -> list[dic
             if not pattern.search(f"{subject}\n{body}"):
                 continue
             contains = subprocess.run(["git", "-C", path, "branch", "-r", "--contains", sha],
-                                      capture_output=True, text=True, timeout=TIMEOUT, env=env)
+                                      capture_output=True, encoding="utf-8", errors="replace",
+                                      timeout=TIMEOUT, env=env)
             names = [ln.strip() for ln in contains.stdout.splitlines()
                      if ln.strip() and " -> " not in ln] if contains.returncode == 0 else []
             found.append({"kind": "commit", "repo": repo, "sha": sha, "subject": subject, "date": date,
@@ -103,7 +104,7 @@ def _commits(repo: str, path: str, pattern: re.Pattern, needle: str) -> list[dic
                 break
         return found
     except (OSError, subprocess.TimeoutExpired) as exc:
-        return failed(str(exc))
+        return found + failed(str(exc))  # keep what was collected before the failure
 
 
 def fetch_times(repos: dict) -> dict[str, str | None]:
@@ -117,7 +118,7 @@ def fetch_times(repos: dict) -> dict[str, str | None]:
         times[name] = None
         try:
             out = subprocess.run(["git", "-C", path, "rev-parse", "--git-path", "FETCH_HEAD"],
-                                 capture_output=True, text=True, timeout=TIMEOUT)
+                                 capture_output=True, encoding="utf-8", errors="replace", timeout=TIMEOUT)
             if out.returncode != 0 or not out.stdout.strip():
                 continue
             fh = Path(out.stdout.strip())
