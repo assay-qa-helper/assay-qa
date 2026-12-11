@@ -39,7 +39,8 @@ def normalise_key(project: Project, raw: str, ctx: KeyContext = KeyContext()) ->
     ttype = trackers.for_settings(project.settings)
     if ttype is None:
         return raw.strip()
-    key = ttype.keys.parse(raw.strip(), ctx)
+    raw = raw.strip()
+    key = ttype.keys.parse(raw, ctx)
     if key is None:
         raise Invalid(f"{raw!r} is not a {ttype.label} issue key")
     return key
@@ -112,7 +113,9 @@ def issue_url(project: Project, key: str) -> str | None:
     base = str(tracker.get("base_url") or "").rstrip("/")
     if not base or not key:
         return None
-    return key_format(project).url(base, key)
+    ttype = trackers.for_settings(project.settings)
+    fmt = ttype.keys if ttype else trackers.get("youtrack").keys  # no known tracker: the /issue/KEY form
+    return fmt.url(base, key)
 
 
 def summary_lookup(project: Project):

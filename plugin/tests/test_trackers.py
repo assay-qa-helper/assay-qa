@@ -88,6 +88,14 @@ def test_summary_lookup_returns_issue_title(monkeypatch):
     assert connectors.summary_lookup(object())("BAD-1") == "Cart total wrong"
 
 
+def test_issue_url_without_known_tracker_keeps_issue_path():
+    for settings in ({"tracker": {"base_url": "https://x/"}}, {"tracker": {"type": "linear", "base_url": "https://x/"}}):
+        p = types.SimpleNamespace(key="ACME", settings=settings)
+        assert connectors.issue_url(p, "BAD-1") == "https://x/issue/BAD-1"
+    j = types.SimpleNamespace(key="ACME", settings={"tracker": {"type": "jira", "base_url": "https://x"}})
+    assert connectors.issue_url(j, "BAD-1") == "https://x/browse/BAD-1"
+
+
 def test_normalise_key_uses_project_format():
     p = types.SimpleNamespace(key="ACME", settings={"tracker": {"type": "jira", "base_url": "https://x"}})
     assert connectors.normalise_key(p, " BAD-12 ") == "BAD-12"
