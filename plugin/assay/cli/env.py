@@ -1,7 +1,7 @@
 """Environment rules: team rules in the project (environments.<env>.rules), personal rules in local config."""
 import copy
 
-from assay import config, env_rules
+from assay import config, env_checkins, env_rules
 from assay.cli import arg, command
 from assay.cli._common import PROJECT_ARG, backend, project_key
 from assay.errors import Invalid, NotFound
@@ -62,7 +62,8 @@ def _save_team(svc, key: str, env: str, rules: list[dict], base_version: int) ->
 def rules(args):
     key = project_key(args)
     merged = env_rules.applicable(load_rules(key, args.env), args.kind, args.area, args.role)
-    return {"environment": args.env, "before": env_rules.before_order(merged), "while": env_rules.while_rules(merged)}
+    return {"environment": args.env, "before": env_rules.before_order(merged), "while": env_rules.while_rules(merged),
+            "checked_in": env_checkins.current(key, args.env)}
 
 
 @command("env", "rule-add", help="Add a rule to an environment (--local: only you; --base-version: the team)",
@@ -102,3 +103,31 @@ def rule_remove(args):
         _env_entry(_environments(svc, key), key, args.env)
         config.set_local_env_rules(key, args.env, kept)
     return {"removed": args.id}
+
+
+def require(project: str, env: str, kind: str, areas, svc=None) -> None:
+    """The gate for `run start` and `explore start`: refuses while an applicable before rule is not checked in. An
+    environment the project does not list has no rules (the service decides whether it may be used)."""
+    svc = svc or backend()
+    if env not in _environments(svc, project):
+        return
+    env_checkins.require(project, env, kind, areas, load_rules(project, env, svc))
+
+
+@command("env", "checkin", help="Record before rules of an environment as carried out (lasts 12 hours)",
+         args=[arg("env"), arg("--done", action="append", required=True), PROJECT_ARG])
+def checkin(args):
+    key = project_key(args)
+    return {"checkin": env_checkins.checkin(key, args.env, args.done, load_rules(key, args.env))}
+
+
+@command("env", "checkout", help="Record undo steps as carried out; lists those still pending",
+         args=[arg("env"), arg("--undone", action="append", default=[]), PROJECT_ARG])
+def checkout(args):
+    return env_checkins.checkout(project_key(args), args.env, args.undone)
+
+
+@command("env", "status", help="Environments you are checked in to, with undo steps still pending",
+         args=[arg("--all", action="store_true", help="every project, not only the active one"), PROJECT_ARG])
+def status(args):
+    return {"checkins": env_checkins.status(None if args.all else project_key(args))}

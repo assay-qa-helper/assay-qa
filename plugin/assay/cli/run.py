@@ -17,7 +17,12 @@ def start(args):
     if args.trial and not args.round:
         raise Invalid("a trial run belongs to a trial round: assay trial start --env <env> --test <key> … gives its "
                       "key; then add --round <key>")
-    run = backend().start_run(args.key, args.version, args.env, args.method, args.driver, kind, args.execution,
+    from assay.cli.env import require
+
+    svc = backend()
+    test = svc.get_test(args.key, args.version)
+    require(test.project_key, args.env, "trial" if args.trial else "run", test.areas, svc)
+    run = svc.start_run(args.key, args.version, args.env, args.method, args.driver, kind, args.execution,
                               trial_round=args.round, agent_run_id=args.agent_run)
     return {"run": run.to_dict()}
 
