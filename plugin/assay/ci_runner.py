@@ -20,6 +20,7 @@ import shutil  # noqa: E402
 import signal  # noqa: E402
 import subprocess  # noqa: E402
 import tempfile  # noqa: E402
+import threading  # noqa: E402
 import time  # noqa: E402
 from pathlib import Path  # noqa: E402
 
@@ -49,24 +50,58 @@ def render_prompt(template: str, repo: str, pr, discussion: Path | None, host: s
     return prompt.rstrip("\n")
 
 
-def run_with_timeout(cmd: list[str], timeout_s: float, cwd: str | None = None, env: dict | None = None) -> int:
-    """Run cmd; return its exit code, or 124 when it ran out of time (then its whole process tree is killed)."""
+def run_with_timeout(cmd: list[str], timeout_s: float, cwd: str | None = None, env: dict | None = None,
+                     input_text: str | None = None) -> int:
+    """Run cmd; return its exit code, or 124 when it ran out of time. input_text: written to the child's stdin,
+    which is then closed. The whole process tree is killed on a timeout, and also when the runner itself is
+    interrupted (Ctrl-C, or SIGTERM from a CI cancel) before the exception goes on. A child killed by a signal
+    returns 128 + the signal, like a shell."""
+    stdin = subprocess.PIPE if input_text is not None else None
     if os.name == "nt":
-        proc = subprocess.Popen(cmd, cwd=cwd, env=env, creationflags=subprocess.CREATE_NEW_PROCESS_GROUP)
+        proc = subprocess.Popen(cmd, cwd=cwd, env=env, stdin=stdin,
+                                creationflags=subprocess.CREATE_NEW_PROCESS_GROUP)
     else:
-        proc = subprocess.Popen(cmd, cwd=cwd, env=env, start_new_session=True)
+        proc = subprocess.Popen(cmd, cwd=cwd, env=env, stdin=stdin, start_new_session=True)
+    previous = _raise_on_sigterm()
     try:
-        return proc.wait(timeout=timeout_s)
+        proc.communicate(input=None if input_text is None else input_text.encode("utf-8"), timeout=timeout_s)
     except subprocess.TimeoutExpired:
         _kill_tree(proc)
         return TIMEOUT_EXIT
+    except BaseException:
+        _kill_tree(proc)
+        raise
+    finally:
+        if previous is not None:
+            signal.signal(signal.SIGTERM, previous)
+    return _exit_code(proc.returncode)
+
+
+def _exit_code(code: int) -> int:
+    return 128 - code if code < 0 else code
+
+
+def _raise_on_sigterm():
+    """POSIX, main thread: make SIGTERM raise SystemExit(143) so the child's tree is killed on the way out.
+    Returns the previous handler to restore, or None when nothing was installed."""
+    if os.name == "nt" or threading.current_thread() is not threading.main_thread():
+        return None
+
+    def handler(signum, frame):
+        raise SystemExit(128 + signum)
+
+    return signal.signal(signal.SIGTERM, handler)
 
 
 def _kill_tree(proc: subprocess.Popen) -> None:
     if os.name == "nt":
         subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)],
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        proc.wait()
+        try:
+            proc.wait(timeout=30)
+        except subprocess.TimeoutExpired:            # taskkill failed: at least end the direct child
+            proc.kill()
+            proc.wait(timeout=30)
         return
     pgid = proc.pid                                  # start_new_session: the child leads its own process group
     if not _signal_group(pgid, signal.SIGTERM):
@@ -95,30 +130,33 @@ def _signal_group(pgid: int, sig: int) -> bool:
 
 
 def _run(cmd: list[str], env: dict | None = None, cwd: str | None = None, timeout_s: float | None = None,
-         capture: bool = False) -> subprocess.CompletedProcess:
+         capture: bool = False, input_text: str | None = None) -> subprocess.CompletedProcess:
     """The runner's one way to start a process. timeout_s: kill the tree after it (exit 124). capture: keep
-    stdout as text. A missing program exits 127, like a shell."""
+    stdout as text. input_text: sent on stdin (with timeout_s). A missing program exits 127, like a shell."""
     try:
         if timeout_s is not None:
-            return subprocess.CompletedProcess(cmd, run_with_timeout(cmd, timeout_s, cwd=cwd, env=env), None)
+            code = run_with_timeout(cmd, timeout_s, cwd=cwd, env=env, input_text=input_text)
+            return subprocess.CompletedProcess(cmd, code, None)
         done = subprocess.run(cmd, env=env, cwd=cwd, stdout=subprocess.PIPE if capture else None,
                               text=True, encoding="utf-8", errors="replace")
-        return done
+        return subprocess.CompletedProcess(cmd, _exit_code(done.returncode), done.stdout)
     except FileNotFoundError:
         print(f"{cmd[0]}: command not found", file=sys.stderr)
         return subprocess.CompletedProcess(cmd, NOT_FOUND_EXIT, "" if capture else None)
 
 
 def claude_command(prompt: str, plugin_dir: str, max_turns, permission_mode: str = "acceptEdits",
-                   path: str | None = None) -> list[str]:
+                   path: str | None = None, prompt_via_stdin: bool = os.name == "nt") -> list[str]:
     """The Claude Code command line of the PR check. path: the PATH to find claude on (default: this process's).
+    prompt_via_stdin (default on Windows): leave the prompt out of argv, the caller sends it on stdin. On Windows
+    claude is npm's .cmd shim, and cmd.exe can neither carry a newline through %* nor quote arbitrary text safely.
     Exits 127 when claude is not installed."""
     claude = shutil.which("claude", path=path)
     if not claude:
         print("claude: command not found", file=sys.stderr)
         sys.exit(NOT_FOUND_EXIT)
-    return [claude, "-p", prompt, "--plugin-dir", str(plugin_dir), "--permission-mode", permission_mode,
-            "--allowedTools", ALLOWED_TOOLS, "--max-turns", str(max_turns)]
+    return [claude, "-p", *([] if prompt_via_stdin else [prompt]), "--plugin-dir", str(plugin_dir),
+            "--permission-mode", permission_mode, "--allowedTools", ALLOWED_TOOLS, "--max-turns", str(max_turns)]
 
 
 def install_claude(dest: Path, version: str = CLAUDE_CODE_VERSION) -> Path:
@@ -140,14 +178,15 @@ def notice(level: str, text: str, ci: str) -> None:
 
 def _review(template: str, repo: str, pr, plugin_dir: str, max_turns, discussion: Path | None = None,
             host: str = "github", permission_mode: str = "acceptEdits", timeout_s: float = DEFAULT_TIMEOUT_S,
-            cwd: str | None = None, env: dict | None = None) -> int:
+            cwd: str | None = None, env: dict | None = None, prompt_via_stdin: bool = os.name == "nt") -> int:
     prompt = render_prompt(template, repo, pr, discussion, host)
     try:
         cmd = claude_command(prompt, plugin_dir, max_turns, permission_mode,
-                             path=(env or os.environ).get("PATH"))
+                             path=(env or os.environ).get("PATH"), prompt_via_stdin=prompt_via_stdin)
     except SystemExit as exc:
         return int(exc.code)
-    code = _run(cmd, env=env, cwd=cwd, timeout_s=timeout_s).returncode
+    code = _run(cmd, env=env, cwd=cwd, timeout_s=timeout_s,
+                input_text=prompt if prompt_via_stdin else None).returncode
     if code == TIMEOUT_EXIT:
         print(f"Claude timed out after {timeout_s / 60:g}m", flush=True)
     return code
@@ -182,39 +221,72 @@ def _all(args) -> int:
     env.setdefault("ASSAY_HOME", str(temp / "assay-home"))
     env["ASSAY_CI"] = "1"
     try:
-        _run([sys.executable, "-m", "pip", "install", args.assay_src])
-        try:
-            bin_dir = install_claude(temp / "claude-code")
-            env["PATH"] = str(bin_dir) + os.pathsep + env.get("PATH", "")
-        except RuntimeError as exc:
-            # Like the action: without Claude the Claude step fails and the comment says the check could not
-            # complete.
-            notice("warning", f"Claude Code could not be installed: {exc}", args.ci)
-
-        failure = None
-        prepared = _run(_assay("ci", "prepare", "--workspace", args.workspace, "--repo", args.repo,
-                               "--pr", str(args.pr), "--head-sha", args.head_sha, "--host", args.host),
-                        env=env).returncode
-        if prepared != 0:
-            failure = PREPARE_FAILURE
-        else:
-            template = Path(args.prompt_file).read_text(encoding="utf-8")
-            if _review(template, args.repo, args.pr, args.assay_src, args.max_turns, host=args.host,
-                       cwd=args.workspace, env=env) != 0:
-                failure = CLAUDE_FAILURE
-
-        publish = _assay("ci", "publish", "--out", args.out)
-        if failure:
-            publish += ["--failure", failure]
-        result = _run(publish, env=env, capture=True).stdout or ""
-        print(result.rstrip("\n"), flush=True)
-        for text in _publish_warnings(result):
-            notice("warning", text, args.ci)
-
-        _run(_assay("ci", "cleanup"), env=env)
+        _pipeline(args, temp, env)
     finally:
         shutil.rmtree(temp, ignore_errors=True)
     return 0
+
+
+def _claude_env(env: dict) -> dict:
+    """The Claude step's environment, scoped like the action's: no tracker options and no database URL."""
+    return {k: v for k, v in env.items()
+            if not k.upper().startswith("CLAUDE_PLUGIN_OPTION_") and k.upper() != "ASSAY_DATABASE_URL"}
+
+
+def _pipeline(args, temp: Path, env: dict) -> None:
+    # Every step is guarded: a failure becomes a notice or the comment's failure text, never an exit.
+    def failed(step: str, exc: Exception) -> None:
+        notice("warning", f"{step} failed: {type(exc).__name__}: {exc}", args.ci)
+
+    try:
+        if _run([sys.executable, "-m", "pip", "install", args.assay_src]).returncode != 0:
+            notice("warning", "Assay could not be installed with pip", args.ci)
+    except Exception as exc:
+        failed("pip install", exc)
+    try:
+        bin_dir = install_claude(temp / "claude-code")
+        env["PATH"] = str(bin_dir) + os.pathsep + env.get("PATH", "")
+    except Exception as exc:
+        # Like the action: without Claude the Claude step fails and the comment says the check could not complete.
+        notice("warning", f"Claude Code could not be installed: {exc}", args.ci)
+
+    failure = None
+    try:
+        prepared = _run(_assay("ci", "prepare", "--workspace", args.workspace, "--repo", args.repo,
+                               "--pr", str(args.pr), "--head-sha", args.head_sha, "--host", args.host),
+                        env=env).returncode
+    except Exception as exc:
+        failed("Prepare", exc)
+        prepared = 1
+    if prepared != 0:
+        failure = PREPARE_FAILURE
+    else:
+        try:
+            template = Path(args.prompt_file).read_text(encoding="utf-8")
+            reviewed = _review(template, args.repo, args.pr, args.assay_src, args.max_turns, host=args.host,
+                               cwd=args.workspace, env=_claude_env(env))
+        except Exception as exc:
+            failed("Claude", exc)
+            reviewed = 1
+        if reviewed != 0:
+            failure = CLAUDE_FAILURE
+
+    publish = _assay("ci", "publish", "--out", args.out)
+    if failure:
+        publish += ["--failure", failure]
+    try:
+        result = _run(publish, env=env, capture=True).stdout or ""
+    except Exception as exc:
+        failed("Publish", exc)
+        result = ""
+    print(result.rstrip("\n"), flush=True)
+    for text in _publish_warnings(result):
+        notice("warning", text, args.ci)
+
+    try:
+        _run(_assay("ci", "cleanup"), env=env)
+    except Exception as exc:
+        failed("Cleanup", exc)
 
 
 def _parser() -> argparse.ArgumentParser:
