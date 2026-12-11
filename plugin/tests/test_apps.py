@@ -85,6 +85,6 @@ def test_setup_check_lists_apps(run_cli, svc):
     run_cli("app", "add", "client", "--kind", "desktop", "--base-version", ver(svc))
     out = run_cli("setup", "check")
     assert out["browser_driver"] == "cli" and "driver_available" in out
-    assert [(a["name"], a["kind"], a["driver"], a["machine"]) for a in out["apps"]] == [
-        ("web", "web", "cli", "local"), ("client", "desktop", None, "local")]
+    assert [(a["name"], a["kind"], a["driver"], a["machines"]) for a in out["apps"]] == [
+        ("web", "web", "cli", {}), ("client", "desktop", None, {})]
     assert any("desktop" in h for h in out["hints"])

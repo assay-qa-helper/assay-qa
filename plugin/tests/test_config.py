@@ -20,6 +20,8 @@ def test_defaults_when_missing():
         "secrets": {"provider": "file"},
         "repo_paths": {},
         "environment_rules": {},
+        "machines": {},
+        "machine_for": {},
     }
 
 

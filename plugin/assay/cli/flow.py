@@ -262,7 +262,8 @@ def check(args):
             driver = apps.effective_driver(cfg, settings, name)
             out["apps"].append({"name": name, "kind": entry["kind"], "driver": driver,
                                 "driver_available": bool(driver) and _driver_available(driver),
-                                "machine": "local"})
+                                "machines": {e: config.machine_for(out["project"], e, name)
+                                             for e in sorted((settings or {}).get("environments") or {})}})
             if entry["kind"] == "desktop" and not driver:
                 hints.append(f"app {name}: desktop apps are listed, but Assay cannot drive them yet")
         tracker = settings.get("tracker") or {}
