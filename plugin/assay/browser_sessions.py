@@ -23,6 +23,7 @@ TIMEOUT = 120
 NOT_DRIVABLE = ("screen", "runner")
 CONTAINER_PORT = 3000
 START_TIMEOUT = 60
+LAUNCH_TIMEOUT = 30  # seconds for a desktop app to open its debugging port
 
 
 def _state_file():
@@ -143,6 +144,71 @@ def ensure_container(machine_name: str, machine: dict) -> str:
 
 def stop_container(machine_name: str) -> None:
     _docker("stop", container_name(machine_name), check=False)
+
+
+def app_executable(build: str) -> str:
+    """The program to start: a macOS .app bundle's Contents/MacOS/<name>, else the path itself."""
+    p = Path(build)
+    if p.suffix == ".app" and p.is_dir():
+        found = sorted((p / "Contents" / "MacOS").glob("*"))
+        executables = [f for f in found if f.is_file() and os.access(f, os.X_OK)]
+        if executables:
+            preferred = [f for f in executables if f.name == p.stem]
+            return str((preferred or executables)[0])
+    return str(p)
+
+
+def _free_port() -> int:
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+def launch_app(build: str) -> tuple[int, int]:
+    """Start a Chromium-based desktop app with a debugging port; (pid, port) once it answers. Killed on timeout."""
+    import urllib.request
+
+    exe, port = app_executable(build), _free_port()
+    try:
+        proc = subprocess.Popen([exe, f"--remote-debugging-port={port}"], stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL, start_new_session=True)
+    except OSError as exc:
+        raise Invalid(f"could not start {build}: {exc.strerror or exc}", code="app_did_not_start") from None
+    deadline = time.monotonic() + LAUNCH_TIMEOUT
+    while time.monotonic() < deadline:
+        if proc.poll() is not None:
+            break
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/json/version", timeout=1):
+                return proc.pid, port
+        except OSError:
+            time.sleep(0.3)
+    if proc.poll() is None:
+        proc.kill()
+        proc.wait(timeout=5)
+    raise Invalid(f"{build} did not open its debugging port within {LAUNCH_TIMEOUT} s; is it a Chromium-based app "
+                  "(Electron, WebView2) and the right path?", code="app_did_not_start")
+
+
+def open_desktop(session: str, app: str, machine_name: str, machine: dict | None, build: str | None) -> dict:
+    """A Chromium-based desktop app: started here with a debugging port, or already running on a cdp machine."""
+    kind = (machine or {}).get("kind", "local")
+    if kind == "local":
+        if not build:
+            raise Invalid(f"app {app} has no build in this environment (assay env app-set … --build)")
+        pid, port = launch_app(build)
+        try:
+            attach(session, cdp=f"http://127.0.0.1:{port}")
+        except Invalid:
+            os.kill(pid, signal.SIGTERM)
+            raise
+        _remember(session, {"mode": "attach", "app": app, "machine": machine_name, "pid": pid})
+        return {"session": session, "app": app, "machine": machine_name, "mode": "attach", "launched": True}
+    if kind == "cdp":
+        attach(session, cdp=machine["endpoint"])
+        _remember(session, {"mode": "attach", "app": app, "machine": machine_name})
+        return {"session": session, "app": app, "machine": machine_name, "mode": "attach", "launched": False}
+    raise Invalid(f"machine {machine_name} is a {kind} machine; a desktop app runs on this computer or on a cdp machine")
 
 
 def open_session(session: str, app: str, machine_name: str, machine: dict | None, url: str | None,

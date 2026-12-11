@@ -9,7 +9,7 @@ from assay.errors import Invalid
 DEFAULT_APP = "web"
 NAME_RE = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
 KINDS = ("web", "desktop")
-DRIVERS = {"web": ("mcp", "cli"), "desktop": ()}  # desktop drivers arrive in stage 2
+DRIVERS = {"web": ("mcp", "cli"), "desktop": ("cdp",)}  # cdp: Chromium-based desktop apps (Electron, WebView2)
 
 
 def validate_app(name: str, entry: dict) -> dict:

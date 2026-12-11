@@ -50,7 +50,8 @@ class ExplorationMixin(ServiceBase):
         from assay import apps as apps_mod
 
         settings = self.get_project(project).settings or {}
-        if app is not None and app != apps_mod.default_app(settings):
+        if app is not None and (app != apps_mod.default_app(settings)
+                                or apps_mod.apps_of(settings)[app]["kind"] != "web"):
             return self._app_environment_info(project, name, app, settings)
         envs = settings.get("environments") or {}
         if name not in envs:

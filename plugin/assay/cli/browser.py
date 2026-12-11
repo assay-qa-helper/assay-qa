@@ -22,8 +22,10 @@ def open_(args):
         from assay.errors import NotFound
 
         raise NotFound(f"machine {name} (set for {args.env}/{app}) is not in your machines; see assay machine list")
-    url = svc.environment_info(key, args.env, app).get("url")
-    return browser_sessions.open_session(args.session, app, name, machine, url, args.headed)
+    info = svc.environment_info(key, args.env, app)
+    if apps.apps_of(settings)[app]["kind"] == "desktop":
+        return browser_sessions.open_desktop(args.session, app, name, machine, info.get("build"))
+    return browser_sessions.open_session(args.session, app, name, machine, info.get("url"), args.headed)
 
 
 @command("browser", "close", help="Close a session Assay opened, or detach from one it attached to",
