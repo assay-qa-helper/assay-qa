@@ -47,7 +47,15 @@ def load_policy(path: Path | None = None) -> dict:
         return out
 
     def bash(items):
-        return [patterns.get(it[1:], it) if str(it).startswith("$") else it for it in items or []]
+        out = []
+        for it in items or []:
+            if str(it).startswith("$"):
+                if it[1:] not in patterns:  # a misspelt name would never match, and the rule would silently fail open
+                    raise ValueError(f"gate policy names unknown bash pattern '{it}' (bash_patterns has no '{it[1:]}')")
+                out.append(patterns[it[1:]])
+            else:
+                out.append(it)
+        return out
 
     profiles = {}
     for name, block in (raw.get("profiles") or {}).items():

@@ -118,6 +118,19 @@ def test_database_down_blocks_the_gated_command_only(policy, faketr):
     assert decide(policy, "echo hi", unavailable=True).allow
 
 
+def test_shipped_policy_loads():
+    policy = hooks.load_policy()
+    assert policy["profiles"]["main"]["require"]
+
+
+def test_unknown_bash_pattern_name_is_an_error(tmp_path):
+    for block in ("require:\n      - bash: [$no_such]\n        predicate: deny\n", "deny_bash: [$no_such]\n"):
+        path = tmp_path / "gates.yml"
+        path.write_text("bash_patterns:\n  known: 'x'\nprofiles:\n  main:\n    " + block, encoding="utf-8")
+        with pytest.raises(ValueError, match=r"\$no_such"):
+            hooks.load_policy(path)
+
+
 def test_shipped_policy_has_no_bash_rules_yet():
     for block in hooks.load_policy()["profiles"].values():
         assert all(not r["bash"] for r in block["require"])
