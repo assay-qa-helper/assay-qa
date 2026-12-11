@@ -1,7 +1,7 @@
 """Environment rules: team rules in the project (environments.<env>.rules), personal rules in local config."""
 import copy
 
-from assay import config, env_checkins, env_rules
+from assay import apps, config, env_checkins, env_rules
 from assay.cli import arg, command
 from assay.cli._common import PROJECT_ARG, backend, project_key
 from assay.errors import Invalid, NotFound
@@ -131,3 +131,44 @@ def checkout(args):
          args=[arg("--all", action="store_true", help="every project, not only the active one"), PROJECT_ARG])
 def status(args):
     return {"checkins": env_checkins.status(None if args.all else project_key(args))}
+
+
+@command("env", "app-set", help="Set an app's address in an environment: --url for a web app, --build (and --server) "
+         "for a desktop app", args=[arg("env"), arg("app"), arg("--url"), arg("--build"), arg("--server"),
+                                    arg("--base-version", type=int, required=True), PROJECT_ARG])
+def app_set(args):
+    svc, key = backend(), project_key(args)
+    settings = copy.deepcopy(svc.get_project(key).settings or {})
+    known = apps.apps_of(settings)
+    if args.app not in known:
+        raise NotFound(f"the project has no app {args.app}; known: {', '.join(known)}")
+    kind = known[args.app]["kind"]
+    if kind == "web" and (not args.url or args.build or args.server):
+        raise Invalid(f"{args.app} is a web app: give --url")
+    if kind == "desktop" and (not args.build or args.url):
+        raise Invalid(f"{args.app} is a desktop app: give --build (path or version) and, if it needs one, --server")
+    envs = settings.setdefault("environments", {})
+    entry = _env_entry(envs, key, args.env)
+    if args.app == apps.default_app(settings) and kind == "web":
+        entry["url"] = args.url
+    else:
+        value = {"url": args.url} if kind == "web" else {k: v for k, v in (("build", args.build),
+                                                                           ("server", args.server)) if v}
+        entry.setdefault("apps", {})[args.app] = value
+    envs[args.env] = entry
+    svc.update_project_settings(key, args.base_version, settings)
+    return show_env(svc, key, args.env)
+
+
+def show_env(svc, key: str, env: str) -> dict:
+    settings = svc.get_project(key).settings or {}
+    entry = _env_entry(settings.get("environments") or {}, key, env)
+    default = apps.default_app(settings)
+    per_app = {default: {"url": entry["url"]}} if entry.get("url") else {}
+    per_app.update(entry.get("apps") or {})
+    return {"environment": env, "url": entry.get("url"), "exploration": entry.get("exploration"), "apps": per_app}
+
+
+@command("env", "show", help="An environment: its url and each app's address", args=[arg("env"), PROJECT_ARG])
+def show(args):
+    return show_env(backend(), project_key(args), args.env)
