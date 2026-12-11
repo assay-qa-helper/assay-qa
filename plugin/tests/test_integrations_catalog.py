@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import pytest
 
 from assay import integrations, trackers
@@ -47,6 +49,46 @@ def test_tracker_hints_come_from_catalog_and_keep_old_ones():
     assert "youtrack" in trackers.get("youtrack").mcp_hints
     cat_hints = {r for s in integrations.servers("trackers", "jira") for r in s["recognise"]}
     assert cat_hints <= set(trackers.get("jira").mcp_hints)
+
+
+def test_xray_plugin_tools_are_all_classified():
+    frozen = (Path(__file__).parent / "fixtures" / "xray_cloud_plugin_tools.txt").read_text().split()
+    (s,) = [s for s in integrations.servers("test_management", "xray-cloud") if s["id"] == "xray-cloud-plugin"]
+    read, write, other = set(s["read_tools"]), set(s["write_tools"]), set(s["other_write_tools"])
+    assert not (read & write) and not (read & other)
+    assert read | write | other == set(frozen)
+    assert "set_preferences" in other and "set_preferences" not in read
+
+
+def test_read_tools_are_an_allow_list():
+    assert integrations.is_read_tool("test_management", "xray-cloud-plugin", "get_test")
+    assert not integrations.is_read_tool("test_management", "xray-cloud-plugin", "create_test")
+    assert not integrations.is_read_tool("test_management", "xray-cloud-plugin", "brand_new_tool")
+    assert not integrations.is_read_tool("test_management", "no-such-server", "get_test")
+    gated = {s["id"] for s in integrations.gated_servers("test_management")}
+    assert "xray-cloud-plugin" in gated and "lucius-mcp" in gated
+    assert integrations.gated_servers("trackers") == []
+    for s in integrations.gated_servers("test_management"):
+        if s["level"] == "known":
+            assert s["read_tools"] == []
+
+
+def test_read_tools_validated():
+    base = {"id": "a", "level": "known", "recognise": ["a"], "install": "i"}
+    with pytest.raises(Invalid):
+        integrations._server("test_management", "x", {**base, "tools": {"create_test": "t"}, "write_tools": ["t"],
+                                                      "read_tools": ["t"]})
+    with pytest.raises(Invalid):
+        integrations._server("test_management", "x", {**base, "read_tools": "get_test"})
+    with pytest.raises(Invalid):
+        integrations._server("test_management", "x", {**base, "unverified": ["create_test"]})
+
+
+def test_catalog_returns_a_copy():
+    integrations.catalog()["test_management"].clear()
+    assert integrations.catalog()["test_management"]
+    integrations.servers("test_management", "xray-cloud")[0]["read_tools"].append("x")
+    assert "x" not in integrations.servers("test_management", "xray-cloud")[0]["read_tools"]
 
 
 def test_unknown_category_raises():

@@ -2,8 +2,12 @@
 # level: recommended = Assay has a verified tool map; known = recognised, not yet tried.
 # tools maps a contract operation (see assay.integrations.CONTRACTS) to the server's own tool name.
 # An operation that is not listed is not available through that server. Never guess a tool name.
-# write_tools are the mapped tools that change data (the publish gate). unverified lists operations
-# whose mapping or behaviour (for example upload by file path) is not confirmed.
+# read_tools is the allow-list the publish gate trusts: EVERY tool of a recognised test-management server
+# is treated as a write unless it is listed there. A configured server with no map (or no read_tools)
+# is therefore fully gated. Only list a read tool when its name and read-only behaviour are certain.
+# write_tools / other_write_tools are informational (the publisher uses them); they never overlap read_tools.
+# unverified lists mapped operations whose mapping or behaviour (for example upload by file path)
+# is not confirmed.
 test_management:
   xray-cloud:
     label: Xray Cloud
@@ -61,7 +65,31 @@ test_management:
           - move_folder
           - move_test_step
           - rename_folder
-        read_tools: [get_test, search_tests, list_folders, get_status, get_test_steps, get_test_runs, search_test_sets, search_test_plans, search_test_executions]
+          - remove_test_environments_from_test_execution
+          # set_preferences only writes the plugin's own file, export_cucumber_features writes local files:
+          # neither is a pure read, so both stay gated.
+          - set_preferences
+          - export_cucumber_features
+        read_tools:
+          - analyze_feature_tags
+          - find_related_tests
+          - get_create_fields
+          - get_requirement_coverage
+          - get_status
+          - get_test
+          - get_test_environments
+          - get_test_execution
+          - get_test_runs
+          - get_test_steps
+          - get_tests_in_folder
+          - get_tests_in_test_plan
+          - get_tests_in_test_set
+          - list_folders
+          - list_project_versions
+          - search_test_executions
+          - search_test_plans
+          - search_test_sets
+          - search_tests
         upload: {by: file_path, format: xray-json}
         limits: {upload_bytes: 26214400}
       - id: c4m3lblue-star-xray-mcp
