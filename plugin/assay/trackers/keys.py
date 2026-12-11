@@ -57,6 +57,12 @@ class JiraStyleKeys:
     def parse(self, raw: str, ctx: KeyContext = KeyContext()) -> str | None:
         return raw if _PERMISSIVE_KEY_RE.fullmatch(raw) else None
 
+    def prefix(self, text: str) -> str | None:
+        """The key a text starts with, read permissively (ACME-12) -> ACME-12, MY_PROJ-3abc -> MY_PROJ-3). Optional:
+        formats without it are read with find() at the start, then parse()."""
+        m = _PERMISSIVE_KEY_RE.match(text)
+        return m.group() if m else None
+
     def display(self, key: str) -> str:
         return key
 

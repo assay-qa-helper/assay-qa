@@ -300,10 +300,16 @@ def test_item_line_reads_the_projects_format(svc, fake_tracker_hash_keys):
     assert [str(r["to_id"]) for r in svc.refs_from("session", pr.id) if r["rel"] == "relates_to"] == [str(story.id)]
 
 
-@pytest.mark.parametrize("token", ["ACME-12-foo", "ACME-12)", "ACME-12—title", "ACME-12,"])
-def test_item_line_prefix_matches_like_before(svc, token):
+@pytest.mark.parametrize("token,story_key", [
+    ("ACME-12-foo", "ACME-12"), ("ACME-12)", "ACME-12"), ("ACME-12—title", "ACME-12"), ("ACME-12,", "ACME-12"),
+    ("MY_PROJ-12)", "MY_PROJ-12"), ("MY_PROJ-12.", "MY_PROJ-12"), ("A-1)", "A-1"), ("ACME-123abc", "ACME-123"),
+    ("ABCDEFGHIJKLMNOPQ-5", "ABCDEFGHIJKLMNOPQ-5")])
+def test_item_line_prefix_matches_like_before(svc, token, story_key):
+    import re
+    old = re.compile(r"\*\*Item:\*\*\s*([A-Z][A-Z0-9_]*-\d+)")  # the Item line pattern before key formats
+    assert old.search(f"**Item:** {token} Share").group(1) == story_key
     svc.create_project("ACME", "Acme", {})
-    story = svc.open_session("ACME", "ACME-12", "A", "analysis")
+    story = svc.open_session("ACME", story_key, "A", "analysis")
     pr = svc.open_session("ACME", "acme/web#7", "pr", "pr", subject_kind="pr")
     svc.save_artifact("ACME", session=pr.key, kind="pr_check", title="PR check",
                       body_md=f"## Assay PR check: Ready\n\n**Item:** {token} Share\n", data={"verdict": "Ready"})
@@ -363,3 +369,26 @@ def test_closed_story_session_hint_quotes_a_hash_key(run_cli, svc, project):
 
 def test_url_quotes_a_key_in_the_path():
     assert JIRA.url("https://x.atlassian.net", "A/B#1") == "https://x.atlassian.net/browse/A%2FB%231"
+
+
+# --- final review fixes ------------------------------------------------------------------------------------
+
+def test_a_raising_key_format_never_fails_a_pr_check(svc):
+    class Broken(JiraStyleKeys):
+        def find(self, *a, **k):
+            raise RuntimeError("broken")
+
+        parse = prefix = find
+
+    trackers.register(trackers.TrackerType(
+        name="brokentr", label="Broken", default_token_alias="b", default_base_url=None, needs_email=False,
+        mcp_hints=(), keys=Broken("/x/{key}"), make_connector=lambda s, t: None))
+    try:
+        svc.create_project("ACME", "Acme", {"tracker": {"type": "brokentr"}})
+        svc.open_session("ACME", "ACME-12", "A", "analysis")
+        pr = svc.open_session("ACME", "acme/web#7", "pr", "pr", subject_kind="pr")
+        svc.save_artifact("ACME", session=pr.key, kind="pr_check", title="PR check",
+                          body_md="## Assay PR check: Ready\n\n**Item:** ACME-12 Share\n", data={"verdict": "Ready"})
+        assert not svc.refs_from("session", pr.id)
+    finally:
+        trackers.unregister("brokentr")

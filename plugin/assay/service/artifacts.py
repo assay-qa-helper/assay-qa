@@ -58,6 +58,22 @@ def _scrub_json(value, known):
     return value
 
 
+def _item_key(fmt, token: str) -> str | None:
+    """The key a PR check's `**Item:**` token starts with, read with the project's key format: its optional prefix()
+    first (the Jira/YouTrack form reads `ACME-12)` or `ACME-12abc` as before key formats), else a key found at the
+    start, else the whole token without trailing punctuation. A format that fails names no item: saving the check
+    never fails over it."""
+    try:
+        prefix = getattr(fmt, "prefix", None)
+        key = prefix(token) if callable(prefix) else None
+        if key:
+            return key
+        found = fmt.find(token)
+        return found[0].key if found and found[0].start == 0 else fmt.parse(token.rstrip(".,;:)]}>—"))
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def _split_key(key: str) -> tuple[str, int]:
     m = KEY_RE.match(key or "")
     if not m:
@@ -193,9 +209,7 @@ class ArtifactsMixin(ServiceBase):
             items = [data["item"], *items]
         if not items and (m := ITEM_LINE_RE.search(body_md)):
             settings = conn.execute("select settings from projects where id = %s", (project_id,)).fetchone()["settings"]
-            fmt, token = keys_for_settings(settings), m.group(1)
-            found = fmt.find(token)
-            key = found[0].key if found and found[0].start == 0 else fmt.parse(token.rstrip(",;:—"))
+            key = _item_key(keys_for_settings(settings), m.group(1))
             if key:
                 items = [key]
         for item in dict.fromkeys(i.strip() for i in items if isinstance(i, str) and i.strip()):
