@@ -6,9 +6,9 @@ from assay.errors import Conflict, Invalid, NotFound
 from assay.models import Question, RefTarget
 from assay.service.base import ServiceBase
 
-Q_SELECT = """select q.*, p.key as project_key, a.name as author, rb.name as resolved_by_name
+Q_SELECT = """select q.*, p.key as project_key, a.name as author, rb.name as resolved_by_name, qs.key as session_key
               from questions q join projects p on p.id = q.project_id join users a on a.id = q.author_id
-              left join users rb on rb.id = q.resolved_by"""
+              left join users rb on rb.id = q.resolved_by left join sessions qs on qs.id = q.session_id"""
 
 
 class QuestionsMixin(ServiceBase):
@@ -19,17 +19,21 @@ class QuestionsMixin(ServiceBase):
                         [l["source_id"] for l in links if l["source_id"]],
                         [l["knowledge_item_id"] for l in links if l["knowledge_item_id"]],
                         r["author"], r["resolved_by_name"], r["resolved_revision_id"], r["created_at"],
-                        r.get("resolution_note"))
+                        r.get("resolution_note"), r.get("session_key"))
 
     def open_question(self, project: str, text: str, source_ids=(), knowledge_item_ids=(), refs=(),
-                      agent_run_id=None, evidence_ids=()) -> Question:
+                      agent_run_id=None, evidence_ids=(), session: str | None = None) -> Question:
         """`refs` are (RefTarget, rel) pairs; `agent_run_id` records which agent run (and session) asked;
-        `evidence_ids` link evidence of the same project to the question (rel evidence)."""
+        `evidence_ids` link evidence of the same project to the question (rel evidence). `session` (key or story)
+        places a question asked outside an agent run in that session; an agent run's own session wins, as for
+        knowledge."""
         if not text.strip():
             raise Invalid("question text is empty")
         with self.db.connect() as conn:
             pid = self._project_row(conn, project)["id"]
             run_id, session_id = self._provenance(conn, pid, agent_run_id)
+            if session_id is None and session:
+                session_id = self._session_row(conn, session, project)["id"]
             qid = conn.execute("""insert into questions (project_id, text, author_id, session_id, agent_run_id)
                                   values (%s,%s,%s,%s,%s) returning id""",
                                (pid, text, self.actor.id, session_id, run_id)).fetchone()["id"]
@@ -91,6 +95,24 @@ class QuestionsMixin(ServiceBase):
                 self._insert_ref(conn, q["project_id"], RefTarget("question", qid), "evidence", RefTarget("source", sid))
             conn.execute("""update questions set status='resolved', resolution=%s, resolved_by=%s,
                             resolved_at=now(), resolution_note=%s where id=%s""", (answer, self.actor.id, note, qid))
+            return self._question(conn, conn.execute(Q_SELECT + " where q.id = %s", (qid,)).fetchone())
+
+    def link_question_session(self, question_id, session: str) -> Question:
+        """Place a question that has no session in `session` (key or story) of the question's own project. Linking it
+        to the session it already has changes nothing; a question in a different session is refused (Conflict)."""
+        qid = self._uuid(question_id, "question id")
+        with self.db.connect() as conn:
+            q = conn.execute("""select q.session_id, p.key as project_key from questions q
+                                join projects p on p.id = q.project_id where q.id = %s for update of q""",
+                             (qid,)).fetchone()
+            if not q:
+                raise NotFound(f"question {qid} does not exist")
+            s = self._session_row(conn, session, q["project_key"])
+            if q["session_id"] is None:
+                conn.execute("update questions set session_id = %s where id = %s", (s["id"], qid))
+            elif q["session_id"] != s["id"]:
+                current = conn.execute("select key from sessions where id = %s", (q["session_id"],)).fetchone()["key"]
+                raise Conflict(f"question {qid} is already in session {current}")
             return self._question(conn, conn.execute(Q_SELECT + " where q.id = %s", (qid,)).fetchone())
 
     def list_questions(self, project: str, status: str = "open") -> list[Question]:

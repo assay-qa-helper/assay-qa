@@ -25,6 +25,9 @@ commands (the `use` switch is yours to run, not a helper agent's):
 - `assay evidence add <file> --label <text>` stores a file as evidence that belongs to no run (for example an
   explorer's screenshot); link it to a question with `assay question open --evidence`. `--id-only` prints just the
   id, for `E=$(assay evidence add …)`.
+- `assay question open … --session <key or story>` places a question asked outside an agent run in that session
+  (a subagent's question takes its agent run's session). `assay question link <id> --session <key or story>`
+  places an existing question that has no session; a question already in another session is refused.
 - `assay evidence sync` copies evidence held only in this machine's cache into the database and lists what is lost.
   `db use remote` runs it for you: the first time, it copies the whole local evidence cache into the database
   you are leaving, which can take a while and needs that much free disk space there (later runs copy only what is new).

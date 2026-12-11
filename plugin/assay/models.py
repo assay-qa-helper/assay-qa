@@ -122,6 +122,7 @@ class Question(Record):
     resolved_revision_id: UUID | None
     created_at: datetime
     note: str | None = None  # where the answer was given, e.g. "via: ui"
+    session_key: str | None = None  # the session the question belongs to; its session page lists it
 
 
 @dataclass(frozen=True)
