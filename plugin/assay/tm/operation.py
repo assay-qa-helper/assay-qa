@@ -51,7 +51,14 @@ def current():
         expires = op["expires_at"]
         if isinstance(expires, bool) or not isinstance(expires, (int, float)) or not expires == expires:
             return None
-        if not isinstance(op.get("scope"), str) or time.time() >= expires:
+        now = time.time()
+        if not isinstance(op.get("scope"), str) or now >= expires:
+            return None
+        opened = op.get("opened_at")
+        limit = MAX_MINUTES * 60
+        # a state file nobody wrote through `open` (a far-future or back-dated expiry) is not an operation
+        if isinstance(opened, bool) or not isinstance(opened, (int, float)) or opened > now \
+                or expires - opened > limit or expires > now + limit:
             return None
         return op
     except Exception:  # missing, corrupt, wrong shape: closed
@@ -117,10 +124,21 @@ def classify(tool_name: str):
                             matched.append((s["id"], s["read_tools"]))
         except Exception:
             pass  # name matching above still applies
-        for name, entry in integrations.custom("test_management").items():
-            n = _norm(name)
-            if snorm == n or snorm.endswith("_" + n):
-                matched.append((name, [integrations._bare(r) for r in entry.get("read_tools") or ()]))
+        custom_failed = False
+        try:
+            entries = integrations.custom("test_management").items()
+        except Exception:
+            entries, custom_failed = [], True
+        for name, entry in entries:
+            try:  # one malformed entry is skipped, not fatal
+                n = _norm(name)
+                if snorm == n or snorm.endswith("_" + n):
+                    matched.append((name, [integrations._bare(r) for r in entry.get("read_tools") or ()]))
+            except Exception:
+                custom_failed = True
+        if custom_failed and not matched and not broad:  # nothing recognised and the custom list is unreliable
+            looks = any(w in snorm for w in _LOOKS_LIKE_TM)
+            return looks, "the custom integrations could not be read" if looks else ""
     except Exception:
         looks = any(w in snorm for w in _LOOKS_LIKE_TM)
         return looks, "the integration catalog could not be read" if looks else ""

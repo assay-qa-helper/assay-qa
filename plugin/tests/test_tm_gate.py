@@ -150,6 +150,46 @@ def test_unreadable_custom_config_still_gates_recognised_servers(monkeypatch):
     assert not decide(call(XRAY_WRITE)).allow
 
 
+def test_unreadable_custom_config_keeps_catalog_matches(monkeypatch):
+    def boom(*a, **k):
+        raise RuntimeError("config broken")
+    monkeypatch.setattr(integrations, "custom", boom)
+    for t in ("mcp__lucius-mcp__create_test_case", "mcp__pestrail__add_case", "mcp__triparc__create_test"):
+        assert operation.classify(t)[0], t
+    assert not operation.classify("mcp__acme-other__make_case")[0]  # no clue in the name, nothing recognised
+    assert operation.classify("mcp__my-qase-thing__make_case")[0]  # looks like test management: gated
+
+
+def test_malformed_custom_entry_is_skipped_not_fatal(monkeypatch):
+    monkeypatch.setattr(integrations, "custom", lambda cat: {"bad": "a string", "good": {"read_tools": ["get_case"]}})
+    assert operation.classify("mcp__lucius-mcp__create_test_case")[0]
+    assert operation.classify("mcp__good__make_case")[0]
+    assert not operation.classify("mcp__good__get_case")[0]
+
+
+def test_far_future_or_forged_expiry_is_closed():
+    f = operation.state_file()
+    f.parent.mkdir(parents=True, exist_ok=True)
+    now = time.time()
+    for op in ({"scope": "x", "expires_at": 1e12}, {"scope": "x", "opened_at": now, "expires_at": now + 10 * 3600},
+               {"scope": "x", "opened_at": now + 600, "expires_at": now + 900},
+               {"scope": "x", "expires_at": now + 600}):
+        f.write_text(json.dumps(op))
+        assert operation.current() is None, op
+        assert not decide(call(XRAY_WRITE)).allow
+    operation.open("fine")
+    assert operation.current() is not None
+
+
+def test_subagent_cannot_forge_the_state_file():
+    for cmd in ("echo '{\"scope\":\"x\",\"expires_at\":1e12}' > ~/.assay/state/tm-operation.json",
+                "cat x > $ASSAY_HOME/state/tm-operation.json", "rm ~/.assay/state/tm-operation.json"):
+        assert not decide(bash(cmd, **SUB)).allow, cmd
+    for tool in ("Write", "Edit"):
+        p = {"tool_name": tool, "tool_input": {"file_path": str(operation.state_file()), "content": "x"}, **SUB}
+        assert not decide(p).allow
+
+
 def test_subagent_cannot_open_publish_operation():
     for cmd in ('assay tm approve --scope "publish all"', '"${CLAUDE_PLUGIN_ROOT}/bin/assay" tm approve --scope x',
                 "python -m assay tm approve --scope x"):

@@ -350,6 +350,8 @@ def _qa_home_access(tool: str, ti: dict, profile: str = "") -> str | None:
         command = str(ti.get("command") or "")
         if "/net/" in command and RAW_READERS.search(command):
             return "raw network captures hold secrets until `assay run network` redacts them; agents never read them."
+        if "tm-operation" in command:
+            return "the publish operation's state file is written only by `assay tm approve` from the main session."
         if ("state/browser" in command or "secrets.yml" in command) and not STATE_LOAD.match(command):
             return "secrets and saved browser sessions are never readable by agents; the browser driver loads them itself."
         if re.search(r"\bstate-load\b", command) and not STATE_LOAD.match(command):
