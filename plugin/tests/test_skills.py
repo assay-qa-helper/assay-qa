@@ -165,7 +165,7 @@ def test_pr_check_records_post():
     tech = _skill("tech-analyst")
     assert "assay artifact save --session <W> --kind pr_check" in tech
     orch = _skill("orchestrator")
-    assert "assay artifact posted <KEY> --version <v> --file" in orch
+    assert "assay pr post --repo <owner/name> --pr <n> --artifact <KEY> --version <v>" in orch
     assert "assay artifact save --artifact <KEY> --file <new>" in orch
     assert "assay artifact approve <KEY> --version <v>" in orch
     assert "--kind handoff_spec" in _skill("automation-handoff")
