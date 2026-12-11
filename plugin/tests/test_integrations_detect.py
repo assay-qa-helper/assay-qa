@@ -47,6 +47,40 @@ def test_other_server_without_upload_has_no_evidence_capability():
     assert out["capabilities"]["upload_results_file"] == {}
 
 
+@pytest.mark.parametrize("prop,expected", [
+    ("file_content", {"unverified": True}), ("file", {"unverified": True}), ("base64", {"unverified": True}),
+    ("path", {}), ("file_path", {}), ("filepath", {}), ("File_Path", {}),
+])
+def test_only_an_exact_path_property_verifies_an_upload(prop, expected):
+    schemas = {"import_results": {"properties": {prop: {"type": "string"}}}}
+    out = integrations.map_other("test_management", "acme-tcm", ["import_results"], schemas)
+    if prop == "base64":  # no file-ish key at all: the tool takes content, so it is not used
+        assert "upload_results_file" not in out["capabilities"]
+        return
+    assert out["capabilities"]["upload_results_file"] == expected
+    assert out["report"].endswith("evidence ✓" if expected == {} else "evidence ?")
+
+
+def test_save_custom_evidence_operations_are_unverified_by_default():
+    mapping = {"upload_results_file": "import_results", "attach_evidence": "attach_file", "create_test": "create_case"}
+    saved = integrations.save_custom("test_management", "acme", "acme-tcm", mapping)
+    assert saved["unverified"] == ["attach_evidence", "upload_results_file"]
+    saved = integrations.save_custom("test_management", "acme", "acme-tcm", mapping, verified=["upload_results_file"])
+    assert saved["unverified"] == ["attach_evidence"]
+    saved = integrations.save_custom("test_management", "acme", "acme-tcm", mapping, unverified=["create_test"],
+                                     verified=["upload_results_file", "attach_evidence", "create_test"])
+    assert saved["unverified"] == ["create_test"]  # --unverified still honoured for any operation
+
+
+def test_cli_save_custom_verified_flag(run_cli):
+    base = ["integrations", "save-custom", "--category", "test_management", "--tool", "acme", "--server", "acme-tcm",
+            "--mapping", json.dumps({"upload_results_file": "import_results"})]
+    run_cli(*base)
+    assert config.load()["integrations"]["custom"]["test_management"]["acme-tcm"]["unverified"] == ["upload_results_file"]
+    run_cli(*base, "--verified", json.dumps(["upload_results_file"]))
+    assert config.load()["integrations"]["custom"]["test_management"]["acme-tcm"]["unverified"] == []
+
+
 def test_map_other_proposes_by_name():
     out = integrations.map_other("test_management", "acme-tcm", XRAY_TOOLS + ["mcp__acme__create_test_set"])
     m = out["mapping"]

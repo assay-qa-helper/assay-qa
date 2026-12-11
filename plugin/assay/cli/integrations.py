@@ -53,11 +53,16 @@ def map_other(args):
          args=[CATEGORY, arg("--tool", required=True, help="the test-management tool's name"),
                arg("--server", required=True), arg("--mapping", required=True, help="JSON {operation: tool name}"),
                arg("--read-tools", default="[]", help="JSON list of tools that only read"),
-               arg("--unverified", default="[]", help="JSON list of mapped operations that are not verified")])
+               arg("--unverified", default="[]", help="JSON list of mapped operations that are not verified"),
+               arg("--verified", default="[]",
+                   help="JSON list of evidence operations (upload_results_file, attach_evidence) whose schema was "
+                        "confirmed to take a file path; evidence operations are unverified otherwise")])
 def save_custom(args):
-    mapping, reads, unverified = (_json(args.mapping, "--mapping"), _json(args.read_tools, "--read-tools"),
-                                  _json(args.unverified, "--unverified"))
-    if not isinstance(mapping, dict) or not isinstance(reads, list) or not isinstance(unverified, list):
-        raise Invalid("--mapping is a JSON object; --read-tools and --unverified are JSON lists")
-    return {"saved": integrations.save_custom(args.category, args.tool, args.server, mapping, reads, unverified),
+    mapping, reads, unverified, verified = (_json(args.mapping, "--mapping"), _json(args.read_tools, "--read-tools"),
+                                            _json(args.unverified, "--unverified"), _json(args.verified, "--verified"))
+    if (not isinstance(mapping, dict) or not isinstance(reads, list) or not isinstance(unverified, list)
+            or not isinstance(verified, list)):
+        raise Invalid("--mapping is a JSON object; --read-tools, --unverified and --verified are JSON lists")
+    return {"saved": integrations.save_custom(args.category, args.tool, args.server, mapping, reads, unverified,
+                                              verified),
             "where": "local Assay config (integrations.custom)"}

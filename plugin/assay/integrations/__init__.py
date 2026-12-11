@@ -173,6 +173,8 @@ _RULES: dict[str, tuple[set, set, set, set]] = {
     "list_projects": ({"list", "get", "search", "find"}, {"project", "projects"}, {"create", "update"}, set()),
 }
 _PATH_WORDS = ("path", "file", "filename")
+_EXACT_PATH_KEYS = {"path", "file_path", "filepath"}
+_EVIDENCE_OPS = ("upload_results_file", "attach_evidence")
 _READ_VERBS = {"get", "list", "search", "find", "read"}
 # a name that starts like a read but also names a change (get_or_create_test) stays gated
 _WRITE_WORDS = {"create", "add", "update", "delete", "remove", "set", "import", "upload", "edit", "modify", "move",
@@ -189,11 +191,18 @@ def _fits(op: str, name: str) -> bool:
 
 
 def _takes_path(schema) -> bool | None:
-    """True/False when the argument schema says whether the tool takes a file path; None when it is not known."""
+    """True only for a property named exactly path / file_path / filepath; False when the known schema has no
+    file-ish property at all; None (not verified) when the schema is unknown or its only file-ish properties are
+    something else (file, file_content, ...)."""
     if not isinstance(schema, dict) or not schema:
         return None
     props = schema.get("properties") if isinstance(schema.get("properties"), dict) else schema
-    return any(w in str(k).lower() for k in props for w in _PATH_WORDS)
+    keys = [str(k).lower() for k in props]
+    if any(k in _EXACT_PATH_KEYS for k in keys):
+        return True
+    if any(w in k for k in keys for w in _PATH_WORDS):
+        return None
+    return False
 
 
 def _is_read_name(name: str) -> bool:
@@ -263,9 +272,12 @@ def custom(category: str) -> dict:
 
 
 def save_custom(category: str, tool: str, server_name: str, mapping: dict, read_tools: list[str] | None = None,
-                unverified: list[str] | None = None) -> dict:
+                unverified: list[str] | None = None, verified: list[str] | None = None) -> dict:
     """Save an "Other" server's mapping in the local Assay config (integrations.custom), never in a project:
-    project settings live in the database and may be shared by a team."""
+    project settings live in the database and may be shared by a team.
+
+    Evidence operations (upload_results_file, attach_evidence) are saved unverified unless listed in `verified`
+    (the caller confirmed the tool's schema takes a path); `unverified` flags any other operation too."""
     from assay import config
 
     _category(category)
@@ -284,7 +296,8 @@ def save_custom(category: str, tool: str, server_name: str, mapping: dict, read_
     clash = [r for r in reads if any(t == r and op != "list_projects" for op, t in mapped.items())]
     if clash:
         raise Invalid(f"read_tools overlap mapped operations: {clash}")
-    notverified = sorted(set(unverified or ()) & set(mapped))
+    evidence_unconfirmed = {op for op in _EVIDENCE_OPS if op in mapped} - set(verified or ())
+    notverified = sorted((set(unverified or ()) | evidence_unconfirmed) & set(mapped))
     cfg = config.load()
     node = cfg.setdefault("integrations", {}).setdefault("custom", {}).setdefault(category, {})
     node[server_name] = {"tool": tool, "tools": mapped, "read_tools": reads, "unverified": notverified}
