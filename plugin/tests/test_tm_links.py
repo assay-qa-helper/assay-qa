@@ -87,3 +87,23 @@ def test_backup_restore_round_trips_links(svc, svc_b, project, tmp_path):  # noq
                 for l in s.tm_links("ACME")]
 
     assert shape(svc_b) == shape(svc) and len(shape(svc_b)) == 2
+
+
+def test_tm_cli(run_cli, svc, project):
+    out = run_cli("tm", "link", "--project", "ACME", "--tool", "xray", "--kind", "test", "--assay", "ACME-T1",
+                  "--tool-key", "QA-101", "--version", "2")
+    assert out["link"]["tool_key"] == "QA-101" and [v["version"] for v in out["link"]["versions"]] == [2]
+    out = run_cli("tm", "link", "--project", "ACME", "--tool", "testrail", "--kind", "set", "--assay", "ACME-S1",
+                  "--tool-key", "R9")
+    assert out["link"]["versions"] == []
+    run_cli("tm", "link", "--project", "ACME", "--tool", "xray", "--kind", "set", "--assay", "ACME-S1",
+            "--tool-key", "QA-5")
+    assert len(run_cli("tm", "links", "--project", "ACME")["links"]) == 3
+    got = run_cli("tm", "links", "--project", "ACME", "--tool", "xray")["links"]
+    assert sorted(l["tool_key"] for l in got) == ["QA-101", "QA-5"]
+    got = run_cli("tm", "links", "--project", "ACME", "--kind", "set")["links"]
+    assert sorted(l["tool_key"] for l in got) == ["QA-5", "R9"]
+    got = run_cli("tm", "links", "--project", "ACME", "--assay", "ACME-T1")["links"]
+    assert [l["tool_key"] for l in got] == ["QA-101"]
+    run_cli("tm", "link", "--project", "ACME", "--tool", "xray", "--kind", "set", "--assay", "S", "--tool-key", "K",
+            "--version", "1", ok=False)
