@@ -75,10 +75,20 @@ settings already saved (see step 0).
    deploy window). Team rules: `assay env rule-add <env> --id <id> --when before|while --do "<text>"
    [--undo "<text>"] --base-version N`; the user's own steps: the same with `--local` instead of
    `--base-version`. Rules can also be added any time later.
-   Roles that log in with an authenticator app (2FA codes): register the login as
-   `assay credential add <alias> --type login_totp`, and have the user store the key shown under "can't
-   scan the code?" with `! assay secret set <alias>.totp` (never in chat). Assay then types the current
-   code itself.
+   Roles that log in with an authenticator app (2FA codes), **test accounts only** (whoever holds the key
+   holds the second factor): register the login as `assay credential add <alias> --type login_totp`. The
+   key is shown only while 2FA is being set up (QR code, often also a "can't scan?" key), so set it up
+   (again) for that account, or add a second authenticator where the sign-in system allows several:
+   - **Playwright CLI driver:** open the 2FA setup page in a CLI session (the user logs in), then
+     `assay secret capture-totp <alias> --session $S`. Assay reads the key from the page itself and stores
+     it; nobody sees it. Confirm the setup with `assay secret fill <alias> --field totp --target <ref>
+     --session $S`. `totp_not_found`: the page shows no key (ask the user to reveal it, e.g. "can't
+     scan?"); `totp_ambiguous`: more than one, show only the one being set up.
+   - **Otherwise:** the user stores the key with `! assay secret set <alias>.totp` (never in chat). Only if
+     the project allows it (`secrets.allow_visible_totp_capture`, which puts the key in the session log):
+     `assay secret capture-totp <alias> --from-text "<otpauth:// link or key>"`.
+   Setting up 2FA changes the account: do it only on the user's yes. SMS, e-mail or push codes cannot be
+   generated: the user signs in once and the session is saved.
 7. **Check.** Run `assay setup check` until `database` is `ok`, `tracker` is `ok` and
    `driver_available` is true. For each remaining hint, tell the user exactly what to do.
 8. **Roles and exploration (optional).** For exploring the app, ask which roles matter (for example

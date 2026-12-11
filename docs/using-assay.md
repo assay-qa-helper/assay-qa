@@ -24,9 +24,12 @@ bugs, tracker writes, PR comments — waits for your yes.
   sub-execution; every test and plan keeps its history.
 - "Show the report for the checkout area" opens a local page with the tests, every run's evidence and the coverage
   table. It never leaves your machine.
-- Logins with an authenticator app (2FA codes) run without you: register the account as a `login_totp` credential
-  and store its authenticator key once; Assay types the current code itself. SMS, e-mail or push codes and SSO still
-  need you to sign in once, and the login is saved.
+- Logins with an authenticator app (2FA codes) run without you, for test accounts: register the account as a
+  `login_totp` credential and give Assay its authenticator key once. The key is shown only while 2FA is set up, so
+  set it up (again) with Assay watching: `assay secret capture-totp` reads it from the setup page itself (Playwright
+  CLI driver) and stores it without showing it; or store it yourself with `! assay secret set <alias>.totp`. Assay
+  then types the current code. Whoever holds the key holds the second factor: use it for test accounts only. SMS,
+  e-mail or push codes and SSO still need you to sign in once, and the login is saved.
 
 ## Environment rules
 

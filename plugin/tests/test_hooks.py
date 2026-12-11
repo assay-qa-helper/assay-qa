@@ -1041,3 +1041,13 @@ def test_secret_code_only_for_browser_profiles():
         who = {"agent_id": f"c{i}", "agent_type": atype}
         _bound(who["agent_id"], agent)
         assert decide(bash(code, **who)).allow is ok, agent
+
+
+def test_capture_totp_is_main_session_only():
+    for cmd in ["assay secret capture-totp editor --session assay-1a2b", "assay secret capture-totp editor --from-text x"]:
+        assert decide(bash(cmd)).allow, cmd
+        assert not decide(bash(cmd, **SUB)).allow, cmd
+        for i, (agent, atype) in enumerate([("test-executor", "assay:test-executor"), ("explorer", "assay:explorer")]):
+            who = {"agent_id": f"t{i}", "agent_type": atype}
+            _bound(who["agent_id"], agent)
+            assert not decide(bash(cmd, **who)).allow, (cmd, agent)

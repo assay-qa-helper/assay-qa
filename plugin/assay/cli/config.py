@@ -94,3 +94,15 @@ def secret_code(args):
         raise Invalid(f"credential `{args.alias}` has no authenticator secret (register it with --type login_totp)")
     return {"alias": args.alias, "code": secret_inject.value_for(args.alias, "totp"),
             "valid_for_seconds": totp.valid_for_seconds()}
+
+
+@command("secret", "capture-totp", help="Store a login_totp credential's authenticator key, read from the 2FA setup "
+         "page of a Playwright CLI session (never printed); --from-text only with the project's opt-in",
+         args=[arg("alias"), arg("--session"), arg("--from-text", dest="text"), PROJECT_ARG])
+def secret_capture_totp(args):
+    from assay import totp_capture
+    if "totp" not in _registered_fields(args):
+        raise Invalid(f"credential `{args.alias}` has no authenticator key (register it with --type login_totp)")
+    settings = backend().get_project(project_key(args)).settings or {}
+    allowed = (settings.get("secrets") or {}).get("allow_visible_totp_capture") in (True, "true")
+    return totp_capture.capture(args.alias, args.session, args.text, allowed)
