@@ -225,6 +225,19 @@ def test_subagent_cannot_open_publish_operation():
     assert decide(bash("assay tm status", **SUB)).allow
 
 
+def test_subagent_cannot_link_close_or_save_custom_servers():
+    """Like `config set` / `project set`: a subagent cannot record links, close the operation or change which
+    servers and read tools the gate trusts."""
+    for cmd in ("assay tm link --project ACME --tool xray-cloud --kind test --assay ACME-T1 --tool-key QA-1",
+                '"${CLAUDE_PLUGIN_ROOT}/bin/assay" tm done', "assay tm done",
+                "assay integrations save-custom --category test_management --tool testrail --server s --mapping '{}'",
+                "python -m assay integrations save-custom --tool testrail --server s"):
+        assert not decide(bash(cmd, **SUB)).allow, cmd
+        assert decide(bash(cmd)).allow, cmd  # the main session may
+    for cmd in ("assay tm links --project ACME", "assay tm status", "assay integrations map-other --help"):
+        assert decide(bash(cmd, **SUB)).allow, cmd
+
+
 def test_subagent_cannot_write_to_test_management_even_in_an_open_operation():
     operation.open("publish")
     assert not decide(call(XRAY_WRITE, **SUB)).allow
