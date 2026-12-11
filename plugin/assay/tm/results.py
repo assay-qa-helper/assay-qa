@@ -87,7 +87,9 @@ def _select(evidence, verdict: str, policy: dict) -> list:
     if mode == "none":
         return []
     chosen = []
-    if mode == "full":
+    if mode in ("steps", "screenshots"):  # every screenshot (one per step), no page snapshot, logs or network
+        chosen = [e for e in evidence if _kind_of(e) == "screenshot"]
+    elif mode == "full":
         chosen = [e for e in evidence if _kind_of(e) in _FULL_KINDS]
     elif mode == "final":
         shots = [(e.step or 0, n, e) for n, e in enumerate(evidence) if _kind_of(e) == "screenshot"]
@@ -114,7 +116,7 @@ def _epoch_ms(dt) -> int | None:
     return int(dt.timestamp() * 1000) if dt else None
 
 
-def collect(svc, execution_key: str, policy: dict | None = None, tool: str = "xray") -> list[ItemResult]:
+def collect(svc, execution_key: str, policy: dict | None = None, tool: str = "xray-cloud") -> list[ItemResult]:
     """One ItemResult per item of the execution, with the final verdict (a rerun supersedes), the tool keys from the
     links of `tool` and the evidence the policy keeps, copied under `$ASSAY_HOME/tmp/tm/<execution>/`."""
     policy = {**EVIDENCE_DEFAULT, **(policy or {})}

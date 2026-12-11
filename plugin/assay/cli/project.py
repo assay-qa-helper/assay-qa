@@ -60,7 +60,13 @@ def set_(args):
         from assay import agent_models
 
         agent_models.check_setting(args.path, coerce(args.value))
-    settings = set_dotted(copy.deepcopy(current.settings), args.path, coerce(args.value))
+    value = coerce(args.value)
+    if args.path == "test_management" or args.path.startswith("test_management."):
+        from assay.tm import settings as tm_settings
+
+        value = tm_settings.coerce_value(args.path, args.value)
+        tm_settings.check_setting(args.path, value, current.settings)
+    settings = set_dotted(copy.deepcopy(current.settings), args.path, value)
     project = svc.update_project_settings(args.key, args.base_version, settings)
     if args.path == "tracker" or args.path.startswith("tracker."):
         _remember_tracker(project)

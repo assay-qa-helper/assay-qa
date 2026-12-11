@@ -6,7 +6,7 @@ _KINDS = ["test", "set", "plan", "execution"]
 
 @command("tm", "link", help="Record which test-management tool key an Assay test, set, plan or execution was published as "
                             "(republishing updates the link; --version records a published test version)",
-         args=[PROJECT_ARG, arg("--tool", required=True, help="integration tool name, e.g. xray, testrail"),
+         args=[PROJECT_ARG, arg("--tool", required=True, help="integration tool name, e.g. xray-cloud, testrail"),
                arg("--kind", required=True, choices=_KINDS), arg("--assay", required=True, help="the Assay key"),
                arg("--tool-key", required=True, help="the key in the tool"),
                arg("--version", type=int, help="the test version published (tests only)")])
@@ -15,7 +15,7 @@ def link(args):
 
 
 _FORMATS = {  # format -> (integration tool name of the links, default limit in MB, writer name)
-    "xray-json": ("xray", 25, "write_xray_json"),  # the plugin's import tool takes up to 25 MB
+    "xray-json": ("xray-cloud", 25, "write_xray_json"),  # the plugin's import tool takes up to 25 MB
     "testrail": ("testrail", 25, "write_testrail"),
     "allure": ("allure-testops", 25, "write_allure"),
 }
@@ -31,13 +31,22 @@ _FORMATS = {  # format -> (integration tool name of the links, default limit in 
 def results_cmd(args):
     from pathlib import Path
 
+    from assay.errors import Invalid
     from assay.tm import results
+    from assay.tm import settings as tm_settings
 
     tool, default_mb, writer = _FORMATS[args.format]
     svc = backend()
-    items = results.collect(svc, args.execution, results.EVIDENCE_DEFAULT, tool=tool)
+    setting = tm_settings.resolve(svc.get_project(svc.get_execution(args.execution).project_key).settings)
+    policy, statuses = results.EVIDENCE_DEFAULT, None
+    if setting:
+        if setting.get("tool") not in (None, tool):
+            raise Invalid(f"format {args.format} writes {tool} results, but the project's test_management.tool is "
+                          f"{setting['tool']}")
+        policy, statuses = setting["evidence"], setting.get("statuses") or None
+    items = results.collect(svc, args.execution, policy, tool=tool)
     limit = int((args.limit_mb if args.limit_mb is not None else default_mb) * 1024 * 1024)
-    return getattr(results, writer)(items, Path(args.out), limit)
+    return getattr(results, writer)(items, Path(args.out), limit, statuses=statuses)
 
 
 @command("tm", "links", help="List the test-management links: Assay key to tool key, with published versions",

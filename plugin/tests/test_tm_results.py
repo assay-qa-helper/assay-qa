@@ -61,7 +61,7 @@ def world(svc, tmp_path):
 
 def _publish(svc, world, tool, version=1, execution=True):
     for n, key in enumerate(world["keys"].values(), 100):
-        svc.tm_link("ACME", tool, "test", key, f"QA-{n}" if tool == "xray" else f"C{n}", version)
+        svc.tm_link("ACME", tool, "test", key, f"QA-{n}" if tool == "xray-cloud" else f"C{n}", version)
     if execution:
         svc.tm_link("ACME", tool, "execution", world["exec"], "QA-900")
 
@@ -76,7 +76,7 @@ def test_policy_default():
 
 
 def test_collect_final_verdict_and_evidence_materialised(svc, world, qa_home):
-    _publish(svc, world, "xray")
+    _publish(svc, world, "xray-cloud")
     items = results.collect(svc, world["exec"], results.EVIDENCE_DEFAULT)
     assert [i.verdict for i in items] == VERDICTS
     assert items[0].tool_key == "QA-100" and items[0].published_version == 1 and items[0].version == 1
@@ -88,7 +88,7 @@ def test_collect_final_verdict_and_evidence_materialised(svc, world, qa_home):
 
 
 def test_test_failed_gets_full_evidence_passed_final_only(svc, world):
-    _publish(svc, world, "xray")
+    _publish(svc, world, "xray-cloud")
     items = {i.verdict: i for i in results.collect(svc, world["exec"], results.EVIDENCE_DEFAULT)}
     assert [e.kind for e in items["pass"].evidence] == ["screenshot"]  # the final one only, no video
     assert items["pass"].evidence[0].name.endswith(".png") and items["pass"].evidence[0].path.read_bytes().startswith(b"\x89PNG-two-")
@@ -100,14 +100,14 @@ def test_test_failed_gets_full_evidence_passed_final_only(svc, world):
 
 
 def test_evidence_paths_exist_and_bytes_match_sha(svc, world):
-    _publish(svc, world, "xray")
+    _publish(svc, world, "xray-cloud")
     for i in results.collect(svc, world["exec"], results.EVIDENCE_DEFAULT):
         for ev in i.evidence:
             assert hashlib.sha256(ev.path.read_bytes()).hexdigest() == ev.sha256
 
 
 def test_xray_structure_and_statuses(svc, world, tmp_path):
-    _publish(svc, world, "xray")
+    _publish(svc, world, "xray-cloud")
     items = results.collect(svc, world["exec"], results.EVIDENCE_DEFAULT)
     out = tmp_path / "xray.json"
     res = results.write_xray_json(items, out, 25 * 1024 * 1024)
@@ -131,8 +131,8 @@ def test_xray_structure_and_statuses(svc, world, tmp_path):
 
 
 def test_xray_without_execution_link_or_test_link(svc, world, tmp_path):
-    _publish(svc, world, "xray", execution=False)
-    svc.tm_link("ACME", "xray", "test", world["keys"]["fail"], "QA-101")  # keep
+    _publish(svc, world, "xray-cloud", execution=False)
+    svc.tm_link("ACME", "xray-cloud", "test", world["keys"]["fail"], "QA-101")  # keep
     with svc.db.connect() as conn:
         conn.execute("delete from tm_link_versions where link_id in (select id from tm_links where assay_key = %s)",
                      (world["keys"]["blocked"],))
@@ -147,7 +147,7 @@ def test_xray_without_execution_link_or_test_link(svc, world, tmp_path):
 
 
 def test_xray_status_override(svc, world, tmp_path):
-    _publish(svc, world, "xray")
+    _publish(svc, world, "xray-cloud")
     items = results.collect(svc, world["exec"], results.EVIDENCE_DEFAULT)
     out = tmp_path / "x.json"
     results.write_xray_json(items, out, 25 * 1024 * 1024, statuses={"blocked": "BLOCKED"})
@@ -200,7 +200,7 @@ def test_allure_includes_unpublished_test(svc, world, tmp_path):
 
 
 def test_over_limit_evidence_named_in_comment(svc, world, tmp_path):
-    _publish(svc, world, "xray")
+    _publish(svc, world, "xray-cloud")
     items = results.collect(svc, world["exec"], results.EVIDENCE_DEFAULT)
     out = tmp_path / "x.json"
     full = len(json.dumps(json.loads(_write(items, tmp_path / "full.json")), indent=2))
@@ -235,8 +235,8 @@ def test_over_limit_testrail_and_allure_attachment_bytes(svc, world, tmp_path):
 
 
 def test_version_mismatch_comment(svc, world, tmp_path):
-    _publish(svc, world, "xray", version=1)
-    svc.tm_link("ACME", "xray", "test", world["keys"]["pass"], "QA-100", 3)  # the tool holds a newer version
+    _publish(svc, world, "xray-cloud", version=1)
+    svc.tm_link("ACME", "xray-cloud", "test", world["keys"]["pass"], "QA-100", 3)  # the tool holds a newer version
     items = results.collect(svc, world["exec"], results.EVIDENCE_DEFAULT)
     out = tmp_path / "x.json"
     results.write_xray_json(items, out, 25 * 1024 * 1024)
@@ -247,7 +247,7 @@ def test_version_mismatch_comment(svc, world, tmp_path):
 
 
 def test_no_hash_digit_in_comments(svc, world, tmp_path):
-    _publish(svc, world, "xray")
+    _publish(svc, world, "xray-cloud")
     items = results.collect(svc, world["exec"], results.EVIDENCE_DEFAULT)
     out = tmp_path / "x.json"
     results.write_xray_json(items, out, 25 * 1024 * 1024)
@@ -260,7 +260,7 @@ def test_no_hash_digit_in_comments(svc, world, tmp_path):
 
 
 def test_cli_results(run_cli, svc, world, tmp_path):
-    _publish(svc, world, "xray")
+    _publish(svc, world, "xray-cloud")
     out = tmp_path / "cli.json"
     res = run_cli("tm", "results", "--execution", world["exec"], "--format", "xray-json", "--out", out)
     assert res["path"] == str(out) and res["items"] == 5
@@ -270,3 +270,45 @@ def test_cli_results(run_cli, svc, world, tmp_path):
     run_cli("tm", "results", "--execution", world["exec"], "--format", "allure", "--out", tmp_path / "al",
             "--limit-mb", 1)
     assert len(list((tmp_path / "al").glob("*-result.json"))) == 5
+
+
+def _kinds(svc, world, **policy):
+    items = results.collect(svc, world["exec"], {**results.EVIDENCE_DEFAULT, **policy})
+    return {i.verdict: sorted(e.kind for e in i.evidence) for i in items}
+
+
+def test_setting_vocabulary_steps_screenshots_never(svc, world):
+    _publish(svc, world, "xray-cloud")
+    assert _kinds(svc, world, passed="steps")["pass"] == ["screenshot", "screenshot"]  # every step screenshot
+    assert _kinds(svc, world, passed="none")["pass"] == []
+    shots = _kinds(svc, world, failed="screenshots")["fail"]
+    assert shots == ["screenshot", "screenshot", "video"]  # no console or snapshot; video still per its own policy
+    assert _kinds(svc, world, failed="screenshots", video="never")["fail"] == ["screenshot", "screenshot"]
+    assert "video" not in _kinds(svc, world, video="never")["fail"]
+    assert _kinds(svc, world, failed="none")["fail"] == []  # nothing is published for the item
+
+
+def _project_tm(run_cli, **tm):
+    v = run_cli("project", "show", "ACME")["project"]["settings_version"]
+    for path, value in tm.items():
+        v = run_cli("project", "set", "ACME", "test_management." + path.replace("__", "."), value,
+                    "--base-version", v)["project"]["settings_version"]
+
+
+def test_cli_results_uses_project_setting(run_cli, svc, world, tmp_path):
+    _publish(svc, world, "xray-cloud")
+    _project_tm(run_cli, tool="xray-cloud", server="xray-cloud-plugin", project="QA", evidence__passed="none",
+                statuses__blocked="BLOCKED")
+    out = tmp_path / "set.json"
+    run_cli("tm", "results", "--execution", world["exec"], "--format", "xray-json", "--out", out)
+    tests = {t["testKey"]: t for t in json.loads(out.read_text())["tests"]}
+    assert tests["QA-100"]["evidence"] == []  # passed: none
+    assert tests["QA-102"]["status"] == "BLOCKED"
+
+
+def test_cli_results_format_must_match_project_tool(run_cli, svc, world, tmp_path):
+    _publish(svc, world, "xray-cloud")
+    _project_tm(run_cli, tool="testrail")
+    res = run_cli("tm", "results", "--execution", world["exec"], "--format", "xray-json", "--out", tmp_path / "x.json",
+                  ok=False)
+    assert "testrail" in json.dumps(res)
