@@ -252,6 +252,7 @@ def test_cli_publish_in_failed_mode_needs_no_database(qa_home, tmp_path, monkeyp
 
     monkeypatch.setattr(_common, "backend", no_database)
     posted = []
+    monkeypatch.setattr(GitHubComments, "find", lambda self, pr, marker: None)  # no earlier review to keep
     monkeypatch.setattr(GitHubComments, "upsert",
                         lambda self, pr, body, marker: posted.append(body) or "https://github.com/o/app/pull/7#c")
     code = cli.main(["ci", "publish", "--out", str(tmp_path / "out"), "--failure", "Prepare step failure"])

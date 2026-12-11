@@ -198,24 +198,49 @@ Helper agents can run in parallel, each recorded as its own agent run (`assay di
 
 ## PR check in CI
 
-A GitHub Action runs Assay's pull-request check on every pull request and posts the verdict as one comment, which it
-edits on each push instead of adding a new one. The check is advisory: it never blocks a merge.
+A GitHub Action runs Assay's pull-request check on a pull request and posts the verdict as one comment, which it
+edits in place instead of adding a new one. The check is advisory: it never blocks a merge.
+
+The review comment is compact and exception-based: a headline (`✅|⚪|❌ <verdict> — <KEY>`) and one tally line, then
+only the problem sections. Everything else sits in a collapsed "Full review"; when all is clear the comment is the
+headline and the tally. Open questions go in a separate comment, "Assay — open questions", which is edited in place and
+says "✅ All questions answered." when none are left.
 
 ```yaml
 name: Assay PR check
 on:
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
+    types: [opened, reopened, ready_for_review, synchronize]
+  issue_comment:
+    types: [created]
+  pull_request_review_comment:
+    types: [created]
+  pull_request_review:
+    types: [submitted]
 permissions:
   contents: read
   pull-requests: write
   checks: write          # for the "Assay verdict" check
-concurrency:
-  group: assay-pr-check-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
+  issues: write          # reactions on conversation comments
 jobs:
   assay:
-    if: github.event.pull_request.draft == false
+    # A cheap pre-filter only: the action re-checks everything (author, write access, drafts, forks).
+    if: >-
+      github.event_name == 'pull_request' ||
+      ((github.event.comment.user.type || github.event.review.user.type) != 'Bot' &&
+       (contains(github.event.comment.body || github.event.review.body, 'assay') ||
+        contains(github.event.comment.body || github.event.review.body, '>')))
+    # On the job, not the workflow: only runs whose `if` passed enter a group, so an unrelated
+    # comment never cancels a running review. Pushes, reviews and other runs get separate groups.
+    concurrency:
+      group: >-
+        assay-pr-check-${{ github.event.pull_request.number || github.event.issue.number }}-${{
+        github.event.action == 'synchronize' && 'push' ||
+        (github.event_name == 'pull_request' ||
+        contains(github.event.comment.body || github.event.review.body, '/assay review') ||
+        contains(github.event.comment.body || github.event.review.body, 'assay:')) && 'review' ||
+        github.run_id }}
+      cancel-in-progress: true
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -229,7 +254,64 @@ jobs:
           tracker-token: ${{ secrets.TRACKER_TOKEN }}
           project: ACME
           database-url: ${{ secrets.ASSAY_DATABASE_URL }}   # optional
+          on-reply: keep                                     # keep | accept | accept-from
 ```
+
+What triggers what (`assay ci resolve` decides; the job `if` above is only a pre-filter):
+
+| Event | What happens | Cost |
+|---|---|---|
+| PR opened, reopened or ready for review | full review | one AI run |
+| push (`synchronize`) | free "outdated" state: the verdict check turns ⚪ "Outdated — comment /assay review" and the comment gets an "N new commits since" line | none |
+| comment `/assay review` | full re-review | one AI run |
+| comment containing `assay:` anywhere (case-insensitive) | re-review that takes the comment into account | one AI run |
+| comment quoting a line of Assay's review or questions comment | re-review that takes the reply into account | one AI run |
+
+Only commenters with write access trigger a run. Bots, Assay's own comments, pull requests from forks and drafts never
+do. A `pull_request` run reviews the merge ref (the caller's checkout); a comment run reviews the pull request head
+commit.
+
+The job's `concurrency` group (`<n>` is the pull request number) keeps runs of different kinds apart:
+
+| Group | Runs | A new run in the group |
+|---|---|---|
+| `assay-pr-check-<n>-push` | pushes (`synchronize`: the free "outdated" update) | cancels the older push run |
+| `assay-pr-check-<n>-review` | PR opened, reopened or ready for review; a comment or review containing `/assay review` or `assay:` | cancels the older review |
+| `assay-pr-check-<n>-<run id>` | any other run the pre-filter let through (a quote reply, a `>`) | never cancels anything: each has its own group |
+
+What Claude can do in CI: the action's own steps post the comments, the verdict check and the reactions. Assay's hooks
+block Assay's posting commands (`assay ci publish`, `assay pr post`, …), `gh` writes and `assay pr discussion` for the
+Claude run, but Claude still runs with a write-capable `GH_TOKEN` in its environment, so treat the run as able to make
+network calls with it. By default only collaborators' comment text reaches Claude (`discussion-authors`): a comment
+from anyone else keeps its header (author, link, untrusted) and its text reads
+`[withheld: comment from a non-collaborator]`.
+
+Use one posting identity per PR: the review comment is matched by its author, so a pull request whose review the
+workflow posted (`github-actions[bot]`) is not re-posted from a laptop. `assay pr post` refuses with "This pull
+request's Assay review is posted by github-actions[bot]; comment /assay review to re-review it there."
+
+Replies can answer earlier findings. The `on-reply` input says whose replies count:
+
+| `on-reply` | Whose replies count |
+|---|---|
+| `keep` | nobody: the review re-judges every finding on its own |
+| `accept` | anyone with write access |
+| `accept-from` | only the logins and `team:ORG/SLUG` entries in `accept-from`; a team lookup needs `discussion-token` with `read:org` |
+
+Each finding carries a status, shown in the comment:
+
+| Status | Meaning |
+|---|---|
+| fixed | the code now handles it |
+| resolved by discussion | a trusted reply settled it |
+| moved out of scope by discussion | a trusted reply took it out of this pull request |
+| answered — kept | answered, but the finding stands |
+| disputed | contested in the thread, not settled |
+| still open | nothing has changed |
+| questions: answered / open | the state of the questions in "Assay — open questions" |
+
+The findings block stores each finding's last status for display only, and "Since the last review" lists only what
+changed. Statuses are re-judged on every run from the thread, and trust (who counts) is decided by code, not by Claude.
 
 Only `anthropic-api-key` is required by the action itself. The check also needs `project` and `tracker-url`: without
 them the prepare step fails and the comment says the check could not complete. The tracker token (here the
@@ -249,6 +331,10 @@ them the prepare step fails and the comment says the check could not complete. T
 | `project` | empty | Assay project key; **required for the check to run** |
 | `max-turns` | `80` | maximum Claude Code turns |
 | `assay-ref` | empty | git ref of assay-qa to install instead of the action's own checkout |
+| `on-reply` | `keep` | whose replies may answer earlier findings: `keep`, `accept` or `accept-from` |
+| `accept-from` | empty | comma-separated logins and `team:ORG/SLUG` entries whose replies count, for `on-reply: accept-from` |
+| `discussion-token` | empty | token for reading the PR discussion (team membership needs `read:org`); empty uses `github-token` |
+| `discussion-authors` | `collaborators` | whose comment text Claude sees: `collaborators` (owners, members, collaborators; anyone else's text is withheld) or `all` |
 
 When the check cannot use the shared database, the comment starts with **Not knowledge-aware**: the run did not use
 approved analyses, product knowledge, Assay tests or recorded bugs, and judged the change against the diff, the code and
@@ -268,7 +354,7 @@ A pull request gets two checks, each answering its own question:
 | Check | Question | Result |
 |---|---|---|
 | **Assay PR check** (the job) | did the check run? | green whenever it ran, even when it could not complete |
-| **Assay verdict** | is the pull request OK? | ✅ "Ready — no QA needed", ⚪ neutral "Ready with concerns", ❌ "Needs QA or changes"; absent when the check could not complete |
+| **Assay verdict** | is the pull request OK? | ✅ "Ready — no QA needed", ⚪ neutral "Ready with concerns", ❌ "Needs QA or changes", ⚪ neutral "Outdated — comment /assay review" after a push; absent when the check could not complete |
 
 Neither blocks a merge: GitHub blocks only on checks a repository marks as required in its branch protection, and
 Assay never does. A team that wants "Needs QA or changes" to block can add **Assay verdict** to its required checks.
@@ -280,8 +366,10 @@ Notes:
 - Pin the action to a release tag rather than `@main` once releases exist, so a new Assay version does not reach your
   pull requests unannounced.
 - Linux runners only; the action uses GNU `timeout`.
-- Keep the `concurrency` block in your workflow: an action cannot set it, and it cancels a superseded run on a new push.
-- Pull requests from forks and events other than `pull_request` are skipped with a notice.
+- Keep the `concurrency` block in your workflow, on the job (not at the workflow level): an action cannot set it, and
+  it cancels a superseded run of the same kind. A workflow-level block is evaluated before the job `if`, so any
+  comment ("LGTM") would cancel a running paid review.
+- Pull requests from forks, drafts and events other than the four above are skipped with a notice.
 - The action sets up Python and Node, which changes `PATH` for the later steps of the same job.
 - Cost in the first measurement: about $1 and 2 minutes per run.
 

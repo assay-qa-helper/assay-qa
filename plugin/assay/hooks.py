@@ -64,10 +64,12 @@ def load_policy(path: Path | None = None) -> dict:
 def effective_rules(policy: dict, profile: str) -> dict:
     empty = {"deny_tools": [], "deny_bash": [], "require": []}
     base = policy["profiles"].get(profile) or empty
-    if profile == "main":
+    layers = [] if profile == "main" else [policy["profiles"].get("_subagent") or empty]
+    if os.environ.get("ASSAY_CI") == "1":  # in CI nobody approves or posts from the Claude run, the main one included
+        layers.append(policy["profiles"].get("_ci") or empty)
+    if not layers:
         return base
-    common = policy["profiles"].get("_subagent") or empty
-    return {k: [*common.get(k, []), *base.get(k, [])] for k in empty}
+    return {k: [*(x for layer in layers for x in layer.get(k, [])), *base.get(k, [])] for k in empty}
 
 
 def _subagent(payload: dict) -> tuple[str, dict | None]:

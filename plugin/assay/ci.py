@@ -7,6 +7,7 @@ ASSAY_HOME, with the project created from the install settings. The result is wr
 """
 from __future__ import annotations
 
+import base64
 import json
 import os
 import re
@@ -159,9 +160,97 @@ def _prepare(env: Mapping[str, str], workspace: Path, repo: str, pr: int, head_s
 
 
 COMMENT_MARKER = "<!-- assay:pr-check -->"
+QUESTIONS_MARKER = "<!-- assay:pr-questions -->"
+QUESTIONS_HEADING = "### Assay — open questions"
+QUESTIONS_CLOSING = "Reply here and include assay: to re-check."
+QUESTIONS_ANSWERED = f"{QUESTIONS_HEADING}\n✅ All questions answered."
+QUESTION_LINE_RE = re.compile(r"^\*\*(?P<id>Q\d+)\*\* (?P<text>.+)$", re.M)
+
+
+def _defuse(text: str) -> str:
+    """AI-written text with our two markers made inert, so neither comment can be mistaken for the other."""
+    for marker in (COMMENT_MARKER, QUESTIONS_MARKER):
+        text = text.replace(marker, marker.replace("<!--", "&lt;!--"))
+    return text
+
+
+def render_questions(questions: list[dict]) -> str:
+    """The questions comment: one line per open question, then the closing line and the marker."""
+    lines = [QUESTIONS_HEADING, ""]
+    for q in questions:
+        qid = re.sub(r"[^A-Za-z0-9]", "", str(q.get("id") or "")) or "Q"
+        text = _defuse(" ".join(str(q.get("text") or "").split()))
+        lines.append(f"**{qid}** {text}")
+        lines.append("")
+    return "\n".join(lines + [QUESTIONS_CLOSING, "", QUESTIONS_MARKER])
+
+
+def parse_questions(comment_body: str) -> list[dict]:
+    """[{"id", "text"}] from our questions comment (empty when all were answered)."""
+    return [{"id": m["id"], "text": m["text"].strip()} for m in QUESTION_LINE_RE.finditer(comment_body or "")]
+
+
+def _post_questions(client, pr: int, version) -> dict | None:
+    """Upsert the separate open-questions comment: the open questions, else "all answered" when an earlier one
+    exists, else nothing. None when there was no review to take questions from."""
+    if not version:
+        return None
+    questions = [q for q in _as_list((version.data or {}).get("questions")) if isinstance(q, dict) and q.get("text")]
+    if questions:
+        return {"state": "open", "count": len(questions),
+                "url": client.upsert(pr, render_questions(questions), QUESTIONS_MARKER)}
+    found = client.find(pr, QUESTIONS_MARKER)
+    if not found:
+        return {"state": "none", "count": 0, "url": None}
+    return {"state": "answered", "count": 0,
+            "url": client.edit(found["id"], f"{QUESTIONS_ANSWERED}\n\n{QUESTIONS_MARKER}")}
+
+
+def _as_list(value) -> list:
+    """`value` when it is a list, else [] (AI-written data may hold anything)."""
+    return value if isinstance(value, list) else []
+
+
 DISCLAIMER = ("> ⚠️ **Not knowledge-aware.** This check ran without Assay's database ({reason}), so it did not use "
               "approved analyses, product knowledge, Assay tests or recorded bugs. It judged the change against the "
               "diff, the code and the tracker item only.")
+
+
+FINDINGS_RE = re.compile(r"<!-- assay:findings (?P<b64>[A-Za-z0-9+/=]+) -->")
+FINDINGS_VERSION = 1
+
+
+def encode_findings(sha: str, findings: list[dict]) -> str:
+    """The hidden comment line carrying the review's finding IDs, kinds, summaries and statuses (when set), never
+    resolutions. The next review shows the status as context only; it re-judges every status itself."""
+    kept = [{**{k: f.get(k) for k in ("id", "kind", "summary")},
+             **({"status": f["status"]} if f.get("status") else {})} for f in _as_list(findings) if isinstance(f, dict)]
+    payload = json.dumps({"v": FINDINGS_VERSION, "sha": sha, "findings": kept}, ensure_ascii=False)
+    return f"<!-- assay:findings {base64.b64encode(payload.encode('utf-8')).decode('ascii')} -->"
+
+
+def decode_findings(comment_body: str) -> dict | None:
+    """{"v", "sha", "findings"} from the comment's findings block; None when absent or unreadable."""
+    found = _findings_block(comment_body)
+    return found[1] if found else None
+
+
+def _findings_block(comment_body: str):
+    """(the block's match, its decoded data) for the last findings block above the marker; None when absent or
+    unreadable."""
+    body = comment_body or ""
+    end = body.rfind(COMMENT_MARKER)
+    matches = list(FINDINGS_RE.finditer(body if end < 0 else body[:end]))
+    if not matches:
+        return None
+    match = matches[-1]
+    try:
+        data = json.loads(base64.b64decode(match["b64"], validate=True).decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        return None
+    if not isinstance(data, dict) or data.get("v") != FINDINGS_VERSION or not isinstance(data.get("findings"), list):
+        return None
+    return match, data
 
 
 def find_pr_check(svc, state: dict):
@@ -182,7 +271,8 @@ def render_comment(body: str | None, state: dict, failure: str | None = None) ->
     parts = []
     if state.get("mode") == "throwaway":
         parts.append(DISCLAIMER.format(reason=state.get("reason") or "unavailable"))
-    parts.append(body if body is not None else f"**Assay PR check could not complete:** {failure or 'no result was produced'}")
+    parts.append(_defuse(body) if body is not None
+                 else f"**Assay PR check could not complete:** {failure or 'no result was produced'}")
     return "\n\n".join(parts) + f"\n\n{COMMENT_MARKER}\n<sub>Assay reviewed {state['head_sha'][:7]}</sub>"
 
 
@@ -195,20 +285,160 @@ def publish(svc, state: dict, token: str, out_dir: Path, failure: str | None = N
         version = None
     else:
         version = find_pr_check(svc, state)
+    client = GitHubComments(token, state["repo"], transport=transport)
+    return post_review(client, svc, version, state, out_dir, failure)
+
+
+PREVIOUS_REVIEW_OPEN = "<details><summary>Previous review</summary>"
+CHECK_SKIPPED_CI = "skipped: the workflow token lacks the checks: write permission"
+CHECK_SKIPPED_LAPTOP = "skipped: this token cannot create check runs (only GitHub App / workflow tokens can)"
+
+
+def _keep_previous(text: str, old_body: str) -> str:
+    """The could-not-complete comment `text` over our previous review `old_body`: the failure line, the previous
+    review text collapsed below it, then the previous findings block and reviewed line, unchanged. `text` alone when
+    the previous comment has no readable findings block."""
+    found = _findings_block(old_body)
+    if not found:
+        return text
+    match, data = found
+    prior = old_body[:match.start()].rstrip()
+    if PREVIOUS_REVIEW_OPEN in prior:  # the previous run failed too: keep the review it was keeping, not nested
+        prior = prior.split(PREVIOUS_REVIEW_OPEN, 1)[1].rsplit("</details>", 1)[0].strip()
+    footer = old_body[old_body.rfind(COMMENT_MARKER):]
+    lines = list(REVIEWED_LINE_RE.finditer(footer))
+    reviewed = lines[-1].group(0) if lines else f"<sub>Assay reviewed {str(data.get('sha'))[:7]}</sub>"
+    head = text[:text.rfind(f"\n\n{COMMENT_MARKER}\n")]
+    return (f"{head}\n\n{PREVIOUS_REVIEW_OPEN}\n\n{prior}\n\n</details>\n{match.group(0)}\n{COMMENT_MARKER}\n"
+            f"{reviewed}")
+
+
+def post_review(client, svc, version, state: dict, out_dir: Path, failure: str | None = None,
+                check_skipped: str = CHECK_SKIPPED_CI) -> dict:
+    """Render the comment (with the findings block), upsert it by the marker, create the verdict check and, in
+    knowledge mode, record the post. Shared by `ci publish` and `pr post`. `check_skipped`: the result when the
+    token may not create the verdict check."""
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     text = render_comment(version.body_md if version else None, state, failure)
+    previous = None
+    if version:
+        block = encode_findings(state["head_sha"], (version.data or {}).get("findings"))
+        at = text.rfind(f"\n{COMMENT_MARKER}\n")
+        text = f"{text[:at]}\n{block}{text[at:]}"
+    else:  # a failed run keeps the previous review's findings block, so the next review and `ci outdated` still work
+        previous = client.find(state["pr"], COMMENT_MARKER)
+        if previous:
+            text = _keep_previous(text, previous.get("body") or "")
     (out_dir / "pr-check.md").write_bytes(text.encode("utf-8"))
     bare = out_dir / "pr-check-artifact.md"
     if version:
         bare.write_bytes(version.body_md.encode("utf-8"))
-    client = GitHubComments(token, state["repo"], transport=transport)
-    url = client.upsert(state["pr"], text, COMMENT_MARKER)
+    url = client.edit(previous["id"], text) if previous else client.upsert(state["pr"], text, COMMENT_MARKER)
     if version and state.get("mode") == "knowledge":
         svc.record_post(version.artifact_key, version.version, bare, f"{state['repo']}#{state['pr']}", url)
+    verdict_check = _verdict_check(client, state, version, url, check_skipped)
     return {"url": url, "mode": state.get("mode"), "completed": version is not None,
             "artifact": version.artifact_key if version else None, "version": version.version if version else None,
-            "verdict_check": _verdict_check(client, state, version, url)}
+            "verdict_check": verdict_check, "questions": _post_questions(client, state["pr"], version)}
+
+
+def github_token(env=None) -> str:
+    """GITHUB_TOKEN, else GH_TOKEN, else the output of `gh auth token`. Never printed."""
+    import subprocess
+
+    env = os.environ if env is None else env
+    token = env.get("GITHUB_TOKEN") or env.get("GH_TOKEN")
+    if token:
+        return token
+    try:
+        done = subprocess.run(["gh", "auth", "token"], capture_output=True, text=True, timeout=20)
+    except (OSError, subprocess.SubprocessError):
+        done = None
+    token = (done.stdout or "").strip() if done and done.returncode == 0 else ""
+    if not token:
+        raise Invalid("no GitHub token: set GITHUB_TOKEN or GH_TOKEN, or run `gh auth login`")
+    return token
+
+
+def post_pr(svc, token: str, repo: str, pr: int, artifact: str, version: int | None = None, transport=None) -> dict:
+    """Post an artifact version as the PR's one Assay comment from a laptop: the same path as CI knowledge mode."""
+    from assay.connectors.github_comments import GitHubComments
+    from assay.connectors.github_pr import GitHubPR
+
+    _, found = svc.get_artifact(artifact, version)
+    if found.kind != "pr_check":
+        raise Invalid(f"{artifact} is a {found.kind} artifact, not a pr_check")
+    data = found.data if isinstance(found.data, dict) else {}
+    if not (isinstance(data.get("verdict"), str) and data["verdict"].strip()):
+        raise Invalid("this version has no verdict data; save it with --data from the review")
+    client = GitHubComments(token, repo, transport=transport)
+    _one_posting_identity(client, pr)
+    reviewed = data.get("head_sha")
+    if isinstance(reviewed, str) and SHA_RE.fullmatch(reviewed):
+        head = reviewed  # the commit the review analysed, not whatever the head is now
+    else:
+        head = GitHubPR(token, repo, transport=transport).pull(pr)["head_sha"]
+    state = {"mode": "knowledge", "reason": None, "project": None, "repo": repo, "pr": pr, "head_sha": head}
+    skipped = CHECK_SKIPPED_CI if os.environ.get("ASSAY_CI") == "1" else CHECK_SKIPPED_LAPTOP
+    return post_review(client, svc, found, state, paths.tmp_dir() / "pr-post", check_skipped=skipped)
+
+
+SHA_RE = re.compile(r"[0-9a-fA-F]{7,40}")
+
+
+def _one_posting_identity(client, pr: int) -> None:
+    """Refuse when the PR's Assay review comment was posted by another identity than this token's (for example the
+    workflow's github-actions[bot]): two identities would keep two review comments on one pull request."""
+    login = client.login()
+    if not login:
+        return
+    for c in client.comments(pr):
+        author = (c.get("user") or {}).get("login")
+        if author and author != login and f"{COMMENT_MARKER}\n<sub>Assay reviewed" in (c.get("body") or ""):
+            raise Invalid(f"This pull request's Assay review is posted by {author}; comment /assay review to "
+                          "re-review it there.")
+
+
+REVIEWED_LINE_RE = re.compile(r"<sub>Assay reviewed (?P<sha>[0-9a-fA-F]+).*?</sub>")
+OUTDATED_TITLE = "Outdated — comment /assay review"
+
+
+def outdated(token: str, repo: str, pr: int, transport=None) -> dict:
+    """Mark our review comment outdated (no database, no AI): rewrite its reviewed line with the number of commits
+    since, and create a neutral verdict check on the new head."""
+    from assay.connectors.github_comments import GitHubComments
+    from assay.connectors.github_pr import GitHubPR
+
+    client = GitHubComments(token, repo, transport=transport)
+    found = client.find(pr, COMMENT_MARKER)
+    if not found:
+        return {"ok": True, "skipped": "no review yet"}
+    body = found.get("body") or ""
+    lines = list(REVIEWED_LINE_RE.finditer(body))
+    block = decode_findings(body)
+    reviewed = (block or {}).get("sha")
+    if not reviewed:
+        return {"ok": True, "skipped": "no completed review"}
+    github = GitHubPR(token, repo, transport=transport)
+    head = github.pull(pr)["head_sha"]
+    if head.startswith(reviewed) or reviewed.startswith(head):
+        return {"ok": True, "skipped": "the review is current"}
+    count = len(github.commits_since(reviewed, head))
+    since = ("new commits since (history rewritten)" if count == 0
+             else f"{count} new {'commit' if count == 1 else 'commits'} since")
+    new_line = (f"<sub>Assay reviewed {reviewed[:7]} · {since} — "
+                "comment <code>/assay review</code> for a fresh review</sub>")
+    if lines:
+        last = lines[-1]
+        body = body[:last.start()] + new_line + body[last.end():]
+    else:
+        body = f"{body.rstrip()}\n{new_line}"
+    url = client.edit(found["id"], body)
+    made = client.check_run(head, VERDICT_CHECK, "neutral", OUTDATED_TITLE,
+                            f"The review covers {reviewed[:7]}; the head is now {head[:7]}.\n\n[Full Assay review]({url})")
+    return {"ok": True, "url": url, "commits_since": count, "head_sha": head, "reviewed_sha": reviewed,
+            "verdict_check": "neutral" if made else "skipped: the token lacks the checks: write permission"}
 
 
 VERDICT_CHECK = "Assay verdict"
@@ -228,7 +458,7 @@ def _summary(body: str, url: str) -> str:
     return f"{first}\n\n[Full Assay review]({url})".strip()
 
 
-def _verdict_check(client, state: dict, version, url: str) -> str | None:
+def _verdict_check(client, state: dict, version, url: str, skipped: str = CHECK_SKIPPED_CI) -> str | None:
     """Create the non-blocking "Assay verdict" check run; its conclusion, a "skipped: …" reason, or None when there
     is no recognisable verdict (no review, or the review could not complete)."""
     verdict = ((version.data or {}).get("verdict") if version else None) or None
@@ -236,5 +466,128 @@ def _verdict_check(client, state: dict, version, url: str) -> str | None:
     if not conclusion:
         return None
     if not client.check_run(state["head_sha"], VERDICT_CHECK, conclusion, verdict.strip(), _summary(version.body_md, url)):
-        return "skipped: the workflow token lacks the checks: write permission"
+        return skipped
     return conclusion
+
+
+# `assay ci resolve`: what the action does for one GitHub event. Every reason is a fixed string: none carries text
+# from the event, so the action can print it as a workflow notice.
+REVIEW_ACTIONS = ("opened", "reopened", "ready_for_review")
+COMMENT_EVENTS = {  # event name -> (payload key, comment kind, actions that count)
+    "issue_comment": ("comment", "conversation", ("created",)),
+    "pull_request_review_comment": ("comment", "inline", ("created",)),
+    "pull_request_review": ("review", "review", ("submitted",)),
+}
+WRITE_PERMISSIONS = ("write", "maintain", "admin")
+TRIGGER_COMMAND_RE = re.compile(r"^/assay review\b")
+TRIGGER_KEYWORD = "assay:"
+MIN_QUOTE = 12
+
+
+def _plain(text: str) -> str:
+    """Text without Markdown emphasis or code ticks, whitespace collapsed: how a quote reply compares to a comment."""
+    return " ".join(re.sub(r"[*_`]", "", text).split())
+
+
+def _quotes(body: str) -> list[str]:
+    """The quoted lines of a comment (any depth), de-quoted; only those long enough to identify their source."""
+    out = []
+    for line in body.splitlines():
+        line = line.strip()
+        if line.startswith(">"):
+            text = _plain(line.lstrip("> \t"))
+            if len(text) >= MIN_QUOTE:
+                out.append(text)
+    return out
+
+
+def _trigger(body: str, ours) -> bool:
+    """`/assay review` at the start, `assay:` anywhere (any case), or a quote of one of our comments. `ours()` returns
+    the bodies of our review and questions comments; it is called only when the comment quotes something."""
+    if TRIGGER_COMMAND_RE.match(body.lstrip()) or TRIGGER_KEYWORD in body.casefold():
+        return True
+    quotes = _quotes(body)
+    if not quotes:
+        return False
+    texts = [_plain(b) for b in ours() if b]
+    return any(q in t for q in quotes for t in texts)
+
+
+def resolve(event: dict, event_name: str, token: str | None = None, api_key: bool = True, transport=None) -> dict:
+    """{"pr", "head_sha", "head_repo", "comment_id", "comment_kind", "mode", "reason"}: mode is review (run the PR
+    check), outdated (mark the review outdated, no AI) or skip (with the reason)."""
+    out = {"pr": None, "head_sha": None, "head_repo": None, "comment_id": None, "comment_kind": None,
+           "mode": "skip", "reason": None}
+
+    def skip(reason: str) -> dict:
+        return {**out, "mode": "skip", "reason": reason}
+
+    def review() -> dict:
+        if not api_key:
+            return skip("no Anthropic API key available")
+        return {**out, "mode": "review"}
+
+    action = event.get("action")
+    if event_name == "pull_request":
+        pull = event.get("pull_request") or {}
+        head, base = pull.get("head") or {}, pull.get("base") or {}
+        out.update(pr=pull.get("number"), head_sha=head.get("sha"), head_repo=(head.get("repo") or {}).get("full_name"))
+        base_repo = (base.get("repo") or {}).get("full_name") or (event.get("repository") or {}).get("full_name")
+        if not out["head_repo"] or out["head_repo"] != base_repo:
+            return skip("pull request comes from a fork")
+        if action == "synchronize":  # drafts too: marking an earlier review outdated is free (no AI)
+            return {**out, "mode": "outdated"}
+        if pull.get("draft"):
+            return skip("draft pull request")
+        if action in REVIEW_ACTIONS:
+            return review()
+        return skip("this pull_request action does not start a check")
+
+    if event_name not in COMMENT_EVENTS:
+        return skip("not a pull request event")
+    key, kind, actions = COMMENT_EVENTS[event_name]
+    if action not in actions:
+        return skip("this comment action does not start a check")
+    if event_name == "issue_comment":
+        issue = event.get("issue") or {}
+        if not issue.get("pull_request"):
+            return skip("comment is not on a pull request")
+        pr = issue.get("number")
+    else:
+        pr = (event.get("pull_request") or {}).get("number")
+    item = event.get(key) or {}
+    out.update(pr=pr, comment_id=item.get("id"), comment_kind=kind)
+    user = item.get("user") or {}
+    body = item.get("body") or ""
+    if user.get("type") == "Bot":
+        return skip("comment by a bot")
+    if COMMENT_MARKER in body or QUESTIONS_MARKER in body:
+        return skip("comment is Assay's own")
+    if not (TRIGGER_COMMAND_RE.match(body.lstrip()) or TRIGGER_KEYWORD in body.casefold() or _quotes(body)):
+        return skip("no trigger (/assay review, assay: or a quote of Assay's comment)")
+    if not api_key:
+        return skip("no Anthropic API key available")
+    if not token:
+        raise Invalid("GITHUB_TOKEN is not set")
+
+    from assay.connectors.github_comments import GitHubComments
+    from assay.connectors.github_pr import GitHubPR
+
+    repo = (event.get("repository") or {}).get("full_name")
+
+    def ours() -> list[str]:
+        found = GitHubComments(token, repo, transport=transport).find_many(pr, [COMMENT_MARKER, QUESTIONS_MARKER])
+        return [(c or {}).get("body") or "" for c in found.values()]
+
+    if not _trigger(body, ours):
+        return skip("no trigger (/assay review, assay: or a quote of Assay's comment)")
+    github = GitHubPR(token, repo, transport=transport)
+    if not user.get("login") or github.permission(user["login"]) not in WRITE_PERMISSIONS:
+        return skip("commenter has no write access")
+    pull = github.pull(pr)
+    out.update(head_sha=pull["head_sha"], head_repo=pull["head_repo"])
+    if not pull["head_repo"] or pull["head_repo"] != pull["base_repo"]:
+        return skip("pull request comes from a fork")
+    if pull["draft"]:
+        return skip("draft pull request")
+    return review()
