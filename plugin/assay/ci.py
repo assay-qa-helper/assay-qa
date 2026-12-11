@@ -95,22 +95,35 @@ def _write_state(state: dict) -> None:
     f.write_text(json.dumps(state, indent=2), encoding="utf-8")
 
 
-def prepare(env: Mapping[str, str], workspace: Path, repo: str, pr: int, head_sha: str) -> dict:
+def prepare(env: Mapping[str, str], workspace: Path, repo: str, pr: int, head_sha: str,
+            host: str = "github") -> dict:
     """Write a 'failed' state first so `publish` can always report; the full state replaces it on success."""
     started = datetime.now(timezone.utc).isoformat()
     failed = {"mode": "failed", "reason": None, "repo": repo, "pr": pr, "head_sha": head_sha, "started_at": started}
+    if host != "github":
+        failed["host"] = host
     _write_state(failed)
     paths.tmp_dir().mkdir(parents=True, exist_ok=True)
     try:
-        return _prepare(env, workspace, repo, pr, head_sha, started)
+        return _prepare(env, workspace, repo, pr, head_sha, started, host)
     except Exception as exc:
         _write_state({**failed, "reason": redact(getattr(exc, "message", None) or str(exc))[:300]})
         raise
 
 
-def _prepare(env: Mapping[str, str], workspace: Path, repo: str, pr: int, head_sha: str, started: str) -> dict:
+def _prepare(env: Mapping[str, str], workspace: Path, repo: str, pr: int, head_sha: str, started: str,
+             host: str = "github") -> dict:
+    from assay import trackers
+
     opts = plugin_config.read_options(env)
-    for option, action_input in (("project_key", "project"), ("tracker_url", "tracker-url")):
+    try:
+        has_default_url = trackers.get((opts.get("tracker") or "youtrack").lower()).default_base_url is not None
+    except Invalid:  # an unknown tracker type is reported later, where it is used
+        has_default_url = False
+    required = [("project_key", "project")]
+    if not has_default_url:
+        required.append(("tracker_url", "tracker-url"))
+    for option, action_input in required:
         if not opts.get(option):
             raise Invalid(f"{action_input} is not set (action input `{action_input}`, variable "
                           f"{plugin_config.PREFIX}{option.upper()}); the Assay PR check needs it")
@@ -153,12 +166,17 @@ def _prepare(env: Mapping[str, str], workspace: Path, repo: str, pr: int, head_s
         settings = dict(project.settings or {})
         code = dict(settings.get("code") or {})
         repos = dict(code.get("repos") or {})
-        repos[repo.split("/")[-1]] = {"path": str(workspace), "remote": repo}
+        entry = {"path": str(workspace), "remote": repo}
+        if host != "github":
+            entry["host"] = host
+        repos[repo.split("/")[-1]] = entry
         settings["code"] = {**code, "repos": repos}
         svc.update_project_settings(key, project.settings_version, settings)
 
     state = {"mode": "knowledge" if reason is None else "throwaway", "reason": reason, "project": key, "repo": repo,
              "pr": pr, "head_sha": head_sha, "started_at": started}
+    if host != "github":
+        state["host"] = host
     if notes:
         state["notes"] = notes
     _write_state(state)
@@ -404,14 +422,15 @@ def render_comment(body: str | None, state: dict, failure: str | None = None) ->
 
 def publish(svc, state: dict, token: str, out_dir: Path, failure: str | None = None, transport=None) -> dict:
     """Post (or edit) the PR's one Assay comment and write what was posted into `out_dir`."""
-    from assay.connectors.github_comments import GitHubComments
+    from assay import code_hosts
 
     if state.get("mode") == "failed":
         failure = state.get("reason") or failure
         version = None
     else:
         version = find_pr_check(svc, state)
-    client = GitHubComments(token, state["repo"], transport=transport)
+    host = code_hosts.get(state.get("host", "github"))
+    client = host.make(token=token, transport=transport).comment_client(state["repo"])
     return post_review(client, svc, version, state, out_dir, failure)
 
 

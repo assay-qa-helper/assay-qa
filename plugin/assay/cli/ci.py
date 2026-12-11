@@ -2,6 +2,7 @@ import json
 import os
 from pathlib import Path
 
+from assay import code_hosts
 from assay.cli import arg, command
 from assay.errors import Invalid
 
@@ -13,11 +14,13 @@ from assay.errors import Invalid
          args=[arg("--workspace", required=True, help="the checked-out repository folder"),
                arg("--repo", required=True, help="OWNER/NAME of the repository"),
                arg("--pr", required=True, type=int, help="pull request number"),
-               arg("--head-sha", required=True, help="the pull request's head commit")])
+               arg("--head-sha", required=True, help="the pull request's head commit"),
+               arg("--host", choices=code_hosts.names(), default="github", help="the code host of the repository")])
 def prepare(args):
     from assay import ci
 
-    state = ci.prepare(os.environ, Path(args.workspace).expanduser().resolve(), args.repo, args.pr, args.head_sha)
+    state = ci.prepare(os.environ, Path(args.workspace).expanduser().resolve(), args.repo, args.pr, args.head_sha,
+                       args.host)
     return {"state": state}
 
 
@@ -81,13 +84,15 @@ def react(args):
          args=[arg("--out", required=True, help="folder for pr-check.md and pr-check-artifact.md"),
                arg("--failure", help="why the run did not produce a PR check, for the 'could not complete' comment")])
 def publish(args):
-    from assay import ci
+    from assay import ci, code_hosts
     from assay.cli._common import backend
 
-    token = os.environ.get("GITHUB_TOKEN", "")
-    if not token:
-        raise Invalid("GITHUB_TOKEN is not set")
     state = json.loads(ci.state_file().read_text(encoding="utf-8"))
+    host = state.get("host", "github")
+    token = code_hosts.token_from_env(host, os.environ)
+    if not token:
+        raise Invalid(f"{' or '.join(code_hosts.get(host).token_env)} is not set" if host != "github"
+                      else "GITHUB_TOKEN is not set")
     # A failed prepare may have left no usable database: the 'could not complete' comment needs none.
     svc = None if state.get("mode") == "failed" else backend()
     return ci.publish(svc, state, token, Path(args.out).expanduser(), args.failure)
