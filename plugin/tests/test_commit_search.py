@@ -146,8 +146,161 @@ def test_commits_capped_at_fifty(tmp_path):
         git("add", ".", cwd=work)
         git("commit", "-qm", f"BAD-12 step {i}", cwd=work)
     git("push", "-q", "origin", "HEAD:refs/heads/main", cwd=work)
-    found = branches._commits("app", str(work), DEFAULT_KEYS.commit_pattern("BAD-12"), "12")
-    assert len(found) == 50
+    found = branches._commits("app", str(work), DEFAULT_KEYS.commit_pattern("BAD-12"), "BAD-12")
+    assert len([c for c in found if c["kind"] == "commit"]) == 50
+
+
+def _many_branch_clone(tmp_path):
+    origin, work, clone = tmp_path / "o.git", tmp_path / "w", tmp_path / "c"
+    git("init", "-q", "--bare", "-b", "main", str(origin))
+    git("clone", "-q", str(origin), str(work))
+    commit(work, "init", 1)
+    commit(work, "BAD-12: fix", 2)
+    for i in range(21):
+        git("push", "-q", "origin", f"HEAD:refs/heads/dependabot/b{i:02d}", cwd=work)
+    git("push", "-q", "origin", "HEAD:refs/heads/main", cwd=work)
+    git("push", "-q", "origin", "HEAD:refs/heads/release/2.4", cwd=work)
+    git("clone", "-q", str(origin), str(clone))
+    return clone
+
+
+def test_branch_list_cap_keeps_default_and_release_branches(tmp_path):
+    clone = _many_branch_clone(tmp_path)
+    found = [c for c in branches.search_repos("BAD-12", {"app": {"path": str(clone)}}, use_gh=False)
+             if c["kind"] == "commit"]
+    assert len(found) == 1
+    names = found[0]["branches"]
+    assert len(names) == 20 and names[0] == "origin/main" and "origin/release/2.4" in names
+    assert "origin/HEAD" not in names
+
+
+def test_branches_of_other_remotes_are_not_listed(clone):
+    git("remote", "add", "fork", str(clone), cwd=clone)
+    git("fetch", "-q", "fork", cwd=clone)
+    found = [c for c in branches.search_repos("BAD-12", {"app": {"path": str(clone)}}, use_gh=False)
+             if c["kind"] == "commit"]
+    assert found and all(b.startswith("origin/") for c in found for b in c["branches"])
+
+
+def test_failing_branch_lookup_is_reported_not_silent(clone, monkeypatch):
+    real = subprocess.run
+
+    def fake(cmd, *a, **kw):
+        if "for-each-ref" in cmd:
+            return subprocess.CompletedProcess(cmd, 1, "", "fatal: nope\n")
+        return real(cmd, *a, **kw)
+
+    monkeypatch.setattr(branches.subprocess, "run", fake)
+    out = [e for e in branches.search_repos("BAD-12", {"app": {"path": str(clone)}}, use_gh=False)
+           if e.get("found_by") == "commit_message"]
+    assert [e["kind"] for e in out] == ["search_failed"]
+    assert out[0]["reason"] == "fatal: nope"
+
+
+def test_commit_pass_time_limit_keeps_found_and_reports(clone, monkeypatch):
+    ticks = iter([0, 0])  # start, first check; every later reading is past the limit
+    monkeypatch.setattr(branches.time, "monotonic", lambda: next(ticks, 1000))
+    out = [e for e in branches.search_repos("BAD-12", {"app": {"path": str(clone)}}, use_gh=False)
+           if e.get("found_by") == "commit_message"]
+    assert [e["kind"] for e in out] == ["commit", "search_failed"]
+    assert out[1]["reason"] == "time limit"
+
+
+def test_git_log_ignores_signature_display_config():
+    seen = []
+    real = subprocess.run
+
+    def fake(cmd, *a, **kw):
+        seen.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    import pytest as _p
+    mp = _p.MonkeyPatch()
+    try:
+        mp.setattr(branches.subprocess, "run", fake)
+        mp.setattr(branches.Path, "exists", lambda self: True)
+        branches._commits("app", "/x", DEFAULT_KEYS.commit_pattern("BAD-12"), "BAD-12")
+    finally:
+        mp.undo()
+    assert "--no-show-signature" in seen[0]
+
+
+def test_ls_remote_tolerates_non_utf8_refs(clone, monkeypatch):
+    real = subprocess.run
+    seen = {}
+
+    def fake(cmd, *a, **kw):
+        if "ls-remote" in cmd:
+            seen.update(kw)
+        return real(cmd, *a, **kw)
+
+    monkeypatch.setattr(branches.subprocess, "run", fake)
+    branches._branches("app", str(clone), DEFAULT_KEYS.branch_pattern("BAD-12"))
+    assert seen["encoding"] == "utf-8" and seen["errors"] == "replace"
+
+
+def test_needle_is_the_whole_key_so_short_numbers_are_not_lost(tmp_path):
+    origin, work = tmp_path / "o.git", tmp_path / "w"
+    git("init", "-q", "--bare", "-b", "main", str(origin))
+    git("clone", "-q", str(origin), str(work))
+    commit(work, "BAD-7 real change", 1)
+    commit(work, "unrelated 7 7 7", 2)
+    git("push", "-q", "origin", "HEAD:refs/heads/main", cwd=work)
+    assert DEFAULT_KEYS.commit_needle("BAD-7") == "BAD-7"
+    found = [c for c in branches.search_repos("BAD-7", {"app": {"path": str(work)}}, use_gh=False)
+             if c["kind"] == "commit"]
+    assert [c["subject"] for c in found] == ["BAD-7 real change"]
+
+
+def test_match_cap_is_reported_as_truncated(tmp_path):
+    work = _fifty_five(tmp_path)
+    out = branches.search_repos("BAD-12", {"app": {"path": str(work)}}, use_gh=False)
+    assert len([e for e in out if e["kind"] == "commit"]) == 50
+    t = [e for e in out if e["kind"] == "search_truncated"]
+    assert len(t) == 1 and t[0]["repo"] == "app" and t[0]["found_by"] == "commit_message" and t[0]["reason"]
+
+
+def test_scan_cap_is_reported_as_truncated(clone, monkeypatch):
+    monkeypatch.setattr(branches, "MAX_SCANNED", 4)  # the key's four look-alike commits fill the scan
+    out = branches.search_repos("BAD-12", {"app": {"path": str(clone)}}, use_gh=False)
+    assert [e["kind"] for e in out if e.get("found_by") == "commit_message"] == ["commit", "commit", "search_truncated"]
+
+
+def test_under_caps_has_no_truncation_entry(clone):
+    out = branches.search_repos("BAD-12", {"app": {"path": str(clone)}}, use_gh=False)
+    assert not [e for e in out if e["kind"] == "search_truncated"]
+
+
+def test_search_repos_passes_repo_remote_and_host_to_commit_pattern(clone):
+    import re
+    calls = []
+
+    class Keys:
+        def branch_pattern(self, key):
+            return re.compile("zzz-never")
+
+        def commit_needle(self, key):
+            return "BAD-12"
+
+        def commit_pattern(self, key, repo_host=None, repo=None):
+            calls.append((repo_host, repo))
+            return re.compile("BAD-12")
+
+    branches.search_repos("BAD-12", {"app": {"path": str(clone), "host": "github.com", "remote": "o/n"}},
+                          use_gh=False, keys=Keys())
+    assert calls == [("github.com", "o/n")]
+
+
+def _fifty_five(tmp_path):
+    origin, work = tmp_path / "o.git", tmp_path / "w"
+    git("init", "-q", "--bare", "-b", "main", str(origin))
+    git("clone", "-q", str(origin), str(work))
+    for i in range(55):
+        (work / "f.txt").write_text(str(i))
+        git("add", ".", cwd=work)
+        git("commit", "-qm", f"BAD-12 step {i}", cwd=work)
+    git("push", "-q", "origin", "HEAD:refs/heads/main", cwd=work)
+    return work
 
 
 def test_fetch_times(clone_never_fetched, tmp_path):

@@ -180,7 +180,10 @@ def fake_tracker_hash_keys_format():
         def branch_pattern(self, key):
             return re.compile(rf"^{re.escape(key.rpartition('#')[2])}-")
 
-        def commit_pattern(self, key, repo_host=None):
+        def commit_needle(self, key):
+            return "#" + key.rpartition("#")[2]
+
+        def commit_pattern(self, key, repo_host=None, repo=None):
             return re.compile(rf"(?<![A-Za-z0-9]){re.escape(key.rpartition('#')[2])}(?![A-Za-z0-9])")
 
         def cli_key(self, command, ctx=None):
