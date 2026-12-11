@@ -12,7 +12,7 @@ FOOTER = f"\n{MARKER}\n<sub>Assay reviewed aaaaaaa</sub>"
 
 
 class Api:
-    """A tiny GitHub: one PR, its comments, the compare endpoint and check runs."""
+    """A tiny GitHub: one PR, its comments, the compare endpoint and commit statuses."""
 
     def __init__(self, comments, commits=2, head=NEW_SHA):
         self.comments, self.commits, self.head = comments, commits, head
@@ -33,7 +33,7 @@ class Api:
                                                          for i in range(self.commits)]})
         if request.method == "PATCH":
             return httpx.Response(200, json={"html_url": "https://github.com/o/app/pull/7#issuecomment-5"})
-        if path.endswith("/check-runs"):
+        if request.method == "POST" and "/statuses/" in path:
             return httpx.Response(201, json={})
         return httpx.Response(500)
 
@@ -50,16 +50,18 @@ def review(body="Verdict: **Ready**\n\nAll good.", sha=OLD_SHA, with_block=True)
             "body": f"{body}\n{block}{FOOTER}" if block else f"{body}{FOOTER}"}
 
 
-def test_outdated_rewrites_reviewed_line_and_posts_neutral_check():
+def test_outdated_rewrites_reviewed_line_and_posts_pending_status():
     api = Api([review()])
     result = api.run()
     assert result["commits_since"] == 2
     body = api.writes("/comments/5")[0]["body"]
     assert body.endswith("<sub>Assay reviewed aaaaaaa · 2 new commits since — comment <code>/assay review</code> "
                          "for a fresh review</sub>")
-    run = api.writes("/check-runs")[0]
-    assert (run["name"], run["head_sha"], run["conclusion"], run["output"]["title"]) == (
-        "Assay verdict", NEW_SHA, "neutral", "Outdated — comment /assay review")
+    status = api.writes(f"/statuses/{NEW_SHA}")[0]
+    assert (status["context"], status["state"], status["description"], status["target_url"]) == (
+        "Assay verdict", "pending", "Outdated — comment /assay review",
+        "https://github.com/o/app/pull/7#issuecomment-5")
+    assert result["verdict_check"] == "pending"
 
 
 def test_outdated_singular_commit():

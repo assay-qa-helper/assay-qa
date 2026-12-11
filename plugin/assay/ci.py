@@ -166,10 +166,10 @@ QUESTIONS_DONE_HEADING = "### Assay — questions"
 QUESTIONS_CLOSING = "Reply here and include assay: to re-check."
 QUESTIONS_ALL_ANSWERED = "✅ All questions answered."
 QUESTIONS_ANSWERED = f"{QUESTIONS_HEADING}\n{QUESTIONS_ALL_ANSWERED}"
-# "**Question #1** text" (current) or "**Q1** text" (comments posted by 0.8.0).
-QUESTION_LINE_RE = re.compile(r"^\*\*(?:Question #(?P<num>\d+)|(?P<id>Q\d+))\*\* (?P<text>.+)$", re.M)
-# "✅ ~~**Question #1** text~~ → [answered](url) by @login" — url and login optional.
-ANSWERED_LINE_RE = re.compile(r"^✅ ~~\*\*Question #(?P<num>\d+)\*\* (?P<text>.+?)~~ → "
+# "**Question 1** text" (current), "**Question #1** text" (0.8.1-0.8.2) or "**Q1** text" (0.8.0).
+QUESTION_LINE_RE = re.compile(r"^\*\*(?:Question #?(?P<num>\d+)|(?P<id>Q\d+))\*\* (?P<text>.+)$", re.M)
+# "✅ ~~**Question 1** text~~ → [answered](url) by @login" — url and login optional; "#1" read too (0.8.2).
+ANSWERED_LINE_RE = re.compile(r"^✅ ~~\*\*Question #?(?P<num>\d+)\*\* (?P<text>.+?)~~ → "
                               r"(?:\[answered\]\((?P<url>[^)\s]+)\)|answered)(?: by @(?P<by>[A-Za-z0-9-]+))?\s*$", re.M)
 
 
@@ -192,7 +192,7 @@ def _answered_line(q: dict, num: str) -> str:
     url = str(q.get("answer_url") or "").strip()
     by = re.sub(r"[^A-Za-z0-9-]", "", str(q.get("answered_by") or "").lstrip("@"))
     link = f"[answered]({url})" if re.fullmatch(r"https://\S+", url) else "answered"
-    return f"✅ ~~**Question #{num}** {_question_text(q)}~~ → {link}" + (f" by @{by}" if by else "")
+    return f"✅ ~~**Question {num}** {_question_text(q)}~~ → {link}" + (f" by @{by}" if by else "")
 
 
 def render_questions(questions: list[dict]) -> str:
@@ -205,7 +205,7 @@ def render_questions(questions: list[dict]) -> str:
         lines += [QUESTIONS_ALL_ANSWERED, ""]
     for q in open_qs:
         num = re.sub(r"\D", "", str(q.get("id") or ""))
-        lines.append(f"**Question #{num}** {_question_text(q)}" if num else f"**Question** {_question_text(q)}")
+        lines.append(f"**Question {num}** {_question_text(q)}" if num else f"**Question** {_question_text(q)}")
         lines.append("")
     if answered:
         lines += ["Answered:", ""]
@@ -331,8 +331,8 @@ def publish(svc, state: dict, token: str, out_dir: Path, failure: str | None = N
 
 
 PREVIOUS_REVIEW_OPEN = "<details><summary>Previous review</summary>"
-CHECK_SKIPPED_CI = "skipped: the workflow token lacks the checks: write permission"
-CHECK_SKIPPED_LAPTOP = "skipped: this token cannot create check runs (only GitHub App / workflow tokens can)"
+CHECK_SKIPPED_CI = "skipped: the workflow token lacks the statuses: write permission"
+CHECK_SKIPPED_LAPTOP = "skipped: this token may not set commit statuses on the repository"
 
 
 def _keep_previous(text: str, old_body: str) -> str:
@@ -476,21 +476,30 @@ def outdated(token: str, repo: str, pr: int, transport=None) -> dict:
     else:
         body = f"{body.rstrip()}\n{new_line}"
     url = client.edit(found["id"], body)
-    made = client.check_run(head, VERDICT_CHECK, "neutral", OUTDATED_TITLE,
-                            f"The review covers {reviewed[:7]}; the head is now {head[:7]}.\n\n[Full Assay review]({url})")
+    made = client.commit_status(head, "pending", VERDICT_CHECK, OUTDATED_TITLE, url)
     return {"ok": True, "url": url, "commits_since": count, "head_sha": head, "reviewed_sha": reviewed,
-            "verdict_check": "neutral" if made else "skipped: the token lacks the checks: write permission"}
+            "verdict_check": "pending" if made else CHECK_SKIPPED_CI}
 
 
 VERDICT_CHECK = "Assay verdict"
-VERDICT_CONCLUSIONS = (("ready — no qa needed", "success"), ("ready - no qa needed", "success"),
-                       ("ready with concerns", "neutral"), ("needs qa or changes", "failure"))
+# verdict prefix -> (commit status state, status description). A commit status has no neutral state, so "Ready with
+# concerns" is green with a description that says so; "Needs QA or changes" is red.
+VERDICT_STATUSES = (("ready — no qa needed", "success", "Ready — no QA needed"),
+                    ("ready - no qa needed", "success", "Ready — no QA needed"),
+                    ("ready with concerns", "success", "Ready with concerns — see the review comment"),
+                    ("needs qa or changes", "failure", "Needs QA or changes"))
+
+
+def verdict_status(verdict: str | None) -> tuple[str, str] | None:
+    """(state, description) of the "Assay verdict" commit status for a PR-check verdict; None for anything else."""
+    text = " ".join((verdict or "").split()).casefold()
+    return next(((state, desc) for prefix, state, desc in VERDICT_STATUSES if text.startswith(prefix)), None)
 
 
 def verdict_conclusion(verdict: str | None) -> str | None:
-    """success / neutral / failure for the three PR-check verdicts; None for anything else."""
-    text = " ".join((verdict or "").split()).casefold()
-    return next((c for prefix, c in VERDICT_CONCLUSIONS if text.startswith(prefix)), None)
+    """The commit status state for a PR-check verdict (success / failure); None for anything else."""
+    found = verdict_status(verdict)
+    return found[0] if found else None
 
 
 def _summary(body: str, url: str) -> str:
@@ -500,15 +509,16 @@ def _summary(body: str, url: str) -> str:
 
 
 def _verdict_check(client, state: dict, version, url: str, skipped: str = CHECK_SKIPPED_CI) -> str | None:
-    """Create the non-blocking "Assay verdict" check run; its conclusion, a "skipped: …" reason, or None when there
-    is no recognisable verdict (no review, or the review could not complete)."""
+    """Set the non-blocking "Assay verdict" commit status; its state, a "skipped: …" reason, or None when there is no
+    recognisable verdict (no review, or the review could not complete)."""
     verdict = ((version.data or {}).get("verdict") if version else None) or None
-    conclusion = verdict_conclusion(verdict)
-    if not conclusion:
+    found = verdict_status(verdict)
+    if not found:
         return None
-    if not client.check_run(state["head_sha"], VERDICT_CHECK, conclusion, verdict.strip(), _summary(version.body_md, url)):
+    status, description = found
+    if not client.commit_status(state["head_sha"], status, VERDICT_CHECK, description, url):
         return skipped
-    return conclusion
+    return status
 
 
 # `assay ci resolve`: what the action does for one GitHub event. Every reason is a fixed string: none carries text

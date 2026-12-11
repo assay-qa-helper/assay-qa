@@ -291,7 +291,7 @@ runs:
           echo "::warning::Assay PR check could not complete"
         fi
         if printf '%s' "$result" | grep -Eq '"verdict_check": *"skipped'; then
-          echo "::warning::Assay verdict check skipped: add \`checks: write\` to the workflow permissions"
+          echo "::warning::Assay verdict status skipped: add \`statuses: write\` to the workflow permissions"
         fi
 
     - name: Upload Assay output
