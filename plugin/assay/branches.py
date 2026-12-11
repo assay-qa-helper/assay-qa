@@ -1,10 +1,9 @@
 """Find a story's branches and pull requests in the project's code repositories by its key.
 
 Read-only: `git ls-remote` asks the remote for its branch list and changes nothing locally;
-`gh pr list` only reads. A repo that cannot be searched is reported, never fatal."""
+the code host only reads. A repo that cannot be searched is reported, never fatal."""
 from __future__ import annotations
 
-import json
 import os
 import re
 import shutil
@@ -13,6 +12,8 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
+from assay import code_hosts
+from assay.errors import Invalid, Unavailable
 from assay.trackers import DEFAULT_KEYS
 from assay.trackers.keys import KeyFormat
 
@@ -160,21 +161,21 @@ def fetch_times(repos: dict) -> dict[str, str | None]:
     return times
 
 
-def _pull_requests(repo: str, remote: str, key: str, pattern: re.Pattern, gh: str) -> list[dict]:
+def _pull_requests(repo: str, remote: str, host: str, key: str, pattern: re.Pattern, gh: str | None) -> list[dict]:
+    """Pull requests whose head branch or title names the story, found through the repo's code host.
+    The default API base is used: the remote comes from trusted settings, never from untrusted text."""
     try:
-        out = subprocess.run([gh, "pr", "list", "--repo", remote, "--state", "all", "--search", key, "--limit", "50",
-                              "--json", "number,title,headRefName,baseRefName,state,url"],
-                             capture_output=True, text=True, timeout=TIMEOUT)
-        rows = json.loads(out.stdout) if out.returncode == 0 else None
-    except (OSError, subprocess.TimeoutExpired, ValueError):
-        rows = None
-    if rows is None:
-        return [{"kind": "search_failed", "repo": repo, "found_by": "pull_request_search",
-                 "reason": "gh pr list failed; check `gh auth status`"}]
+        host_type = code_hosts.get(host)
+        token = code_hosts.token_from_env(host, os.environ)
+        if gh is None and not token:
+            return []
+        rows = host_type.make(token=token, gh=gh).search_pull_requests(remote, key)
+    except (Unavailable, Invalid) as exc:
+        return [{"kind": "search_failed", "repo": repo, "found_by": "pull_request_search", "reason": str(exc)}]
     return [{"kind": "pull_request", "repo": repo, "number": r.get("number"), "title": r.get("title"),
-             "head_branch": r.get("headRefName"), "base_branch": r.get("baseRefName"), "state": r.get("state"),
+             "head_branch": r.get("head_branch"), "base_branch": r.get("base_branch"), "state": r.get("state"),
              "url": r.get("url"), "found_by": "pull_request_search"}
-            for r in rows if pattern.search(r.get("headRefName") or "") or pattern.search(r.get("title") or "")]
+            for r in rows if pattern.search(r.get("head_branch") or "") or pattern.search(r.get("title") or "")]
 
 
 def search_repos(key: str, repos: dict, use_gh: bool = True, keys: KeyFormat = DEFAULT_KEYS) -> list[dict]:
@@ -188,6 +189,6 @@ def search_repos(key: str, repos: dict, use_gh: bool = True, keys: KeyFormat = D
             found += _branches(name, path, pattern)
             found += _commits(name, path, keys.commit_pattern(key, repo.get("host"), repo.get("remote")),
                               keys.commit_needle(key))
-        if gh and repo.get("remote"):
-            found += _pull_requests(name, repo["remote"], key, pattern, gh)
+        if use_gh and repo.get("remote"):
+            found += _pull_requests(name, repo["remote"], repo.get("host") or "github", key, pattern, gh)
     return found

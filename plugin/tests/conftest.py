@@ -10,6 +10,13 @@ def no_tracker_mcp(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def no_ambient_github_token(monkeypatch):
+    """A developer's GitHub token never makes a test reach the network; a test that needs one sets it."""
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    monkeypatch.delenv("GH_TOKEN", raising=False)
+
+
+@pytest.fixture(autouse=True)
 def qa_home(tmp_path, monkeypatch):
     """Every test runs against its own ASSAY_HOME."""
     home = tmp_path / "qa-home"
