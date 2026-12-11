@@ -90,6 +90,14 @@ def _pw(*args: str) -> None:
         raise Invalid(f"{DRIVER} failed ({' '.join(a for a in args if not a.startswith('--endpoint') and not a.startswith('--cdp'))}): {tail}")
 
 
+def server_endpoint(endpoint: str) -> str:
+    """A Playwright `run-server` needs the browser named in its address; without it the server drops the connection
+    silently. Chromium unless the address already names one."""
+    if "browser=" in endpoint:
+        return endpoint
+    return endpoint + ("&" if "?" in endpoint else "?") + "browser=chromium"
+
+
 def attach(session: str, *, endpoint: str | None = None, cdp: str | None = None) -> None:
     _pw("attach", f"--endpoint={endpoint}" if endpoint else f"--cdp={cdp}", f"--session={session}")
 
@@ -146,8 +154,14 @@ def _docker(*args: str, check=True) -> str:
     except FileNotFoundError:
         raise Invalid("docker is not installed or not on PATH") from None
     if check and proc.returncode != 0:
-        tail = " ".join((proc.stderr or proc.stdout or "").strip().splitlines()[-2:])
-        raise Invalid(f"docker {args[0]} failed: {tail}")
+        lines = [ln.strip() for ln in (proc.stderr or proc.stdout or "").splitlines()
+                 if ln.strip() and "--help' for more information" not in ln]
+        cause = " ".join(lines[-2:]) or f"exit {proc.returncode}"
+        hint = ""
+        if "docker-credential-desktop" in cause:
+            hint = (" (Docker Desktop's helpers are not on PATH: add /Applications/Docker.app/Contents/Resources/bin "
+                    "to PATH, or sign in to Docker Desktop once)")
+        raise Invalid(f"docker {args[0]} failed: {cause}{hint}")
     return proc.stdout
 
 
@@ -166,7 +180,7 @@ def ensure_container(machine_name: str, machine: dict) -> str:
         _docker("run", "-d", "--rm", "--init", "--name", name, "-p", f"127.0.0.1:{port}:{CONTAINER_PORT}",
                 *(["--network", machine["network"]] if machine.get("network") else []), image, "/bin/sh", "-c", command)
     _wait_port(port, START_TIMEOUT)
-    return f"ws://127.0.0.1:{port}/"
+    return server_endpoint(f"ws://127.0.0.1:{port}/")
 
 
 def stop_container(machine_name: str) -> None:
@@ -289,7 +303,7 @@ def open_session(session: str, app: str, machine_name: str, machine: dict | None
         _remember(session, {"mode": "open", "app": app, "machine": machine_name})
         return {"session": session, "app": app, "machine": machine_name, "mode": "open", "url": url}
     if kind == "playwright-server":
-        attach(session, endpoint=machine["endpoint"])
+        attach(session, endpoint=server_endpoint(machine["endpoint"]))
     elif kind == "cdp":
         attach(session, cdp=machine["endpoint"])
     elif kind == "docker":

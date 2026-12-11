@@ -45,7 +45,7 @@ def test_playwright_server_attaches_then_goes_to_url(run_cli, pw):
     run_cli("machine", "add", "vm", "--kind", "playwright-server", "--endpoint", "ws://win-vm:3000/")
     run_cli("machine", "use", "vm", "--env", "dev1", "--app", "web")
     out = run_cli("browser", "open", "--session", "assay-1", "--env", "dev1")
-    assert pw() == [["attach", "--endpoint=ws://win-vm:3000/", "--session=assay-1"],
+    assert pw() == [["attach", "--endpoint=ws://win-vm:3000/?browser=chromium", "--session=assay-1"],
                     ["-s=assay-1", "goto", "https://dev1.acme.test"]]
     assert (out["mode"], out["machine"]) == ("attach", "vm")
 
@@ -87,3 +87,10 @@ def test_reopening_an_open_session_is_refused(run_cli, pw):
     run_cli("browser", "open", "--session", "assay-1", "--env", "dev1")
     out = run_cli("browser", "open", "--session", "assay-1", "--env", "dev1", ok=False)
     assert out["error"]["code"] == "session_open"
+
+
+def test_playwright_server_endpoint_keeps_a_given_browser(run_cli, pw):
+    run_cli("machine", "add", "vm", "--kind", "playwright-server", "--endpoint", "ws://win-vm:3000/?browser=firefox")
+    run_cli("machine", "use", "vm", "--env", "dev1", "--app", "web")
+    run_cli("browser", "open", "--session", "assay-1", "--env", "dev1")
+    assert pw()[0][1] == "--endpoint=ws://win-vm:3000/?browser=firefox"

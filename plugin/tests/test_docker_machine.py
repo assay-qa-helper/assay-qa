@@ -59,7 +59,7 @@ def test_starts_container_once(run_cli, tools):
     assert run[run.index("--name") + 1] == "assay-pw" and run[run.index("-p") + 1] == "127.0.0.1:3100:3000"
     assert "mcr.microsoft.com/playwright:v1.66.0-noble" in run
     assert run[-1] == "npx -y playwright@1.66.0 run-server --port 3000 --host 0.0.0.0"
-    assert ["playwright-cli", "attach", "--endpoint=ws://127.0.0.1:3100/", "--session=s1"] in tools["calls"]()
+    assert ["playwright-cli", "attach", "--endpoint=ws://127.0.0.1:3100/?browser=chromium", "--session=s1"] in tools["calls"]()
     tools["running"].write_text("assay-pw\n")
     run_cli("browser", "open", "--session", "s2", "--env", "dev1")
     assert len([c for c in tools["calls"]() if c[:2] == ["docker", "run"]]) == 1
@@ -88,3 +88,16 @@ def test_version_without_numbers_is_clear(tools):
     with pytest.raises(Exception) as e:
         browser_sessions.default_image()
     assert e.value.code == "playwright_version_unknown"
+
+
+def test_docker_error_shows_the_cause_and_the_desktop_hint(run_cli, tools, tmp_path):
+    _exe(tmp_path / "bin" / "docker",
+         '#!/bin/sh\nif [ "$1" = "ps" ]; then exit 0; fi\n'
+         'echo "Unable to find image \'x\' locally" >&2\n'
+         'echo "docker: error getting credentials - err: exec: \\"docker-credential-desktop\\": executable file not found in \\$PATH" >&2\n'
+         'echo "" >&2\necho "Run \'docker run --help\' for more information" >&2\nexit 125\n')
+    run_cli("machine", "add", "pw", "--kind", "docker")
+    out = run_cli("machine", "start", "pw", ok=False)
+    msg = out["error"]["message"]
+    assert "error getting credentials" in msg and "docker run --help" not in msg
+    assert "/Applications/Docker.app/Contents/Resources/bin" in msg
