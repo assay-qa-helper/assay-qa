@@ -1,0 +1,51 @@
+"""Apps of a project: what is tested (a web app, a desktop client, …) and which driver operates it. A project without
+`apps` in its settings has one app, `web`, driven by the project's browser_driver: the behaviour before apps existed."""
+from __future__ import annotations
+
+import re
+
+from assay.errors import Invalid
+
+DEFAULT_APP = "web"
+NAME_RE = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
+KINDS = ("web", "desktop")
+DRIVERS = {"web": ("mcp", "cli"), "desktop": ()}  # desktop drivers arrive in stage 2
+
+
+def validate_app(name: str, entry: dict) -> dict:
+    if not isinstance(name, str) or not NAME_RE.match(name):
+        raise Invalid(f"app name '{name}': lower-case letters, digits, '-' or '_', starting with a letter")
+    if not isinstance(entry, dict):
+        raise Invalid(f"app {name} must be a mapping with kind and driver")
+    kind = entry.get("kind")
+    if kind not in KINDS:
+        raise Invalid(f"app {name}: kind must be one of {list(KINDS)}")
+    driver = entry.get("driver")
+    if driver is not None and driver not in DRIVERS[kind]:
+        allowed = list(DRIVERS[kind]) or "none yet (desktop drivers come in a later version)"
+        raise Invalid(f"app {name}: driver for a {kind} app must be one of {allowed}")
+    return {"kind": kind, "driver": driver, "description": entry.get("description") or ""}
+
+
+def apps_of(settings: dict | None) -> dict[str, dict]:
+    """The project's apps, validated, in their stored order; the implicit `web` app when none are set."""
+    settings = settings or {}
+    stored = settings.get("apps")
+    if not stored:
+        return {DEFAULT_APP: {"kind": "web", "driver": settings.get("browser_driver"), "description": ""}}
+    if not isinstance(stored, dict):
+        raise Invalid("project setting apps must be a mapping of app name to {kind, driver}")
+    return {name: validate_app(name, entry) for name, entry in stored.items()}
+
+
+def default_app(settings: dict | None) -> str:
+    """The only app; else the first web app; else the first app."""
+    found = apps_of(settings)
+    if len(found) == 1:
+        return next(iter(found))
+    return next((n for n, a in found.items() if a["kind"] == "web"), next(iter(found)))
+
+
+def tests_using_app(svc, project: str, app: str) -> list[str]:
+    """Keys of tests whose latest version has a step naming `app`."""
+    return [t.key for t in svc.list_tests(project) if any(getattr(s, "app", None) == app for s in t.steps)]
