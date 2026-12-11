@@ -29,11 +29,13 @@ Assay reviews a pull request against its story and posts one short comment — o
 
 ```markdown
 ## ❌ Needs QA or changes — RND-915
-3 of 7 criteria met · 3 defects · 7 tests missing
+3 of 7 criteria met · 5 defects (4 criteria not met, 1 other) · 7 tests missing
 
 ### Defects
-**1.** A notebook accepts 4 pinned notes: pin 4 notes and all return 200 (`server.py:255`)
-**3.** A failed pin still saves the title (`server.py:245`)
+**Criteria not met**
+**4.** At most 3 pinned notes — a 4th pin is accepted: pin 4 notes and all return 200 (`server.py:255`)
+**Other**
+**1.** A rejected pin still saves the title sent with it (`server.py:245`)
 ```
 
 Developers can answer in the thread. Assay reads the replies on the next run — and even a reply from a trusted

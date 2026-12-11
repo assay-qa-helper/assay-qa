@@ -300,6 +300,83 @@ def _findings_block(comment_body: str):
     return match, data
 
 
+CLOSED_STATUSES = {"fixed", "resolved by discussion", "moved out of scope by discussion", "answered"}
+MET_VERDICTS = {"implemented", "pre-existing"}
+
+
+def _norm(value) -> str:
+    return " ".join(str(value or "").split()).casefold()
+
+
+def _plural(n: int, one: str, many: str) -> str:
+    return f"{n} {one if n == 1 else many}"
+
+
+def tally_line(findings) -> str | None:
+    """The review's tally, computed from its findings so every run counts the same way. A criterion is met when it is
+    implemented or pre-existing (a missing test is a test finding, not an unmet criterion); an open criterion that is
+    `partial`, `differs` or `not found` is a defect ("criteria not met"), one that is `unclear` or `not code-visible`
+    is "not verified". Other defects, test gaps, risks, flag gaps and root-cause concerns count while open. None when
+    the findings hold nothing to count (the review's own line is kept)."""
+    open_by_kind: dict[str, int] = {}
+    total = met = not_met = unverified = 0
+    for f in _as_list(findings):
+        if not isinstance(f, dict):
+            continue
+        kind, status, verdict = _norm(f.get("kind")), _norm(f.get("status")), _norm(f.get("verdict"))
+        if kind == "criterion":
+            if status == "moved out of scope by discussion":
+                continue
+            total += 1
+            if verdict in MET_VERDICTS or status in ("fixed", "resolved by discussion"):
+                met += 1
+            elif verdict.startswith("unclear") or verdict == "not code-visible":
+                unverified += 1
+            else:
+                not_met += 1
+        elif status not in CLOSED_STATUSES:
+            open_by_kind[kind] = open_by_kind.get(kind, 0) + 1
+    other = open_by_kind.get("defect", 0)
+    parts = []
+    if total:
+        parts.append(f"all {total} criteria met" if met == total else f"{met} of {total} criteria met")
+    if not_met or other:
+        defects = _plural(not_met + other, "defect", "defects")
+        if not_met and other:
+            defects += f" ({not_met} {'criterion' if not_met == 1 else 'criteria'} not met, {other} other)"
+        elif not_met:
+            defects += f" ({'criterion' if not_met == 1 else 'criteria'} not met)"
+        parts.append(defects)
+    if unverified:
+        parts.append(f"{_plural(unverified, 'criterion', 'criteria')} not verified")
+    for kind, one, many in (("test", "test missing", "tests missing"), ("regression", "regression risk", "regression risks"),
+                            ("flag", "flag gap", "flag gaps"), ("root-cause", "root-cause concern", "root-cause concerns")):
+        if open_by_kind.get(kind):
+            parts.append(_plural(open_by_kind[kind], one, many))
+    if not parts:
+        return None
+    if parts == [f"all {total} criteria met"]:
+        parts.append("no findings")
+    return " · ".join(parts)
+
+
+def apply_tally(body: str, findings) -> str:
+    """`body` with the line under its `## ` headline replaced by the computed tally (inserted when the review wrote
+    none); `body` unchanged when there is no headline or nothing to count."""
+    line = tally_line(findings)
+    lines = (body or "").split("\n")
+    head = next((i for i, text in enumerate(lines) if text.startswith("## ")), None)
+    if line is None or head is None:
+        return body
+    nxt = next((i for i in range(head + 1, len(lines)) if lines[i].strip()), None)
+    if nxt is not None and not lines[nxt].lstrip().startswith(("#", "<", ">", "-", "**", "{")) \
+            and "open question(s)" not in lines[nxt]:
+        lines[nxt] = line
+    else:
+        lines[head + 1:head + 1] = ["", line]
+    return "\n".join(lines)
+
+
 def find_pr_check(svc, state: dict):
     """The newest pr_check artifact version for this PR that this run saved, else None. The title is matched without
     regard to case; in throwaway mode, where the database holds only this run, any pr_check saved since the run
@@ -367,7 +444,8 @@ def post_review(client, svc, version, state: dict, out_dir: Path, failure: str |
     token may not create the verdict check."""
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    text = render_comment(version.body_md if version else None, state, failure)
+    body = apply_tally(version.body_md, (version.data or {}).get("findings")) if version else None
+    text = render_comment(body, state, failure)
     previous = None
     if version:
         block = encode_findings(state["head_sha"], (version.data or {}).get("findings"))
@@ -380,7 +458,7 @@ def post_review(client, svc, version, state: dict, out_dir: Path, failure: str |
     (out_dir / "pr-check.md").write_bytes(text.encode("utf-8"))
     bare = out_dir / "pr-check-artifact.md"
     if version:
-        bare.write_bytes(version.body_md.encode("utf-8"))
+        bare.write_bytes(version.body_md.encode("utf-8"))  # must hash-match the saved version for record_post
     url = client.edit(previous["id"], text) if previous else client.upsert(state["pr"], text, COMMENT_MARKER)
     if version and state.get("mode") == "knowledge":
         svc.record_post(version.artifact_key, version.version, bare, f"{state['repo']}#{state['pr']}", url)

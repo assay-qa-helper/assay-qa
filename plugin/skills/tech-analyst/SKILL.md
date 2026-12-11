@@ -383,7 +383,9 @@ retired ID is never reused.
    escaped; concurrency and ordering; anything the change makes inconsistent with the code it calls or
    that calls it. Each finding: `file:line` at the head, what a user would see and how to trigger it,
    `certain` / `likely` / `possible`, and whether a test in the pull request would catch it. Never
-   report style or naming here.
+   report style or naming here. **A criterion that is not met is already a defect** (step 4) — do not
+   add a `D<n>` for the same behaviour; `D<n>` is only for what no criterion covers. Behaviour the
+   story leaves undecided is a question (`Q<n>`), never a defect.
 8. **Regression risk and side effects.** Callers of changed functions, shared components, data and
    schema changes, API and event contracts, configuration and defaults, permissions, performance on
    hot paths. Each finding cited, with who would notice and how.
@@ -432,7 +434,10 @@ retired ID is never reused.
    `regression` or `question`; a previous finding keeps its kind. `summary`: one line, the wording the next
    review will read back in "Previous review".
    `status`: as in step 2b; a finding new this run is `still open` (a question `open`), a criterion that is
-   met (`implemented` or `pre-existing` with a test) is `fixed`. `resolution`: for `resolved by discussion`,
+   met (`implemented` or `pre-existing`, tested or not — a missing test is its own `T<n>`) is `fixed`.
+   A `criterion` finding also carries `verdict`: its step 4 verdict (`implemented`, `partial`, `not found`,
+   `differs`, `not code-visible`, `pre-existing`, `unclear`); Assay computes the comment's tally line from
+   these findings when it posts. `resolution`: for `resolved by discussion`,
    `moved out of scope by discussion`, `answered — kept`, `disputed` and `answered`, the comment that
    decided it — `{"by": "<login>", "quote": "<the deciding sentence>", "comment_url": "<link>"}` — else
    `null`. Return the path, the artifact key and the version, then the text in full and the open questions.
