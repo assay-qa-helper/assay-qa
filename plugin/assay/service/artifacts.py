@@ -14,6 +14,7 @@ from assay.errors import Invalid, NotFound
 from assay.models import Artifact, ArtifactVersion, RefTarget, parse_ref
 from assay.secrets import known_values, scrub
 from assay.service.base import ServiceBase
+from assay.trackers import keys_for_settings
 
 KINDS = ("analysis", "grooming", "test_design", "review", "coverage", "pr_check", "handoff_spec",
          "execution_report", "exploration_report", "note", "kb_check")
@@ -21,7 +22,7 @@ IMPORT_KINDS = ("import_preview", "import_applied")  # written by `assay import`
 MAX_BODY_BYTES = 1024 * 1024
 KEY_RE = re.compile(r"^(.+)-D(\d+)$")
 PR_REF_RE = re.compile(r"^[^/\s#]+/[^/\s#]+#\d+$")
-ITEM_LINE_RE = re.compile(r"\*\*Item:\*\*\s*([A-Z][A-Z0-9_]*-\d+)")
+ITEM_LINE_RE = re.compile(r"\*\*Item:\*\*\s*(\S+)")
 A_SELECT = """select a.*, p.key as project_key, s.key as session_key,
                      v.version, v.title, v.body_md, v.data, v.status, v.agent_run_id, v.created_at as v_created_at,
                      u.name as author,
@@ -191,7 +192,9 @@ class ArtifactsMixin(ServiceBase):
         if isinstance(data.get("item"), str):
             items = [data["item"], *items]
         if not items and (m := ITEM_LINE_RE.search(body_md)):
-            items = [m.group(1)]
+            settings = conn.execute("select settings from projects where id = %s", (project_id,)).fetchone()["settings"]
+            if (key := keys_for_settings(settings).parse(m.group(1).rstrip(",;:—"))):
+                items = [key]
         for item in dict.fromkeys(i.strip() for i in items if isinstance(i, str) and i.strip()):
             story = conn.execute("""select id from sessions where project_id = %s and subject_kind = 'story'
                                     and subject_ref = %s and merged_into is null

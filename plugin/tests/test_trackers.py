@@ -253,3 +253,58 @@ def test_story_commands_normalise_the_key(run_cli, svc, jira_acme):
     run_cli("story", "snapshot", "bad-2", "--title", "t", "--url", "u2", "--content-file", __file__,
             "--project", "ACME")  # unparsed Jira-style input passes through unchanged
     assert svc.find_sources("ACME", "u2")[0].metadata["key"] == "bad-2"
+
+
+def test_keys_for_settings_defaults_to_jira_style(fake_tracker_hash_keys):
+    from assay import trackers
+    assert trackers.keys_for_settings(None) is trackers.DEFAULT_KEYS
+    assert trackers.keys_for_settings({"tracker": {"type": "nope"}}) is trackers.DEFAULT_KEYS
+    assert trackers.keys_for_settings({"tracker": {"type": "faketr"}}) is fake_tracker_hash_keys
+
+
+def test_parse_bug_link_unchanged_for_jira():
+    from assay.service.bugs import parse_bug_link
+    assert parse_bug_link("BAD-12") == ("tracker", "BAD-12")
+    assert parse_bug_link("ACME-B3") == ("assay", "ACME-B3")
+    assert parse_bug_link("https://yt.example.com/issue/BAD-12/title") == ("tracker", "BAD-12")
+
+
+def test_parse_bug_link_with_other_format(fake_tracker_hash_keys_format):
+    from assay.errors import Invalid
+    from assay.service.bugs import parse_bug_link
+    assert parse_bug_link("o/r#12", fake_tracker_hash_keys_format) == ("tracker", "o/r#12")
+    assert parse_bug_link("ACME-B3", fake_tracker_hash_keys_format) == ("assay", "ACME-B3")
+    with pytest.raises(Invalid):
+        parse_bug_link("BAD-12", fake_tracker_hash_keys_format)
+
+
+def test_snapshot_title_parse_by_format(fake_tracker_hash_keys_format):
+    from assay import trackers
+    from assay.service.bugs import parse_snapshot_title
+    jira = trackers.DEFAULT_KEYS
+    assert parse_snapshot_title("SHOP-7: Coupon gives no discount", jira) == ("SHOP-7", "Coupon gives no discount")
+    assert parse_snapshot_title("  SHOP-7 :  Coupon  ", jira) == ("SHOP-7", "Coupon")
+    assert parse_snapshot_title("SHOP-7:", jira) is None
+    assert parse_snapshot_title("no key: here", jira) is None
+    assert parse_snapshot_title(None, jira) is None
+    assert parse_snapshot_title("o/r#12: Broken cart", fake_tracker_hash_keys_format) == ("o/r#12", "Broken cart")
+    assert parse_snapshot_title("SHOP-7: Broken cart", fake_tracker_hash_keys_format) is None
+
+
+def test_item_line_reads_the_projects_format(svc, fake_tracker_hash_keys):
+    svc.create_project("ACME", "Acme", {"tracker": {"type": "faketr"}})
+    story = svc.open_session("ACME", "o/r#12", "A", "analysis")
+    pr = svc.open_session("ACME", "acme/web#7", "pr", "pr", subject_kind="pr")
+    svc.save_artifact("ACME", session=pr.key, kind="pr_check", title="PR check",
+                      body_md="## Assay PR check: Ready\n\n**Item:** o/r#12, Share (feature)\n", data={"verdict": "Ready"})
+    assert [str(r["to_id"]) for r in svc.refs_from("session", pr.id) if r["rel"] == "relates_to"] == [str(story.id)]
+
+
+def test_item_line_no_linked_item_relates_nothing(svc):
+    svc.create_project("ACME", "Acme", {})
+    svc.open_session("ACME", "ACME-12", "A", "analysis")
+    pr = svc.open_session("ACME", "acme/web#7", "pr", "pr", subject_kind="pr")
+    svc.save_artifact("ACME", session=pr.key, kind="pr_check", title="PR check",
+                      body_md="## Assay PR check: Ready\n\n**Item:** no linked item: judged against the PR description\n",
+                      data={"verdict": "Ready"})
+    assert not svc.refs_from("session", pr.id)

@@ -57,4 +57,9 @@ def for_settings(settings: dict | None) -> TrackerType | None:
     return _REGISTRY.get(kind) if kind else None
 
 
+def keys_for_settings(settings: dict | None) -> KeyFormat:
+    t = for_settings(settings)
+    return t.keys if t else DEFAULT_KEYS
+
+
 from assay.trackers import builtin  # noqa: E402,F401  (registers the built-in trackers)
