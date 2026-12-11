@@ -24,6 +24,7 @@ def test_action_inputs():
     assert set(inputs) == {
         "anthropic-api-key", "github-token", "database-url", "tracker", "tracker-access",
         "tracker-url", "tracker-email", "tracker-token", "project", "max-turns", "assay-ref",
+        "on-reply", "accept-from", "discussion-token",
     }
     assert inputs["anthropic-api-key"]["required"] is True
     assert inputs["github-token"]["default"] == "${{ github.token }}"
@@ -76,7 +77,10 @@ def test_publish_warns_and_artifact_name_is_unique():
 
 
 def test_non_pull_request_notice():
-    assert "not a pull_request event" in step_by_id("guard")["run"]
+    run = step_by_id("guard")["run"]
+    assert "not a pull request event" in run
+    for event in ("pull_request", "issue_comment", "pull_request_review_comment", "pull_request_review"):
+        assert event in run
 
 
 def test_claude_step_has_no_plugin_option_env():
@@ -102,10 +106,110 @@ def test_no_secret_in_run_scripts():
 
 
 def test_fork_guard_present():
-    text = ACTION.read_text()
-    assert "github.event.pull_request.head.repo.full_name" in text
-    assert "github.repository" in text
-    assert "::notice::" in text
+    # forks, drafts, bots, triggers and permissions are decided by `assay ci resolve` (unit-tested in
+    # test_ci_resolve.py); the step reports the reason as a notice
+    resolve = step_by_id("resolve")
+    assert "assay ci resolve" in resolve["run"]
+    assert '--event-path "$GITHUB_EVENT_PATH"' in resolve["run"]
+    assert '--github-output "$GITHUB_OUTPUT"' in resolve["run"]
+    assert "::notice::Assay PR check skipped" in resolve["run"]
+    assert resolve["env"]["GITHUB_TOKEN"] == "${{ inputs.github-token }}"
+    assert resolve["env"]["EVENT_NAME"] == "${{ github.event_name }}"
+
+
+REVIEW = "steps.resolve.outputs.mode == 'review'"
+
+
+def test_inputs_on_reply_accept_from_discussion_token():
+    inputs = load()["inputs"]
+    assert inputs["on-reply"]["default"] == "keep"
+    assert inputs["accept-from"]["default"] == ""
+    assert inputs["discussion-token"]["default"] == ""
+
+
+def test_outdated_mode_runs_no_claude():
+    outdated = step_by_id("outdated")
+    assert outdated["if"] == "steps.resolve.outputs.mode == 'outdated'"
+    assert "assay ci outdated" in outdated["run"] and "claude" not in outdated["run"]
+    assert outdated["continue-on-error"] is True
+    assert outdated["env"]["PR_NUMBER"] == "${{ steps.resolve.outputs.pr }}"
+    for name in ("Set up Node", "Install Claude Code"):
+        assert REVIEW in next(s for s in steps() if s["name"] == name)["if"]
+    for step_id in ("prepare", "discussion", "claude", "publish", "upload"):
+        assert REVIEW in step_by_id(step_id)["if"], step_id
+    # before resolve only the guard and the Assay install run; none of them needs the API key or Claude
+    names = [s.get("id") or s["name"] for s in steps()]
+    assert names.index("resolve") < names.index("outdated") < names.index("Set up Node")
+
+
+def test_comment_gate_bot_marker_phrase_permission_fork_draft():
+    run = step_by_id("resolve")["run"]
+    assert "--no-api-key" in run and "API_KEY" in step_by_id("resolve")["env"]
+    # a failing resolve never runs the review
+    assert "mode=skip" in run and "::warning::" in run
+
+
+def test_own_review_comment_never_triggers():
+    from assay import ci
+
+    body = ci.render_comment("## ✅ Ready — ACME-12\n\nassay: fine", {"mode": "knowledge", "head_sha": "abc1234"})
+    event = {"action": "created", "repository": {"full_name": "o/app"},
+             "issue": {"number": 7, "pull_request": {}},
+             "comment": {"id": 1, "body": body, "user": {"type": "User", "login": "me"}}}
+    assert ci.resolve(event, "issue_comment", None)["mode"] == "skip"  # no token needed: decided before any call
+
+
+def test_comment_events_checkout_pr_head():
+    step = step_by_id("checkout")
+    assert step["if"] == f"{REVIEW} && github.event_name != 'pull_request'"
+    assert step["working-directory"] == "${{ github.workspace }}"
+    assert 'git fetch --no-tags origin "refs/pull/$PR_NUMBER/head"' in step["run"]
+    assert "git checkout --detach FETCH_HEAD" in step["run"]
+    assert step["env"] == {"PR_NUMBER": "${{ steps.resolve.outputs.pr }}"}
+    names = [s.get("id") for s in steps()]
+    assert names.index("checkout") < names.index("prepare")
+    prepare = step_by_id("prepare")["env"]
+    assert prepare["PR_NUMBER"] == "${{ steps.resolve.outputs.pr }}"
+    assert prepare["PR_HEAD_SHA"] == "${{ steps.resolve.outputs.head_sha }}"
+    assert step_by_id("claude")["env"]["PR_NUMBER"] == "${{ steps.resolve.outputs.pr }}"
+    assert "github.event.pull_request" not in ACTION.read_text()
+
+
+def test_reaction_step():
+    step = step_by_id("react")
+    assert step["if"] == (f"{REVIEW} && (steps.resolve.outputs.comment_kind == 'conversation' || "
+                          "steps.resolve.outputs.comment_kind == 'inline')")
+    assert step["continue-on-error"] is True
+    assert 'assay ci react --repo "$PR_REPO" --comment-id "$COMMENT_ID" --kind "$COMMENT_KIND"' in step["run"]
+    assert step["env"]["GITHUB_TOKEN"] == "${{ inputs.github-token }}"
+
+
+def test_discussion_step_continue_on_error():
+    step = step_by_id("discussion")
+    assert step["continue-on-error"] is True
+    assert step["env"]["GITHUB_TOKEN"] == "${{ inputs.discussion-token || inputs.github-token }}"
+    assert step["env"]["ON_REPLY"] == "${{ inputs.on-reply }}"
+    assert step["env"]["ACCEPT_FROM"] == "${{ inputs.accept-from }}"
+    assert ('assay pr discussion --repo "$PR_REPO" --pr "$PR_NUMBER" --out "$ASSAY_HOME/tmp/discussion.md" '
+            '--on-reply "$ON_REPLY" --accept-from "$ACCEPT_FROM"') in " ".join(step["run"].replace("\\\n", " ").split())
+    names = [s.get("id") for s in steps()]
+    assert names.index("discussion") < names.index("claude")
+
+
+def test_prompt_names_discussion_file():
+    prompt = (ACTION_DIR / "prompt.md").read_text()
+    line = next(x for x in prompt.splitlines() if "{discussion}" in x)
+    assert line == "Read the PR discussion in {discussion} (if it exists) and follow the skill's discussion step."
+    claude = step_by_id("claude")
+    assert claude["env"]["DISCUSSION_FILE"] == "${{ runner.temp }}/assay-home/tmp/discussion.md"
+    assert '[ -s "$DISCUSSION_FILE" ]' in claude["run"]
+    assert "prompt=\"${prompt//\\{discussion\\}/$DISCUSSION_FILE}\"" in claude["run"]
+    assert "grep -v '{discussion}' \"$PROMPT_FILE\"" in claude["run"]
+
+
+def test_upload_artifact_major_bumped():
+    # v6 moved to node24; v7 is the current major (checked against the action's releases, 2026-12)
+    assert step_by_id("upload")["uses"] == "actions/upload-artifact@v7"
 
 
 def test_prompt_mentions_no_posting():

@@ -398,3 +398,126 @@ def _verdict_check(client, state: dict, version, url: str) -> str | None:
     if not client.check_run(state["head_sha"], VERDICT_CHECK, conclusion, verdict.strip(), _summary(version.body_md, url)):
         return "skipped: the workflow token lacks the checks: write permission"
     return conclusion
+
+
+# `assay ci resolve`: what the action does for one GitHub event. Every reason is a fixed string: none carries text
+# from the event, so the action can print it as a workflow notice.
+REVIEW_ACTIONS = ("opened", "reopened", "ready_for_review")
+COMMENT_EVENTS = {  # event name -> (payload key, comment kind, actions that count)
+    "issue_comment": ("comment", "conversation", ("created",)),
+    "pull_request_review_comment": ("comment", "inline", ("created",)),
+    "pull_request_review": ("review", "review", ("submitted",)),
+}
+WRITE_PERMISSIONS = ("write", "maintain", "admin")
+TRIGGER_COMMAND_RE = re.compile(r"^/assay review\b")
+TRIGGER_KEYWORD = "assay:"
+MIN_QUOTE = 12
+
+
+def _plain(text: str) -> str:
+    """Text without Markdown emphasis or code ticks, whitespace collapsed: how a quote reply compares to a comment."""
+    return " ".join(re.sub(r"[*_`]", "", text).split())
+
+
+def _quotes(body: str) -> list[str]:
+    """The quoted lines of a comment (any depth), de-quoted; only those long enough to identify their source."""
+    out = []
+    for line in body.splitlines():
+        line = line.strip()
+        if line.startswith(">"):
+            text = _plain(line.lstrip("> \t"))
+            if len(text) >= MIN_QUOTE:
+                out.append(text)
+    return out
+
+
+def _trigger(body: str, ours) -> bool:
+    """`/assay review` at the start, `assay:` anywhere (any case), or a quote of one of our comments. `ours()` returns
+    the bodies of our review and questions comments; it is called only when the comment quotes something."""
+    if TRIGGER_COMMAND_RE.match(body.lstrip()) or TRIGGER_KEYWORD in body.casefold():
+        return True
+    quotes = _quotes(body)
+    if not quotes:
+        return False
+    texts = [_plain(b) for b in ours() if b]
+    return any(q in t for q in quotes for t in texts)
+
+
+def resolve(event: dict, event_name: str, token: str | None = None, api_key: bool = True, transport=None) -> dict:
+    """{"pr", "head_sha", "head_repo", "comment_id", "comment_kind", "mode", "reason"}: mode is review (run the PR
+    check), outdated (mark the review outdated, no AI) or skip (with the reason)."""
+    out = {"pr": None, "head_sha": None, "head_repo": None, "comment_id": None, "comment_kind": None,
+           "mode": "skip", "reason": None}
+
+    def skip(reason: str) -> dict:
+        return {**out, "mode": "skip", "reason": reason}
+
+    def review() -> dict:
+        if not api_key:
+            return skip("no Anthropic API key available")
+        return {**out, "mode": "review"}
+
+    action = event.get("action")
+    if event_name == "pull_request":
+        pull = event.get("pull_request") or {}
+        head, base = pull.get("head") or {}, pull.get("base") or {}
+        out.update(pr=pull.get("number"), head_sha=head.get("sha"), head_repo=(head.get("repo") or {}).get("full_name"))
+        base_repo = (base.get("repo") or {}).get("full_name") or (event.get("repository") or {}).get("full_name")
+        if not out["head_repo"] or out["head_repo"] != base_repo:
+            return skip("pull request comes from a fork")
+        if pull.get("draft"):
+            return skip("draft pull request")
+        if action in REVIEW_ACTIONS:
+            return review()
+        if action == "synchronize":
+            return {**out, "mode": "outdated"}
+        return skip("this pull_request action does not start a check")
+
+    if event_name not in COMMENT_EVENTS:
+        return skip("not a pull request event")
+    key, kind, actions = COMMENT_EVENTS[event_name]
+    if action not in actions:
+        return skip("this comment action does not start a check")
+    if event_name == "issue_comment":
+        issue = event.get("issue") or {}
+        if not issue.get("pull_request"):
+            return skip("comment is not on a pull request")
+        pr = issue.get("number")
+    else:
+        pr = (event.get("pull_request") or {}).get("number")
+    item = event.get(key) or {}
+    out.update(pr=pr, comment_id=item.get("id"), comment_kind=kind)
+    user = item.get("user") or {}
+    body = item.get("body") or ""
+    if user.get("type") == "Bot":
+        return skip("comment by a bot")
+    if COMMENT_MARKER in body or QUESTIONS_MARKER in body:
+        return skip("comment is Assay's own")
+    if not (TRIGGER_COMMAND_RE.match(body.lstrip()) or TRIGGER_KEYWORD in body.casefold() or _quotes(body)):
+        return skip("no trigger (/assay review, assay: or a quote of Assay's comment)")
+    if not api_key:
+        return skip("no Anthropic API key available")
+    if not token:
+        raise Invalid("GITHUB_TOKEN is not set")
+
+    from assay.connectors.github_comments import GitHubComments
+    from assay.connectors.github_pr import GitHubPR
+
+    repo = (event.get("repository") or {}).get("full_name")
+
+    def ours() -> list[str]:
+        found = GitHubComments(token, repo, transport=transport).find_many(pr, [COMMENT_MARKER, QUESTIONS_MARKER])
+        return [(c or {}).get("body") or "" for c in found.values()]
+
+    if not _trigger(body, ours):
+        return skip("no trigger (/assay review, assay: or a quote of Assay's comment)")
+    github = GitHubPR(token, repo, transport=transport)
+    if not user.get("login") or github.permission(user["login"]) not in WRITE_PERMISSIONS:
+        return skip("commenter has no write access")
+    pull = github.pull(pr)
+    out.update(head_sha=pull["head_sha"], head_repo=pull["head_repo"])
+    if not pull["head_repo"] or pull["head_repo"] != pull["base_repo"]:
+        return skip("pull request comes from a fork")
+    if pull["draft"]:
+        return skip("draft pull request")
+    return review()

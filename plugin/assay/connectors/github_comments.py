@@ -19,13 +19,25 @@ class GitHubComments(GitHubAPI):
     def find(self, pr: int, marker: str) -> dict | None:
         """The first comment carrying `marker` written by this token's user (by login when GET /user answers, else
         any Bot, as with GITHUB_TOKEN); None when there is none."""
+        return self.find_many(pr, [marker])[marker]
+
+    def find_many(self, pr: int, markers: list[str]) -> dict[str, dict | None]:
+        """`find` for several markers with one login lookup and one pass over the comments."""
         login = self._login()
 
         def ours(user: dict) -> bool:
             return user.get("login") == login if login else user.get("type") == "Bot"
 
-        return next((c for c in self._comments(pr) if marker in (c.get("body") or "") and ours(c.get("user") or {})),
-                    None)
+        found: dict[str, dict | None] = dict.fromkeys(markers)
+        for c in self._comments(pr):
+            if not ours(c.get("user") or {}):
+                continue
+            for marker in markers:
+                if found[marker] is None and marker in (c.get("body") or ""):
+                    found[marker] = c
+            if all(found.values()):
+                break
+        return found
 
     def edit(self, comment_id: int, body: str) -> str:
         return self._send("PATCH", f"/repos/{self.repo}/issues/comments/{comment_id}",

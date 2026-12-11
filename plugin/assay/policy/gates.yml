@@ -53,7 +53,7 @@ tool_groups:
     - mcp__*Claude_Browser__*
 
 bash_patterns:
-  approve: '\bassay["'']?\s+(gate\s+(approve|clear)|session\s+(close|cancel)|test\s+(approve|obsolete|restore|needs-change|origin)|kb\s+(confirm|dispute|accept|reject|activate)|bug\s+(create|link|dismiss|import)|explore\s+approve|area\s+(policy|confirm)|review\s+confirm|artifact\s+(approve|posted|import-drafts)|pr\s+post|ci\s+(publish|outdated)|frontier\s+exclude|role\s+forget|project\s+reset|run\s+void|run\s+bugs\s+(\S+\s+)?(add|remove))\b'
+  approve: '\bassay["'']?\s+(gate\s+(approve|clear)|session\s+(close|cancel)|test\s+(approve|obsolete|restore|needs-change|origin)|kb\s+(confirm|dispute|accept|reject|activate)|bug\s+(create|link|dismiss|import)|explore\s+approve|area\s+(policy|confirm)|review\s+confirm|artifact\s+(approve|posted|import-drafts)|pr\s+post|ci\s+(publish|outdated|react)|frontier\s+exclude|role\s+forget|project\s+reset|run\s+void|run\s+bugs\s+(\S+\s+)?(add|remove))\b'
   tracker_write: '\bassay["'']?\s+story\s+(comment|tag)\b'
   browser: '\bplaywright-cli\b'
   secret_fill: '\bassay["'']?\s+secret\s+fill\b'
@@ -71,7 +71,7 @@ profiles:
         message: "Writing to {key} in the tracker needs the user's approval first: assay gate approve {key} tracker_write"
 
   # Merged into every profile, main included, when ASSAY_CI=1: the CI Claude run only drafts; the action's own
-  # steps (`assay ci publish`, `assay ci outdated`) post, outside the hook.
+  # steps (`assay ci publish`, `assay ci outdated`, `assay ci react`) post, outside the hook.
   _ci:
     deny_bash: [$approve, $gh_write]
 

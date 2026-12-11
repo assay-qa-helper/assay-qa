@@ -35,30 +35,36 @@ inputs:
   assay-ref:
     description: Optional override. A git ref of assay-qa to install instead of the action's own checkout.
     default: ""
+  on-reply:
+    description: >-
+      Whose replies may answer earlier findings: keep (nobody; the review re-judges every finding), accept (anyone
+      with write access) or accept-from (only the accept-from list).
+    default: keep
+  accept-from:
+    description: Comma-separated logins and team:ORG/SLUG entries whose replies count, for on-reply accept-from.
+    default: ""
+  discussion-token:
+    description: >-
+      Token for reading the PR discussion (team membership needs read:org); empty uses github-token.
+    default: ""
 
 runs:
   using: composite
   steps:
-    - name: Skip forks and missing API key
+    # A cheap first filter; `assay ci resolve` holds the real gate.
+    - name: Skip unsupported events
       id: guard
       shell: bash
       env:
-        HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
-        THIS_REPO: ${{ github.repository }}
-        API_KEY: ${{ inputs.anthropic-api-key }}
+        EVENT_NAME: ${{ github.event_name }}
       run: |
-        if [ -z "$HEAD_REPO" ]; then
-          echo "::notice::Assay PR check skipped: not a pull_request event."
-          echo "skip=true" >> "$GITHUB_OUTPUT"
-        elif [ "$HEAD_REPO" != "$THIS_REPO" ]; then
-          echo "::notice::Assay PR check skipped: pull request comes from a fork."
-          echo "skip=true" >> "$GITHUB_OUTPUT"
-        elif [ -z "$API_KEY" ]; then
-          echo "::notice::Assay PR check skipped: no Anthropic API key available."
-          echo "skip=true" >> "$GITHUB_OUTPUT"
-        else
-          echo "skip=false" >> "$GITHUB_OUTPUT"
-        fi
+        case "$EVENT_NAME" in
+          pull_request|issue_comment|pull_request_review_comment|pull_request_review)
+            echo "skip=false" >> "$GITHUB_OUTPUT" ;;
+          *)
+            echo "::notice::Assay PR check skipped: not a pull request event."
+            echo "skip=true" >> "$GITHUB_OUTPUT" ;;
+        esac
 
     - name: Locate Assay
       if: steps.guard.outputs.skip != 'true'
@@ -93,24 +99,84 @@ runs:
       shell: bash
       run: python -m pip install "$ASSAY_PLUGIN_SRC"
 
+    # review: run the PR check; outdated: mark the review outdated (no AI); skip: print why and stop.
+    - name: Resolve the event
+      id: resolve
+      if: steps.guard.outputs.skip != 'true'
+      shell: bash
+      env:
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+        API_KEY: ${{ inputs.anthropic-api-key }}
+        EVENT_NAME: ${{ github.event_name }}
+      run: |
+        args=(--event-path "$GITHUB_EVENT_PATH" --event-name "$EVENT_NAME" --github-output "$GITHUB_OUTPUT")
+        if [ -z "$API_KEY" ]; then
+          args+=(--no-api-key)
+        fi
+        if ! result="$(assay ci resolve "${args[@]}")"; then
+          echo "$result"
+          echo "::warning::Assay could not resolve the event; PR check skipped"
+          echo "mode=skip" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+        echo "$result"
+        mode="$(sed -n 's/^mode=//p' "$GITHUB_OUTPUT" | tail -n 1)"
+        reason="$(sed -n 's/^reason=//p' "$GITHUB_OUTPUT" | tail -n 1)"
+        if [ "$mode" = "skip" ]; then
+          echo "::notice::Assay PR check skipped: $reason."
+        fi
+
+    - name: Mark the review outdated
+      id: outdated
+      if: steps.resolve.outputs.mode == 'outdated'
+      continue-on-error: true
+      shell: bash
+      env:
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+        PR_REPO: ${{ github.repository }}
+        PR_NUMBER: ${{ steps.resolve.outputs.pr }}
+      run: assay ci outdated --repo "$PR_REPO" --pr "$PR_NUMBER"
+
+    - name: React to the comment
+      id: react
+      if: steps.resolve.outputs.mode == 'review' && (steps.resolve.outputs.comment_kind == 'conversation' || steps.resolve.outputs.comment_kind == 'inline')
+      continue-on-error: true
+      shell: bash
+      env:
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+        PR_REPO: ${{ github.repository }}
+        COMMENT_ID: ${{ steps.resolve.outputs.comment_id }}
+        COMMENT_KIND: ${{ steps.resolve.outputs.comment_kind }}
+      run: assay ci react --repo "$PR_REPO" --comment-id "$COMMENT_ID" --kind "$COMMENT_KIND"
+
+    # A comment event's checkout is the default branch: review the pull request's head instead.
+    - name: Check out the pull request head
+      id: checkout
+      if: steps.resolve.outputs.mode == 'review' && github.event_name != 'pull_request'
+      shell: bash
+      working-directory: ${{ github.workspace }}
+      env:
+        PR_NUMBER: ${{ steps.resolve.outputs.pr }}
+      run: git fetch --no-tags origin "refs/pull/$PR_NUMBER/head" && git checkout --detach FETCH_HEAD
+
     # An npm or Node hiccup must not turn the job red: the Claude step then fails and publish posts
     # "could not complete".
     - name: Set up Node
-      if: steps.guard.outputs.skip != 'true'
+      if: steps.resolve.outputs.mode == 'review'
       continue-on-error: true
       uses: actions/setup-node@v5
       with:
         node-version: "22"
 
     - name: Install Claude Code
-      if: steps.guard.outputs.skip != 'true'
+      if: steps.resolve.outputs.mode == 'review'
       continue-on-error: true
       shell: bash
       run: npm i -g @anthropic-ai/claude-code@2.1.341
 
     - name: Prepare Assay
       id: prepare
-      if: steps.guard.outputs.skip != 'true'
+      if: steps.resolve.outputs.mode == 'review'
       continue-on-error: true
       shell: bash
       env:
@@ -124,15 +190,32 @@ runs:
         CLAUDE_PLUGIN_OPTION_TRACKER_TOKEN: ${{ inputs.tracker-token }}
         CLAUDE_PLUGIN_OPTION_PROJECT_KEY: ${{ inputs.project }}
         PR_REPO: ${{ github.repository }}
-        PR_NUMBER: ${{ github.event.pull_request.number }}
-        PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        PR_NUMBER: ${{ steps.resolve.outputs.pr }}
+        PR_HEAD_SHA: ${{ steps.resolve.outputs.head_sha }}
       run: |
         assay ci prepare --workspace "$GITHUB_WORKSPACE" --repo "$PR_REPO" \
           --pr "$PR_NUMBER" --head-sha "$PR_HEAD_SHA"
 
+    # The discussion is context, not a requirement: without it the review still runs.
+    - name: Collect the PR discussion
+      id: discussion
+      if: steps.resolve.outputs.mode == 'review'
+      continue-on-error: true
+      shell: bash
+      env:
+        ASSAY_HOME: ${{ runner.temp }}/assay-home
+        GITHUB_TOKEN: ${{ inputs.discussion-token || inputs.github-token }}
+        PR_REPO: ${{ github.repository }}
+        PR_NUMBER: ${{ steps.resolve.outputs.pr }}
+        ON_REPLY: ${{ inputs.on-reply }}
+        ACCEPT_FROM: ${{ inputs.accept-from }}
+      run: |
+        assay pr discussion --repo "$PR_REPO" --pr "$PR_NUMBER" --out "$ASSAY_HOME/tmp/discussion.md" \
+          --on-reply "$ON_REPLY" --accept-from "$ACCEPT_FROM"
+
     - name: Run Claude
       id: claude
-      if: steps.guard.outputs.skip != 'true' && steps.prepare.outcome == 'success'
+      if: steps.resolve.outputs.mode == 'review' && steps.prepare.outcome == 'success'
       continue-on-error: true
       shell: bash
       working-directory: ${{ github.workspace }}
@@ -142,11 +225,17 @@ runs:
         ASSAY_HOME: ${{ runner.temp }}/assay-home
         ASSAY_CI: "1"
         PR_REPO: ${{ github.repository }}
-        PR_NUMBER: ${{ github.event.pull_request.number }}
+        PR_NUMBER: ${{ steps.resolve.outputs.pr }}
         MAX_TURNS: ${{ inputs.max-turns }}
         PROMPT_FILE: ${{ github.action_path }}/prompt.md
+        DISCUSSION_FILE: ${{ runner.temp }}/assay-home/tmp/discussion.md
       run: |
-        prompt="$(cat "$PROMPT_FILE")"
+        if [ -s "$DISCUSSION_FILE" ]; then
+          prompt="$(cat "$PROMPT_FILE")"
+          prompt="${prompt//\{discussion\}/$DISCUSSION_FILE}"
+        else
+          prompt="$(grep -v '{discussion}' "$PROMPT_FILE")"
+        fi
         prompt="${prompt//\{repo\}/$PR_REPO}"
         prompt="${prompt//\{pr\}/$PR_NUMBER}"
         timeout 20m claude -p "$prompt" \
@@ -157,7 +246,7 @@ runs:
 
     - name: Publish
       id: publish
-      if: steps.guard.outputs.skip != 'true'
+      if: steps.resolve.outputs.mode == 'review'
       continue-on-error: true
       shell: bash
       env:
@@ -186,9 +275,10 @@ runs:
         fi
 
     - name: Upload Assay output
-      if: steps.guard.outputs.skip != 'true'
+      id: upload
+      if: steps.resolve.outputs.mode == 'review'
       continue-on-error: true
-      uses: actions/upload-artifact@v5
+      uses: actions/upload-artifact@v7
       with:
         name: assay-pr-check-${{ github.job }}-${{ github.run_attempt }}
         path: ${{ runner.temp }}/assay-out

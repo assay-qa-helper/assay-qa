@@ -35,6 +35,45 @@ def outdated(args):
     return ci.outdated(token, args.repo, args.pr)
 
 
+@command("ci", "resolve",
+         help="Decide what the PR check action does for this GitHub event: mode review, outdated or skip (with the "
+              "reason), the PR, its head and the triggering comment. Holds the whole gate: drafts, forks, bots, "
+              "Assay's own comments, the trigger (/assay review, assay:, a quote of Assay's comment) and the "
+              "commenter's write access. Reads GITHUB_TOKEN for comment events.",
+         args=[arg("--event-path", required=True, help="the event JSON ($GITHUB_EVENT_PATH)"),
+               arg("--event-name", help="the event name; default $GITHUB_EVENT_NAME"),
+               arg("--no-api-key", action="store_true", help="there is no Anthropic API key: a review becomes a skip"),
+               arg("--github-output", help="also append the fields as name=value lines to this file "
+                                           "($GITHUB_OUTPUT)")])
+def resolve(args):
+    from assay import ci
+
+    event = json.loads(Path(args.event_path).expanduser().read_text(encoding="utf-8"))
+    name = args.event_name or os.environ.get("GITHUB_EVENT_NAME", "")
+    result = ci.resolve(event, name, os.environ.get("GITHUB_TOKEN") or None, api_key=not args.no_api_key)
+    if args.github_output:
+        with open(args.github_output, "a", encoding="utf-8") as fh:
+            for key, value in result.items():
+                fh.write(f"{key}={'' if value is None else value}\n")
+    return result
+
+
+@command("ci", "react",
+         help="Put an eyes reaction on the comment that started the PR check. Reads GITHUB_TOKEN.",
+         args=[arg("--repo", required=True, help="OWNER/NAME of the repository"),
+               arg("--comment-id", required=True, type=int, help="the comment's id"),
+               arg("--kind", required=True, choices=["conversation", "inline"],
+                   help="a conversation comment or an inline review comment")])
+def react(args):
+    from assay.connectors.github_pr import GitHubPR
+
+    token = os.environ.get("GITHUB_TOKEN", "")
+    if not token:
+        raise Invalid("GITHUB_TOKEN is not set")
+    GitHubPR(token, args.repo).react(args.comment_id, "eyes", review_comment=args.kind == "inline")
+    return {"reacted": args.comment_id}
+
+
 @command("ci", "publish",
          help="Post the PR check artifact from this CI run as the pull request's one Assay comment (edited in place), "
               "and write the posted Markdown into --out. Reads GITHUB_TOKEN. Never fails because of Assay or Claude: "
