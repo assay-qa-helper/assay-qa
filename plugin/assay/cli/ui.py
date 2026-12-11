@@ -87,8 +87,13 @@ def _spawn(port: int, key: str) -> dict:
     log_dir.mkdir(parents=True, exist_ok=True)
     log_fd = os.open(log_dir / "ui.log", os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0), 0o600)
     os.fchmod(log_fd, 0o600)
+    # The server must run the same `assay` as this process: left to the interpreter's install or the working
+    # directory it may resolve another checkout with an older schema, which refuses the (newer) database.
+    env = dict(os.environ)
+    code_root = os.path.dirname(os.path.dirname(os.path.abspath(paths.__file__)))
+    env["PYTHONPATH"] = os.pathsep.join(p for p in (code_root, env.get("PYTHONPATH")) if p)
     with os.fdopen(log_fd, "ab") as log:
-        proc = subprocess.Popen([sys.executable, "-m", "assay.ui.server", "--port", str(port)],
+        proc = subprocess.Popen([sys.executable, "-m", "assay.ui.server", "--port", str(port)], env=env,
                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log,
                                 start_new_session=True, close_fds=True)
     try:
