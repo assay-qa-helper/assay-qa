@@ -111,8 +111,9 @@ user asks about knowledge health and show its findings (duplicates, contradictio
    their yes; a step only a person can do (connect a VPN, badge in) is handed to the user. Then
    `assay env checkin <env> --done <id>…` (a check-in lasts 12 hours; `checked_in` in the output shows
    what is already done). `run start` and `explore start` refuse with `env_rules_pending` while a step is
-   missing: carry it out, check in, retry. `env_rules_need_person` (in CI) means stop and report. Pass
-   the `while` rules to the subagent in its task (they hold for the whole run). If two rules contradict
+   missing: carry it out, check in, retry. `env_rules_need_person` (in CI) means stop and report. The
+   subagent reads its own `while` rules (with its roles and areas) before it starts. Only the main session
+   checks in, checks out or changes rules; subagents are refused. If two rules contradict
    each other, show both to the user and ask; never pick one. When the work on that environment is done,
    `assay env checkout <env>` lists the `undo` steps still pending, last done first: carry them out (same
    approval rule), then `assay env checkout <env> --undone <id>…`.

@@ -56,7 +56,7 @@ bash_patterns:
   approve: '\bassay["'']?\s+(gate\s+(approve|clear)|session\s+(close|cancel)|test\s+(approve|obsolete|restore|needs-change|origin)|kb\s+(confirm|dispute|accept|reject|activate)|bug\s+(create|link|dismiss|import)|explore\s+approve|area\s+(policy|confirm)|review\s+confirm|artifact\s+(approve|posted|import-drafts)|pr\s+post|ci\s+(publish|outdated|react|cleanup)|frontier\s+exclude|role\s+forget|project\s+reset|run\s+void|run\s+bugs\s+(\S+\s+)?(add|remove))\b'
   tracker_write: '\bassay["'']?\s+story\s+(comment|tag)\b'
   browser: '\bplaywright-cli\b'
-  secret_fill: '\bassay["'']?\s+secret\s+fill\b'
+  secret_fill: '\bassay["'']?\s+secret\s+(fill|code)\b'
   # Only the test-executor records an observed flag state (the run it executed is the evidence).
   flag_set: '\bassay["'']?\s+flag\s+set\b'
   repo_write: '\bgit\b[^|;&]*?\s(commit|push|checkout|switch|reset|merge|rebase|clean|stash|apply|am|cherry-pick|revert|restore|rm|mv|add|tag|pull|init|clone|update-ref|config|gc|notes|worktree|submodule|replace|filter-branch|branch\s+-[dDmMcCf])\b'
@@ -98,6 +98,9 @@ profiles:
       - '\bassay["'']?\s+(project\s+(archive|unarchive)|mark\s+(dismiss|close|add)|kb\s+(retire|unretire))\b'
       - '\bassay["'']?\s+credential\s+(add|remove)\b'
       - '\bassay["'']?\s+evidence\s+attach\b'
+      # Environment rules and check-ins are the main session's (it carries out the steps, with the user's yes).
+      - '\bassay["'']?\s+env\s+(checkin|checkout|rule-add|rule-remove)\b'
+      - 'env-checkins\.json'
       - 'python[0-9.]*\s+(-c\b|-\s|-$|<<)'
       - '\bpsql\b'
       - 'active-agent\.json'

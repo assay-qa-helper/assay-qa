@@ -26,7 +26,10 @@ def value_for(alias: str, field: str | None) -> str:
                       code="missing_credential")
     if field == "totp":  # the stored value is the authenticator secret; what gets typed is the current code
         from assay import totp
-        return totp.code(value)
+        try:
+            return totp.code(value)
+        except Invalid as exc:
+            raise Invalid(f"`{key}`: {exc.message}", code=exc.code) from None
     return value
 
 

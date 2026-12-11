@@ -29,7 +29,7 @@ Then log the phase: `assay session phase KEY execution --step "running <N> tests
    `references/driver-cli.md` (only the one that matches) and `references/browser-judgment.md`.
 2. `assay project show` → `settings.environments[environment]` is the base URL (or its `url` when it is a
    mapping). Missing → stop and report that the environment has no URL.
-   **Environment rules:** `assay env rules <environment> --kind <run|trial> --role <role>…` → keep every
+   **Environment rules:** `assay env rules <environment> --kind <run|trial> --role <role>… --area <area>…` (every role and every area of the tests) → keep every
    `while` rule for the whole run (for example a deploy window, or "never change global settings as
    Admin"). A step that would break one is not done: record it `blocked` with the rule id in the reason.
    The main session has already carried out the `before` steps; `env_rules_pending` from `run start`

@@ -69,3 +69,9 @@ def test_scope_roles_on_while_rules():
     rules = env_rules.merge([r("no-admin", when="while", **{"for": {"roles": ["Admin"]}})], [])
     assert env_rules.applicable(rules, "run", roles=["Admin", "Editor"])
     assert not env_rules.applicable(rules, "run", roles=["Editor"])
+
+
+@pytest.mark.parametrize("team", [["reserve"], "reserve", [r("x"), r("x")]])
+def test_malformed_rules_are_invalid_not_a_crash(team):
+    with pytest.raises(Invalid):
+        env_rules.merge(team, [])

@@ -1007,10 +1007,10 @@ def test_session_start_reminds_pending_undo():
     f.parent.mkdir(parents=True, exist_ok=True)
     now = datetime.now(timezone.utc)
     f.write_text(json.dumps({"ACME": {
-        "dev1": {"at": now.isoformat(), "done": ["vpn", "reserve"], "undo": {"reserve": "Remove your reservation."},
-                 "undone": []},
-        "qa": {"at": (now - timedelta(hours=13)).isoformat(), "done": ["x"], "undo": {"x": "Undo x."}, "undone": []},
-        "dev2": {"at": now.isoformat(), "done": ["vpn"], "undo": {}, "undone": []}}}))
+        "dev1": {"at": now.isoformat(), "done": ["vpn", "reserve"],
+                 "open_undo": [{"id": "reserve", "undo": "Remove your reservation."}]},
+        "qa": {"at": (now - timedelta(hours=13)).isoformat(), "done": ["x"], "open_undo": [{"id": "x", "undo": "Undo x."}]},
+        "dev2": {"at": now.isoformat(), "done": ["vpn"], "open_undo": []}}}))
     lines = hooks.checkin_reminders()
     assert len(lines) == 2
     dev1 = next(line for line in lines if "dev1 (ACME)" in line)
@@ -1018,3 +1018,26 @@ def test_session_start_reminds_pending_undo():
     assert "(stale)" in next(line for line in lines if "qa (ACME)" in line)
     f.write_text("{not json")
     assert hooks.checkin_reminders() == []
+
+
+def test_subagent_cannot_check_in_or_change_env_rules():
+    for cmd in ["assay env checkin dev1 --done reserve", "assay env checkout dev1 --undone reserve",
+                "assay env rule-add dev1 --id x --when before --do x --local",
+                "assay env rule-remove dev1 reserve --base-version 3",
+                "cat ~/.assay/state/env-checkins.json", "echo '{}' > ~/.assay/state/env-checkins.json"]:
+        assert not decide(bash(cmd, **SUB)).allow, cmd
+        assert decide(bash(cmd)).allow, cmd
+    for cmd in ["assay env rules dev1 --kind run", "assay env status"]:
+        assert decide(bash(cmd, **SUB)).allow, cmd
+
+
+def test_secret_code_only_for_browser_profiles():
+    code = "assay secret code editor"
+    assert decide(bash(code)).allow
+    for i, (agent, atype, ok) in enumerate([
+            ("test-executor", "assay:test-executor", True), ("explorer", "assay:explorer", True),
+            ("tech-analyst", "assay:tech-analyst", False), ("test-reviewer", "assay:test-reviewer", False),
+            ("analyst", "assay:feature-analyst", False), ("designer", "assay:test-designer", False)]):
+        who = {"agent_id": f"c{i}", "agent_type": atype}
+        _bound(who["agent_id"], agent)
+        assert decide(bash(code, **who)).allow is ok, agent

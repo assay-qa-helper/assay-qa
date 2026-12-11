@@ -208,3 +208,13 @@ def test_secret_code_needs_totp_field(capsys):
     secrets.provider().set("paypal-test-account.password", VALUE)
     code, out, _ = _run(capsys, "secret", "code", "paypal-test-account")
     assert code != 0 and VALUE not in out
+
+
+def test_bad_totp_secret_names_alias_never_value(svc, capsys):
+    svc.add_credential("ACME", "editor", "login_totp")
+    secrets.provider().set("editor.totp", "not!base32!secret")
+    code, out, _ = _run(capsys, "secret", "code", "editor")
+    assert code != 0
+    err = json.loads(out)["error"]
+    assert err["code"] == "bad_totp_secret" and "editor.totp" in err["message"]
+    assert "not!base32!secret" not in out

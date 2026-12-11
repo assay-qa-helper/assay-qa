@@ -47,8 +47,8 @@ def _stale(entry: dict) -> bool:
 
 
 def _pending(entry: dict) -> list[dict]:
-    undo, undone = entry.get("undo") or {}, set(entry.get("undone") or [])
-    return [{"id": i, "undo": undo[i]} for i in reversed(entry.get("done") or []) if i in undo and i not in undone]
+    """Undo steps still open, last done first."""
+    return [dict(u) for u in reversed(entry.get("open_undo") or []) if isinstance(u, dict)]
 
 
 def _view(project: str, env: str, entry: dict) -> dict:
@@ -56,13 +56,20 @@ def _view(project: str, env: str, entry: dict) -> dict:
             "done": list(entry.get("done") or []), "pending": _pending(entry)}
 
 
+def _entry(data: dict, project: str, env: str) -> dict | None:
+    envs = data.get(project)
+    entry = envs.get(env) if isinstance(envs, dict) else None
+    return entry if isinstance(entry, dict) else None
+
+
 def current(project: str, env: str) -> dict | None:
-    entry = (_read().get(project) or {}).get(env)
-    return _view(project, env, entry) if isinstance(entry, dict) else None
+    entry = _entry(_read(), project, env)
+    return _view(project, env, entry) if entry else None
 
 
 def checkin(project: str, env: str, done_ids: list[str], rules: list[dict]) -> dict:
-    """Record `before` rules as carried out, adding to a live check-in (a stale one starts over)."""
+    """Record `before` rules as carried out. A stale check-in no longer counts for the gate, but its undo steps stay
+    open until they are checked out."""
     before = {r["id"]: r for r in rules if r["when"] == "before"}
     unknown = [i for i in done_ids if i not in before]
     if unknown:
@@ -73,31 +80,34 @@ def checkin(project: str, env: str, done_ids: list[str], rules: list[dict]) -> d
             raise Invalid(f"rule {manual[0]} of {env} needs a person; CI only carries out rules marked ci: auto",
                           code="env_rules_need_person")
     data = _read()
-    entry = (data.get(project) or {}).get(env)
-    if not isinstance(entry, dict) or _stale(entry):
-        entry = {"done": [], "undo": {}, "undone": []}
+    entry = _entry(data, project, env) or {}
+    done = [] if not entry or _stale(entry) else list(entry.get("done") or [])
+    open_undo = [u for u in entry.get("open_undo") or [] if isinstance(u, dict)]
     for i in done_ids:
-        if i not in entry["done"]:
-            entry["done"].append(i)
+        if i not in done:
+            done.append(i)
         if before[i].get("undo"):
-            entry["undo"][i] = before[i]["undo"]
-    entry["at"] = datetime.now(timezone.utc).isoformat()
-    data.setdefault(project, {})[env] = entry
+            open_undo = [u for u in open_undo if u.get("id") != i] + [{"id": i, "undo": before[i]["undo"]}]
+    entry = {"at": datetime.now(timezone.utc).isoformat(), "done": done, "open_undo": open_undo}
+    if not isinstance(data.get(project), dict):
+        data[project] = {}
+    data[project][env] = entry
     _write(data)
     return _view(project, env, entry)
 
 
 def checkout(project: str, env: str, undone_ids: list[str]) -> dict:
-    """Record undo steps as carried out; the check-in ends once none is pending."""
+    """Record undo steps as carried out: they no longer count as done. The check-in ends once none is pending."""
     data = _read()
-    entry = (data.get(project) or {}).get(env)
-    if not isinstance(entry, dict):
+    entry = _entry(data, project, env)
+    if not entry:
         raise NotFound(f"you are not checked in to {env}")
     pending_ids = {p["id"] for p in _pending(entry)}
     unknown = [i for i in undone_ids if i not in pending_ids]
     if unknown:
         raise Invalid(f"{unknown[0]} has no undo step pending in {env}")
-    entry.setdefault("undone", []).extend(undone_ids)
+    entry["open_undo"] = [u for u in entry.get("open_undo") or [] if u.get("id") not in undone_ids]
+    entry["done"] = [i for i in entry.get("done") or [] if i not in undone_ids]
     pending = _pending(entry)
     if pending:
         data[project][env] = entry

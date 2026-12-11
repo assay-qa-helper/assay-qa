@@ -139,3 +139,34 @@ def test_checkins_are_per_project(run_cli, svc, acme):
 
 def test_environment_not_in_settings_has_no_gate(run_cli, acme):
     assert run_cli("run", "start", acme, "--version", 1, "--env", "qa")["run"]
+
+
+def test_undone_rule_no_longer_counts_as_done(run_cli, svc, acme):
+    run_cli("env", "rule-add", "dev1", "--id", "vpn", "--when", "before", "--do", "VPN", "--undo", "VPN off", "--local")
+    team_rule(run_cli, svc, "--id", "reserve", "--when", "before", "--do", "Reserve", "--undo", "Release")
+    run_cli("env", "checkin", "dev1", "--done", "vpn", "--done", "reserve")
+    run_cli("env", "checkout", "dev1", "--undone", "reserve")
+    out = start(run_cli, acme, ok=False)
+    assert out["error"]["code"] == "env_rules_pending" and "reserve" in out["error"]["message"]
+
+
+def test_redone_rule_is_pending_again(run_cli, svc, acme):
+    run_cli("env", "rule-add", "dev1", "--id", "vpn", "--when", "before", "--do", "VPN", "--undo", "VPN off", "--local")
+    team_rule(run_cli, svc, "--id", "reserve", "--when", "before", "--do", "Reserve", "--undo", "Release")
+    run_cli("env", "checkin", "dev1", "--done", "vpn", "--done", "reserve")
+    run_cli("env", "checkout", "dev1", "--undone", "reserve")
+    run_cli("env", "checkin", "dev1", "--done", "reserve")
+    assert [p["id"] for p in run_cli("env", "status")["checkins"][0]["pending"]] == ["reserve", "vpn"]
+
+
+def test_new_checkin_after_stale_keeps_pending_undo(run_cli, svc, acme):
+    team_rule(run_cli, svc, "--id", "reserve", "--when", "before", "--do", "Reserve", "--undo", "Release")
+    run_cli("env", "rule-add", "dev1", "--id", "vpn", "--when", "before", "--do", "VPN", "--local")
+    run_cli("env", "checkin", "dev1", "--done", "reserve")
+    f = paths.home() / "state" / "env-checkins.json"
+    data = json.loads(f.read_text())
+    data["ACME"]["dev1"]["at"] = (datetime.now(timezone.utc) - timedelta(hours=13)).isoformat()
+    f.write_text(json.dumps(data))
+    out = run_cli("env", "checkin", "dev1", "--done", "vpn")["checkin"]
+    assert [p["id"] for p in out["pending"]] == ["reserve"]
+    assert out["done"] == ["vpn"]  # the stale reservation no longer counts for the gate

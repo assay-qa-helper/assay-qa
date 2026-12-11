@@ -52,13 +52,22 @@ def validate(rule: dict) -> dict:
 
 def merge(team: list[dict], personal: list[dict]) -> list[dict]:
     """Team then personal rules, each validated and marked with its level. Personal rules add, never override."""
-    team_ids = {r.get("id") for r in team}
-    taken = [r.get("id") for r in personal if r.get("id") in team_ids]
+    levels = []
+    for name, rules in (("team", team), ("personal", personal)):
+        if not isinstance(rules, list):
+            raise Invalid(f"the {name} rules of this environment must be a list (see assay env rules)")
+        checked = [validate(r) for r in rules]
+        ids = [r["id"] for r in checked]
+        dup = next((i for i in ids if ids.count(i) > 1), None)
+        if dup:
+            raise Invalid(f"two {name} rules have the id {dup}", code="rule_id_taken")
+        levels.append([{**r, "level": name} for r in checked])
+    team_ids = {r["id"] for r in levels[0]}
+    taken = [r["id"] for r in levels[1] if r["id"] in team_ids]
     if taken:
         raise Invalid(f"rule id {taken[0]} is a team rule; a personal rule cannot replace it, pick another id",
                       code="rule_id_taken")
-    return ([{**validate(r), "level": "team"} for r in team]
-            + [{**validate(r), "level": "personal"} for r in personal])
+    return levels[0] + levels[1]
 
 
 def applicable(rules: list[dict], kind: str | None, areas=(), roles=()) -> list[dict]:
