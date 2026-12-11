@@ -58,9 +58,11 @@ MCP server. Which servers are recommended or known: [Integrations](integrations.
   and `assay tm done` closes it.
 - Default evidence: a passed test sends its final screenshot, a failed one everything (step screenshots, page snapshot,
   console errors, failed requests), and the video goes for failed tests only. Change it with
-  `assay project set KEY test_management.evidence.passed final|steps|none`, `test_management.evidence.failed
-  full|screenshots|none` and `test_management.evidence.video failed|never`. If your team renamed the result statuses,
-  map them with `test_management.statuses.<pass|fail|blocked|data_issue|not_run>`.
+  `assay project set KEY <path> <value> --base-version N`, where `N` is the `settings_version` that
+  `assay project show KEY` reports. The paths and values are `test_management.evidence.passed` (`final`, `steps`,
+  `none`), `test_management.evidence.failed` (`full`, `screenshots`, `none`) and `test_management.evidence.video`
+  (`failed`, `never`). If your team renamed the result statuses, map them with
+  `test_management.statuses.<pass|fail|blocked|data_issue|not_run>`.
 - `assay tm links` lists what was published, with the tool key and the test version.
 
 ## Teaching Assay the product

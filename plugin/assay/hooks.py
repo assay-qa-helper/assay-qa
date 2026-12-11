@@ -560,7 +560,7 @@ def pre_tool_use(payload: dict, policy: dict, backend_factory: Callable[[], Any]
             return deny(refused)
     if tool == "Bash":
         command = str(_tool_input(payload).get("command") or "")
-        run_id =(context or {}).get("agent_run_id") if profile != "main" else None
+        run_id = (context or {}).get("agent_run_id") if profile != "main" else None
         if run_id and PHASE_CMD.search(command) and "--agent-run" not in command:
             # without it the phase would be logged as the user's own person, not this agent run
             return deny(f"log your phase with --agent-run {run_id} (assay session phase KEY PHASE --agent-run {run_id}).")
