@@ -4,6 +4,8 @@ the machine (local config) decides how the session is made. Which sessions Assay
 ~/.assay/state/browser-sessions.json so closing never closes a browser Assay did not start."""
 from __future__ import annotations
 
+import contextlib
+import fcntl
 import json
 import os
 import re
@@ -47,13 +49,33 @@ def _write(data: dict) -> None:
     os.replace(tmp, f)
 
 
+@contextlib.contextmanager
+def _locked():
+    """Serialise read-modify-write of the state file across parallel runs (a lost record could close a remote browser)."""
+    lock = _state_file().with_suffix(".lock")
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    with open(lock, "w") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(fh, fcntl.LOCK_UN)
+
+
 def _remember(session: str, record: dict | None) -> None:
-    data = _read()
-    if record is None:
-        data.pop(session, None)
-    else:
-        data[session] = record
-    _write(data)
+    with _locked():
+        data = _read()
+        if record is None:
+            data.pop(session, None)
+        else:
+            data[session] = record
+        _write(data)
+
+
+def _refuse_if_open(session: str) -> None:
+    if session in _read():
+        raise Invalid(f"session {session} is already open; assay browser close --session {session} first",
+                      code="session_open")
 
 
 def _pw(*args: str) -> None:
@@ -90,7 +112,11 @@ def playwright_version() -> str:
 
 
 def _base(version: str) -> str:
-    return re.match(r"\d+\.\d+\.\d+", version).group(0)
+    m = re.match(r"\d+\.\d+\.\d+", version or "")
+    if not m:
+        raise Invalid(f"{DRIVER} reports Playwright version '{version}', which names no release; give the machine an "
+                      "image yourself: assay machine add NAME --kind docker --image …", code="playwright_version_unknown")
+    return m.group(0)
 
 
 def default_image() -> str:
@@ -136,7 +162,8 @@ def ensure_container(machine_name: str, machine: dict) -> str:
     if name not in running:
         image = machine.get("image") or default_image()
         command = f"npx -y playwright@{server_version(image)} run-server --port {CONTAINER_PORT} --host 0.0.0.0"
-        _docker("run", "-d", "--rm", "--init", "--name", name, "-p", f"{port}:{CONTAINER_PORT}",
+        # Bound to this computer only: a Playwright server has no authentication.
+        _docker("run", "-d", "--rm", "--init", "--name", name, "-p", f"127.0.0.1:{port}:{CONTAINER_PORT}",
                 *(["--network", machine["network"]] if machine.get("network") else []), image, "/bin/sh", "-c", command)
     _wait_port(port, START_TIMEOUT)
     return f"ws://127.0.0.1:{port}/"
@@ -164,11 +191,45 @@ def _free_port() -> int:
         return sock.getsockname()[1]
 
 
-def launch_app(build: str) -> tuple[int, int]:
-    """Start a Chromium-based desktop app with a debugging port; (pid, port) once it answers. Killed on timeout."""
+def validate_build(build: str | None) -> str:
+    """The program to start for a desktop app: an absolute path to an existing executable or .app. The build comes
+    from shared project settings, so nothing else (a version, a bare name found on PATH, a relative path) is run."""
+    p = Path(build or "")
+    ok = p.is_absolute() and ((p.suffix == ".app" and p.is_dir()) or (p.is_file() and os.access(p, os.X_OK)))
+    if not ok:
+        raise Invalid(f"build '{build}' is not an absolute path to an installed app or program on this computer; "
+                      "set it with assay env app-set … --build /full/path (or run the app on a cdp machine)",
+                      code="bad_build")
+    return app_executable(str(p))
+
+
+def _command_of(pid: int) -> str:
+    try:
+        return subprocess.run(["ps", "-o", "command=", "-p", str(pid)], capture_output=True, text=True,
+                              timeout=10).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def _stop_launched(record: dict | None) -> None:
+    """Stop an app Assay launched, with its helper processes (its own process group); only if that pid still runs
+    the program Assay started (a stale pid may belong to something else by now)."""
+    pid, exe = (record or {}).get("pid"), (record or {}).get("exe")
+    if not pid or not exe or exe not in _command_of(int(pid)):
+        return
+    try:
+        os.killpg(int(pid), signal.SIGTERM)
+    except (OSError, ValueError):
+        pass
+
+
+def launch_app(build: str) -> tuple[int, int, str]:
+    """Start a Chromium-based desktop app with a debugging port; (pid, port, executable) once it answers. On a
+    timeout it is killed with its helpers."""
     import urllib.request
 
-    exe, port = app_executable(build), _free_port()
+    exe, port = validate_build(build), _free_port()
+    no_proxy = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     try:
         proc = subprocess.Popen([exe, f"--remote-debugging-port={port}"], stdout=subprocess.DEVNULL,
                                 stderr=subprocess.DEVNULL, start_new_session=True)
@@ -179,12 +240,15 @@ def launch_app(build: str) -> tuple[int, int]:
         if proc.poll() is not None:
             break
         try:
-            with urllib.request.urlopen(f"http://127.0.0.1:{port}/json/version", timeout=1):
-                return proc.pid, port
+            with no_proxy.open(f"http://127.0.0.1:{port}/json/version", timeout=1):
+                return proc.pid, port, exe
         except OSError:
             time.sleep(0.3)
     if proc.poll() is None:
-        proc.kill()
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except OSError:
+            proc.kill()
         proc.wait(timeout=5)
     raise Invalid(f"{build} did not open its debugging port within {LAUNCH_TIMEOUT} s; is it a Chromium-based app "
                   "(Electron, WebView2) and the right path?", code="app_did_not_start")
@@ -192,17 +256,19 @@ def launch_app(build: str) -> tuple[int, int]:
 
 def open_desktop(session: str, app: str, machine_name: str, machine: dict | None, build: str | None) -> dict:
     """A Chromium-based desktop app: started here with a debugging port, or already running on a cdp machine."""
+    _refuse_if_open(session)
     kind = (machine or {}).get("kind", "local")
     if kind == "local":
         if not build:
             raise Invalid(f"app {app} has no build in this environment (assay env app-set … --build)")
-        pid, port = launch_app(build)
+        pid, port, exe = launch_app(build)
+        record = {"mode": "attach", "app": app, "machine": machine_name, "pid": pid, "exe": exe}
         try:
             attach(session, cdp=f"http://127.0.0.1:{port}")
         except Invalid:
-            os.kill(pid, signal.SIGTERM)
+            _stop_launched(record)
             raise
-        _remember(session, {"mode": "attach", "app": app, "machine": machine_name, "pid": pid})
+        _remember(session, record)
         return {"session": session, "app": app, "machine": machine_name, "mode": "attach", "launched": True}
     if kind == "cdp":
         attach(session, cdp=machine["endpoint"])
@@ -214,6 +280,7 @@ def open_desktop(session: str, app: str, machine_name: str, machine: dict | None
 def open_session(session: str, app: str, machine_name: str, machine: dict | None, url: str | None,
                  headed: bool = False) -> dict:
     """Open `session` for a web app at `url` on the given machine (None: this computer)."""
+    _refuse_if_open(session)
     kind = (machine or {}).get("kind", "local")
     if kind in NOT_DRIVABLE:
         raise Invalid(f"machine {machine_name} is a {kind} machine; Assay cannot drive apps there yet")
@@ -236,14 +303,13 @@ def open_session(session: str, app: str, machine_name: str, machine: dict | None
 
 
 def close_session(session: str) -> dict:
-    """Detach from a browser Assay attached to (it keeps running), close one it opened; stop an app it launched."""
-    record = _read().get(session) or {"mode": "open"}
-    _pw(f"-s={session}", "detach" if record.get("mode") == "attach" else "close")
-    pid = record.get("pid")
-    if pid:
-        try:
-            os.kill(int(pid), signal.SIGTERM)
-        except (OSError, ValueError):
-            pass
-    _remember(session, None)
-    return {"closed": session, "mode": record.get("mode")}
+    """Close a browser Assay opened; detach from one it attached to (it keeps running) and stop an app it launched.
+    A session Assay has no record of is only detached: closing could shut a remote browser Assay did not start."""
+    record = _read().get(session)
+    mode = (record or {}).get("mode", "unknown")
+    try:
+        _pw(f"-s={session}", "close" if mode == "open" else "detach")
+    finally:
+        _stop_launched(record)
+        _remember(session, None)
+    return {"closed": session, "mode": mode}

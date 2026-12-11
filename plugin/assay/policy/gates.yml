@@ -103,6 +103,8 @@ profiles:
       - 'env-checkins\.json'
       # Machines are the user's own setup (local config); subagents only open and close sessions on them.
       - '\bassay["'']?\s+machine\s+(add|remove|use|start|stop)\b'
+      # An app's address or build is shared project data, and a build is a program Assay starts.
+      - '\bassay["'']?\s+env\s+app-set\b'
       - 'python[0-9.]*\s+(-c\b|-\s|-$|<<)'
       - '\bpsql\b'
       - 'active-agent\.json'

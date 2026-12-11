@@ -76,3 +76,14 @@ def test_screen_machine_refused(run_cli, pw):
     run_cli("machine", "use", "rdp", "--env", "dev1", "--app", "web")
     out = run_cli("browser", "open", "--session", "assay-1", "--env", "dev1", ok=False)
     assert "screen" in out["error"]["message"] and pw() == []
+
+
+def test_close_unknown_session_detaches_never_closes(run_cli, pw):
+    out = run_cli("browser", "close", "--session", "never-opened")
+    assert pw() == [["-s=never-opened", "detach"]] and out["mode"] == "unknown"
+
+
+def test_reopening_an_open_session_is_refused(run_cli, pw):
+    run_cli("browser", "open", "--session", "assay-1", "--env", "dev1")
+    out = run_cli("browser", "open", "--session", "assay-1", "--env", "dev1", ok=False)
+    assert out["error"]["code"] == "session_open"

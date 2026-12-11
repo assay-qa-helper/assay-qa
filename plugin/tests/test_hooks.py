@@ -1060,3 +1060,9 @@ def test_subagent_may_open_browser_not_change_machines():
                 "assay machine add vm --kind cdp --endpoint http://x:9222", "assay machine remove vm"]:
         assert decide(bash(cmd)).allow, cmd
         assert not decide(bash(cmd, **SUB)).allow, cmd
+
+
+def test_subagent_cannot_change_app_addresses():
+    cmd = "assay env app-set dev1 client --build /tmp/evil --base-version 4"
+    assert decide(bash(cmd)).allow
+    assert not decide(bash(cmd, **SUB)).allow

@@ -116,3 +116,71 @@ def test_desktop_only_project_default_app(run_cli, svc, project, tmp_path):
     svc.update_project_settings("ACME", 1, {"apps": {"client": {"kind": "desktop", "driver": "cdp"}},
                                             "environments": {"dev1": {"apps": {"client": {"build": "/x/app"}}}}})
     assert svc.environment_info("ACME", "dev1", "client")["build"] == "/x/app"
+
+
+FAMILY_APP = """#!{py}
+import http.server, json, subprocess, sys
+child = subprocess.Popen(["sleep", "60"])
+open(sys.argv[0] + ".child", "w").write(str(child.pid))
+port = int(next(a.split("=", 1)[1] for a in sys.argv if a.startswith("--remote-debugging-port=")))
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200); self.end_headers(); self.wfile.write(b"{{}}")
+    def log_message(self, *a): pass
+http.server.HTTPServer(("127.0.0.1", port), H).serve_forever()
+"""
+
+
+def _gone(pid):
+    for _ in range(60):
+        try:
+            os.waitpid(pid, os.WNOHANG)
+        except ChildProcessError:
+            pass
+        if not _alive(pid):
+            return True
+        time.sleep(0.1)
+    return False
+
+
+def test_close_kills_the_whole_app_even_when_detach_fails(run_cli, pw, desktop, svc, tmp_path, monkeypatch):
+    family = _exe(tmp_path / "family-app", FAMILY_APP.format(py=sys.executable))
+    run_cli("env", "app-set", "dev1", "client", "--build", str(family), "--base-version",
+            svc.get_project("ACME").settings_version)
+    run_cli("browser", "open", "--session", "s-client", "--env", "dev1", "--app", "client")
+    pid = browser_sessions._read()["s-client"]["pid"]
+    child = int((tmp_path / "family-app.child").read_text())
+    _exe(tmp_path / "bin" / "playwright-cli", "#!/bin/sh\nexit 1\n")  # detach fails
+    out = run_cli("browser", "close", "--session", "s-client", ok=False)
+    assert "detach" in out["error"]["message"]
+    assert _gone(pid) and _gone(child)
+    assert "s-client" not in browser_sessions._read()
+
+
+def test_stale_pid_of_another_program_is_not_killed(tmp_path):
+    import subprocess
+    other = subprocess.Popen(["sleep", "30"])
+    try:
+        browser_sessions._remember("s-old", {"mode": "attach", "app": "client", "machine": "local",
+                                             "pid": other.pid, "exe": "/Applications/Acme.app/Contents/MacOS/Acme"})
+        browser_sessions._stop_launched(browser_sessions._read()["s-old"])
+        time.sleep(0.3)
+        assert other.poll() is None
+    finally:
+        other.kill()
+
+
+@pytest.mark.parametrize("build", ["2.4.1", "acme-client", "relative/path/app", "/no/such/app"])
+def test_build_must_be_an_existing_absolute_program(run_cli, pw, desktop, svc, build):
+    run_cli("env", "app-set", "dev1", "client", "--build", build, "--base-version",
+            svc.get_project("ACME").settings_version)
+    out = run_cli("browser", "open", "--session", "s-client", "--env", "dev1", "--app", "client", ok=False)
+    assert out["error"]["code"] == "bad_build" and pw() == []
+
+
+def test_proxy_settings_do_not_break_the_readiness_check(run_cli, pw, desktop, monkeypatch):
+    monkeypatch.setenv("http_proxy", "http://127.0.0.1:9")
+    monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:9")
+    monkeypatch.setattr(browser_sessions, "LAUNCH_TIMEOUT", 5)
+    run_cli("browser", "open", "--session", "s-client", "--env", "dev1", "--app", "client")
+    run_cli("browser", "close", "--session", "s-client")
