@@ -256,8 +256,7 @@ def test_prompt_mentions_no_posting():
 def test_readme_pr_check_section_states_requirements_and_ci_hint(monkeypatch):
     from assay.storage.db import Database
 
-    readme = (ROOT / "README.md").read_text()
-    section = readme.split("## PR check in CI", 1)[1].split("\n## ", 1)[0]
+    section = (ROOT / "docs" / "pr-check.md").read_text()
     assert "Only `anthropic-api-key` is required by the action itself" in section
     assert "`project` and `tracker-url`" in section and "prepare step fails" in section
     assert "needed for API access" in section

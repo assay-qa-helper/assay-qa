@@ -12,4 +12,4 @@ Work is delivered in stages, each usable on its own.
 | 2. Team server | Deployable server (Docker Compose), personal tokens and roles, optional "review by someone else", move solo data to a team server | Planned |
 | 3. Paid features | Team-server UI and test tracking across testers; cloud-billed agents | Decided after outside teams have used stages 1–2 |
 
-Later connectors: Xray, TestRail and other test-management systems. Semantic search once an embedding provider is chosen.
+Later connectors: Xray, TestRail and other test-management systems. Semantic search once an embedding provider is chosen. What Assay works with today: [Integrations](docs/integrations.md).
