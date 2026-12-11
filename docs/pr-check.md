@@ -8,11 +8,17 @@ only the problem sections, as short lists — findings are named and numbered (*
 links sit on words, never bare URLs. Everything else sits in a collapsed "Full review"; when all is clear the comment
 is the headline and the tally.
 
+The tally is computed from the review's findings when Assay posts, so every run counts the same way. A criterion is
+**met** when it is implemented (or already worked before the change), tested or not; missing tests are counted
+separately. Every criterion that is not met is a defect, so "Defects" has two groups: **Criteria not met** and
+**Other** (problems no criterion covers). A criterion failure is never listed twice, and behaviour the story leaves
+undecided is a question, not a defect.
+
 Questions go in a separate comment, "Assay — open questions", edited in place. Answered questions stay in it, ticked
 off with a link to the answer (`✅ ~~**Question #1** …~~ → answered by @dana`); when none are open it says
 "✅ All questions answered." The answers themselves stay in people's own comments.
 
-See it on the [demo pull request](https://github.com/assay-qa-helper/acme-notes-demo/pull/3).
+See it on the [demo pull request](https://github.com/assay-qa-helper/acme-notes-demo/pull/7).
 
 ```yaml
 name: Assay PR check

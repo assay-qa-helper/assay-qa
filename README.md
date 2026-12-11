@@ -29,16 +29,21 @@ Assay reviews a pull request against its story and posts one short comment — o
 
 ```markdown
 ## ❌ Needs QA or changes — RND-915
-3 of 7 criteria met · 3 defects · 7 tests missing
+4 of 8 criteria met · 5 defects (4 criteria not met, 1 other) · 8 tests missing · 1 regression risk
+
+### Since the last review
+- Criterion 5 → fixed (`server.py:246`)
 
 ### Defects
-**1.** A notebook accepts 4 pinned notes: pin 4 notes and all return 200 (`server.py:255`)
-**3.** A failed pin still saves the title (`server.py:245`)
+**Criteria not met**
+**4.** At most 3 pins, the 4th returns 400 — off by one: with 3 notes pinned, pinning a 4th returns 200 (`server.py:251`)
+**Other**
+**1.** PUT with `{"title": "   "}` returns 200 and saves an empty title; this commit removed the check (`server.py:253`)
 ```
 
 Developers can answer in the thread. Assay reads the replies on the next run — and even a reply from a trusted
-teammate does not wave a finding away when the code says otherwise. See the review, the dispute and the questions on
-the [demo pull request](https://github.com/assay-qa-helper/acme-notes-demo/pull/3).
+teammate does not wave a finding away when the code says otherwise. See the review, the answered question and the
+re-review after a fix on the [demo pull request](https://github.com/assay-qa-helper/acme-notes-demo/pull/7).
 
 ## Quick start
 

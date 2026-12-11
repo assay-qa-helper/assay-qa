@@ -100,6 +100,9 @@ def changes(args):
         found += branches.search_repos(args.key, repos, keys=connectors.key_format(project))
     else:
         notes.append("no code repos configured, so no branch search (code.repos.<name>.path)")
-    return {"changes": found, "note": "; ".join(notes) or None,
-            "candidates": "branches and pull requests found by name or by a field are candidates: confirm them "
-                          "with the user before analysing"}
+    result = {"changes": found, "note": "; ".join(notes) or None,
+              "candidates": "branches and pull requests found by name or by a field are candidates: confirm them "
+                            "with the user before analysing"}
+    if repos and not args.no_search:
+        result["fetched"] = branches.fetch_times(repos)
+    return result

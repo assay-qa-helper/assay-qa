@@ -9,6 +9,8 @@ import os
 import re
 import shutil
 import subprocess
+import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 from assay.trackers import DEFAULT_KEYS
@@ -48,8 +50,8 @@ def _branches(repo: str, path: str, pattern: re.Pattern) -> list[dict]:
     if not (Path(path) / ".git").exists() and not (Path(path) / "HEAD").exists():
         return [{"kind": "search_failed", "repo": repo, "found_by": "branch_name", "reason": f"not a git clone: {path}"}]
     try:
-        out = subprocess.run(["git", "-C", path, "ls-remote", "--heads", "origin"], capture_output=True, text=True,
-                             timeout=TIMEOUT, env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
+        out = subprocess.run(["git", "-C", path, "ls-remote", "--heads", "origin"], capture_output=True,
+                             encoding="utf-8", errors="replace", timeout=TIMEOUT, env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
     except (OSError, subprocess.TimeoutExpired) as exc:
         return [{"kind": "search_failed", "repo": repo, "found_by": "branch_name", "reason": str(exc)}]
     if out.returncode != 0:
@@ -62,6 +64,100 @@ def _branches(repo: str, path: str, pattern: re.Pattern) -> list[dict]:
         if pattern.search(name):
             found.append({"kind": "branch", "repo": repo, "branch": name, "head": sha, "found_by": "branch_name"})
     return found
+
+
+MAX_COMMITS = 50
+MAX_SCANNED = 2000
+MAX_COMMIT_BRANCHES = 20
+COMMIT_PASS_SECONDS = 60
+_PRIORITY_BRANCHES = ("origin/main", "origin/master", "origin/develop")
+
+
+def _default_branch(path: str, env: dict) -> str | None:
+    out = subprocess.run(["git", "-C", path, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"],
+                         capture_output=True, encoding="utf-8", errors="replace", timeout=TIMEOUT, env=env)
+    return out.stdout.strip() or None if out.returncode == 0 else None
+
+
+def _order_branches(names: list[str], default: str | None) -> list[str]:
+    """The default branch first, then release branches, main, master, develop, then git's own order."""
+    first = [default] if default in names else [n for n in _PRIORITY_BRANCHES[:2] if n in names][:1]
+    ordered = first + [n for n in names if n.startswith("origin/release") and n not in first]
+    ordered += [n for n in _PRIORITY_BRANCHES if n in names and n not in ordered]
+    return ordered + [n for n in names if n not in ordered]
+
+
+def _commits(repo: str, path: str, pattern: re.Pattern, needle: str) -> list[dict]:
+    """Commits on the clone's remote-tracking branches whose message names the story. Local and read-only."""
+    def entry(kind: str, reason: str) -> list[dict]:
+        return [{"kind": kind, "repo": repo, "found_by": "commit_message", "reason": reason}]
+
+    if not (Path(path) / ".git").exists() and not (Path(path) / "HEAD").exists():
+        return []  # the branch pass already reports a path that is not a clone
+    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+    found: list[dict] = []
+    started = time.monotonic()
+    try:
+        out = subprocess.run(["git", "-C", path, "log", "--remotes=origin", "--no-show-signature", "-F", "-i",
+                              f"--grep={needle}", "-n", str(MAX_SCANNED),
+                              "--format=%H%x1f%cI%x1f%s%x1f%B%x1e"],
+                             capture_output=True, encoding="utf-8", errors="replace", timeout=TIMEOUT, env=env)
+        if out.returncode != 0:
+            return entry("search_failed", (out.stderr.strip().splitlines() or ["git log failed"])[-1])
+        records = [r.lstrip("\n") for r in out.stdout.split("\x1e")]
+        records = [r for r in records if r]
+        default = _default_branch(path, env) if records else None
+        truncated = ""
+        for record in records:
+            sha, _, rest = record.partition("\x1f")
+            date, _, rest = rest.partition("\x1f")
+            subject, _, body = rest.partition("\x1f")
+            if not pattern.search(f"{subject}\n{body}"):
+                continue
+            if len(found) >= MAX_COMMITS:
+                truncated = f"more than {MAX_COMMITS} matching commits; showing the newest {MAX_COMMITS}"
+                break
+            if time.monotonic() - started > COMMIT_PASS_SECONDS:
+                return found + entry("search_failed", "time limit")
+            contains = subprocess.run(["git", "-C", path, "for-each-ref", "--contains", sha,
+                                       "--format=%(refname)", "refs/remotes/origin/"],
+                                      capture_output=True, encoding="utf-8", errors="replace",
+                                      timeout=TIMEOUT, env=env)
+            if contains.returncode != 0:
+                return found + entry("search_failed",
+                                     (contains.stderr.strip().splitlines() or ["git for-each-ref failed"])[-1])
+            names = [ln.strip().removeprefix("refs/remotes/") for ln in contains.stdout.splitlines() if ln.strip()]
+            names = _order_branches([n for n in names if n != "origin/HEAD"], default)
+            found.append({"kind": "commit", "repo": repo, "sha": sha, "subject": subject, "date": date,
+                          "branches": names[:MAX_COMMIT_BRANCHES], "found_by": "commit_message"})
+        if not truncated and len(records) >= MAX_SCANNED:
+            truncated = f"only the newest {MAX_SCANNED} commits whose message contains the key were read"
+        return found + (entry("search_truncated", truncated) if truncated else [])
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return found + entry("search_failed", str(exc))  # keep what was collected before the failure
+
+
+def fetch_times(repos: dict) -> dict[str, str | None]:
+    """When each clone was last fetched (UTC ISO-8601, from FETCH_HEAD), or None if never or unreadable."""
+    times: dict[str, str | None] = {}
+    for name, repo in (repos or {}).items():
+        path = (repo or {}).get("path")
+        if not path:
+            continue
+        path = str(Path(path).expanduser())
+        times[name] = None
+        try:
+            out = subprocess.run(["git", "-C", path, "rev-parse", "--git-path", "FETCH_HEAD"],
+                                 capture_output=True, encoding="utf-8", errors="replace", timeout=TIMEOUT)
+            if out.returncode != 0 or not out.stdout.strip():
+                continue
+            fh = Path(out.stdout.strip())
+            fh = fh if fh.is_absolute() else Path(path) / fh
+            if fh.exists():
+                times[name] = datetime.fromtimestamp(fh.stat().st_mtime, tz=timezone.utc).isoformat()
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    return times
 
 
 def _pull_requests(repo: str, remote: str, key: str, pattern: re.Pattern, gh: str) -> list[dict]:
@@ -88,7 +184,10 @@ def search_repos(key: str, repos: dict, use_gh: bool = True, keys: KeyFormat = D
     for name, repo in (repos or {}).items():
         repo = repo or {}
         if repo.get("path"):
-            found += _branches(name, str(Path(repo["path"]).expanduser()), pattern)
+            path = str(Path(repo["path"]).expanduser())
+            found += _branches(name, path, pattern)
+            found += _commits(name, path, keys.commit_pattern(key, repo.get("host"), repo.get("remote")),
+                              keys.commit_needle(key))
         if gh and repo.get("remote"):
             found += _pull_requests(name, repo["remote"], key, pattern, gh)
     return found

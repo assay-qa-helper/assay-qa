@@ -28,7 +28,7 @@ Rules:
 
 ## {✅ Ready — no QA needed | ⚪ Ready with concerns | ❌ Needs QA or changes} — {item KEY, or "no linked item"}
 
-{the tally, one line, only the non-zero parts joined by " · ", e.g. `4 of 7 criteria met · 6 defects · 5 tests missing · 2 regression risks · 1 flag gap`; every criterion met: `all {N} criteria met`; nothing at all to report: `all {N} criteria met · no findings`}
+{the tally, one line, only the non-zero parts joined by " · ", e.g. `3 of 7 criteria met · 5 defects (4 criteria not met, 1 other) · 7 tests missing · 1 regression risk · 1 flag gap`; every criterion met: `all {N} criteria met`; nothing at all to report: `all {N} criteria met · no findings`. A criterion is **met** when it is `implemented` or `pre-existing`, tested or not: a missing test counts under tests missing, never against the criterion. Every criterion that is not met is a defect. Assay recomputes this line from the saved findings when it posts, so the counts always match the sections}
 
 {only when there are open questions: `{N} open question(s) → see the questions comment below`}
 
@@ -43,15 +43,22 @@ run are not listed here. Lines:
 `- Defect 2 → [answered](comment URL) by @login, kept open ({why: untrusted author, or on-reply keep})`
 `- Question 1 → [answered](comment URL) by @login`}
 
-### Not met
-{only criteria whose verdict is `partial`, `differs`, `not found` or `unclear (open question: …)`; assumed ones
-marked "(assumed)". One line each:}
-**{n}.** {criterion, short} — {problem} (`{file:line}`)
-
 ### Defects
-{likely defects rated `certain` or `likely`, plus `possible` ones that no test catches. One line each: what a user
-would see and how to trigger it:}
+{two groups, each left out when it is empty. A criterion that is not met is listed once, under "Criteria not met",
+and is never repeated under "Other"; behaviour the story leaves undecided is a question, never a defect.}
+**Criteria not met**
+{criteria whose verdict is `partial`, `differs` or `not found`, numbered by the criterion (`AC3` → `**3.**`);
+assumed ones marked "(assumed)". One line each: the criterion, short, then what a user would see and how to
+trigger it:}
+**{n}.** {criterion, short} — {problem} (`{file:line}`)
+**Other**
+{defects no criterion covers: `certain` or `likely` ones, plus `possible` ones that no test catches. One line each:
+what a user would see and how to trigger it:}
 **{n}.** {problem} (`{file:line}`)
+
+### Not verified
+{only criteria whose verdict is `not code-visible` or `unclear (open question: …)`. One line each:}
+**{n}.** {criterion, short} — {why it cannot be judged from the code, or "see Question n"}
 
 ### Regression risk
 {only `medium` and `high` risks, highest first; `low` ones go into Full review. One line each:}
@@ -90,7 +97,8 @@ name) or "—"; gap "**missing**", "partial: {what is not asserted}" or nothing:
 - {Criterion 2 | Defect 1 | …}: {what should be tested} — covered by {test or "—"}{ — gap}
 
 #### Likely defects
-{every defect, `possible` ones too; leave this heading out when there are none. One line each:}
+{every defect no criterion covers (`D<n>`), `possible` ones too; criteria that are not met are already in
+"Acceptance criteria" above. Leave this heading out when there are none. One line each:}
 **{n}.** {what a user would see (how to trigger)} (`{file:line}`) · {certain | likely | possible} · caught by a test: {yes | no}
 
 #### Regression risk
