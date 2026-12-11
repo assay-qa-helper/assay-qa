@@ -44,7 +44,9 @@ The xray-cloud-plugin has no link tool. When the story is a Jira issue on the sa
 make the link through the tracker's MCP inside the same publish operation, after the item exists: for example the
 Atlassian MCP's issue-link operation (find it with its `discover` tool), link type "Tests", the test as the issue that
 tests and the story as the issue that is tested. The same for the test execution and test plan where the link type
-applies. It is a write to Jira, so it is in the preview and the one approval. When the story is not a Jira issue,
+applies, once that plan or execution exists. It is a write to Jira: the preview names each link
+(`ACME-T12 tests RND-915`), and after the user's one yes the skill runs `assay gate approve <story key> tracker_write` for each linked
+story before the first link (the tracker gate denies `createIssueLink` and the execute-write route otherwise). When the story is not a Jira issue,
 is on another site, or the tracker MCP has no link operation: no link; description names the story key, preview says
 `not linked: <why>`. `get_requirement_coverage` reads a story's coverage (read only).
 

@@ -33,6 +33,7 @@ Lists, no tables. Name items by plain key. Show:
   `testrail` or `allure-testops`). A linked item is updated through its tool key, never created again.
 - Unpublished tests that a set, plan or execution pulls in: they will be created first.
 - Per test, the story link: `linked to RND-915`, or `not linked: <why>` (rules in step 4).
+- Each Jira link it will make, as `ACME-T12 tests RND-915` (Xray, through the tracker's MCP; these are Jira writes).
 - The evidence that will go, per the project's evidence policy, or `statuses only: this server cannot upload files`.
 - Version notes: the test version the tool holds against the version being published (`assay tm links` shows
   published versions), and an execution that ran an older version.
@@ -40,10 +41,16 @@ Lists, no tables. Name items by plain key. Show:
 
 ## 3. One question, then the operation
 Ask one question: "Publish this to <tool>?". Only on an explicit yes:
-`assay tm approve --scope "<one-line preview summary>"`. It opens the publish operation (30 minutes, or until
-`assay tm done`); without it every write below is denied. Do every write inside it, then run `assay tm done`
-(also when you stop early or something fails). A longer job: ask again with `assay tm approve` rather than
-working around the gate.
+`assay tm approve --scope "<one-line preview summary>" --minutes N`. Size N from the preview: 30 for a few items,
+more for many tests or large results files, never above 240 (the CLI's maximum). It opens the publish operation
+(until `assay tm done` or N minutes); without it every write below is denied. Then, for each story the preview
+linked in Jira, `assay gate approve <story key> tracker_write` (the same yes covers it; still one question). Do
+every write inside the operation, then run `assay tm done` (also when you stop early or something fails).
+Never run `assay tm approve` or `assay gate approve` without the user's explicit yes in this turn.
+
+If a write is denied mid-publish (the operation expired): run `assay tm done`, report what was created, linked and
+uploaded so far and what remains, and ask the user before any new `assay tm approve`. A republish then continues
+through the existing links (`assay tm links`) and creates nothing twice.
 
 ## 4. Writes (in this order)
 Follow the server's reference for tool names and arguments.
@@ -53,9 +60,13 @@ Follow the server's reference for tool names and arguments.
    new `--version N`. Areas become the folder, component or label per the reference (`folder_root` is the root).
    The test description says where it came from by plain key (`Assay test ACME-T12 v3`); no links to Assay.
 2. **Story link** (a test-management write, inside the operation; `link_requirement` is the capability):
-   - Xray: the test, and the execution and plan, are linked to the story's Jira issue when the story is a Jira
-     issue on the same Jira site. The Xray plugin has no link tool: link through the tracker's MCP (for example the
-     Atlassian MCP issue-link operation, link type "Tests": the test tests the story), see the reference.
+   - Xray: the test (and, after steps 3 and 4, the plan and execution) is linked to the story's Jira issue when the
+     story is a Jira issue on the same Jira site. The Xray plugin has no link tool: link through the tracker's MCP (for
+     example the Atlassian MCP issue-link operation, link type "Tests": the test tests the story), see the reference.
+     That is a Jira write, so the tracker gate applies: the user's one yes covers it, and before the first link of a
+     story you run `assay gate approve <story key> tracker_write` (the story's session; the gate is checked per
+     story, so once per linked story). If the story has no session, the link is not made: `not linked: no session for
+     <story key>`.
    - TestRail: the story key goes into the case's References field.
    - Allure TestOps: an issue link with the story key, through the instance's matching issue-tracker integration.
    - Otherwise there is no link: the test description names the story key as plain text, and the preview said
@@ -88,4 +99,5 @@ Follow the server's reference for tool names and arguments.
 - Never write without an open operation; never open one for a subagent.
 - Never publish a draft; never create a duplicate: look up `assay tm links` first.
 - Never call a tool the reference or `assay integrations detect` does not show for this server; never guess a name.
-- If an MCP call is denied by the gate, stop: do not retry from a subagent or around it.
+- If an MCP call is denied by the gate, stop and follow the expiry paragraph in step 3: do not retry from a subagent
+  or around it, and do not re-approve on your own.

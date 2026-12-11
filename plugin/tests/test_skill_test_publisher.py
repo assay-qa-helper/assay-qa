@@ -73,6 +73,24 @@ def test_story_link_rules():
     assert "no link tool" in ref.lower() and "Tests" in ref and "same publish operation" in ref
 
 
+def test_tracker_gate_approved_before_jira_link():
+    text = _skill()
+    assert "assay gate approve <story key> tracker_write" in text
+    assert "ACME-T12 tests RND-915" in text
+    assert text.index("assay gate approve <story key> tracker_write") < text.index("## 4. Writes")
+    assert "tracker_write" in _ref("xray-cloud-plugin.md")
+    assert "ACME-T12 tests RND-915" in _ref("xray-cloud-plugin.md")
+    assert "after steps 3 and 4" in text
+
+
+def test_expiry_is_handled_without_self_approval():
+    text = _skill()
+    assert "--minutes N" in text and "240" in text
+    assert "expired" in text and "ask the user before any new `assay tm approve`" in text
+    assert "without the user's explicit yes" in text
+    assert "ask again with `assay tm approve`" not in text
+
+
 def test_verdict_mapping_comes_from_results_command():
     text = _skill()
     assert "pass" in text and "data issue: <note>" in text
