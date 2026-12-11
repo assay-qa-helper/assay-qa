@@ -58,10 +58,45 @@ def test_pr_view_by_url(run_cli, seen):
     assert {r.url.host for r in seen} == {"api.github.com"}
 
 
-def test_pr_view_by_ghe_url_uses_that_host(run_cli, seen):
+def _configure(svc, base_url):
+    from assay import config
+
+    svc.create_project("ACME", "Acme Notes", {"code_hosts": {"github": {"base_url": base_url}}})
+    config.set_value("active_project", "ACME")
+
+
+def test_pr_view_refuses_an_unconfigured_host_before_any_request(run_cli, seen, monkeypatch):
+    monkeypatch.setattr("assay.ci.github_token", lambda *a, **k: pytest.fail("token fetched"))
+    for cmd in ("view", "diff"):
+        out = run_cli("pr", cmd, "https://evil.example/a/b/pull/1", ok=False)
+        assert out["error"]["code"] == "invalid" and "evil.example is not a configured GitHub host" in out["error"]["message"]
+    assert seen == []
+
+
+def test_pr_view_refuses_a_ghe_url_when_the_project_names_another_host(run_cli, svc, seen):
+    _configure(svc, "https://ghe.other.io/api/v3")
+    assert run_cli("pr", "view", "https://ghe.acme.io/acme/web/pull/42", ok=False)["error"]["code"] == "invalid"
+    assert seen == []
+
+
+@pytest.mark.parametrize("base_url", ["https://ghe.acme.io/api/v3", "https://ghe.acme.io"])
+def test_pr_view_accepts_the_configured_ghe_host(run_cli, svc, seen, base_url):
+    _configure(svc, base_url)
     run_cli("pr", "view", "https://ghe.acme.io/acme/web/pull/42")
     assert {r.url.host for r in seen} == {"ghe.acme.io"}
     assert seen[0].url.path.startswith("/api/v3/repos/acme/web/pulls/42")
+
+
+def test_pr_view_repo_and_number_use_the_project_base_url(run_cli, svc, seen):
+    _configure(svc, "https://ghe.acme.io/api/v3")
+    run_cli("pr", "view", "--repo", "acme/web", "--number", "42")
+    assert {r.url.host for r in seen} == {"ghe.acme.io"}
+
+
+def test_pr_view_api_github_com_base_url_means_github_com(run_cli, svc, seen):
+    _configure(svc, "https://api.github.com")
+    run_cli("pr", "view", "https://github.com/acme/web/pull/42")
+    assert {r.url.host for r in seen} == {"api.github.com"}
 
 
 def test_pr_view_by_canonical_ref(run_cli, seen):

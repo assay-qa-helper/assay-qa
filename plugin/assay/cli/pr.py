@@ -9,19 +9,42 @@ _REF_ARGS = [arg("ref", nargs="?", help="a pull request URL or owner/name#n (omi
              arg("--host", default="github", help="the code host type (default: github)")]
 
 
+def _configured_web_host():
+    """The web host of the active project's `code_hosts.github.base_url` (`https://api.github.com`, or
+    `https://<host>[/api/v3]` for GitHub Enterprise), else None."""
+    from urllib.parse import urlparse
+
+    from assay import config
+    from assay.cli._common import backend
+    from assay.errors import NotFound
+
+    key = config.load().get("active_project")
+    if not key:
+        return None
+    try:
+        settings = backend().get_project(key).settings or {}
+    except NotFound:
+        return None
+    base_url = (((settings.get("code_hosts") or {}).get("github")) or {}).get("base_url")
+    if not base_url:
+        return None
+    host = urlparse(base_url if "//" in base_url else f"https://{base_url}").netloc.lower()
+    return "github.com" if host == "api.github.com" else (host or None)
+
+
 def _host_and_target(args):
     """The code host client and (repo, number) a `pr view|diff` call names. The GitHub token comes from
-    GITHUB_TOKEN, GH_TOKEN, else `gh auth token`."""
+    GITHUB_TOKEN, GH_TOKEN, else `gh auth token`, and goes only to github.com or the project's configured host."""
     from assay import ci, code_hosts
-    from assay.errors import Invalid, NotFound
+    from assay.errors import Invalid
     from assay.vendors.github import api_base
 
-    web_host = None
+    url_host = None
     if args.ref:
         ref = code_hosts.parse_pr_ref(args.ref, default_host=args.host)
         host_name, repo, number = ref.host, ref.repo, ref.number
         parsed = code_hosts.get(host_name).parse_url(args.ref.strip())
-        web_host = parsed[0] if parsed else None
+        url_host = parsed[0].lower() if parsed else None
     elif args.repo and args.number:
         host_name, repo, number = args.host, args.repo, args.number
     else:
@@ -29,24 +52,14 @@ def _host_and_target(args):
     host_type = code_hosts.get(host_name)
     if host_name != "github":
         raise Invalid(f"{host_type.label} pull requests cannot be read yet")
-    token = ci.github_token()
-    base_url = None
-    if web_host is None:
-        from assay import config
-        from assay.cli._common import backend
-
-        key = config.load().get("active_project")
-        if key:
-            try:
-                settings = backend().get_project(key).settings or {}
-            except NotFound:
-                settings = {}
-            base_url = (((settings.get("code_hosts") or {}).get("github")) or {}).get("base_url")
-    if base_url:
-        from urllib.parse import urlparse
-
-        web_host = urlparse(base_url if "//" in base_url else f"https://{base_url}").netloc or None
-    return host_type.make(token=token, api=api_base(web_host)), repo, number
+    configured = _configured_web_host()
+    web_host = configured
+    if url_host is not None:
+        if url_host not in ("github.com", "www.github.com", configured):
+            raise Invalid(f"{url_host} is not a configured GitHub host; set code_hosts.github.base_url "
+                          "for GitHub Enterprise")
+        web_host = url_host
+    return host_type.make(token=ci.github_token(), api=api_base(web_host)), repo, number
 
 
 @command("pr", "view",
