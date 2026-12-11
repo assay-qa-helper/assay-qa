@@ -54,3 +54,15 @@ def test_graphql_errors_never_echo_the_token(response):
     with pytest.raises(Unavailable) as e:
         api.graphql("query{x}", {})
     assert TOKEN not in str(e.value)
+
+
+@pytest.mark.parametrize("response", [
+    httpx.Response(200, text="<html>not json</html>"),
+    httpx.Response(200, json={}),
+    httpx.Response(200, json={"data": None}),
+    httpx.Response(200, json=["not", "an", "object"]),
+])
+def test_graphql_without_data_is_unavailable(response):
+    api = api_with(lambda request: response)
+    with pytest.raises(Unavailable, match="GitHub GraphQL returned no data"):
+        api.graphql("query{x}", {})

@@ -55,7 +55,14 @@ class GitHubAPI:
 
     def graphql(self, query: str, variables: dict) -> dict:
         response = self._send("POST", graphql_url(self.api), json={"query": query, "variables": variables})
-        body = response.json()
+        try:
+            body = response.json()
+        except ValueError:
+            raise Unavailable("GitHub GraphQL returned no data") from None
+        if not isinstance(body, dict):
+            raise Unavailable("GitHub GraphQL returned no data")
         if body.get("errors"):
             raise Unavailable("GitHub GraphQL returned errors")
+        if body.get("data") is None:
+            raise Unavailable("GitHub GraphQL returned no data")
         return body["data"]
