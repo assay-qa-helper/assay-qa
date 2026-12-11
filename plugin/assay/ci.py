@@ -160,6 +160,50 @@ def _prepare(env: Mapping[str, str], workspace: Path, repo: str, pr: int, head_s
 
 
 COMMENT_MARKER = "<!-- assay:pr-check -->"
+QUESTIONS_MARKER = "<!-- assay:pr-questions -->"
+QUESTIONS_HEADING = "### Assay — open questions"
+QUESTIONS_CLOSING = "Reply here and include assay: to re-check."
+QUESTIONS_ANSWERED = f"{QUESTIONS_HEADING}\n✅ All questions answered."
+QUESTION_LINE_RE = re.compile(r"^\*\*(?P<id>Q\d+)\*\* (?P<text>.+)$", re.M)
+
+
+def _defuse(text: str) -> str:
+    """AI-written text with our two markers made inert, so neither comment can be mistaken for the other."""
+    for marker in (COMMENT_MARKER, QUESTIONS_MARKER):
+        text = text.replace(marker, marker.replace("<!--", "&lt;!--"))
+    return text
+
+
+def render_questions(questions: list[dict]) -> str:
+    """The questions comment: one line per open question, then the closing line and the marker."""
+    lines = [QUESTIONS_HEADING, ""]
+    for q in questions:
+        qid = re.sub(r"[^A-Za-z0-9]", "", str(q.get("id") or "")) or "Q"
+        text = _defuse(" ".join(str(q.get("text") or "").split()))
+        lines.append(f"**{qid}** {text}")
+        lines.append("")
+    return "\n".join(lines + [QUESTIONS_CLOSING, "", QUESTIONS_MARKER])
+
+
+def parse_questions(comment_body: str) -> list[dict]:
+    """[{"id", "text"}] from our questions comment (empty when all were answered)."""
+    return [{"id": m["id"], "text": m["text"].strip()} for m in QUESTION_LINE_RE.finditer(comment_body or "")]
+
+
+def _post_questions(client, pr: int, version) -> dict | None:
+    """Upsert the separate open-questions comment: the open questions, else "all answered" when an earlier one
+    exists, else nothing. None when there was no review to take questions from."""
+    if not version:
+        return None
+    questions = [q for q in ((version.data or {}).get("questions") or []) if isinstance(q, dict) and q.get("text")]
+    if questions:
+        return {"state": "open", "count": len(questions),
+                "url": client.upsert(pr, render_questions(questions), QUESTIONS_MARKER)}
+    found = client.find(pr, QUESTIONS_MARKER)
+    if not found:
+        return {"state": "none", "count": 0, "url": None}
+    return {"state": "answered", "count": 0,
+            "url": client.edit(found["id"], f"{QUESTIONS_ANSWERED}\n\n{QUESTIONS_MARKER}")}
 DISCLAIMER = ("> ⚠️ **Not knowledge-aware.** This check ran without Assay's database ({reason}), so it did not use "
               "approved analyses, product knowledge, Assay tests or recorded bugs. It judged the change against the "
               "diff, the code and the tracker item only.")
@@ -213,7 +257,8 @@ def render_comment(body: str | None, state: dict, failure: str | None = None) ->
     parts = []
     if state.get("mode") == "throwaway":
         parts.append(DISCLAIMER.format(reason=state.get("reason") or "unavailable"))
-    parts.append(body if body is not None else f"**Assay PR check could not complete:** {failure or 'no result was produced'}")
+    parts.append(_defuse(body) if body is not None
+                 else f"**Assay PR check could not complete:** {failure or 'no result was produced'}")
     return "\n\n".join(parts) + f"\n\n{COMMENT_MARKER}\n<sub>Assay reviewed {state['head_sha'][:7]}</sub>"
 
 
@@ -247,9 +292,10 @@ def post_review(client, svc, version, state: dict, out_dir: Path, failure: str |
     url = client.upsert(state["pr"], text, COMMENT_MARKER)
     if version and state.get("mode") == "knowledge":
         svc.record_post(version.artifact_key, version.version, bare, f"{state['repo']}#{state['pr']}", url)
+    verdict_check = _verdict_check(client, state, version, url)
     return {"url": url, "mode": state.get("mode"), "completed": version is not None,
             "artifact": version.artifact_key if version else None, "version": version.version if version else None,
-            "verdict_check": _verdict_check(client, state, version, url)}
+            "verdict_check": verdict_check, "questions": _post_questions(client, state["pr"], version)}
 
 
 def github_token(env=None) -> str:

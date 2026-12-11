@@ -1,78 +1,119 @@
-The PR check comment, the same layout on a laptop and in CI. Write the comment below the line with every
-`{…}` replaced, and nothing above the line. A section whose note says "omit …" is left out entirely (heading and
-table) when that holds. A section with nothing in it keeps its heading and says `none found` instead of a table.
-Every row carries its finding ID (`AC<n>`, `D<n>`, `R<n>`, `Q<n>`, `F<n>`, `T<n>`, `C<n>`; see the skill's ID
-rules); cite `file:line` at the head SHA; no internal Assay labels; one table row per finding, never a list in
-a sentence. The Acceptance criteria table lists every criterion still in scope (met ones too); any other finding
-that is `fixed`, `resolved by discussion` or `moved out of scope by discussion` is in none of the tables below
-"Since the last review" (it is listed there only in the review where its status changed).
+The PR check comment, the same layout on a laptop and in CI. It is exception-based: the reader sees the verdict,
+one tally line and only what is wrong; everything else is folded into "Full review". Write the comment below the
+line with every `{…}` replaced and every `{…}` note removed, and nothing above the line.
+
+Rules:
+- **A visible section appears only when it has something to report**; with nothing to report it is left out
+  entirely (no heading, no placeholder text). Keep the visible sections in the order below.
+- Every row and line carries its finding ID (`AC<n>`, `D<n>`, `R<n>`, `Q<n>`, `F<n>`, `T<n>`, `C<n>`; see the
+  skill's ID rules). Cite `file:line` at the head SHA. No internal Assay labels. One row per finding, never a
+  list of findings in a sentence (the short Missing tests line is the one exception).
+- **Questions are not in this comment.** Assay posts the open questions as a separate comment from
+  `data.questions`. When there are open questions, the review shows only the line
+  `{N} open question(s) → see the questions comment below`.
+- A finding that is `fixed`, `resolved by discussion` or `moved out of scope by discussion` is in no visible
+  section except "Since the last review", and there only in the review where its status changed.
+- **All clear** (Ready — no QA needed and nothing to report): the comment is the headline, the tally
+  `all {N} criteria met · no findings`, the collapsed Full review and the footer, nothing else.
 
 ---
 
-## Assay PR check: {Ready — no QA needed | Ready with concerns | Needs QA or changes}
+## {✅ Ready — no QA needed | ⚪ Ready with concerns | ❌ Needs QA or changes} — {item KEY, or "no linked item"}
 
-{one or two sentences: why}
+{the tally, one line, only the non-zero parts joined by " · ", e.g. `4 of 7 criteria met · 6 defects · 5 tests missing · 2 regression risks · 1 flag gap`; every criterion met: `all {N} criteria met`; nothing at all to report: `all {N} criteria met · no findings`}
 
-**Item:** {KEY — title (bug | feature), or "no linked item: judged against the PR description"}
+{only when there are open questions: `{N} open question(s) → see the questions comment below`}
 
 ### Since the last review
-{omit on a first review (the discussion file's "Previous review" says "None"). One row per previous finding
-whose status now differs from its last status in "Previous review" (`unknown` counts as `still open`, for a
-question `open`); findings new this run are not listed here, and when no status changed the section says
-`no status changed`. Was: the last status. Now: the new status. Why: the deciding quote (short, in quotes), its
-author as @login and the comment link; for `fixed`, the `file:line` or story text that settles it; for
-`disputed`, what in the code or story contradicts the answer.}
+{only on a re-review, and only when a status changed. One line per previous finding
+whose status now differs from its last status in "Previous review" (`unknown` counts as `still open`, for a question `open`); findings
+new this run are not listed here. Line: `- {ID} → {new status} (@{login}: "{short deciding quote}", {comment link})`;
+for `fixed`: `- {ID} → fixed ({file:line or story text})`; for `disputed`: `- {ID} → disputed (@{login}:
+"{quote}", {link}; contradicted by {file:line or story text})`.}
 
-| ID | Was | Now | Why (quote, author, link) |
-| --- | --- | --- | --- |
+### Not met
+{only criteria whose verdict is `partial`, `differs`, `not found` or `unclear (open question: …)`; assumed ones
+marked "(assumed)"}
 
-### Acceptance criteria
-{assumed criteria marked "(assumed)"; Verdict: implemented | partial | not found | differs | not code-visible |
-pre-existing | unclear (open question: …); Test: the test that would fail if it broke, or `no test`}
-
-| ID | Criterion | Verdict | Evidence | Test |
-| --- | --- | --- | --- | --- |
-
-### Root cause
-{omit unless the item is a bug. One short paragraph: the mechanism in the base code → what the change does to it
-→ is there a regression test. Then one row per concern (a variant still going through the old mechanism, a
-symptom-only fix, a missing regression test); "none found" when the cause is healed.}
-
-| ID | Concern | Evidence |
+| ID | Criterion | Problem |
 | --- | --- | --- |
 
-### Feature flag
-{one sentence: "No flag: ships to everyone on merge." or "Flag `X` (default …) gates the change." Then, only
-when there are ungated user-visible changes, one row each.}
+### Defects
+{likely defects rated `certain` or `likely`, plus `possible` ones that no test catches; Problem: what a user
+would see and how to trigger it, in one sentence}
 
-| ID | Ungated change | Where |
+| ID | Problem | Where |
 | --- | --- | --- |
-
-### Likely defects
-{Confidence: certain | likely | possible. Caught by a test?: the test, or `no`.}
-
-| ID | Where | What a user would see (how to trigger) | Confidence | Caught by a test? |
-| --- | --- | --- | --- | --- |
-
-### Tests
-{one row per criterion or finding that needs a test. What should be tested starts with the ID it covers
-(`AC2: …`, `D1: …`). Covered by: the test (file and name) or `—`. Gap: `**missing**`, `partial: {what is not
-asserted}` or empty. A row with a gap is a finding with its own `T<n>` ID; a fully covered row uses the ID of the
-criterion or finding it covers.}
-
-| ID | What should be tested | Covered by | Gap |
-| --- | --- | --- | --- |
 
 ### Regression risk
-{highest first. Level: high | medium | low.}
+{only `medium` and `high` risks, highest first; `low` ones go into Full review}
 
 | ID | Risk | Who would notice | Level |
 | --- | --- | --- | --- |
 
-### Questions for the author
-{only what blocks the verdict, still `open` ones included}
+### Feature flag
+{only when there are gaps: one sentence naming the flag and its default, then one row per ungated user-visible
+change}
 
-| ID | Question |
-| --- | --- |
+| ID | Ungated change | Where |
+| --- | --- | --- |
+
+### Root cause
+{bug only, and only when there are concerns: a variant still going through the old mechanism, a symptom-only
+fix, a missing regression test}
+
+| ID | Concern | Evidence |
+| --- | --- | --- |
+
+### Missing tests
+{only the rows of the Full review's Tests table that have a gap. Up to 5: one line, `ID short-name` joined by
+" · ", e.g. `AC1 unpin · AC4 limit · D2 double submit`. More than 5: this table instead}
+
+| ID | What should be tested | Gap |
+| --- | --- | --- |
+
+<details><summary>Full review</summary>
+
+**Item:** {KEY — title (bug | feature), or "no linked item: judged against the PR description"}
+
+{one or two sentences: why this verdict}
+
+#### Acceptance criteria
+{every criterion still in scope, met ones too; Verdict: implemented | partial | not found | differs |
+not code-visible | pre-existing | unclear (open question: …); Test: the test that would fail if it broke, or
+`no test`}
+
+| ID | Criterion | Verdict | Evidence | Test |
+| --- | --- | --- | --- | --- |
+
+#### Tests
+{one row per criterion or finding that needs a test. What should be tested starts with the ID it covers
+(`AC2: …`, `D1: …`). Covered by: the test (file and name) or `—`. Gap: `**missing**`, `partial: {what is not
+asserted}` or empty. A row with a gap is a finding with its own `T<n>` ID; a fully covered row uses the ID of
+the criterion or finding it covers.}
+
+| ID | What should be tested | Covered by | Gap |
+| --- | --- | --- | --- |
+
+#### Likely defects
+{every defect, `possible` ones too; leave this heading out when there are none}
+
+| ID | Where | What a user would see (how to trigger) | Confidence | Caught by a test? |
+| --- | --- | --- | --- | --- |
+
+#### Regression risk
+{every risk, low ones too; leave this heading out when there are none}
+
+| ID | Risk | Who would notice | Level |
+| --- | --- | --- | --- |
+
+#### Feature flag
+{one sentence: "No flag: ships to everyone on merge." or "Flag `X` (default …) gates the change: every
+user-visible change is gated."}
+
+#### Root cause
+{bug only: the mechanism in the base code → what the change does to it → is there a regression test}
+
+</details>
 
 <sub>Assay PR check · base {sha} · head {sha} · {date}</sub>

@@ -94,7 +94,14 @@ def collect(gh: GitHubPR, pr: int, on_reply: str = "keep", accept_from: list[str
             commits = gh.commits_since(previous["sha"], head) if head else []
     cutoff = _when(last["updated_at"]) if last else None
 
-    comments = [c for c in raw if ci.COMMENT_MARKER not in c["body"] and not _is_bot(c["_user"])]
+    # The questions comment: the newest one carrying its marker, by the same ownership rule as the review.
+    asked = [c for c in raw if ci.QUESTIONS_MARKER in c["body"]
+             and (_is_bot(c["_user"]) or (login and c["author"].lower() == login))]
+    last_questions = max(asked, key=lambda c: _when(c["created_at"]), default=None)
+    questions_asked = ci.parse_questions(last_questions["body"]) if last_questions else []
+
+    comments = [c for c in raw if ci.COMMENT_MARKER not in c["body"] and ci.QUESTIONS_MARKER not in c["body"]
+                and not _is_bot(c["_user"])]
     comments.sort(key=lambda c: (_when(c["created_at"]), c["id"] or 0))
 
     try:
@@ -127,7 +134,8 @@ def collect(gh: GitHubPR, pr: int, on_reply: str = "keep", accept_from: list[str
     if deleted_editor:
         warnings.append("Some comments were last edited by an account that no longer exists: they are untrusted.")
     _fit_budget(out, budget_bytes)
-    return {"previous": previous, "commits_since": commits, "comments": out, "warnings": warnings}
+    return {"previous": previous, "questions_asked": questions_asked, "commits_since": commits, "comments": out,
+            "warnings": warnings}
 
 
 def _cell(text) -> str:
@@ -164,6 +172,11 @@ def render(collected: dict, nonce: str | None = None) -> str:
             lines += [f"| {_cell(f.get('id'))} | {_cell(f.get('kind'))} | {_cell(f.get('summary'))} | "
                       f"{_cell(f.get('status')) or 'unknown'} |" for f in previous["findings"]]
             lines.append("")
+        asked = collected.get("questions_asked") or []
+        lines += ["Open questions asked last time (Assay's questions comment):", ""]
+        lines += (["| ID | Question |", "| --- | --- |"]
+                  + [f"| {_cell(q.get('id'))} | {_cell(q.get('text'))} |" for q in asked]) if asked else ["None."]
+        lines.append("")
     else:
         lines += ["None: this is the first review.", ""]
     lines += [f"## Commits since {tag}", ""]

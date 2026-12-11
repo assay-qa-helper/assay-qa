@@ -1,27 +1,35 @@
-"""PR check skill text: the shared comment template, stable finding IDs, statuses and trust from the discussion."""
+"""PR check skill text: the compact shared comment template, stable finding IDs, statuses and trust from the
+discussion, open questions in their own comment."""
 from pathlib import Path
 
 PLUGIN = Path(__file__).resolve().parents[1]
 TEMPLATE = PLUGIN / "skills" / "tech-analyst" / "templates" / "pr-check.md"
 
-SECTIONS = ["## Assay PR check:", "### Since the last review", "### Acceptance criteria", "### Root cause",
-            "### Feature flag", "### Likely defects", "### Tests", "### Regression risk",
-            "### Questions for the author"]
+# Visible sections, shown only when they have problems, in this order.
+VISIBLE = ["### Since the last review", "### Not met", "### Defects", "### Regression risk", "### Feature flag",
+           "### Root cause", "### Missing tests"]
 
-TABLES = {
-    "### Since the last review": "| ID | Was | Now | Why (quote, author, link) |",
-    "### Acceptance criteria": "| ID | Criterion | Verdict | Evidence | Test |",
-    "### Root cause": "| ID | Concern | Evidence |",
-    "### Feature flag": "| ID | Ungated change | Where |",
-    "### Likely defects": "| ID | Where | What a user would see (how to trigger) | Confidence | Caught by a test? |",
-    "### Tests": "| ID | What should be tested | Covered by | Gap |",
+VISIBLE_TABLES = {
+    "### Not met": "| ID | Criterion | Problem |",
+    "### Defects": "| ID | Problem | Where |",
     "### Regression risk": "| ID | Risk | Who would notice | Level |",
-    "### Questions for the author": "| ID | Question |",
+    "### Feature flag": "| ID | Ungated change | Where |",
+    "### Root cause": "| ID | Concern | Evidence |",
+    "### Missing tests": "| ID | What should be tested | Gap |",
 }
+
+DETAILS_TABLES = ["| ID | Criterion | Verdict | Evidence | Test |",
+                  "| ID | What should be tested | Covered by | Gap |",
+                  "| ID | Where | What a user would see (how to trigger) | Confidence | Caught by a test? |"]
 
 
 def _template():
     return TEMPLATE.read_text(encoding="utf-8")
+
+
+def _comment():
+    """The layout itself: the template below its `---` line."""
+    return _template().split("\n---\n", 1)[1]
 
 
 def _skill(name):
@@ -33,30 +41,62 @@ def _pr_mode():
 
 
 def _section(text, heading):
-    """The text from a heading line to the next heading of level 2 or 3."""
+    """The text from a heading line to the next heading or the Full review block."""
     lines = text.splitlines()
-    start = next(i for i, line in enumerate(lines) if line.startswith(heading + " ") or line == heading)
-    end = next((j for j in range(start + 1, len(lines)) if lines[j].startswith(("## ", "### "))), len(lines))
+    start = next(i for i, line in enumerate(lines) if line == heading)
+    end = next((j for j in range(start + 1, len(lines))
+                if lines[j].startswith(("## ", "### ", "#### ", "<details>"))), len(lines))
     return "\n".join(lines[start:end])
 
 
-def test_template_has_all_sections_in_order():
-    lines = _template().splitlines()
-    positions = []
-    for heading in SECTIONS:
-        hits = [i for i, line in enumerate(lines) if line == heading or line.startswith(heading + " ")]
-        assert len(hits) == 1, heading
-        positions.append(hits[0])
+def _visible_and_details():
+    comment = _comment()
+    return comment.split("<details><summary>Full review</summary>", 1)
+
+
+def test_template_headline_and_tally():
+    comment = _comment()
+    first = comment.strip().splitlines()[0]
+    assert first.startswith("## {✅ Ready — no QA needed | ⚪ Ready with concerns | ❌ Needs QA or changes} — ")
+    tally = [line for line in comment.strip().splitlines() if line.strip()][1]
+    assert "4 of 7 criteria met · 6 defects · 5 tests missing" in tally and "only the non-zero parts" in tally
+    assert "all {N} criteria met · no findings" in _template()
+    assert "## Assay PR check:" not in _template()
+
+
+def test_template_visible_sections_in_order_and_tables():
+    visible, _ = _visible_and_details()
+    lines = visible.splitlines()
+    positions = [lines.index(h) for h in VISIBLE]
     assert positions == sorted(positions)
-    assert "**Item:**" in _template()
-    assert "<sub>Assay PR check · base {sha} · head {sha} · {date}</sub>" in _template()
+    for heading, header in VISIBLE_TABLES.items():
+        assert header in _section(visible, heading), heading
+    assert "Not covered:" not in _template()
+    missing = _section(visible, "### Missing tests")
+    assert "Up to 5: one line" in missing and "AC1 unpin · AC4 limit" in missing
+    assert "only `medium` and `high`" in _section(visible, "### Regression risk")
+    assert "`partial`, `differs`, `not found` or `unclear" in _section(visible, "### Not met")
 
 
-def test_template_lists_are_tables():
+def test_template_omits_empty_sections():
+    rules = _template().split("\n---\n", 1)[0]
+    assert "only when it has something to report" in rules and "left out" in rules
+    assert "none found" not in _comment()
+
+
+def test_template_full_review_holds_the_rest():
+    visible, details = _visible_and_details()
+    assert "</details>" in details and "**Item:**" in details
+    for header in DETAILS_TABLES:
+        assert header in details and header not in visible, header
+    assert "met ones too" in details and "low ones too" in details
+    assert details.index("</details>") < details.index("<sub>Assay PR check · base {sha} · head {sha} · {date}</sub>")
+
+
+def test_template_questions_go_to_their_own_comment():
     text = _template()
-    for heading, header in TABLES.items():
-        assert header in _section(text, heading), heading
-    assert "Not covered:" not in text
+    assert "### Questions for the author" not in text and "| ID | Question |" not in text
+    assert "{N} open question(s) → see the questions comment below" in text
 
 
 def test_skill_uses_the_template_and_has_no_inline_copy():
@@ -98,20 +138,26 @@ def test_pr_mode_ac_out_of_scope_needs_cited_decision():
     assert "assay story fetch" in rule
 
 
-def test_pr_mode_data_has_findings():
+def test_pr_mode_data_has_findings_and_open_questions():
     pr = _pr_mode()
     assert '"findings": [{"id"' in pr
     for key in ('"kind"', '"summary"', '"status"', '"resolution"', '"by"', '"quote"', '"comment_url"'):
         assert key in pr, key
+    assert '"questions": [{"id": "Q1", "text"' in pr and "open ones only" in pr
     assert "do not count" in pr
 
 
+def test_pr_mode_questions_are_a_separate_comment():
+    pr = _pr_mode()
+    assert "separate comment" in pr and "Open questions asked last time" in pr
+
+
 def test_since_the_last_review_lists_changed_statuses_only():
-    pr, since = _pr_mode(), _section(_template(), "### Since the last review")
+    pr, since = (" ".join(t.split()) for t in (_pr_mode(), _section(_comment(), "### Since the last review")))
     assert "whose status now differs from its last status" in pr
     assert "whose status now differs from its last status" in since
     assert "findings new this run are not listed" in pr and "findings new this run are not listed" in since
-    assert "Was: the last status" in since
+    assert '`- {ID} → {new status} (@{login}: "{short deciding quote}", {comment link})`' in since
     assert "last status is display context only" in pr and "never resolves anything" in pr
 
 
@@ -127,3 +173,5 @@ def test_orchestrator_posts_with_pr_post():
     assert "assay pr post --repo <owner/name> --pr <n> --artifact <KEY>" in orch
     assert "gh pr comment" not in orch
     assert "explicit yes" in orch
+    assert "data.questions" in orch
+    assert "assay artifact save --artifact <KEY> --file <new> --data '<version v's data, unchanged>'" in orch
