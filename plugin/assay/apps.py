@@ -49,3 +49,14 @@ def default_app(settings: dict | None) -> str:
 def tests_using_app(svc, project: str, app: str) -> list[str]:
     """Keys of tests whose latest version has a step naming `app`."""
     return [t.key for t in svc.list_tests(project) if any(getattr(s, "app", None) == app for s in t.steps)]
+
+
+def effective_driver(cfg: dict, settings: dict | None, app: str) -> str | None:
+    """A web app: the personal browser_driver first (as before apps existed), then the app's driver, then the project's
+    browser_driver. A desktop app: its own driver (none exist yet)."""
+    entry = apps_of(settings).get(app)
+    if entry is None:
+        return None
+    if entry["kind"] == "web":
+        return cfg.get("browser_driver") or entry["driver"] or (settings or {}).get("browser_driver")
+    return entry["driver"]

@@ -26,8 +26,12 @@ def _params(values):
 
 
 def _browser_driver(svc, project):
-    """The browser driver as `assay setup check` resolves it: personal config, then the project's setting."""
-    return config.load().get("browser_driver") or (svc.get_project(project).settings or {}).get("browser_driver")
+    """The default app's driver as `assay setup check` resolves it: personal config, then the app's, then the
+    project's browser_driver."""
+    from assay import apps
+
+    settings = svc.get_project(project).settings or {}
+    return apps.effective_driver(config.load(), settings, apps.default_app(settings))
 
 
 _PR_URL = re.compile(r"^https?://github\.com/([^/\s]+)/([^/\s]+)/pull/(\d+)(?:[/?#].*)?$")
@@ -250,7 +254,17 @@ def check(args):
         hints.append("project: assay project create KEY --name NAME, then assay project use KEY")
     else:
         settings = svc.get_project(out["project"]).settings
-        out["browser_driver"] = out["browser_driver"] or settings.get("browser_driver")
+        from assay import apps
+
+        out["browser_driver"] = apps.effective_driver(cfg, settings, apps.default_app(settings))
+        out["apps"] = []
+        for name, entry in apps.apps_of(settings).items():
+            driver = apps.effective_driver(cfg, settings, name)
+            out["apps"].append({"name": name, "kind": entry["kind"], "driver": driver,
+                                "driver_available": bool(driver) and _driver_available(driver),
+                                "machine": "local"})
+            if entry["kind"] == "desktop" and not driver:
+                hints.append(f"app {name}: desktop apps are listed, but Assay cannot drive them yet")
         tracker = settings.get("tracker") or {}
         if tracker.get("type") and tracker.get("access") == "mcp":
             out["tracker"] = "mcp"

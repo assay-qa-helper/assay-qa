@@ -63,3 +63,29 @@ def test_default_app():
     assert apps.default_app({}) == "web"
     assert apps.default_app({"apps": {"client": {"kind": "desktop"}}}) == "client"
     assert apps.default_app({"apps": {"client": {"kind": "desktop"}, "portal": {"kind": "web"}}}) == "portal"
+
+
+def test_personal_driver_wins_for_web_app():
+    settings = {"browser_driver": "mcp", "apps": {"web": {"kind": "web", "driver": "mcp"}}}
+    assert apps.effective_driver({"browser_driver": "cli"}, settings, "web") == "cli"
+
+
+def test_app_driver_over_project_driver():
+    settings = {"browser_driver": "mcp", "apps": {"web": {"kind": "web", "driver": "cli"}}}
+    assert apps.effective_driver({}, settings, "web") == "cli"
+    assert apps.effective_driver({}, {"browser_driver": "mcp"}, "web") == "mcp"
+
+
+def test_desktop_app_has_no_driver_yet():
+    settings = {"apps": {"web": {"kind": "web"}, "client": {"kind": "desktop"}}}
+    assert apps.effective_driver({"browser_driver": "cli"}, settings, "client") is None
+
+
+def test_setup_check_lists_apps(run_cli, svc):
+    run_cli("project", "set", "ACME", "browser_driver", "cli", "--base-version", ver(svc))
+    run_cli("app", "add", "client", "--kind", "desktop", "--base-version", ver(svc))
+    out = run_cli("setup", "check")
+    assert out["browser_driver"] == "cli" and "driver_available" in out
+    assert [(a["name"], a["kind"], a["driver"], a["machine"]) for a in out["apps"]] == [
+        ("web", "web", "cli", "local"), ("client", "desktop", None, "local")]
+    assert any("desktop" in h for h in out["hints"])
