@@ -1,0 +1,168 @@
+"""Collect a pull request's discussion for the PR check's review, and decide - in code, never by the AI - whose
+comments may be trusted to answer the review's earlier findings. When in doubt a comment is untrusted."""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+
+from assay import ci
+from assay.connectors.github_pr import GitHubPR
+from assay.errors import Invalid, Unavailable
+
+ON_REPLY = ("keep", "accept", "accept-from")
+TRUSTED_PERMISSIONS = {"write", "maintain", "admin"}
+
+
+def _when(value: str | None) -> datetime:
+    try:
+        parsed = datetime.fromisoformat((value or "").replace("Z", "+00:00"))
+    except ValueError:
+        return datetime.min.replace(tzinfo=timezone.utc)
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+
+
+def _is_bot(user: dict | None) -> bool:
+    user = user or {}
+    return user.get("type") == "Bot" or str(user.get("login") or "").endswith("[bot]")
+
+
+def _token_login(gh: GitHubPR) -> str | None:
+    """The token's own login; None when GET /user is not allowed (the workflow's GITHUB_TOKEN)."""
+    response = gh._send("GET", "/user", allow=(403, 404))
+    if response.status_code >= 400:
+        return None
+    return (response.json() or {}).get("login") or None
+
+
+def _normalize(raw: dict, kind: str) -> dict:
+    user = raw.get("user") or {}
+    return {"id": raw.get("id"), "node_id": raw.get("node_id"), "kind": kind, "author": user.get("login") or "ghost",
+            "_user": user, "created_at": raw.get("submitted_at") if kind == "review" else raw.get("created_at"),
+            "updated_at": raw.get("updated_at") or raw.get("submitted_at") or raw.get("created_at"),
+            "url": raw.get("html_url"), "path": raw.get("path"), "line": raw.get("line"),
+            "in_reply_to": raw.get("in_reply_to_id"), "body": raw.get("body") or ""}
+
+
+def _trust_rules(gh: GitHubPR, on_reply: str, accept_from: list[str], warnings: list[str]):
+    """(accepts(login, permission) -> bool) for the chosen policy."""
+    if on_reply == "keep":
+        return lambda login, permission: False
+    if on_reply == "accept":
+        return lambda login, permission: permission in TRUSTED_PERMISSIONS
+    logins, members = set(), set()
+    for entry in (e.strip() for e in accept_from):
+        if not entry:
+            continue
+        if entry.lower().startswith("team:"):
+            org, _, slug = entry[5:].partition("/")
+            found = gh.team_members(org, slug) if org and slug else None
+            if found is None:
+                warnings.append(f"Could not read team {entry[5:]}: nobody from it is trusted.")
+            else:
+                members |= {m.lower() for m in found}
+        else:
+            logins.add(entry.lstrip("@").lower())
+    allowed = logins | members
+    return lambda login, permission: login.lower() in allowed
+
+
+def _fit_budget(comments: list[dict], budget_bytes: int) -> None:
+    excess = sum(len(c["body"].encode("utf-8")) for c in comments) - max(budget_bytes, 0)
+    for c in sorted(comments, key=lambda c: _when(c["created_at"])):
+        if excess <= 0:
+            break
+        raw = c["body"].encode("utf-8")
+        keep = max(len(raw) - excess, 0)
+        c["body"] = raw[:keep].decode("utf-8", errors="ignore")
+        c["truncated"] = True
+        excess -= len(raw) - len(c["body"].encode("utf-8"))
+
+
+def collect(gh: GitHubPR, pr: int, on_reply: str = "keep", accept_from: list[str] = (),
+            budget_bytes: int = 60_000) -> dict:
+    if on_reply not in ON_REPLY:
+        raise Invalid(f"--on-reply must be one of {', '.join(ON_REPLY)}")
+    warnings: list[str] = []
+    raw = ([_normalize(c, "conversation") for c in gh.issue_comments(pr)]
+           + [_normalize(c, "inline") for c in gh.review_comments(pr)]
+           + [_normalize(c, "review") for c in gh.reviews(pr) if c.get("submitted_at") and c.get("body")])
+    login = _token_login(gh)
+
+    # The previous review: the newest marker comment written by a bot or by this token's own user.
+    marker_comments = [c for c in raw if ci.COMMENT_MARKER in c["body"]]
+    ours = [c for c in marker_comments if _is_bot(c["_user"]) or (login and c["author"] == login)]
+    last = max(ours, key=lambda c: _when(c["created_at"]), default=None)
+    previous, commits = None, []
+    if last:
+        decoded = ci.decode_findings(last["body"]) or {}
+        previous = {"sha": decoded.get("sha"), "findings": decoded.get("findings") or [], "comment_url": last["url"]}
+        if previous["sha"]:
+            head = gh.pull(pr).get("head_sha")
+            commits = gh.commits_since(previous["sha"], head) if head else []
+    cutoff = _when(last["updated_at"]) if last else None
+
+    comments = [c for c in raw if ci.COMMENT_MARKER not in c["body"] and not _is_bot(c["_user"])]
+    comments.sort(key=lambda c: (_when(c["created_at"]), c["id"] or 0))
+
+    try:
+        editors = gh.editors([c["node_id"] for c in comments if c["node_id"]]) if comments else {}
+    except Unavailable:
+        editors = {}
+    editors_unknown = False
+    accepts = _trust_rules(gh, on_reply, list(accept_from), warnings)
+    permissions: dict[str, str | None] = {}
+    out = []
+    for c in comments:
+        author = c["author"]
+        if author not in permissions:
+            permissions[author] = gh.permission(author) if author != "ghost" else None
+        permission = permissions[author]
+        known = c["node_id"] in editors
+        editor = editors.get(c["node_id"])
+        edited_by_other = bool(editor) and editor.lower() != author.lower()
+        editors_unknown = editors_unknown or not known
+        trusted = bool(known and not edited_by_other and author != "ghost" and accepts(author, permission))
+        out.append({"id": c["id"], "kind": c["kind"], "author": author, "permission": permission, "trusted": trusted,
+                    "edited_by_other": edited_by_other, "created_at": c["created_at"],
+                    "new_since_last_review": cutoff is None or _when(c["created_at"]) > cutoff,
+                    "url": c["url"], "path": c["path"], "line": c["line"], "in_reply_to": c["in_reply_to"],
+                    "body": c["body"]})
+    if editors_unknown:
+        warnings.append("Could not tell who last edited some comments: those comments are untrusted.")
+    _fit_budget(out, budget_bytes)
+    return {"previous": previous, "commits_since": commits, "comments": out, "warnings": warnings}
+
+
+def _cell(text) -> str:
+    return " ".join(str(text if text is not None else "").split()).replace("|", "\\|")
+
+
+def render(collected: dict) -> str:
+    lines = ["# PR discussion", ""]
+    if collected["warnings"]:
+        lines += ["## Warnings", ""] + [f"- {w}" for w in collected["warnings"]] + [""]
+    previous = collected["previous"]
+    lines += ["## Previous review", ""]
+    if previous:
+        lines += [f"Reviewed commit: {previous['sha'] or 'unknown'}", f"Comment: {previous['comment_url']}", ""]
+        if previous["findings"]:
+            lines += ["| ID | Kind | Summary |", "| --- | --- | --- |"]
+            lines += [f"| {_cell(f.get('id'))} | {_cell(f.get('kind'))} | {_cell(f.get('summary'))} |"
+                      for f in previous["findings"]]
+            lines.append("")
+    else:
+        lines += ["None: this is the first review.", ""]
+    lines += ["## Commits since", ""]
+    commits = collected["commits_since"]
+    lines += [f"- {c['sha'][:10]} {_cell(c['message'].splitlines()[0] if c['message'] else '')}" for c in commits] \
+        if commits else ["None."]
+    lines += ["", "## Comments", ""]
+    if not collected["comments"]:
+        lines += ["None.", ""]
+    for c in collected["comments"]:
+        trust = "trusted" if c["trusted"] else "untrusted"
+        flags = f"{c['permission'] or 'unknown'}, {trust}" + (", edited by another user" if c["edited_by_other"] else "")
+        age = "new" if c["new_since_last_review"] else "seen"
+        where = f" · {c['path']}:{c['line']}" if c.get("path") else ""
+        lines += [f"### {c['kind']} c{c['id']} · @{c['author']} ({flags}) · {c['created_at']} · {age} · {c['url']}{where}",
+                  "", c["body"] + (" [truncated]" if c.get("truncated") else ""), ""]
+    return "\n".join(lines)
