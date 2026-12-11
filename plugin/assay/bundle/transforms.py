@@ -26,6 +26,7 @@ NO_TRANSFORM_NEEDED: dict[int, str] = {
         "checks; no existing row changes",
     36: "wider credentials type check (adds login_totp); no existing row changes",
     37: "a column comment only (steps may carry app); older steps are read unchanged",
+    38: "new nullable columns runs.apps and run_steps.app (absent: the run used the default app)",
 }
 
 

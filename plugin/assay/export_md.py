@@ -252,7 +252,8 @@ def _run_doc(svc, run_id, now, assets: dict | None) -> tuple[str, str]:
     out += ["## Steps", ""]
     for s in d["version_steps"]:
         n, rec = s["step"], recorded.get(s["step"])
-        out += [f"### Step {n}: {s['action']}", "", f"- Status: {rec['status'] if rec else 'not run'}",
+        action = f"[{s['app']}] {s['action']}" if s.get("app") else s["action"]
+        out += [f"### Step {n}: {action}", "", f"- Status: {rec['status'] if rec else 'not run'}",
                 f"- Expected: {(rec or {}).get('expected') or s['expected']}"]
         if rec:
             out.append(f"- Actual: {rec['actual'] or ''}")

@@ -1221,8 +1221,8 @@ def run_page(svc, run_id) -> dict:
         groups.setdefault("none" if ev.step is None else str(ev.step), []).append(_plain({
             "id": ev.id, "label": ev.label, "kind": ev.kind, "media_type": ev.media_type, "size_bytes": ev.size_bytes,
             "attached_after_run": ev.attached_after_run}))
-    steps = [{"step": n, "action": s["action"], "expected": s["expected"], "basis": s.get("basis", "rule")}
-             for n, s in enumerate(row["test_steps"], 1)]
+    steps = [{"step": n, "action": s["action"], "expected": s["expected"], "basis": s.get("basis", "rule"),
+              **({"app": s["app"]} if s.get("app") else {})} for n, s in enumerate(row["test_steps"], 1)]
     # failed on observations alone: steps were recorded, every one passed, and the run still carries observations
     statuses = [s.get("status") for s in data.get("steps") or []]
     run_level_only = bool(data.get("verdict") == "fail" and statuses and all(s == "passed" for s in statuses)
