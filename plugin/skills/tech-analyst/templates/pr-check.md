@@ -4,9 +4,11 @@ line with every `{…}` replaced and every `{…}` note removed, and nothing abo
 
 Rules:
 - **No tables.** Every section is a short list, one finding per line.
-- **Names, not codes.** Findings are shown by name and number: Criterion #n, Defect #n, Risk #n, Flag gap #n,
-  Test #n, Root cause #n, Question #n — the number is the number of the finding's ID (`AC3` → Criterion #3,
-  `D2` → Defect #2; see the skill's ID rules). Under a section heading a line starts with the bold number only:
+- **Never write `#` followed by a number.** GitHub turns `#1` into a link to issue or pull request 1. Write
+  `Defect 2`, `Question 1`, `**1.**` — never `Defect #2`, `#1`.
+- **Names, not codes.** Findings are shown by name and number: Criterion n, Defect n, Risk n, Flag gap n,
+  Test n, Root cause n, Question n — the number is the number of the finding's ID (`AC3` → Criterion 3,
+  `D2` → Defect 2; see the skill's ID rules). Under a section heading a line starts with the bold number only:
   `**2.** …`. Write the number as bold text, never as a Markdown numbered list (`2. …`): GitHub renumbers those,
   and the numbers must stay the finding's own.
 - **Links on words, never bare URLs.** Link the word that names the event: `[disputed](comment URL) by @login`,
@@ -34,12 +36,12 @@ Rules:
 {only on a re-review, and only when a status changed. One line per previous finding whose status now differs from
 its last status in "Previous review" (`unknown` counts as `still open`, for a question `open`); findings new this
 run are not listed here. Lines:
-`- Defect #2 → [resolved](comment URL) by @login: "{short deciding quote}"`
-`- Criterion #3 → fixed ({file:line or story text})`
-`- Defect #2 → [disputed](comment URL) by @login: "{quote}", but {file:line or story text says otherwise}`
-`- Criterion #3 → [moved out of scope](comment URL) by @login ({cited ticket or decision})`
-`- Defect #2 → [answered](comment URL) by @login, kept open ({why: untrusted author, or on-reply keep})`
-`- Question #1 → [answered](comment URL) by @login`}
+`- Defect 2 → [resolved](comment URL) by @login: "{short deciding quote}"`
+`- Criterion 3 → fixed ({file:line or story text})`
+`- Defect 2 → [disputed](comment URL) by @login: "{quote}", but {file:line or story text says otherwise}`
+`- Criterion 3 → [moved out of scope](comment URL) by @login ({cited ticket or decision})`
+`- Defect 2 → [answered](comment URL) by @login, kept open ({why: untrusted author, or on-reply keep})`
+`- Question 1 → [answered](comment URL) by @login`}
 
 ### Not met
 {only criteria whose verdict is `partial`, `differs`, `not found` or `unclear (open question: …)`; assumed ones
@@ -67,8 +69,8 @@ a missing regression test. One line each:}
 
 ### Missing tests
 {only the tests with a gap. Up to 5: one line of short names joined by " · ", e.g.
-`#1 unpin · #4 pin limit · #5 non-boolean values`. More than 5: one line each:}
-**{n}.** {what should be tested, starting with what it covers, e.g. "Criterion #4: the 4th pin returns 400"}
+`**1.** unpin · **4.** pin limit · **5.** non-boolean values`. More than 5: one line each:}
+**{n}.** {what should be tested, starting with what it covers, e.g. "Criterion 4: the 4th pin returns 400"}
 
 <details><summary>Full review</summary>
 
@@ -85,7 +87,7 @@ not code-visible | pre-existing | unclear (open question: …); test: the test t
 #### Tests
 {one line per criterion or finding that needs a test, starting with what it covers; covered by the test (file and
 name) or "—"; gap "**missing**", "partial: {what is not asserted}" or nothing:}
-- {Criterion #2 | Defect #1 | …}: {what should be tested} — covered by {test or "—"}{ — gap}
+- {Criterion 2 | Defect 1 | …}: {what should be tested} — covered by {test or "—"}{ — gap}
 
 #### Likely defects
 {every defect, `possible` ones too; leave this heading out when there are none. One line each:}

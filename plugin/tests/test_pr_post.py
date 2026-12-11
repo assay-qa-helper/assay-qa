@@ -32,7 +32,7 @@ def test_pr_post_uses_marker_block_and_records_post(svc, pr_session):
     assert "Not knowledge-aware" not in body
     assert ci.decode_findings(body)["sha"] == HEAD
     assert [f["id"] for f in ci.decode_findings(body)["findings"]] == ["F1"]
-    assert result["verdict_check"] == "neutral" and result["artifact"] == art.key
+    assert result["verdict_check"] == "success" and result["artifact"] == art.key
     assert svc.get_artifact(art.key)[1].posts  # recorded
 
 

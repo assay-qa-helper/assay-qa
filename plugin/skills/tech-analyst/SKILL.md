@@ -397,7 +397,7 @@ retired ID is never reused.
    `mkdir -p "${ASSAY_HOME:-$HOME/.assay}/tmp" && F=$(mktemp "${ASSAY_HOME:-$HOME/.assay}/tmp/pr-check-<owner>-<name>-<n>-XXXXXX")`.
    **Write the comment with `templates/pr-check.md`** (in this skill's directory; read it first and
    follow its rules). It has **no tables**: every section is a short list, findings are named by kind
-   and number (Defect #2 for `D2`, Criterion #3 for `AC3`, written as bold text, never as a Markdown
+   and number (Defect 2 for `D2`, Criterion 3 for `AC3` — never `#2`, which GitHub links to an issue — written as bold text, never as a Markdown
    numbered list), and links sit on words (`[disputed](url) by @login`), never bare URLs. It is
    exception-based: a headline with the verdict and the item key, one tally
    line, then only the sections that have a problem, in the template's order (a section with nothing to

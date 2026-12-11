@@ -28,7 +28,7 @@ on:
 permissions:
   contents: read
   pull-requests: write
-  checks: write          # for the "Assay verdict" check
+  statuses: write        # for the "Assay verdict" status
   issues: write          # reactions on conversation comments
 jobs:
   assay:
@@ -70,7 +70,7 @@ What triggers what (`assay ci resolve` decides; the job `if` above is only a pre
 | Event | What happens | Cost |
 |---|---|---|
 | PR opened, reopened or ready for review | full review | one AI run |
-| push (`synchronize`) | free "outdated" state: the verdict check turns ⚪ "Outdated — comment /assay review" and the comment gets an "N new commits since" line | none |
+| push (`synchronize`) | free "outdated" state: the "Assay verdict" status turns 🟡 pending "Outdated — comment /assay review" and the comment gets an "N new commits since" line | none |
 | comment `/assay review` | full re-review | one AI run |
 | comment containing `assay:` anywhere (case-insensitive) | re-review that takes the comment into account | one AI run |
 | comment quoting a line of Assay's review or questions comment | re-review that takes the reply into account | one AI run |
@@ -87,7 +87,7 @@ The job's `concurrency` group (`<n>` is the pull request number) keeps runs of d
 | `assay-pr-check-<n>-review` | PR opened, reopened or ready for review; a comment or review containing `/assay review` or `assay:` | cancels the older review |
 | `assay-pr-check-<n>-<run id>` | any other run the pre-filter let through (a quote reply, a `>`) | never cancels anything: each has its own group |
 
-What Claude can do in CI: the action's own steps post the comments, the verdict check and the reactions. Assay's hooks
+What Claude can do in CI: the action's own steps post the comments, the verdict status and the reactions. Assay's hooks
 block Assay's posting commands (`assay ci publish`, `assay pr post`, …), `gh` writes and `assay pr discussion` for the
 Claude run, but Claude still runs with a write-capable `GH_TOKEN` in its environment, so treat the run as able to make
 network calls with it. By default only collaborators' comment text reaches Claude (`discussion-authors`): a comment
@@ -162,12 +162,13 @@ A pull request gets two checks, each answering its own question:
 | Check | Question | Result |
 |---|---|---|
 | **Assay PR check** (the job) | did the check run? | green whenever it ran, even when it could not complete |
-| **Assay verdict** | is the pull request OK? | ✅ "Ready — no QA needed", ⚪ neutral "Ready with concerns", ❌ "Needs QA or changes", ⚪ neutral "Outdated — comment /assay review" after a push; absent when the check could not complete |
+| **Assay verdict** (a commit status) | is the pull request OK? | ✅ "Ready — no QA needed", ✅ "Ready with concerns — see the review comment", ❌ "Needs QA or changes", 🟡 pending "Outdated — comment /assay review" after a push; absent when the check could not complete |
 
 Neither blocks a merge: GitHub blocks only on checks a repository marks as required in its branch protection, and
 Assay never does. A team that wants "Needs QA or changes" to block can add **Assay verdict** to its required checks.
-The verdict check needs `checks: write` in the workflow permissions; without it the comment is still posted and the
-job shows the warning "Assay verdict check skipped".
+The verdict is a commit status, not a check run: a commit status always shows as its own line in the pull request's
+checks, however many workflow runs the commit has. It needs `statuses: write` in the workflow permissions; without it
+the comment is still posted and the job shows the warning "Assay verdict status skipped".
 
 Notes:
 

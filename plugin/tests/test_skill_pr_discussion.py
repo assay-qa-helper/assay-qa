@@ -1,5 +1,6 @@
 """PR check skill text: the compact shared comment template, stable finding IDs, statuses and trust from the
 discussion, open questions in their own comment."""
+import re
 from pathlib import Path
 
 PLUGIN = Path(__file__).resolve().parents[1]
@@ -64,9 +65,18 @@ def test_template_has_no_tables():
     assert "**No tables.**" in _template()
 
 
+def test_template_never_writes_a_hash_before_a_number():
+    # GitHub autolinks "#1" to issue 1: only the rule that warns about it may show the pattern
+    text = _template()
+    rule_start = text.index("- **Never write `#` followed by a number.**")
+    rule = text[rule_start:text.index("- **Names, not codes.**")]
+    assert "`#`" in rule
+    assert not re.search(r"#[0-9n]", text.replace(rule, ""))
+
+
 def test_template_names_findings_and_numbers_them_in_bold():
     rules = _template().split("\n---\n", 1)[0]
-    for name in ("Criterion #n", "Defect #n", "Risk #n", "Flag gap #n", "Test #n", "Root cause #n", "Question #n"):
+    for name in ("Criterion n", "Defect n", "Risk n", "Flag gap n", "Test n", "Root cause n", "Question n"):
         assert name in rules, name
     assert "never as a Markdown numbered list" in rules
     visible, _ = _visible_and_details()
@@ -89,7 +99,7 @@ def test_template_visible_sections_in_order():
     assert positions == sorted(positions)
     assert "Not covered:" not in _template()
     missing = _section(visible, "### Missing tests")
-    assert "Up to 5: one line" in missing and "#1 unpin · #4 pin limit" in missing
+    assert "Up to 5: one line" in missing and "**1.** unpin · **4.** pin limit" in missing
     assert "only `medium` and `high`" in _section(visible, "### Regression risk")
     assert "`partial`, `differs`, `not found` or `unclear" in _section(visible, "### Not met")
 
@@ -180,7 +190,7 @@ def test_since_the_last_review_lists_changed_statuses_only():
     assert "whose status now differs from its last status" in pr
     assert "whose status now differs from its last status" in since
     assert "findings new this run are not listed" in pr and "findings new this run are not listed" in since
-    assert '`- Defect #2 → [resolved](comment URL) by @login: "{short deciding quote}"`' in since
+    assert '`- Defect 2 → [resolved](comment URL) by @login: "{short deciding quote}"`' in since
     assert "last status is display context only" in pr and "never resolves anything" in pr
 
 
