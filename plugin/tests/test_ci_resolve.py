@@ -125,9 +125,9 @@ def test_quote_of_our_review_triggers():
 
 
 def test_quote_of_our_questions_triggers_through_markdown():
-    body = "> **Q1** Should archived notes be exported as well?\n\nNo, never."
+    body = "> **Question #1** Should archived notes be exported as well?\n\nNo, never."
     assert Api().resolve(comment_event(body), "issue_comment")["mode"] == "review"
-    plain = "> Q1 Should archived notes be exported as well?\n\nNo."
+    plain = "> Question #1 Should archived notes be exported as well?\n\nNo."
     assert Api().resolve(comment_event(plain), "issue_comment")["mode"] == "review"
 
 

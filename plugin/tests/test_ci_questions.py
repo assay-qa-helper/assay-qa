@@ -37,8 +37,8 @@ def test_questions_comment_created_with_one_line_per_question(svc, pr_session, t
     review_body, questions_body = posts[0][2], posts[1][2]
     assert MARKER in review_body and QMARKER not in review_body
     assert questions_body.startswith("### Assay — open questions\n")
-    assert "**Q1** Is the limit 50 or 100?" in questions_body
-    assert "**Q3** Who may unpin? Only admins?" in questions_body
+    assert "**Question #1** Is the limit 50 or 100?" in questions_body
+    assert "**Question #3** Who may unpin? Only admins?" in questions_body
     assert "Reply here and include assay: to re-check." in questions_body
     assert questions_body.rstrip().endswith(QMARKER)
     assert MARKER not in questions_body and "assay:findings" not in questions_body
@@ -51,7 +51,7 @@ def test_questions_comment_edited_in_place(svc, pr_session, tmp_path):
     ci.publish(svc, state(), TOKEN, tmp_path, transport=httpx.MockTransport(fake))
     patches = _bodies(fake, "PATCH")
     assert [p for _, p, _ in patches] == ["/repos/o/app/issues/comments/3", "/repos/o/app/issues/comments/4"]
-    assert "**Q1** Is the limit 50 or 100?" in patches[1][2]
+    assert "**Question #1** Is the limit 50 or 100?" in patches[1][2]
     assert not _bodies(fake, "POST")
 
 
@@ -110,6 +110,13 @@ def test_compact_review_verdict_check_summary_is_the_tally(svc, pr_session, tmp_
 def test_parse_questions_round_trips():
     assert ci.parse_questions(ci.render_questions(QUESTIONS[:1])) == [{"id": "Q1", "text": "Is the limit 50 or 100?"}]
     assert ci.parse_questions("### Assay — open questions\n✅ All questions answered.\n" + QMARKER) == []
+
+
+def test_questions_are_named_and_old_comments_still_parse():
+    body = ci.render_questions([{"id": "Q3", "text": "Who unpins?"}])
+    assert "**Question #3** Who unpins?" in body and "**Q3**" not in body
+    old = "### Assay — open questions\n\n**Q1** Limit 50 or 100?\n\n**Q2** Who unpins?\n\n" + QMARKER
+    assert ci.parse_questions(old) == [{"id": "Q1", "text": "Limit 50 or 100?"}, {"id": "Q2", "text": "Who unpins?"}]
 
 
 def test_outdated_ignores_the_questions_comment():
