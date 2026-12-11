@@ -642,3 +642,33 @@ def resolve(event: dict, event_name: str, token: str | None = None, api_key: boo
     if pull["draft"]:
         return skip("draft pull request")
     return review()
+
+
+def stop_local_database(wait_s: float = 30.0) -> dict:
+    """Stop the throwaway PostgreSQL this run started under ASSAY_HOME, if it is still running.
+
+    On GitHub's hosted runners the machine is discarded after the job, so a left-over server never mattered; on a
+    self-hosted runner it would keep running after every job. A fast shutdown (SIGINT) ends it cleanly."""
+    import signal
+    import time
+
+    try:
+        from pgserver.utils import PostmasterInfo
+    except ImportError:
+        return {"stopped": False, "reason": "pgserver is not installed"}
+    info = PostmasterInfo.read_from_pgdata(paths.pg_dir())
+    if info is None or not info.is_running():
+        return {"stopped": False, "reason": "no local database is running"}
+    try:
+        os.kill(info.pid, signal.SIGINT)
+    except ProcessLookupError:
+        return {"stopped": False, "reason": "no local database is running"}
+    deadline = time.monotonic() + wait_s
+    while time.monotonic() < deadline:
+        try:
+            os.kill(info.pid, 0)
+        except ProcessLookupError:
+            return {"stopped": True, "pid": info.pid}
+        time.sleep(0.2)
+    return {"stopped": False, "pid": info.pid, "reason": f"still running after {wait_s:.0f}s"}
+

@@ -188,7 +188,11 @@ runs:
       if: steps.resolve.outputs.mode == 'review' && steps.checkout.outputs.available != 'false'
       continue-on-error: true
       shell: bash
-      run: npm i -g @anthropic-ai/claude-code@2.1.341
+      # Into the job's temporary folder, not a global install: works without admin rights on a self-hosted
+      # runner and leaves nothing behind on it.
+      run: |
+        npm i --prefix "$RUNNER_TEMP/claude-code" --no-fund --no-audit @anthropic-ai/claude-code@2.1.341
+        echo "$RUNNER_TEMP/claude-code/node_modules/.bin" >> "$GITHUB_PATH"
 
     - name: Prepare Assay
       id: prepare
@@ -303,3 +307,13 @@ runs:
         name: assay-pr-check-${{ github.job }}-${{ github.run_attempt }}
         path: ${{ runner.temp }}/assay-out
         if-no-files-found: ignore
+
+    # Self-hosted runners outlive the job: stop the throwaway database this run may have started, even when the run
+    # failed or was cancelled. On GitHub's hosted runners it is a no-op.
+    - name: Stop Assay's local database
+      if: always() && steps.resolve.outputs.mode == 'review'
+      continue-on-error: true
+      shell: bash
+      env:
+        ASSAY_HOME: ${{ runner.temp }}/assay-home
+      run: assay ci cleanup || true

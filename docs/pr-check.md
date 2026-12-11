@@ -170,11 +170,42 @@ The verdict is a commit status, not a check run: a commit status always shows as
 checks, however many workflow runs the commit has. It needs `statuses: write` in the workflow permissions; without it
 the comment is still posted and the job shows the warning "Assay verdict status skipped".
 
+## Self-hosted runners
+
+GitHub's hosted runners reach only what is on the public internet. When your tracker (for example Jira Data Center
+behind a VPN), your shared Assay database or your test environment is reachable only inside your network, run the job
+on a [self-hosted runner](https://docs.github.com/actions/hosting-your-own-runners) there instead:
+
+```yaml
+jobs:
+  assay:
+    runs-on: [self-hosted, linux]
+    # … the rest of the job as above; database-url and tracker-url may now be internal addresses
+```
+
+The runner needs:
+
+- **Linux** with bash, git and a GNU `timeout`.
+- **Outbound access** to `github.com` and `api.github.com`, to `api.anthropic.com` (Claude), and — for the installs —
+  to PyPI and the npm registry. Behind a proxy, set `HTTPS_PROXY` (and `NO_PROXY` for your internal hosts) on the
+  runner; with internal mirrors, set `PIP_INDEX_URL` and `NPM_CONFIG_REGISTRY`.
+- **Access to your internal services**: the tracker, the shared Assay database (`database-url`) and, if the review
+  should read them, the test environments.
+
+The action leaves nothing behind on the machine: Python, Node and Claude Code are installed into the job's tool cache
+and temporary folder (no global installs, no admin rights needed), and a final step always stops the throwaway
+database a run may have started, even when the run failed or was cancelled.
+
+**Security:** GitHub advises against self-hosted runners for **public** repositories, because a pull request from a fork
+could run code on your machine. Assay skips fork pull requests, but the job itself still starts on the runner. Use
+self-hosted runners with private repositories, or require approval for workflow runs from fork pull requests in the
+repository's Actions settings.
+
 Notes:
 
 - Pin the action to a release tag rather than `@main` once releases exist, so a new Assay version does not reach your
   pull requests unannounced.
-- Linux runners only; the action uses GNU `timeout`.
+- Linux runners only (hosted or [self-hosted](#self-hosted-runners)); the action uses GNU `timeout`.
 - Keep the `concurrency` block in your workflow, on the job (not at the workflow level): an action cannot set it, and
   it cancels a superseded run of the same kind. A workflow-level block is evaluated before the job `if`, so any
   comment ("LGTM") would cancel a running paid review.
