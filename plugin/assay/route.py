@@ -53,7 +53,7 @@ MODE_BY_INTENT = {"groom": "grooming", "analyse": "analysis", "reanalyse": "anal
 
 
 def _find_keys(text: str) -> list[str]:
-    """Assay keys and the active tracker's keys, in text order, without duplicates."""
+    """Assay keys and the active tracker's keys, in text order (repeats kept)."""
     found = [(m.start(), m.group()) for m in _ASSAY_KEY.finditer(text)]
     try:
         from assay.trackers import active
@@ -64,8 +64,10 @@ def _find_keys(text: str) -> list[str]:
 
         found += [(m.start, m.key) for m in DEFAULT_KEYS.find(text, KeyContext(kind="prompt"))]
     keys: list[str] = []
-    for _, key in sorted(found, key=lambda f: f[0]):
-        if key not in keys:
+    seen: set[int] = set()
+    for start, key in sorted(found, key=lambda f: f[0]):
+        if start not in seen:  # one occurrence found by both sources; repeated keys stay
+            seen.add(start)
             keys.append(key)
     return keys
 

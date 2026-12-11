@@ -196,7 +196,9 @@ def fake_tracker_hash_keys(qa_home, fake_tracker_hash_keys_format):
     trackers.register(trackers.TrackerType(
         name="faketr", label="Fake", default_token_alias="faketr", default_base_url=None, needs_email=False,
         mcp_hints=(), keys=fake_tracker_hash_keys_format, make_connector=lambda settings, token: None, api=False))
-    config.set_value("active_project", "ACME")
-    active.remember("ACME", "faketr")
-    yield fake_tracker_hash_keys_format
-    trackers.unregister("faketr")
+    try:
+        config.set_value("active_project", "ACME")
+        active.remember("ACME", "faketr")
+        yield fake_tracker_hash_keys_format
+    finally:
+        trackers.unregister("faketr")
