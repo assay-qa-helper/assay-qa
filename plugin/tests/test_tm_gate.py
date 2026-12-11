@@ -1,0 +1,187 @@
+"""The publish operation and the gate: test-management writes only after the user's yes, fail closed."""
+import json
+import re
+import time
+from pathlib import Path
+
+import pytest
+
+from assay import hooks, integrations, plugin_config
+from assay.tm import operation
+
+POLICY = hooks.load_policy()
+SUB = {"agent_id": "a1", "agent_type": "general-purpose"}
+XRAY_WRITE = "mcp__plugin_xray-cloud_xray__create_test"
+XRAY_READ = "mcp__plugin_xray-cloud_xray__get_test"
+FROZEN = Path(__file__).parent / "fixtures" / "xray_cloud_plugin_tools.txt"
+
+
+def call(tool, **extra):
+    return {"tool_name": tool, "tool_input": {"summary": "x"}, **extra}
+
+
+def decide(payload):
+    def factory():
+        raise AssertionError("the publish gate needs no database")
+    return hooks.pre_tool_use(payload, POLICY, factory)
+
+
+def bash(cmd, **extra):
+    return {"tool_name": "Bash", "tool_input": {"command": cmd}, **extra}
+
+
+def test_tm_write_denied_without_operation():
+    d = decide(call(XRAY_WRITE))
+    assert not d.allow and "assay tm approve" in d.message and XRAY_WRITE in d.message
+    operation.open("publish ACME-T1")
+    operation.close()
+    assert not decide(call(XRAY_WRITE)).allow
+
+
+def test_tm_write_allowed_in_open_operation():
+    operation.open("publish ACME-T1")
+    assert decide(call(XRAY_WRITE)).allow
+    assert decide(call("mcp__plugin_xray-cloud_xray__delete_test")).allow  # in scope once the user said yes
+
+
+def test_operation_expires(monkeypatch):
+    op = operation.open("publish", minutes=30)
+    assert operation.current()["scope"] == "publish"
+    real = time.time
+    monkeypatch.setattr(time, "time", lambda: real() + 31 * 60)
+    assert operation.current() is None
+    assert not decide(call(XRAY_WRITE)).allow
+    assert op["expires_at"] - op["opened_at"] == 30 * 60
+
+
+def test_corrupt_state_counts_as_closed():
+    f = operation.state_file()
+    f.parent.mkdir(parents=True, exist_ok=True)
+    for text in ("{not json", "[]", "{}", json.dumps({"scope": "x", "expires_at": "soon"}),
+                 json.dumps({"scope": "x", "expires_at": True})):
+        f.write_text(text)
+        assert operation.current() is None, text
+        assert not decide(call(XRAY_WRITE)).allow, text
+
+
+def test_tm_done_closes(run_cli):
+    out = run_cli("tm", "approve", "--scope", "publish ACME-T1")
+    assert out["scope"] == "publish ACME-T1" and out["open"] is True
+    assert decide(call(XRAY_WRITE)).allow
+    status = run_cli("tm", "status")
+    assert status["open"] is True and status["scope"] == "publish ACME-T1" and status["minutes_left"] > 0
+    assert run_cli("tm", "done")["was_open"] is True
+    assert run_cli("tm", "status")["open"] is False
+    assert operation.current() is None
+    assert not decide(call(XRAY_WRITE)).allow
+
+
+def test_tm_approve_needs_a_scope(run_cli):
+    run_cli("tm", "approve", ok=False)
+    run_cli("tm", "approve", "--scope", "x", "--minutes", "0", ok=False)
+    assert operation.current() is None
+
+
+def test_read_tools_always_allowed():
+    assert decide(call(XRAY_READ)).allow
+    for name in ("search_tests", "get_test_runs", "list_folders"):
+        assert decide(call(f"mcp__plugin_xray-cloud_xray__{name}")).allow
+    assert decide(call("mcp__xray-cloud__get_test", **SUB)).allow  # reads for subagents too
+
+
+def test_every_frozen_xray_tool_is_a_read_or_gated():
+    names = [n.strip() for n in FROZEN.read_text().split() if n.strip()]
+    reads = set(next(s for s in integrations.servers("test_management", "xray-cloud")
+                     if s["id"] == "xray-cloud-plugin")["read_tools"])
+    assert reads <= set(names)
+    for n in names:
+        allowed = decide(call(f"mcp__plugin_xray-cloud_xray__{n}")).allow
+        assert allowed == (n in reads), n
+
+
+def test_unmapped_and_other_write_tools_are_gated():
+    # not in any map, and a tool nobody has heard of: a tool is a read only when the allow-list says so
+    for n in ("brand_new_tool", "set_preferences", "export_cucumber_features", "get_something_unlisted"):
+        assert not decide(call(f"mcp__plugin_xray-cloud_xray__{n}")).allow, n
+
+
+def test_unrelated_mcp_and_builtin_tools_not_gated():
+    for t in ("mcp__playwright__browser_click", "mcp__plugin_context-mode_context-mode__ctx_search", "Read", "Bash",
+              "mcp__youtrack__get_issue", "mcp__plugin_atlassian_atlassian__search"):
+        assert decide(call(t)).allow, t
+
+
+def test_other_catalog_servers_by_name_are_gated():
+    for t in ("mcp__testrail__add_case", "mcp__plugin_testrail_testrail__add_case", "mcp__allure-testops__create_test_case",
+              "mcp__lucius-mcp__create_test_case", "mcp__xray__create_test"):
+        assert not decide(call(t)).allow, t
+
+
+def test_configured_server_with_a_chosen_name_is_recognised(monkeypatch):
+    monkeypatch.setattr(plugin_config, "_mcp_servers", lambda: [("my-tcm", "https://mcp.testrail.example/mcp")])
+    assert not decide(call("mcp__my-tcm__add_case")).allow
+
+
+def test_custom_server_write_tools_gated(monkeypatch):
+    mapping = {"create_test": "make_case", "update_test": "change_case"}
+    integrations.save_custom("test_management", "acme", "acme-tcm", mapping, read_tools=["get_case"])
+    assert not decide(call("mcp__acme-tcm__make_case")).allow
+    assert not decide(call("mcp__acme-tcm__delete_everything")).allow  # not on the allow-list
+    assert not decide(call("mcp__plugin_acme_acme-tcm__make_case")).allow
+    assert decide(call("mcp__acme-tcm__get_case")).allow
+    assert decide(call("mcp__acme-other__make_case")).allow  # a different, unrecognised server
+    operation.open("publish")
+    assert decide(call("mcp__acme-tcm__make_case")).allow
+
+
+def test_unreadable_catalog_denies_a_test_management_looking_tool(monkeypatch):
+    def boom(*a, **k):
+        raise RuntimeError("catalog broken")
+    monkeypatch.setattr(integrations, "tools", boom)
+    assert not decide(call(XRAY_WRITE)).allow
+    assert not decide(call(XRAY_READ)).allow  # no allow-list to trust
+    assert decide(call("mcp__playwright__browser_click")).allow
+
+
+def test_unreadable_custom_config_still_gates_recognised_servers(monkeypatch):
+    def boom(*a, **k):
+        raise RuntimeError("config broken")
+    monkeypatch.setattr(integrations, "custom", boom)
+    assert not decide(call(XRAY_WRITE)).allow
+
+
+def test_subagent_cannot_open_publish_operation():
+    for cmd in ('assay tm approve --scope "publish all"', '"${CLAUDE_PLUGIN_ROOT}/bin/assay" tm approve --scope x',
+                "python -m assay tm approve --scope x"):
+        assert not decide(bash(cmd, **SUB)).allow, cmd
+    assert decide(bash('assay tm approve --scope "publish"')).allow  # the main session may
+    assert decide(bash("assay tm status", **SUB)).allow
+
+
+def test_subagent_cannot_write_to_test_management_even_in_an_open_operation():
+    operation.open("publish")
+    assert not decide(call(XRAY_WRITE, **SUB)).allow
+    assert decide(call(XRAY_READ, **SUB)).allow
+
+
+def test_ci_claude_cannot_open_publish_operation(monkeypatch):
+    monkeypatch.setenv("ASSAY_CI", "1")
+    d = decide(bash('assay tm approve --scope "publish"'))
+    assert not d.allow and "profile=main" in d.message
+
+
+def test_hook_entry_sees_mcp_tool_calls():
+    hooks_json = json.loads((Path(hooks.__file__).parent.parent / "hooks" / "hooks.json").read_text())
+    matcher = hooks_json["hooks"]["PreToolUse"][0]["matcher"]
+    assert matcher in ("", "*") or re.fullmatch(matcher, XRAY_WRITE)
+    assert "pre-tool-use" in hooks_json["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+
+
+def test_hook_cli_denies_with_exit_2(tmp_path):
+    import subprocess
+    import sys
+
+    env = {**__import__("os").environ, "ASSAY_HOME": str(tmp_path / "h")}
+    p = subprocess.run([sys.executable, "-m", "assay", "hook", "pre-tool-use"], input=json.dumps(call(XRAY_WRITE)),
+                       capture_output=True, text=True, env=env, cwd=str(Path(hooks.__file__).parent.parent))
+    assert p.returncode == 2 and "assay tm approve" in p.stderr

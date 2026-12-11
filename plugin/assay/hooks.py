@@ -504,6 +504,27 @@ def _log_implicit_phase(payload: dict, context: dict | None, get_svc: Callable[[
         return
 
 
+def _tm_gate(tool: str, profile: str) -> str | None:
+    """The publish gate: a tool of a test-management MCP server that is not on its read allow-list is a write, and
+    is refused unless the main session has a publish operation open (assay tm approve, after the user's yes).
+    Subagents never write there, open operation or not. A failure to decide refuses the call."""
+    try:
+        from assay.tm import operation
+
+        gated, _why = operation.classify(tool)
+        if not gated:
+            return None
+        if profile != "main":
+            return (f"Writing to {tool} is reserved for the main session: return the request to it; it runs "
+                    "assay tm approve after the user said yes.")
+        if operation.current() is not None:
+            return None
+    except Exception as exc:
+        return f"Writing to {tool} needs your approval first (the publish gate could not be checked: {exc})."
+    return (f"Writing to {tool} needs your approval first: the main session runs assay tm approve after you "
+            "said yes.")
+
+
 def pre_tool_use(payload: dict, policy: dict, backend_factory: Callable[[], Any],
                  rail_factory: Callable[[], Any] | None = None) -> Decision:
     tool = str(payload.get("tool_name") or "")
@@ -531,9 +552,13 @@ def pre_tool_use(payload: dict, policy: dict, backend_factory: Callable[[], Any]
             return deny(denied)
     if _matches(names, rules["deny_tools"]):
         return deny(f"this tool is not available to the {profile} agent; return the request to the main session.")
+    if tool.startswith("mcp__"):
+        refused = _tm_gate(tool, profile)
+        if refused:
+            return deny(refused)
     if tool == "Bash":
         command = str(_tool_input(payload).get("command") or "")
-        run_id = (context or {}).get("agent_run_id") if profile != "main" else None
+        run_id =(context or {}).get("agent_run_id") if profile != "main" else None
         if run_id and PHASE_CMD.search(command) and "--agent-run" not in command:
             # without it the phase would be logged as the user's own person, not this agent run
             return deny(f"log your phase with --agent-run {run_id} (assay session phase KEY PHASE --agent-run {run_id}).")

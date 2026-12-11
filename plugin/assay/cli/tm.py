@@ -44,3 +44,37 @@ def results_cmd(args):
          args=[PROJECT_ARG, arg("--tool"), arg("--kind", choices=_KINDS), arg("--assay", help="the Assay key")])
 def links(args):
     return {"links": backend().tm_links(project_key(args), args.tool, args.kind, args.assay)}
+
+
+def _status(op):
+    if op is None:
+        return {"open": False}
+    import time
+
+    return {"open": True, "scope": op["scope"], "expires_at": op["expires_at"],
+            "minutes_left": max(0, int((op["expires_at"] - time.time()) // 60))}
+
+
+@command("tm", "approve", help="Open the publish operation: writes to a test-management MCP server are allowed for "
+                               "30 minutes (or until `assay tm done`). Main session only, after the user said yes",
+         args=[arg("--scope", required=True, help="what the user approved publishing"),
+               arg("--minutes", type=int, default=30, help="how long it stays open (default 30)")])
+def approve(args):
+    from assay.tm import operation
+
+    operation.open(args.scope, args.minutes)
+    return _status(operation.current())
+
+
+@command("tm", "done", help="Close the publish operation")
+def done(args):
+    from assay.tm import operation
+
+    return {"open": False, "was_open": operation.close()}
+
+
+@command("tm", "status", help="Is a publish operation open, for what, and for how long")
+def status(args):
+    from assay.tm import operation
+
+    return _status(operation.current())
