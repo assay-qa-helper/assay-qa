@@ -53,10 +53,10 @@ def test_publish_warns_when_the_check_could_not_complete():
     assert "::warning::Assay PR check could not complete" in run
 
 
-def test_publish_warns_when_the_verdict_check_was_skipped():
+def test_publish_warns_when_the_verdict_status_was_skipped():
     run = step_by_id("publish")["run"]
     assert '"verdict_check": *"skipped' in run
-    assert "::warning::Assay verdict check skipped" in run and "checks: write" in run
+    assert "::warning::Assay verdict status skipped" in run and "statuses: write" in run
 
 
 def test_no_composite_step_has_timeout_minutes():
@@ -256,8 +256,7 @@ def test_prompt_mentions_no_posting():
 def test_readme_pr_check_section_states_requirements_and_ci_hint(monkeypatch):
     from assay.storage.db import Database
 
-    readme = (ROOT / "README.md").read_text()
-    section = readme.split("## PR check in CI", 1)[1].split("\n## ", 1)[0]
+    section = (ROOT / "docs" / "pr-check.md").read_text()
     assert "Only `anthropic-api-key` is required by the action itself" in section
     assert "`project` and `tracker-url`" in section and "prepare step fails" in section
     assert "needed for API access" in section

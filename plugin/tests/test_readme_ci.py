@@ -8,8 +8,8 @@ ACTION = ROOT / ".github/actions/pr-check/action.yml"
 
 
 def section():
-    readme = (ROOT / "README.md").read_text()
-    return readme.split("## PR check in CI", 1)[1].split("\n## ", 1)[0]
+    """The PR check page (moved out of the README into docs/)."""
+    return (ROOT / "docs" / "pr-check.md").read_text()
 
 
 def table_row(text, name):
@@ -57,7 +57,7 @@ def test_on_reply_values_and_token():
 
 def test_workflow_permissions_and_concurrency():
     text = section()
-    for needle in ("issues: write", "checks: write", "concurrency:", "cancel-in-progress: true",
+    for needle in ("issues: write", "statuses: write", "concurrency:", "cancel-in-progress: true",
                    "github.event.pull_request.number || github.event.issue.number"):
         assert needle in text
 
@@ -113,7 +113,7 @@ def check_workflow(wf):
     assert on["issue_comment"]["types"] == ["created"]
     assert on["pull_request_review_comment"]["types"] == ["created"]
     assert on["pull_request_review"]["types"] == ["submitted"]
-    assert wf["permissions"] == {"contents": "read", "pull-requests": "write", "checks": "write",
+    assert wf["permissions"] == {"contents": "read", "pull-requests": "write", "statuses": "write",
                                  "issues": "write"}
     assert "concurrency" not in wf
     job = wf["jobs"]["assay"]

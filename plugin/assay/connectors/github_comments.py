@@ -64,3 +64,12 @@ class GitHubComments(GitHubAPI):
             "name": name, "head_sha": sha, "status": "completed", "conclusion": conclusion,
             "output": {"title": title, "summary": summary}})
         return response.status_code < 400
+
+    def commit_status(self, sha: str, state: str, context: str, description: str, target_url: str | None = None) -> bool:
+        """Set a commit status on `sha` (state: success | failure | pending | error). Shown as its own line in the pull
+        request's checks, whatever the workflow runs on the commit. False when the token may not (403/404)."""
+        body = {"state": state, "context": context, "description": description[:140]}
+        if target_url and target_url.startswith("https://"):
+            body["target_url"] = target_url
+        response = self._send("POST", f"/repos/{self.repo}/statuses/{sha}", allow=(403, 404), json=body)
+        return response.status_code < 400

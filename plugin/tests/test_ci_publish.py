@@ -22,7 +22,7 @@ class Fake:
         self.status = status
         self.login = login  # the token's login for GET /user (a PAT); None: GET /user answers `user_status`
         self.user_status = user_status
-        self.check_status = check_status  # POST /check-runs answer (403: no `checks: write` permission)
+        self.check_status = check_status  # POST /statuses/<sha> answer (403: no `statuses: write` permission)
         self.calls = []
 
     def __call__(self, request: httpx.Request):
@@ -34,10 +34,10 @@ class Fake:
             return httpx.Response(self.user_status, json={"message": "Resource not accessible by integration"})
         if self.status:
             return httpx.Response(self.status, json={"message": "nope"})
-        if request.method == "POST" and request.url.path.endswith("/check-runs"):
+        if request.method == "POST" and "/statuses/" in request.url.path:
             if self.check_status >= 400:
                 return httpx.Response(self.check_status, json={"message": "Resource not accessible by integration"})
-            return httpx.Response(201, json={"html_url": "https://github.com/o/app/runs/1"})
+            return httpx.Response(201, json={"state": "success"})
         if request.method == "GET":
             page = int(request.url.params.get("page", "1"))
             headers = {}
@@ -292,7 +292,7 @@ def test_outputs_written(svc, pr_session, tmp_path):
     assert (tmp_path / "out" / "pr-check.md").read_text() == json.loads(fake.writes[0][2])["body"]
 
 
-# --- the "Assay verdict" check run -------------------------------------------------------------------------------------
+# --- the "Assay verdict" commit status ---------------------------------------------------------------------------------
 
 REVIEW = "## Assay PR check: {v}\n\nThree of the seven criteria are not met.\n\n### Acceptance criteria\n| # |\n"
 
@@ -303,66 +303,73 @@ def save_verdict(svc, pr_session, verdict):
     return art
 
 
-def check_runs(fake):
-    return [json.loads(body) for method, path, body in fake.calls if method == "POST" and path.endswith("/check-runs")]
+def statuses(fake):
+    return [json.loads(body) for method, path, body in fake.calls if method == "POST" and "/statuses/" in path]
 
 
-@pytest.mark.parametrize("verdict,conclusion", [
-    ("Ready — no QA needed", "success"),
-    ("Ready with concerns", "neutral"),
-    ("Needs QA or changes", "failure"),
-    ("needs qa or changes", "failure"),
+@pytest.mark.parametrize("verdict,state_,description", [
+    ("Ready — no QA needed", "success", "Ready — no QA needed"),
+    ("Ready with concerns", "success", "Ready with concerns — see the review comment"),
+    ("Needs QA or changes", "failure", "Needs QA or changes"),
+    ("needs qa or changes", "failure", "Needs QA or changes"),
 ])
-def test_verdict_check_run_conclusion(svc, pr_session, tmp_path, verdict, conclusion):
+def test_verdict_status_state(svc, pr_session, tmp_path, verdict, state_, description):
     save_verdict(svc, pr_session, verdict)
     fake = Fake()
     result = ci.publish(svc, state(), TOKEN, tmp_path, transport=httpx.MockTransport(fake))
-    [run] = check_runs(fake)
-    assert run["name"] == "Assay verdict" and run["head_sha"] == "abcdef1234567890"
-    assert run["status"] == "completed" and run["conclusion"] == conclusion
-    assert run["output"]["title"] == verdict
-    assert "Three of the seven criteria are not met." in run["output"]["summary"]
-    assert "https://github.com/o/app/pull/7#issuecomment-new" in run["output"]["summary"]
-    assert result["verdict_check"] == conclusion
+    [status] = statuses(fake)
+    assert status["context"] == "Assay verdict" and status["state"] == state_
+    assert status["description"] == description
+    assert [p for m, p, _ in fake.writes if "/statuses/" in p] == ["/repos/o/app/statuses/abcdef1234567890"]
+    assert result["verdict_check"] == state_
 
 
-def test_verdict_check_posted_after_the_comment(svc, pr_session, tmp_path):
+def test_verdict_status_links_to_the_review_comment_and_fits_the_description_limit(svc, pr_session, tmp_path):
+    save_verdict(svc, pr_session, "Ready with concerns")
+    fake = Fake()
+    ci.publish(svc, state(), TOKEN, tmp_path, transport=httpx.MockTransport(fake))
+    [status] = statuses(fake)
+    assert status["target_url"] == "https://github.com/o/app/pull/7#issuecomment-new"
+    assert 0 < len(status["description"]) <= 140
+
+
+def test_verdict_status_posted_after_the_comment(svc, pr_session, tmp_path):
     save_verdict(svc, pr_session, "Needs QA or changes")
     fake = Fake()
     ci.publish(svc, state(), TOKEN, tmp_path, transport=httpx.MockTransport(fake))
-    assert [p.rsplit("/", 1)[1] for m, p, _ in fake.writes] == ["comments", "check-runs"]
+    assert [p.rsplit("/", 1)[1] for m, p, _ in fake.writes] == ["comments", "abcdef1234567890"]
 
 
 def test_no_verdict_check_when_the_review_could_not_complete(svc, project, tmp_path):
     fake = Fake()
     result = ci.publish(svc, state(), TOKEN, tmp_path, failure="Claude timed out", transport=httpx.MockTransport(fake))
-    assert check_runs(fake) == [] and result["verdict_check"] is None
+    assert statuses(fake) == [] and result["verdict_check"] is None
 
 
 def test_no_verdict_check_in_failed_mode(tmp_path):
     fake = Fake()
     result = ci.publish(None, state(mode="failed", reason="project is not set"), TOKEN, tmp_path,
                         transport=httpx.MockTransport(fake))
-    assert check_runs(fake) == [] and result["verdict_check"] is None
+    assert statuses(fake) == [] and result["verdict_check"] is None
 
 
 def test_unrecognised_verdict_gets_no_check(svc, pr_session, tmp_path):
     save_verdict(svc, pr_session, "Probably fine")
     fake = Fake()
     result = ci.publish(svc, state(), TOKEN, tmp_path, transport=httpx.MockTransport(fake))
-    assert check_runs(fake) == [] and result["verdict_check"] is None
+    assert statuses(fake) == [] and result["verdict_check"] is None
 
 
 @pytest.mark.parametrize("status", [403, 404])
-def test_missing_checks_permission_skips_the_check_but_keeps_the_comment(svc, pr_session, tmp_path, status):
+def test_missing_statuses_permission_skips_the_status_but_keeps_the_comment(svc, pr_session, tmp_path, status):
     save_verdict(svc, pr_session, "Needs QA or changes")
     fake = Fake(check_status=status)
     result = ci.publish(svc, state(), TOKEN, tmp_path, transport=httpx.MockTransport(fake))
     assert result["url"].endswith("issuecomment-new") and result["completed"] is True
-    assert result["verdict_check"].startswith("skipped:") and "checks: write" in result["verdict_check"]
+    assert result["verdict_check"].startswith("skipped:") and "statuses: write" in result["verdict_check"]
 
 
-def test_verdict_check_error_names_no_token(svc, pr_session, tmp_path):
+def test_verdict_status_error_names_no_token(svc, pr_session, tmp_path):
     save_verdict(svc, pr_session, "Ready with concerns")
     fake = Fake(check_status=500)
     with pytest.raises(Unavailable) as err:

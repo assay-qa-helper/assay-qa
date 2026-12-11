@@ -1,0 +1,47 @@
+# Install
+
+Assay runs inside Claude Code on your machine. Setup takes a few minutes.
+
+## Prerequisites
+
+- **Claude Code.**
+- **Python 3.** Assay's database needs 3.11 or 3.12. When the machine has neither, setup installs uv and a Python 3.12
+  inside `~/.assay` by itself, changing nothing else.
+- **Node.js 20+** for the browser driver.
+
+## Install the plugin
+
+```
+/plugin marketplace add assay-qa-helper/assay-qa
+/plugin install assay@assay
+```
+
+Claude Code asks for:
+
+- your tracker (YouTrack or Jira), and whether Assay reaches it with a token or through the tracker's MCP server;
+- its URL and token, and your project;
+- your browser driver (Playwright MCP or Playwright CLI, whichever your company approves);
+- your test environments, as `name=url` pairs.
+
+On the next start Assay installs itself in the background: a private Python environment and a local PostgreSQL
+database (`pgserver`) under `~/.assay/`. Run `/assay:setup` to finish anything still missing, such as the browser
+driver install. Your install answers are kept, so it never asks for them again, even after a failed first install.
+
+If Claude Code already reaches your tracker through its MCP server (YouTrack's, or the Atlassian plugin for Jira),
+Assay uses that and needs no token. Change your answers with `/plugin configure assay@assay`.
+
+## Tokens and passwords
+
+Tokens stay on your machine, in `~/.assay/secrets.yml` (mode 0600), and never enter the chat or the database.
+
+To use your own PostgreSQL instead of the built-in one, enter its URL in the install form
+(`postgresql://user:password@host:5432/db`). Assay keeps the password in `secrets.yml`, not in its settings file. A URL
+without a password uses `PGPASSWORD` or `~/.pgpass`. More in [Your data](your-data.md).
+
+## Updating
+
+`/plugin marketplace update`, then `/plugin update assay@assay`. When a shared database is newer than your plugin,
+Assay refuses to work on it and tells you to update; when it is older, your plugin upgrades it and tells you once that
+teammates on older versions must update.
+
+Next: [Using Assay](using-assay.md) · [Integrations](integrations.md)

@@ -141,8 +141,8 @@ def test_pr_post_uses_the_reviewed_head_sha_from_data(svc, pr_session):
     ci.post_pr(svc, TOKEN, REPO, 7, art.key, transport=httpx.MockTransport(fake))
     body = posted_body(fake)
     assert ci.decode_findings(body)["sha"] == reviewed and body.endswith("<sub>Assay reviewed 1234567</sub>")
-    run = json.loads([w for w in fake.writes if w[1].endswith("/check-runs")][0][2])
-    assert run["head_sha"] == reviewed
+    status_writes = [w for w in fake.writes if "/statuses/" in w[1]]
+    assert [w[1] for w in status_writes] == [f"/repos/{REPO}/statuses/{reviewed}"]
     assert not any(p.endswith("/pulls/7") for _, p, _ in fake.calls)
 
 
@@ -154,24 +154,22 @@ def test_pr_post_without_data_head_sha_uses_the_pull_head(svc, pr_session):
     assert ci.decode_findings(posted_body(fake))["sha"] == HEAD
 
 
-# Minor: a laptop token that cannot create check runs.
+# Minor: a laptop token that cannot set commit statuses.
 
-def test_pr_post_on_a_laptop_explains_the_check_run_403(svc, pr_session, monkeypatch):
+def test_pr_post_on_a_laptop_explains_the_status_403(svc, pr_session, monkeypatch):
     art, _ = svc.save_artifact("ACME", session=pr_session.key, kind="pr_check", title="PR check o/app#7",
                                body_md="V.\n", data=DATA)
     monkeypatch.delenv("ASSAY_CI", raising=False)
     result = ci.post_pr(svc, TOKEN, REPO, 7, art.key, transport=httpx.MockTransport(PostFake(check_status=403)))
-    assert result["verdict_check"] == ("skipped: this token cannot create check runs (only GitHub App / workflow "
-                                       "tokens can)")
+    assert result["verdict_check"] == "skipped: this token may not set commit statuses on the repository"
     monkeypatch.setenv("ASSAY_CI", "1")
     result = ci.post_pr(svc, TOKEN, REPO, 7, art.key, transport=httpx.MockTransport(PostFake(check_status=403)))
-    assert result["verdict_check"] == "skipped: the workflow token lacks the checks: write permission"
+    assert result["verdict_check"] == "skipped: the workflow token lacks the statuses: write permission"
 
 
-def test_version_is_0_8_0():
+def test_version_matches_pyproject():
     from pathlib import Path
 
     import assay
 
-    assert assay.__version__ == "0.8.0"
-    assert 'version = "0.8.0"' in (Path(__file__).parents[1] / "pyproject.toml").read_text()
+    assert f'version = "{assay.__version__}"' in (Path(__file__).parents[1] / "pyproject.toml").read_text()
