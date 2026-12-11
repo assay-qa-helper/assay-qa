@@ -159,7 +159,7 @@ def test_pr_mode_data_has_findings_and_open_questions():
     assert '"findings": [{"id"' in pr
     for key in ('"kind"', '"summary"', '"status"', '"resolution"', '"by"', '"quote"', '"comment_url"'):
         assert key in pr, key
-    assert '"questions": [{"id": "Q1", "text"' in pr and "open ones only" in pr
+    assert '"questions": [{"id": "Q1", "text"' in pr and '"status": "answered", "answered_by"' in pr
     assert "do not count" in pr
 
 
@@ -172,7 +172,7 @@ def test_pr_mode_data_saves_the_reviewed_head_sha():
 
 def test_pr_mode_questions_are_a_separate_comment():
     pr = _pr_mode()
-    assert "separate comment" in pr and "Open questions asked last time" in pr
+    assert "separate comment" in pr and "Questions asked last time" in pr and "carry it forward" in pr
 
 
 def test_since_the_last_review_lists_changed_statuses_only():

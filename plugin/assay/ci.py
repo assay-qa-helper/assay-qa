@@ -162,10 +162,15 @@ def _prepare(env: Mapping[str, str], workspace: Path, repo: str, pr: int, head_s
 COMMENT_MARKER = "<!-- assay:pr-check -->"
 QUESTIONS_MARKER = "<!-- assay:pr-questions -->"
 QUESTIONS_HEADING = "### Assay — open questions"
+QUESTIONS_DONE_HEADING = "### Assay — questions"
 QUESTIONS_CLOSING = "Reply here and include assay: to re-check."
-QUESTIONS_ANSWERED = f"{QUESTIONS_HEADING}\n✅ All questions answered."
+QUESTIONS_ALL_ANSWERED = "✅ All questions answered."
+QUESTIONS_ANSWERED = f"{QUESTIONS_HEADING}\n{QUESTIONS_ALL_ANSWERED}"
 # "**Question #1** text" (current) or "**Q1** text" (comments posted by 0.8.0).
 QUESTION_LINE_RE = re.compile(r"^\*\*(?:Question #(?P<num>\d+)|(?P<id>Q\d+))\*\* (?P<text>.+)$", re.M)
+# "✅ ~~**Question #1** text~~ → [answered](url) by @login" — url and login optional.
+ANSWERED_LINE_RE = re.compile(r"^✅ ~~\*\*Question #(?P<num>\d+)\*\* (?P<text>.+?)~~ → "
+                              r"(?:\[answered\]\((?P<url>[^)\s]+)\)|answered)(?: by @(?P<by>[A-Za-z0-9-]+))?\s*$", re.M)
 
 
 def _defuse(text: str) -> str:
@@ -175,21 +180,54 @@ def _defuse(text: str) -> str:
     return text
 
 
+def _is_answered(q: dict) -> bool:
+    return str(q.get("status") or "open").strip().lower() == "answered"
+
+
+def _question_text(q: dict) -> str:
+    return _defuse(" ".join(str(q.get("text") or "").replace("~~", "").split()))
+
+
+def _answered_line(q: dict, num: str) -> str:
+    url = str(q.get("answer_url") or "").strip()
+    by = re.sub(r"[^A-Za-z0-9-]", "", str(q.get("answered_by") or "").lstrip("@"))
+    link = f"[answered]({url})" if re.fullmatch(r"https://\S+", url) else "answered"
+    return f"✅ ~~**Question #{num}** {_question_text(q)}~~ → {link}" + (f" by @{by}" if by else "")
+
+
 def render_questions(questions: list[dict]) -> str:
-    """The questions comment: one line per open question, then the closing line and the marker."""
-    lines = [QUESTIONS_HEADING, ""]
-    for q in questions:
+    """The questions comment: the open questions, then the answered ones ticked off with a link to the answer;
+    "All questions answered" once none is open. The closing line only while something is open."""
+    open_qs = [q for q in questions if not _is_answered(q)]
+    answered = [q for q in questions if _is_answered(q)]
+    lines = [QUESTIONS_HEADING if open_qs else QUESTIONS_DONE_HEADING, ""]
+    if not open_qs:
+        lines += [QUESTIONS_ALL_ANSWERED, ""]
+    for q in open_qs:
         num = re.sub(r"\D", "", str(q.get("id") or ""))
-        text = _defuse(" ".join(str(q.get("text") or "").split()))
-        lines.append(f"**Question #{num}** {text}" if num else f"**Question** {text}")
+        lines.append(f"**Question #{num}** {_question_text(q)}" if num else f"**Question** {_question_text(q)}")
         lines.append("")
-    return "\n".join(lines + [QUESTIONS_CLOSING, "", QUESTIONS_MARKER])
+    if answered:
+        lines += ["Answered:", ""]
+        for q in answered:
+            lines.append(_answered_line(q, re.sub(r"\D", "", str(q.get("id") or "")) or "?"))
+        lines.append("")
+    if open_qs:
+        lines += [QUESTIONS_CLOSING, ""]
+    return "\n".join(lines + [QUESTIONS_MARKER])
 
 
 def parse_questions(comment_body: str) -> list[dict]:
-    """[{"id", "text"}] from our questions comment (empty when all were answered)."""
+    """[{"id", "text"}] — the OPEN questions in our questions comment (empty when all were answered)."""
     return [{"id": m["id"] or f"Q{m['num']}", "text": m["text"].strip()}
             for m in QUESTION_LINE_RE.finditer(comment_body or "")]
+
+
+def parse_answered_questions(comment_body: str) -> list[dict]:
+    """[{"id", "text", "status": "answered", "answered_by", "answer_url"}] — the ticked-off questions."""
+    return [{"id": f"Q{m['num']}", "text": m["text"].strip(), "status": "answered",
+             "answered_by": m["by"], "answer_url": m["url"]}
+            for m in ANSWERED_LINE_RE.finditer(comment_body or "")]
 
 
 def _post_questions(client, pr: int, version) -> dict | None:
@@ -198,14 +236,15 @@ def _post_questions(client, pr: int, version) -> dict | None:
     if not version:
         return None
     questions = [q for q in _as_list((version.data or {}).get("questions")) if isinstance(q, dict) and q.get("text")]
-    if questions:
-        return {"state": "open", "count": len(questions),
+    open_count = sum(1 for q in questions if not _is_answered(q))
+    if open_count:
+        return {"state": "open", "count": open_count, "answered": len(questions) - open_count,
                 "url": client.upsert(pr, render_questions(questions), QUESTIONS_MARKER)}
     found = client.find(pr, QUESTIONS_MARKER)
-    if not found:
-        return {"state": "none", "count": 0, "url": None}
-    return {"state": "answered", "count": 0,
-            "url": client.edit(found["id"], f"{QUESTIONS_ANSWERED}\n\n{QUESTIONS_MARKER}")}
+    if not found:  # nothing was ever asked on this pull request
+        return {"state": "none", "count": 0, "answered": 0, "url": None}
+    body = render_questions(questions) if questions else f"{QUESTIONS_ANSWERED}\n\n{QUESTIONS_MARKER}"
+    return {"state": "answered", "count": 0, "answered": len(questions), "url": client.edit(found["id"], body)}
 
 
 def _as_list(value) -> list:

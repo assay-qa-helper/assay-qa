@@ -71,7 +71,7 @@ def test_no_questions_and_no_earlier_comment_posts_nothing(svc, pr_session, tmp_
     fake = Fake()
     result = ci.publish(svc, state(), TOKEN, tmp_path, transport=httpx.MockTransport(fake))
     assert len(_bodies(fake)) == 1  # the review only
-    assert result["questions"] == {"state": "none", "count": 0, "url": None}
+    assert result["questions"] == {"state": "none", "count": 0, "answered": 0, "url": None}
 
 
 def test_a_humans_questions_marker_comment_is_not_ours(svc, pr_session, tmp_path):
@@ -128,3 +128,57 @@ def test_outdated_ignores_the_questions_comment():
     assert api.writes("/comments/5")
     only_questions = Api([questions])
     assert only_questions.run()["skipped"] == "no review yet"
+
+
+# --- answered questions stay in the questions comment, ticked off with a link to the answer ---------------------
+
+ANSWER = "https://github.com/o/app/pull/7#issuecomment-42"
+MIXED = [{"id": "Q1", "text": "Is re-pinning allowed?", "status": "answered", "answered_by": "dana",
+          "answer_url": ANSWER},
+         {"id": "Q2", "text": "Who may unpin?", "status": "open"}]
+
+
+def test_answered_questions_are_ticked_off_below_the_open_ones():
+    body = ci.render_questions(MIXED)
+    assert body.startswith(ci.QUESTIONS_HEADING + "\n")
+    assert body.index("**Question #2** Who may unpin?") < body.index("Answered:")
+    assert f"✅ ~~**Question #1** Is re-pinning allowed?~~ → [answered]({ANSWER}) by @dana" in body
+    assert ci.QUESTIONS_CLOSING in body and body.rstrip().endswith(QMARKER)
+
+
+def test_all_answered_keeps_the_list_and_drops_the_reply_line():
+    body = ci.render_questions([MIXED[0]])
+    assert body.startswith(ci.QUESTIONS_DONE_HEADING + "\n\n" + ci.QUESTIONS_ALL_ANSWERED)
+    assert "~~**Question #1** Is re-pinning allowed?~~" in body
+    assert ci.QUESTIONS_CLOSING not in body
+
+
+def test_answered_line_round_trips_and_open_parse_ignores_it():
+    body = ci.render_questions(MIXED)
+    assert ci.parse_questions(body) == [{"id": "Q2", "text": "Who may unpin?"}]
+    assert ci.parse_answered_questions(body) == [{"id": "Q1", "text": "Is re-pinning allowed?", "status": "answered",
+                                                  "answered_by": "dana", "answer_url": ANSWER}]
+
+
+def test_answered_line_without_safe_link_or_login():
+    q = {"id": "Q4", "text": "x ~~y~~ z", "status": "answered", "answered_by": "@e vil<b>", "answer_url": "javascript:x"}
+    line = [l for l in ci.render_questions([q]).splitlines() if l.startswith("✅ ~~")][0]
+    assert line == "✅ ~~**Question #4** x y z~~ → answered by @evilb"
+
+
+def test_post_edits_to_all_answered_with_the_ticked_list(svc, pr_session, tmp_path):
+    _save(svc, pr_session, [MIXED[0]])
+    fake = Fake([[comment(3, "old review\n" + MARKER),
+                  comment(4, "### Assay — open questions\n\n**Question #1** Is re-pinning allowed?\n\n" + QMARKER)]])
+    result = ci.publish(svc, state(), TOKEN, tmp_path, transport=httpx.MockTransport(fake))
+    edited = [json.loads(b)["body"] for m, p, b in fake.calls if m == "PATCH" and p.endswith("/comments/4")][0]
+    assert ci.QUESTIONS_ALL_ANSWERED in edited and f"[answered]({ANSWER}) by @dana" in edited
+    assert result["questions"]["state"] == "answered" and result["questions"]["answered"] == 1
+
+
+def test_answered_only_with_no_earlier_comment_posts_nothing(svc, pr_session, tmp_path):
+    _save(svc, pr_session, [MIXED[0]])
+    fake = Fake()
+    result = ci.publish(svc, state(), TOKEN, tmp_path, transport=httpx.MockTransport(fake))
+    assert result["questions"]["state"] == "none"
+    assert not [c for c in fake.calls if c[0] == "POST" and QMARKER in (c[2] or "")]
