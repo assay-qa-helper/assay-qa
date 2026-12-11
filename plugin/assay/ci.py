@@ -465,12 +465,12 @@ def resolve(event: dict, event_name: str, token: str | None = None, api_key: boo
         base_repo = (base.get("repo") or {}).get("full_name") or (event.get("repository") or {}).get("full_name")
         if not out["head_repo"] or out["head_repo"] != base_repo:
             return skip("pull request comes from a fork")
+        if action == "synchronize":  # drafts too: marking an earlier review outdated is free (no AI)
+            return {**out, "mode": "outdated"}
         if pull.get("draft"):
             return skip("draft pull request")
         if action in REVIEW_ACTIONS:
             return review()
-        if action == "synchronize":
-            return {**out, "mode": "outdated"}
         return skip("this pull_request action does not start a check")
 
     if event_name not in COMMENT_EVENTS:

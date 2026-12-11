@@ -77,7 +77,10 @@ def test_pull_request_actions(action, mode):
 
 def test_pull_request_draft_and_fork_skip():
     assert ci.resolve(pr_event("opened", draft=True), "pull_request")["mode"] == "skip"
-    assert ci.resolve(pr_event("synchronize", draft=True), "pull_request")["mode"] == "skip"
+    assert ci.resolve(pr_event("reopened", draft=True), "pull_request")["mode"] == "skip"
+    # new commits on a draft still mark an earlier review outdated: free, no AI
+    assert ci.resolve(pr_event("synchronize", draft=True), "pull_request")["mode"] == "outdated"
+    assert ci.resolve(pr_event("synchronize", head_repo="someone/app"), "pull_request")["mode"] == "skip"
     fork = ci.resolve(pr_event("opened", head_repo="someone/app"), "pull_request")
     assert fork["mode"] == "skip" and "fork" in fork["reason"]
     assert ci.resolve(pr_event("opened", head_repo=None), "pull_request")["mode"] == "skip"  # deleted fork

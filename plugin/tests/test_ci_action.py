@@ -164,8 +164,8 @@ def test_comment_events_checkout_pr_head():
     assert step["if"] == f"{REVIEW} && github.event_name != 'pull_request'"
     assert step["working-directory"] == "${{ github.workspace }}"
     assert 'git fetch --no-tags origin "refs/pull/$PR_NUMBER/head"' in step["run"]
-    assert "git checkout --detach FETCH_HEAD" in step["run"]
-    assert step["env"] == {"PR_NUMBER": "${{ steps.resolve.outputs.pr }}"}
+    assert step["env"] == {"PR_NUMBER": "${{ steps.resolve.outputs.pr }}",
+                           "PR_HEAD_SHA": "${{ steps.resolve.outputs.head_sha }}"}
     names = [s.get("id") for s in steps()]
     assert names.index("checkout") < names.index("prepare")
     prepare = step_by_id("prepare")["env"]
@@ -173,6 +173,34 @@ def test_comment_events_checkout_pr_head():
     assert prepare["PR_HEAD_SHA"] == "${{ steps.resolve.outputs.head_sha }}"
     assert step_by_id("claude")["env"]["PR_NUMBER"] == "${{ steps.resolve.outputs.pr }}"
     assert "github.event.pull_request" not in ACTION.read_text()
+
+
+AVAILABLE = "steps.checkout.outputs.available != 'false'"
+
+
+def test_checkout_is_the_resolved_head_sha():
+    run = step_by_id("checkout")["run"]
+    assert 'git checkout --detach "$PR_HEAD_SHA"' in run and "FETCH_HEAD" not in run
+    assert 'git cat-file -e "$PR_HEAD_SHA^{commit}"' in run
+    missing = run.split('git cat-file -e "$PR_HEAD_SHA^{commit}"', 1)[1].split("fi", 1)[0]
+    assert "::notice::" in missing and "available=false" in missing and "exit 0" in missing
+    assert "available=true" in run
+    # a head that is gone stops the whole review path, quietly
+    for name in ("Set up Node", "Install Claude Code"):
+        assert AVAILABLE in next(s for s in steps() if s["name"] == name)["if"]
+    for step_id in ("prepare", "discussion", "claude", "publish", "upload"):
+        assert AVAILABLE in step_by_id(step_id)["if"], step_id
+
+
+def test_checkout_failure_posts_could_not_complete():
+    assert step_by_id("checkout")["continue-on-error"] is True
+    assert "steps.checkout.outcome != 'failure'" in step_by_id("claude")["if"]
+    publish = step_by_id("publish")
+    assert publish["env"]["CHECKOUT_OUTCOME"] == "${{ steps.checkout.outcome }}"
+    run = publish["run"]
+    assert 'if [ "$CHECKOUT_OUTCOME" = "failure" ]; then' in run
+    assert 'args+=(--failure "Checkout of the pull request head failed")' in run
+    assert run.index("CHECKOUT_OUTCOME") < run.index("PREPARE_OUTCOME")
 
 
 def test_reaction_step():
