@@ -4,7 +4,7 @@ import subprocess
 import sys
 import uuid
 
-from assay import agent_bindings, config, dispatch, paths, route as routing, secrets
+from assay import agent_bindings, config, dispatch, paths, route as routing, secrets, trackers
 from assay.cli import arg, command
 from assay.cli._common import PROJECT_ARG, backend, project_key
 from assay.errors import Invalid, NotFound, QAError
@@ -256,7 +256,8 @@ def check(args):
             out["tracker"] = "mcp"
             hints.append(f"tracker: {tracker['type']} through its MCP server; check that /mcp lists it as connected")
         elif tracker.get("type"):
-            alias = tracker.get("token_alias") or "youtrack"
+            ttype = trackers.for_settings({"tracker": tracker})
+            alias = tracker.get("token_alias") or (ttype.default_token_alias if ttype else "youtrack")
             out["tracker"] = "ok" if secrets.provider().get(alias) else "missing_token"
             from assay import plugin_config
 

@@ -1,3 +1,9 @@
+import types
+
+import pytest
+
+from assay import connectors, plugin_config, trackers
+from assay.errors import Invalid
 from assay.trackers.keys import JiraStyleKeys, KeyContext, ASSAY_KEY_RE, slug
 
 JIRA = JiraStyleKeys("/browse/{key}")
@@ -53,3 +59,37 @@ def test_assay_key_re_and_slug():
 def test_key_context_defaults():
     ctx = KeyContext()
     assert (ctx.kind, ctx.repo, ctx.default_repo) == ("text", None, None)
+
+
+def test_registry_lists_builtin_trackers():
+    assert trackers.names() == ("youtrack", "jira") and trackers.api_names() == ("youtrack", "jira")
+    assert plugin_config.SUPPORTED_TRACKERS == trackers.names()
+    assert trackers.get("jira").needs_email and not trackers.get("youtrack").needs_email
+    assert trackers.get("jira").mcp_hints == ("atlassian", "jira")
+
+
+def test_plugin_json_tracker_options_match_registry():
+    import json
+    import pathlib
+    manifest = json.loads((pathlib.Path(plugin_config.PLUGIN_ROOT) / ".claude-plugin" / "plugin.json").read_text())
+    assert tuple(manifest["userConfig"]["tracker"]["options"]) == trackers.names()
+
+
+def test_unknown_tracker_message_unchanged():
+    with pytest.raises(Invalid, match=r"tracker type 'linear' is not supported yet \(supported: youtrack, jira\)"):
+        trackers.get("linear")
+
+
+def test_summary_lookup_returns_issue_title(monkeypatch):
+    class C:  # fake connector
+        def fetch_issue(self, key):
+            return types.SimpleNamespace(title="Cart total wrong")
+    monkeypatch.setattr(connectors, "for_project", lambda p: C())
+    assert connectors.summary_lookup(object())("BAD-1") == "Cart total wrong"
+
+
+def test_normalise_key_uses_project_format():
+    p = types.SimpleNamespace(key="ACME", settings={"tracker": {"type": "jira", "base_url": "https://x"}})
+    assert connectors.normalise_key(p, " BAD-12 ") == "BAD-12"
+    with pytest.raises(Invalid, match="is not a Jira issue key"):
+        connectors.normalise_key(p, "#12")

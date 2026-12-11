@@ -1,0 +1,55 @@
+"""The tracker registry: what each supported tracker is called, how it is reached and how its keys look."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Callable
+
+from assay.errors import Invalid
+from assay.trackers.keys import JiraStyleKeys, KeyFormat
+
+
+@dataclass(frozen=True)
+class TrackerType:
+    name: str
+    label: str
+    default_token_alias: str
+    default_base_url: str | None
+    needs_email: bool
+    mcp_hints: tuple[str, ...]
+    keys: KeyFormat
+    make_connector: Callable[[dict, str], object]  # (tracker settings, token) -> TrackerConnector
+    mcp_issue_key: Callable[[dict], str | None] | None = None
+    api: bool = True
+
+
+_REGISTRY: dict[str, TrackerType] = {}
+
+# Without a known tracker type, keys are read the Jira/YouTrack way.
+DEFAULT_KEYS: KeyFormat = JiraStyleKeys("/browse/{key}")
+
+
+def register(t: TrackerType) -> None:
+    _REGISTRY[t.name] = t
+
+
+def names() -> tuple[str, ...]:
+    return tuple(_REGISTRY)
+
+
+def api_names() -> tuple[str, ...]:
+    return tuple(n for n, t in _REGISTRY.items() if t.api)
+
+
+def get(name: str) -> TrackerType:
+    t = _REGISTRY.get(name)
+    if t is None:
+        raise Invalid(f"tracker type '{name}' is not supported yet (supported: {', '.join(names())})")
+    return t
+
+
+def for_settings(settings: dict | None) -> TrackerType | None:
+    kind = ((settings or {}).get("tracker") or {}).get("type")
+    return _REGISTRY.get(kind) if kind else None
+
+
+from assay.trackers import builtin  # noqa: E402,F401  (registers the built-in trackers)
