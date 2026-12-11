@@ -18,7 +18,7 @@ Questions go in a separate comment, "Assay — open questions", edited in place.
 off with a link to the answer (`✅ ~~**Question #1** …~~ → answered by @dana`); when none are open it says
 "✅ All questions answered." The answers themselves stay in people's own comments.
 
-See it on the [demo pull request](https://github.com/assay-qa-helper/acme-notes-demo/pull/3).
+See it on the [demo pull request](https://github.com/assay-qa-helper/acme-notes-demo/pull/7).
 
 ```yaml
 name: Assay PR check
