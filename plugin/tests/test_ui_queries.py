@@ -350,7 +350,7 @@ def test_area_tree_and_approvals_kinds(svc, world):
     with pytest.raises(NotFound):
         q.area_tree(svc, "NOPE")
     s1 = svc.suggest_area("ACME-T4", sell.key, None, "steps list an item")
-    s2 = svc.suggest_area("ACME-T4", None, "Coupons", "step 2 applies a coupon")
+    s2 = svc.suggest_area("ACME-T4", None, "Vouchers", "step 2 applies a coupon")  # a name no area has yet
     a = q.approvals(svc, "ACME")
     assert [x["key"] for x in a["areas"]] == [sell.key, sub.key, deep.key]
     assert a["areas"][1]["parent"] == cart.key and a["areas"][1]["version"] == 1
@@ -358,7 +358,7 @@ def test_area_tree_and_approvals_kinds(svc, world):
     assert set(sug) == {str(s1.id), str(s2.id)}
     assert sug[str(s1.id)]["test_key"] == "ACME-T4" and sug[str(s1.id)]["area"] == sell.key
     assert sug[str(s1.id)]["area_name"] == "Sellers" and sug[str(s1.id)]["test_title"] == "Loose test"
-    assert sug[str(s2.id)]["new_name"] == "Coupons" and sug[str(s2.id)]["reason"] == "step 2 applies a coupon"
+    assert sug[str(s2.id)]["new_name"] == "Vouchers" and sug[str(s2.id)]["reason"] == "step 2 applies a coupon"
     assert q.project_summary(svc, "ACME")["approvals"] == 5  # three proposed areas, two open suggestions
     assert {p["key"]: p for p in q.projects_overview(svc)}["ACME"]["approvals"] == 5
     svc.dismiss_area_suggestion(s1.id)

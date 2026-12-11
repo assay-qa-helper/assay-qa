@@ -1900,6 +1900,24 @@ def test_knowledge_evolution_pending_visible_outside_the_item_page(evolving, svc
     assert "Also changes its citations, basis" in detail
 
 
+def test_knowledge_page_shows_each_cited_source_once(seeded, svc):
+    """Citations live under Sources (with their quotes). Evidence leaves them out, so revisions that keep citing the
+    same document do not repeat it there, and "Where did this come from" names each cited source once."""
+    from assay.models import Citation
+
+    doc = svc.add_source("ACME", "document", "Floating spec", "Trial days are free. No fee. Auto-switch.", "spec.md")
+    cites = [Citation(doc.id, "Trial days are free"), Citation(doc.id, "No fee"), Citation(doc.id, "Auto-switch")]
+    k = svc.propose_knowledge("ACME", "domain_rule", "Floating trial", "No fee in trial", cites)
+    svc.revise_knowledge(k.item_id, 1, body="No fee in trial, then switch")
+    svc.revise_knowledge(k.item_id, 2, body="No floating fee in trial, then switch")
+    text = _render(seeded, [{"hash": f"#/p/ACME/knowledge/{k.item_id}"}])["steps"][0]["text"]
+    evidence = text.split("Evidence", 1)[1].split("Referenced by", 1)[0]
+    assert "Floating spec" not in evidence and "Nothing linked as evidence." in evidence
+    origin = text.split("Where did this come from", 1)[1].split("Revisions and decisions", 1)[0]
+    assert origin.count("quoted from Floating spec") == 1
+    assert all(q in text.split("Sources", 1)[1] for q in ("Trial days are free", "No fee", "Auto-switch"))
+
+
 def test_session_phases_now_line_rendered(session_world, svc):
     from assay.service import Service
 
