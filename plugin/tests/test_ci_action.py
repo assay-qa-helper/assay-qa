@@ -36,7 +36,18 @@ def test_action_inputs():
 def test_claude_and_publish_steps_continue_on_error():
     for step_id in ("prepare", "claude", "publish"):
         assert step_by_id(step_id)["continue-on-error"] is True
-    assert "timeout 20m claude -p" in step_by_id("claude")["run"]
+    assert "python -m assay.ci_runner review" in step_by_id("claude")["run"]
+    assert "--timeout-s 1200" in step_by_id("claude")["run"]
+
+
+def test_claude_step_calls_the_runner():
+    run = step_by_id("claude")["run"].strip()
+    assert run == (
+        'python -m assay.ci_runner review --repo "$PR_REPO" --pr "$PR_NUMBER" --prompt-file "$PROMPT_FILE" \\\n'
+        '  --discussion "$DISCUSSION_FILE" --plugin-dir "$ASSAY_PLUGIN_SRC" --permission-mode acceptEdits \\\n'
+        '  --max-turns "$MAX_TURNS" --timeout-s 1200'
+    )
+    assert "timeout " not in run
 
 
 def test_node_and_claude_install_continue_on_error():
@@ -237,9 +248,7 @@ def test_prompt_names_discussion_file():
     assert line == "Read the PR discussion in {discussion} (if it exists) and follow the skill's discussion step."
     claude = step_by_id("claude")
     assert claude["env"]["DISCUSSION_FILE"] == "${{ runner.temp }}/assay-home/tmp/discussion.md"
-    assert '[ -s "$DISCUSSION_FILE" ]' in claude["run"]
-    assert "prompt=\"${prompt//\\{discussion\\}/$DISCUSSION_FILE}\"" in claude["run"]
-    assert "grep -v '{discussion}' \"$PROMPT_FILE\"" in claude["run"]
+    assert '--discussion "$DISCUSSION_FILE"' in claude["run"]
 
 
 def test_upload_artifact_major_bumped():

@@ -81,7 +81,7 @@ runs:
       run: |
         # By default Assay comes from this action's own checkout, so code and action never drift apart.
         if [ -z "$ASSAY_REF" ]; then
-          src="$(cd "$ACTION_PATH/../../../plugin" && pwd)"
+          src="$(cd "$ACTION_PATH/../../../plugin" && (pwd -W 2>/dev/null || pwd))"
         else
           # An explicit override: actions/checkout cannot write outside the workspace, so fetch by hand.
           auth="Authorization: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')"
@@ -251,19 +251,9 @@ runs:
         PROMPT_FILE: ${{ github.action_path }}/prompt.md
         DISCUSSION_FILE: ${{ runner.temp }}/assay-home/tmp/discussion.md
       run: |
-        if [ -s "$DISCUSSION_FILE" ]; then
-          prompt="$(cat "$PROMPT_FILE")"
-          prompt="${prompt//\{discussion\}/$DISCUSSION_FILE}"
-        else
-          prompt="$(grep -v '{discussion}' "$PROMPT_FILE")"
-        fi
-        prompt="${prompt//\{repo\}/$PR_REPO}"
-        prompt="${prompt//\{pr\}/$PR_NUMBER}"
-        timeout 20m claude -p "$prompt" \
-          --plugin-dir "$ASSAY_PLUGIN_SRC" \
-          --permission-mode acceptEdits \
-          --allowedTools "Bash,Read,Grep,Glob,Agent,Task,Skill,Write,Edit" \
-          --max-turns "$MAX_TURNS"
+        python -m assay.ci_runner review --repo "$PR_REPO" --pr "$PR_NUMBER" --prompt-file "$PROMPT_FILE" \
+          --discussion "$DISCUSSION_FILE" --plugin-dir "$ASSAY_PLUGIN_SRC" --permission-mode acceptEdits \
+          --max-turns "$MAX_TURNS" --timeout-s 1200
 
     - name: Publish
       id: publish

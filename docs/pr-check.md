@@ -1,7 +1,8 @@
 # PR check in CI
 
 A GitHub Action runs Assay's pull-request check on a pull request and posts the verdict as one comment, which it
-edits in place instead of adding a new one. The check is advisory: it never blocks a merge.
+edits in place instead of adding a new one. The check is advisory: it never blocks a merge. The action runs on
+`ubuntu-*` and `windows-*` runners.
 
 The review comment is compact and exception-based: a headline (`✅|⚪|❌ <verdict> — <KEY>`) and one tally line, then
 only the problem sections, as short lists — findings are named and numbered (**Defect #2**, **Criterion #3**) and
