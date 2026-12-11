@@ -189,13 +189,44 @@ def _active_format():
         return _SHIM
 
 
-def _active_tracker_type() -> str | None:
+def _rule_tracker_type(backend_factory: Callable[[], Any], svc_box: list) -> tuple[str | None, str | None]:
+    """The active project's tracker type for rules scoped to trackers, and why the call must be refused (or None).
+    The remembered type is used when there is one; otherwise the project is read from the database (the backend is
+    kept in svc_box for the gate check) and remembered. A database that cannot answer refuses: a tracker-scoped rule
+    never fails open. Without an active project there is nothing to gate."""
+    try:
+        from assay import config
+
+        project = config.load().get("active_project")
+    except Exception as exc:  # noqa: BLE001
+        return None, SETUP_MSG.format(reason=getattr(exc, "message", None) or str(exc) or type(exc).__name__)
+    if not project:
+        return None, None
     try:
         from assay.trackers import active
 
-        return active.tracker_type()
-    except Exception:  # noqa: BLE001  (the hook must never fail on the registry or the cache)
-        return None
+        known = active.entry(str(project))
+    except Exception:  # noqa: BLE001  (an unreadable cache: ask the database)
+        known = None
+    if known is not None:
+        return known.get("type"), None
+    try:
+        svc = svc_box[0] if svc_box else backend_factory()
+        svc_box[:] = [svc]
+        settings = svc.get_project(str(project)).settings or {}
+    except Exception as exc:  # noqa: BLE001
+        if getattr(exc, "code", None) == "not_found":
+            return None, None  # the active project does not exist: nothing to gate
+        return None, SETUP_MSG.format(reason=getattr(exc, "message", None) or str(exc) or type(exc).__name__)
+    try:
+        from assay.trackers import active
+
+        active.remember_settings(str(project), settings)
+    except Exception:  # noqa: BLE001
+        pass
+    tracker = settings.get("tracker") if isinstance(settings, dict) else None
+    kind = tracker.get("type") if isinstance(tracker, dict) else None
+    return (kind if isinstance(kind, str) and kind else None), None
 
 
 def _rule_applies(rule: dict, names: list[str], tool: str, command: str, ttype: Callable[[], str | None]) -> str | None:
@@ -218,9 +249,13 @@ def _cli_key(command: str, svc: Any) -> str | None:
     default_repo = None
     try:
         from assay import config
+        from assay.trackers import active
 
         project = config.load().get("active_project")
-        if project:
+        known = active.entry(project) if project else None
+        if known is not None:
+            default_repo = known.get("default_repo")
+        elif project:
             default_repo = ((svc.get_project(project).settings or {}).get("tracker") or {}).get("default_repo")
     except Exception:  # noqa: BLE001
         default_repo = None
@@ -507,12 +542,13 @@ def pre_tool_use(payload: dict, policy: dict, backend_factory: Callable[[], Any]
                 return deny(f"this command is reserved for the main session (pattern {pat}).")
 
     command = str(_tool_input(payload).get("command") or "") if tool == "Bash" else ""
-    ttype_cache: list = []
+    ttype_cache: list = []  # [(tracker type, refusal)], resolved once and only when a tracker-scoped rule matches
+    svc_box: list = []  # the backend, when resolving the tracker type already built it
 
     def ttype() -> str | None:
         if not ttype_cache:
-            ttype_cache.append(_active_tracker_type())
-        return ttype_cache[0]
+            ttype_cache.append(_rule_tracker_type(backend_factory, svc_box))
+        return ttype_cache[0][0]
 
     applicable = []
     for r in rules["require"]:
@@ -522,11 +558,13 @@ def pre_tool_use(payload: dict, policy: dict, backend_factory: Callable[[], Any]
     for r, _via in applicable:
         if r.get("predicate") == "deny":  # always refused, before any backend call
             return deny(str(r.get("message") or "this call is not allowed"))
+    if ttype_cache and ttype_cache[0][1]:  # a tracker-scoped rule matched but the tracker could not be read
+        return deny(ttype_cache[0][1])
     if not applicable:
         _log_implicit_phase(payload, context, rail_factory or backend_factory)
         return Decision(True)
     try:
-        svc = backend_factory()
+        svc = svc_box[0] if svc_box else backend_factory()
     except Exception as exc:  # no venv, missing deps, database down: fail closed for gated calls only
         reason = getattr(exc, "message", None) or str(exc) or type(exc).__name__
         return deny(SETUP_MSG.format(reason=reason))
@@ -721,6 +759,12 @@ def _status_line() -> str:
         if cfg.get("active_project"):
             settings = svc.get_project(cfg["active_project"]).settings
             driver = driver or settings.get("browser_driver")
+            try:
+                from assay.trackers import active
+
+                active.remember_settings(cfg["active_project"], settings)  # the gates read the tracker from it
+            except Exception:  # noqa: BLE001  (never block the session over it)
+                pass
         db = "ok (" + _db_mode(cfg) + ")"
         upgrade = _upgrade_note(svc)
         if upgrade:

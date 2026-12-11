@@ -1,4 +1,5 @@
-"""The active project's tracker type, remembered in a small file so the hooks need no database to read keys."""
+"""Each project's tracker type and default repository, remembered in a small file so the hooks need no database to
+read keys. An entry is `{"type": ..., "default_repo": ...}`; older files hold the type alone, as a plain string."""
 from __future__ import annotations
 
 import json
@@ -20,18 +21,27 @@ def _read() -> dict:
     return data if isinstance(data, dict) else {}
 
 
-def remember(project_key: str, tracker_type: str | None) -> None:
-    """Record the tracker type of a project. Never raises: the cache is only a convenience."""
+def _text(value) -> str | None:
+    return value if isinstance(value, str) and value else None
+
+
+def _entry(value) -> dict | None:
+    if isinstance(value, str):  # the older form: the tracker type alone
+        return {"type": _text(value), "default_repo": None}
+    if isinstance(value, dict):
+        return {"type": _text(value.get("type")), "default_repo": _text(value.get("default_repo"))}
+    return None
+
+
+def remember(project_key: str, tracker_type: str | None, default_repo: str | None = None) -> None:
+    """Record a project's tracker type (None: the project has no tracker) and default repository. Never raises: the
+    cache is only a convenience."""
     try:
         data = _read()
-        if tracker_type:
-            if data.get(project_key) == tracker_type:
-                return
-            data[project_key] = tracker_type
-        elif project_key in data:
-            del data[project_key]
-        else:
+        entry = {"type": _text(tracker_type), "default_repo": _text(default_repo)}
+        if data.get(project_key) == entry:
             return
+        data[project_key] = entry
         path = _cache_file()
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_name(path.name + ".tmp")
@@ -41,8 +51,18 @@ def remember(project_key: str, tracker_type: str | None) -> None:
         pass
 
 
-def tracker_type(project_key: str | None = None) -> str | None:
-    """The remembered tracker type of a project (default: the active project)."""
+def remember_settings(project_key: str, settings: dict | None) -> None:
+    """Record what a project's settings say about its tracker. Never raises."""
+    try:
+        tracker = (settings or {}).get("tracker") or {}
+        tracker = tracker if isinstance(tracker, dict) else {}
+        remember(project_key, _text(tracker.get("type")), _text(tracker.get("default_repo")))
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def entry(project_key: str | None = None) -> dict | None:
+    """The remembered entry of a project (default: the active project), or None when nothing is remembered."""
     try:
         if project_key is None:
             from assay import config
@@ -50,10 +70,21 @@ def tracker_type(project_key: str | None = None) -> str | None:
             project_key = config.load().get("active_project")
         if not project_key:
             return None
-        value = _read().get(project_key)
-        return value if isinstance(value, str) and value else None
+        return _entry(_read().get(project_key))
     except Exception:  # noqa: BLE001
         return None
+
+
+def tracker_type(project_key: str | None = None) -> str | None:
+    """The remembered tracker type of a project (default: the active project)."""
+    found = entry(project_key)
+    return found["type"] if found else None
+
+
+def default_repo(project_key: str | None = None) -> str | None:
+    """The remembered default repository of a project's tracker (default: the active project)."""
+    found = entry(project_key)
+    return found["default_repo"] if found else None
 
 
 def active_tracker() -> TrackerType | None:

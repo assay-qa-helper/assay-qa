@@ -373,6 +373,110 @@ def test_url_quotes_a_key_in_the_path():
 
 # --- final review fixes ------------------------------------------------------------------------------------
 
+def test_project_create_set_and_use_refresh_the_tracker_cache(run_cli):
+    from assay.trackers import active
+    run_cli("project", "create", "ACME", "--name", "Acme")
+    assert active.entry("ACME") == {"type": None, "default_repo": None}
+    run_cli("project", "set", "ACME", "tracker.type", "youtrack", "--base-version", 1)
+    assert active.tracker_type("ACME") == "youtrack"
+    run_cli("project", "set", "ACME", "tracker.default_repo", "o/r", "--base-version", 2)
+    assert active.default_repo("ACME") == "o/r"
+    active._cache_file().unlink()
+    run_cli("project", "use", "ACME")
+    assert active.entry("ACME") == {"type": "youtrack", "default_repo": "o/r"}
+
+
+def test_session_start_status_line_refreshes_the_tracker_cache(svc, monkeypatch):
+    from assay import config, hooks
+    from assay.trackers import active
+    svc.create_project("ACME", "Acme", {"tracker": {"type": "jira", "default_repo": "o/r"}})
+    config.set_value("active_project", "ACME")
+    monkeypatch.setattr(hooks, "_default_backend", lambda: svc)
+    assert hooks._status_line().startswith("Assay: project ACME")
+    assert active.entry("ACME") == {"type": "jira", "default_repo": "o/r"}
+
+
+def test_plugin_config_apply_refreshes_the_tracker_cache(qa_home, svc):
+    from assay.trackers import active
+    plugin_config.apply({"tracker": "youtrack", "tracker_url": "https://yt.example.test", "project_key": "ACME"},
+                        lambda: svc)
+    assert active.tracker_type("ACME") == "youtrack"
+
+
+def test_tracker_cache_reads_old_plain_values(qa_home):
+    import json
+    from assay import config
+    from assay.trackers import active
+    (qa_home / "state").mkdir(parents=True, exist_ok=True)
+    (qa_home / "state" / "tracker-types.json").write_text(json.dumps({"ACME": "youtrack", "BAD": 7}))
+    config.set_value("active_project", "ACME")
+    assert active.tracker_type() == "youtrack" and active.default_repo() is None
+    assert active.entry("ACME") == {"type": "youtrack", "default_repo": None}
+    assert active.tracker_type("BAD") is None and active.default_repo("BAD") is None
+    active.remember("ACME", "jira", "o/r")
+    assert active.entry("ACME") == {"type": "jira", "default_repo": "o/r"}
+
+
+class _CtxKeys(JiraStyleKeys):
+    """Jira keys that record the context they were read with."""
+
+    def __init__(self):
+        super().__init__("/browse/{key}")
+        self.seen = []
+
+    def parse(self, raw, ctx=KeyContext()):
+        self.seen.append(ctx)
+        return super().parse(raw, ctx)
+
+    def cli_key(self, command, ctx=KeyContext()):
+        self.seen.append(ctx)
+        return super().cli_key(command, ctx)
+
+
+@pytest.fixture
+def ctx_tracker(qa_home):
+    keys = _CtxKeys()
+    trackers.register(trackers.TrackerType(
+        name="ctxtr", label="Ctx", default_token_alias="ctxtr", default_base_url=None, needs_email=False,
+        mcp_hints=(), keys=keys, make_connector=lambda s, t: None, api=False))
+    try:
+        yield keys
+    finally:
+        trackers.unregister("ctxtr")
+
+
+def test_key_context_comes_from_the_project(ctx_tracker):
+    project = types.SimpleNamespace(key="ACME", settings={"tracker": {"type": "ctxtr", "default_repo": "o/r"}})
+    assert connectors.key_context(project) == KeyContext(kind="text", repo=None, default_repo="o/r")
+    assert connectors.key_context(project, kind="pr", repo="a/b") == KeyContext("pr", "a/b", "o/r")
+    assert connectors.normalise_key(project, " BAD-1 ") == "BAD-1"
+    assert ctx_tracker.seen[-1] == KeyContext(default_repo="o/r")
+
+
+def test_cli_key_reads_the_default_repo_from_the_cache(ctx_tracker):
+    from assay import config, hooks
+    from assay.trackers import active
+    config.set_value("active_project", "ACME")
+    active.remember("ACME", "ctxtr", "o/r")
+
+    class NoDatabase:
+        def get_project(self, key):
+            raise AssertionError("the cache answers")
+
+    assert hooks._cli_key("tool comment BAD-3", NoDatabase()) == "BAD-3"
+    assert ctx_tracker.seen[-1].default_repo == "o/r"
+
+
+def test_story_keys_uses_the_projects_default_repo(run_cli, svc, ctx_tracker, tmp_path):
+    seen = []
+    ctx_tracker.find = lambda text, ctx=KeyContext(): seen.append(ctx) or []
+    svc.create_project("ACME", "Acme", {"tracker": {"type": "ctxtr", "default_repo": "o/r"}})
+    f = tmp_path / "t.txt"
+    f.write_text("x")
+    run_cli("story", "keys", "--text-file", str(f), "--repo", "a/b", "--project", "ACME")
+    assert seen == [KeyContext("pr", "a/b", "o/r")]
+
+
 def test_a_raising_key_format_never_fails_a_pr_check(svc):
     class Broken(JiraStyleKeys):
         def find(self, *a, **k):

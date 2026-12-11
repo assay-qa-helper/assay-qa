@@ -7,7 +7,16 @@ from assay.cli._common import backend, coerce, set_dotted
 
 @command("project", "create", help="Create a project", args=[arg("key"), arg("--name", required=True)])
 def create(args):
-    return {"project": backend().create_project(args.key, args.name, {}).to_dict()}
+    project = backend().create_project(args.key, args.name, {})
+    _remember_tracker(project)
+    return {"project": project.to_dict()}
+
+
+def _remember_tracker(project) -> None:
+    """Keep the hooks' record of the project's tracker current. Never raises."""
+    from assay.trackers import active
+
+    active.remember_settings(project.key, project.settings)
 
 
 @command("project", "show", help="Show a project (default: active project)", args=[arg("key", nargs="?")])
@@ -52,7 +61,10 @@ def set_(args):
 
         agent_models.check_setting(args.path, coerce(args.value))
     settings = set_dotted(copy.deepcopy(current.settings), args.path, coerce(args.value))
-    return {"project": svc.update_project_settings(args.key, args.base_version, settings).to_dict()}
+    project = svc.update_project_settings(args.key, args.base_version, settings)
+    if args.path == "tracker" or args.path.startswith("tracker."):
+        _remember_tracker(project)
+    return {"project": project.to_dict()}
 
 
 @command("project", "use", help="Make a project the active one", args=[arg("key")])

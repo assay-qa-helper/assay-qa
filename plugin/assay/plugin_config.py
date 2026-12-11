@@ -336,7 +336,11 @@ def apply(opts: dict, backend_factory, replace: bool = False) -> dict:
             settings["environments"] = saved_envs
         svc.update_project_settings(key, project.settings_version, settings)
         applied.append("project")
-    stored_tracker = (svc.get_project(key).settings or {}).get("tracker") or {}
+    stored_settings = svc.get_project(key).settings or {}
+    from assay.trackers import active
+
+    active.remember_settings(key, stored_settings)  # the hooks read the tracker from this record
+    stored_tracker = stored_settings.get("tracker") or {}
     if access == "api" and not stored_tracker.get("base_url"):
         missing.append("tracker_url")
     if (access == "api" and tracker in trackers.names() and trackers.get(tracker).needs_email

@@ -33,17 +33,25 @@ def key_format(project: Project) -> KeyFormat:
     from assay.trackers import active
 
     ttype = trackers.for_settings(project.settings)
-    active.remember(project.key, ttype.name if ttype else None)
+    active.remember_settings(project.key, project.settings)
     return ttype.keys if ttype else trackers.DEFAULT_KEYS
 
 
-def normalise_key(project: Project, raw: str, ctx: KeyContext = KeyContext()) -> str:
+def key_context(project: Project, kind: str = "text", repo: str | None = None) -> KeyContext:
+    """How keys are read for a project: `kind` and `repo` from the caller, the default repository from the
+    project's tracker settings."""
+    tracker = (project.settings or {}).get("tracker") or {}
+    default_repo = tracker.get("default_repo") if isinstance(tracker, dict) else None
+    return KeyContext(kind=kind, repo=repo, default_repo=default_repo or None)
+
+
+def normalise_key(project: Project, raw: str, ctx: KeyContext | None = None) -> str:
     """The tracker issue key behind what the user typed; raises when it is not one."""
     ttype = trackers.for_settings(project.settings)
     if ttype is None:
         return raw.strip()
     raw = raw.strip()
-    key = ttype.keys.parse(raw, ctx)
+    key = ttype.keys.parse(raw, ctx if ctx is not None else key_context(project))
     if key is None and getattr(ttype.keys, "passthrough_unparsed", False):
         return raw
     if key is None:

@@ -1,7 +1,6 @@
 from assay import config, connectors, repo_paths
 from assay.cli import arg, command
 from assay.cli._common import PROJECT_ARG, backend, project_key, read_text
-from assay.trackers.keys import KeyContext
 
 
 def _ctx(args):
@@ -19,8 +18,7 @@ def _ctx(args):
 def keys(args):
     svc = backend()
     project = svc.get_project(project_key(args))
-    tracker = (project.settings or {}).get("tracker") or {}
-    ctx = KeyContext(kind="pr" if args.repo else "text", repo=args.repo, default_repo=tracker.get("default_repo"))
+    ctx = connectors.key_context(project, kind="pr" if args.repo else "text", repo=args.repo)
     found = []
     for m in connectors.key_format(project).find(read_text(args.text_file), ctx):
         if m.key not in found:

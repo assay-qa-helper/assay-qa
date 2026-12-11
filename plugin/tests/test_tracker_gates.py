@@ -106,10 +106,38 @@ def test_rules_are_ignored_for_another_tracker(policy, faketr, svc, project):
     assert decide(policy, "faketr-cli create", svc).allow
 
 
-def test_rules_are_ignored_without_a_known_tracker(policy, qa_home, svc, project):
+def test_without_a_cache_a_project_without_a_tracker_is_not_gated(policy, qa_home, svc, project):
     config.set_value("active_project", "ACME")
     assert decide(policy, "faketr-cli comment 12", svc).allow
     assert decide(policy, "faketr-cli create", svc).allow
+    assert active.entry("ACME") is not None  # read from the database once, then remembered
+
+
+def test_without_a_cache_the_tracker_is_read_from_the_database(policy, faketr, svc, project):
+    svc.update_project_settings("ACME", project.settings_version, {"tracker": {"type": "faketr"}})
+    active._cache_file().unlink()
+    svc.open_session("ACME", "12", "A", "analysis")
+    d = decide(policy, "faketr-cli comment 12", svc)
+    assert not d.allow and "faketr write on 12 needs the gate" in d.message
+    assert active.tracker_type("ACME") == "faketr"
+    active._cache_file().unlink()
+    d = decide(policy, "faketr-cli create", svc)
+    assert not d.allow and "create through faketr-cli is not allowed" in d.message
+
+
+def test_without_a_cache_a_database_down_refuses_tracker_rules(policy, faketr):
+    active._cache_file().unlink()
+    for command in ("faketr-cli comment 12", "faketr-cli create"):
+        d = decide(policy, command, unavailable=True)
+        assert not d.allow and "Run /assay:setup" in d.message
+    assert decide(policy, "echo hi", unavailable=True).allow
+
+
+def test_without_an_active_project_tracker_rules_do_not_apply(policy, faketr):
+    config.set_value("active_project", None)
+    active._cache_file().unlink()
+    assert decide(policy, "faketr-cli comment 12", unavailable=True).allow
+    assert decide(policy, "faketr-cli create", unavailable=True).allow
 
 
 def test_database_down_blocks_the_gated_command_only(policy, faketr):
