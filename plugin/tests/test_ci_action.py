@@ -52,6 +52,12 @@ def test_publish_warns_when_the_check_could_not_complete():
     assert "::warning::Assay PR check could not complete" in run
 
 
+def test_publish_warns_when_the_verdict_check_was_skipped():
+    run = step_by_id("publish")["run"]
+    assert '"verdict_check": *"skipped' in run
+    assert "::warning::Assay verdict check skipped" in run and "checks: write" in run
+
+
 def test_no_composite_step_has_timeout_minutes():
     assert not [s for s in steps() if "timeout-minutes" in s]
 

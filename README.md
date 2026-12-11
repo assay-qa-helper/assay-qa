@@ -209,6 +209,7 @@ on:
 permissions:
   contents: read
   pull-requests: write
+  checks: write          # for the "Assay verdict" check
 concurrency:
   group: assay-pr-check-${{ github.event.pull_request.number }}
   cancel-in-progress: true
@@ -261,6 +262,18 @@ workflow, update the Assay action ref (uses: assay-qa-helper/assay-qa/.github/ac
 
 When the check could not complete (no PR check was produced), the comment says so and the job shows the warning
 "Assay PR check could not complete"; the job itself stays green.
+
+A pull request gets two checks, each answering its own question:
+
+| Check | Question | Result |
+|---|---|---|
+| **Assay PR check** (the job) | did the check run? | green whenever it ran, even when it could not complete |
+| **Assay verdict** | is the pull request OK? | ✅ "Ready — no QA needed", ⚪ neutral "Ready with concerns", ❌ "Needs QA or changes"; absent when the check could not complete |
+
+Neither blocks a merge: GitHub blocks only on checks a repository marks as required in its branch protection, and
+Assay never does. A team that wants "Needs QA or changes" to block can add **Assay verdict** to its required checks.
+The verdict check needs `checks: write` in the workflow permissions; without it the comment is still posted and the
+job shows the warning "Assay verdict check skipped".
 
 Notes:
 

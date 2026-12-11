@@ -57,3 +57,10 @@ class GitHubComments:
         else:
             response = self._send("POST", f"/repos/{self.repo}/issues/{pr}/comments", json={"body": body})
         return response.json()["html_url"]
+
+    def check_run(self, sha: str, name: str, conclusion: str, title: str, summary: str) -> bool:
+        """Create a completed check run on `sha`. False when the token may not (no `checks: write`: 403/404)."""
+        response = self._send("POST", f"/repos/{self.repo}/check-runs", allow=(403, 404), json={
+            "name": name, "head_sha": sha, "status": "completed", "conclusion": conclusion,
+            "output": {"title": title, "summary": summary}})
+        return response.status_code < 400

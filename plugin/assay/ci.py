@@ -202,8 +202,39 @@ def publish(svc, state: dict, token: str, out_dir: Path, failure: str | None = N
     bare = out_dir / "pr-check-artifact.md"
     if version:
         bare.write_bytes(version.body_md.encode("utf-8"))
-    url = GitHubComments(token, state["repo"], transport=transport).upsert(state["pr"], text, COMMENT_MARKER)
+    client = GitHubComments(token, state["repo"], transport=transport)
+    url = client.upsert(state["pr"], text, COMMENT_MARKER)
     if version and state.get("mode") == "knowledge":
         svc.record_post(version.artifact_key, version.version, bare, f"{state['repo']}#{state['pr']}", url)
     return {"url": url, "mode": state.get("mode"), "completed": version is not None,
-            "artifact": version.artifact_key if version else None, "version": version.version if version else None}
+            "artifact": version.artifact_key if version else None, "version": version.version if version else None,
+            "verdict_check": _verdict_check(client, state, version, url)}
+
+
+VERDICT_CHECK = "Assay verdict"
+VERDICT_CONCLUSIONS = (("ready — no qa needed", "success"), ("ready - no qa needed", "success"),
+                       ("ready with concerns", "neutral"), ("needs qa or changes", "failure"))
+
+
+def verdict_conclusion(verdict: str | None) -> str | None:
+    """success / neutral / failure for the three PR-check verdicts; None for anything else."""
+    text = " ".join((verdict or "").split()).casefold()
+    return next((c for prefix, c in VERDICT_CONCLUSIONS if text.startswith(prefix)), None)
+
+
+def _summary(body: str, url: str) -> str:
+    """The review's first prose paragraph, then a link to the comment."""
+    first = next((p.strip() for p in body.split("\n\n") if p.strip() and p.lstrip()[0] not in "#>|<"), "")
+    return f"{first}\n\n[Full Assay review]({url})".strip()
+
+
+def _verdict_check(client, state: dict, version, url: str) -> str | None:
+    """Create the non-blocking "Assay verdict" check run; its conclusion, a "skipped: …" reason, or None when there
+    is no recognisable verdict (no review, or the review could not complete)."""
+    verdict = ((version.data or {}).get("verdict") if version else None) or None
+    conclusion = verdict_conclusion(verdict)
+    if not conclusion:
+        return None
+    if not client.check_run(state["head_sha"], VERDICT_CHECK, conclusion, verdict.strip(), _summary(version.body_md, url)):
+        return "skipped: the workflow token lacks the checks: write permission"
+    return conclusion
