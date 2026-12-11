@@ -477,6 +477,12 @@ def test_story_keys_uses_the_projects_default_repo(run_cli, svc, ctx_tracker, tm
     assert seen == [KeyContext("pr", "a/b", "o/r")]
 
 
+def test_shim_key_pattern_matches_the_strict_key_pattern():
+    from assay import hooks
+    from assay.trackers import keys
+    assert hooks._SHIM_KEY.pattern == keys._STRICT_KEY_RE.pattern
+
+
 def test_a_raising_key_format_never_fails_a_pr_check(svc):
     class Broken(JiraStyleKeys):
         def find(self, *a, **k):
@@ -496,3 +502,15 @@ def test_a_raising_key_format_never_fails_a_pr_check(svc):
         assert not svc.refs_from("session", pr.id)
     finally:
         trackers.unregister("brokentr")
+
+
+def test_setup_check_defaults_a_jira_token_alias_to_jira(run_cli):
+    from assay import secrets
+    run_cli("project", "create", "ACME", "--name", "Acme")
+    run_cli("project", "use", "ACME")
+    run_cli("project", "set", "ACME", "tracker.type", "jira", "--base-version", 1)
+    out = run_cli("setup", "check")
+    assert out["tracker"] == "missing_token"
+    assert any("assay secret set jira" in h for h in out["hints"])
+    secrets.provider().set("jira", "t0ken")
+    assert run_cli("setup", "check")["tracker"] == "ok"
