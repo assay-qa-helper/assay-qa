@@ -100,7 +100,7 @@ def fetch_articles(svc, project: str, article_id: str, connector, children: bool
 
 def _require_gate(svc, key: str, project: str | None = None) -> None:
     try:
-        gates = svc.gate_status(key, project)
+        gates = svc.gate_status(key, project, kind="story")
     except NotFound:
         gates = {}
     if "tracker_write" not in gates:

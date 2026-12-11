@@ -21,7 +21,7 @@ KINDS = ("analysis", "grooming", "test_design", "review", "coverage", "pr_check"
 IMPORT_KINDS = ("import_preview", "import_applied")  # written by `assay import` only, never saved by hand
 MAX_BODY_BYTES = 1024 * 1024
 KEY_RE = re.compile(r"^(.+)-D(\d+)$")
-PR_REF_RE = re.compile(r"^[^/\s#]+/[^/\s#]+#\d+$")
+PR_REF_RE = re.compile(r"^(?:[^/\s#!]+/[^/\s#!]+#\d+|[^/\s#!]+(?:/[^/\s#!]+)+!\d+)$")
 ITEM_LINE_RE = re.compile(r"\*\*Item:\*\*\s*(\S+)")
 A_SELECT = """select a.*, p.key as project_key, s.key as session_key,
                      v.version, v.title, v.body_md, v.data, v.status, v.agent_run_id, v.created_at as v_created_at,

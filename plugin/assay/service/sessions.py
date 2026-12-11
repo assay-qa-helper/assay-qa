@@ -70,11 +70,14 @@ def _not_found(ref: str) -> NotFound:
     return NotFound(f"no session for {ref}; start one with: assay session init {shlex.quote(ref)} --flow A --mode analysis")
 
 
-def resolve_session(conn, ref: str, project: str | None = None, lock: bool = False):
-    """The session row for a key (ACME-W3) or a subject (newest open one, else newest overall)."""
+def resolve_session(conn, ref: str, project: str | None = None, lock: bool = False, kind: str | None = None):
+    """The session row for a key (ACME-W3) or a subject (newest open one, else newest overall). With `kind`, a
+    subject resolves only to sessions of that subject kind; a key ignores `kind`."""
     where, params = "", [ref]
     if project:
         where, params = " and p.key = %s", [ref, project]
+    if kind:
+        where, params = where + " and s.subject_kind = %s", params + [kind]
     if KEY_RE.match(ref):
         prow = conn.execute("select id from projects where key = %s", (project,)).fetchone() if project else None
         if project and not prow:
@@ -103,9 +106,10 @@ def resolve_session(conn, ref: str, project: str | None = None, lock: bool = Fal
 
 
 class SessionsMixin(ServiceBase):
-    def _session_row(self, conn, ref: str, project: str | None = None, lock: bool = False):
+    def _session_row(self, conn, ref: str, project: str | None = None, lock: bool = False,
+                     kind: str | None = None):
         """`resolve_session`, noting in `alias_hits` a session key that was an old one."""
-        row = resolve_session(conn, ref, project, lock)
+        row = resolve_session(conn, ref, project, lock, kind)
         if KEY_RE.match(ref) and row["key"] != ref and (ref, row["key"]) not in self.alias_hits:
             self.alias_hits.append((ref, row["key"]))
         return row
@@ -259,9 +263,9 @@ class SessionsMixin(ServiceBase):
                                   returning created_at""", (s["id"], gate, self.actor.id, note)).fetchone()
         return GateApproval(gate, self.actor.name, note, row["created_at"])
 
-    def gate_status(self, ref: str, project: str | None = None) -> dict[str, GateApproval]:
+    def gate_status(self, ref: str, project: str | None = None, kind: str | None = None) -> dict[str, GateApproval]:
         with self.db.connect() as conn:
-            s = self._session_row(conn, ref, project)
+            s = self._session_row(conn, ref, project, kind=kind)
             rows = conn.execute("""select g.*, u.name from gate_approvals g join users u on u.id = g.approver_id
                                    where g.session_id = %s and g.cleared_at is null order by g.created_at""",
                                 (s["id"],)).fetchall()

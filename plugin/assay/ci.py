@@ -381,7 +381,9 @@ def find_pr_check(svc, state: dict):
     """The newest pr_check artifact version for this PR that this run saved, else None. The title is matched without
     regard to case; in throwaway mode, where the database holds only this run, any pr_check saved since the run
     started is taken when none has the expected title."""
-    title = f"PR check {state['repo']}#{state['pr']}".casefold()
+    from assay.code_hosts import format_pr_ref
+
+    title = f"PR check {format_pr_ref(state.get('host', 'github'), state['repo'], state['pr'])}".casefold()
     started = datetime.fromisoformat(state["started_at"])
     recent = [a.latest for a in svc.list_artifacts(state["project"], kind="pr_check")
               if a.latest.created_at >= started]
@@ -461,7 +463,10 @@ def post_review(client, svc, version, state: dict, out_dir: Path, failure: str |
         bare.write_bytes(version.body_md.encode("utf-8"))  # must hash-match the saved version for record_post
     url = client.edit(previous["id"], text) if previous else client.upsert(state["pr"], text, COMMENT_MARKER)
     if version and state.get("mode") == "knowledge":
-        svc.record_post(version.artifact_key, version.version, bare, f"{state['repo']}#{state['pr']}", url)
+        from assay.code_hosts import format_pr_ref
+
+        ref = format_pr_ref(state.get("host", "github"), state["repo"], state["pr"])
+        svc.record_post(version.artifact_key, version.version, bare, ref, url)
     verdict_check = _verdict_check(client, state, version, url, check_skipped)
     return {"url": url, "mode": state.get("mode"), "completed": version is not None,
             "artifact": version.artifact_key if version else None, "version": version.version if version else None,
