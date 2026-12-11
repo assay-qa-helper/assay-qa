@@ -44,6 +44,8 @@ def normalise_key(project: Project, raw: str, ctx: KeyContext = KeyContext()) ->
         return raw.strip()
     raw = raw.strip()
     key = ttype.keys.parse(raw, ctx)
+    if key is None and getattr(ttype.keys, "passthrough_unparsed", False):
+        return raw
     if key is None:
         raise Invalid(f"{raw!r} is not a {ttype.label} issue key")
     return key

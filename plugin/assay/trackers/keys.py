@@ -41,6 +41,8 @@ class KeyFormat(Protocol):
 class JiraStyleKeys:
     """PROJ-123 keys, as Jira and YouTrack write them."""
 
+    passthrough_unparsed = True  # what parse() cannot read is passed on as typed, as before key formats existed
+
     def __init__(self, url_template: str):
         self.url_template = url_template
 

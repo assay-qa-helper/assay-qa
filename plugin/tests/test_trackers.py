@@ -99,8 +99,20 @@ def test_issue_url_without_known_tracker_keeps_issue_path():
 def test_normalise_key_uses_project_format():
     p = types.SimpleNamespace(key="ACME", settings={"tracker": {"type": "jira", "base_url": "https://x"}})
     assert connectors.normalise_key(p, " BAD-12 ") == "BAD-12"
-    with pytest.raises(Invalid, match="is not a Jira issue key"):
-        connectors.normalise_key(p, "#12")
+    assert connectors.normalise_key(p, "#12") == "#12"  # Jira-style formats pass what they cannot parse through
+
+
+def test_normalise_key_passes_jira_forms_through():
+    p = types.SimpleNamespace(key="ACME", settings={"tracker": {"type": "youtrack", "base_url": "https://x"}})
+    assert connectors.normalise_key(p, " bad-1 ") == "bad-1"
+    assert connectors.normalise_key(p, "2-123") == "2-123"
+
+
+def test_normalise_key_strict_format_raises(qa_home, fake_tracker_hash_keys):
+    p = types.SimpleNamespace(key="ACME", settings={"tracker": {"type": "faketr"}})
+    assert connectors.normalise_key(p, "#12") == "o/r#12"
+    with pytest.raises(Invalid, match="is not a Fake issue key"):
+        connectors.normalise_key(p, "garbage")
 
 
 def test_active_format_falls_back_without_project_or_cache(qa_home):
@@ -235,8 +247,9 @@ def test_story_keys_in_text_order_unique(run_cli, svc, jira_acme, tmp_path):
 
 
 def test_story_commands_normalise_the_key(run_cli, svc, jira_acme):
-    out = run_cli("story", "fetch", "not a key", "--project", "ACME", ok=False)
-    assert "is not a Jira issue key" in str(out)
     run_cli("story", "snapshot", " BAD-1 ", "--title", "t", "--url", "u", "--content-file", __file__,
             "--project", "ACME")
     assert svc.find_sources("ACME", "u")[0].metadata["key"] == "BAD-1"
+    run_cli("story", "snapshot", "bad-2", "--title", "t", "--url", "u2", "--content-file", __file__,
+            "--project", "ACME")  # unparsed Jira-style input passes through unchanged
+    assert svc.find_sources("ACME", "u2")[0].metadata["key"] == "bad-2"
