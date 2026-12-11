@@ -222,17 +222,19 @@ permissions:
   pull-requests: write
   checks: write          # for the "Assay verdict" check
   issues: write          # reactions on conversation comments
-concurrency:
-  # one review submission fires several events: only the latest run per pull request survives
-  group: assay-pr-check-${{ github.event.pull_request.number || github.event.issue.number }}
-  cancel-in-progress: true
 jobs:
   assay:
     # A cheap pre-filter only: the action re-checks everything (author, write access, drafts, forks).
     if: >-
       github.event_name == 'pull_request' ||
-      (github.event.comment.user.type != 'Bot' &&
-       (contains(github.event.comment.body, 'assay') || contains(github.event.comment.body, '>')))
+      ((github.event.comment.user.type || github.event.review.user.type) != 'Bot' &&
+       (contains(github.event.comment.body || github.event.review.body, 'assay') ||
+        contains(github.event.comment.body || github.event.review.body, '>')))
+    # On the job, not the workflow: only runs whose `if` passed enter the group, so an unrelated
+    # comment never cancels a running review. One review submission fires several events.
+    concurrency:
+      group: assay-pr-check-${{ github.event.pull_request.number || github.event.issue.number }}
+      cancel-in-progress: true
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -338,7 +340,9 @@ Notes:
 - Pin the action to a release tag rather than `@main` once releases exist, so a new Assay version does not reach your
   pull requests unannounced.
 - Linux runners only; the action uses GNU `timeout`.
-- Keep the `concurrency` block in your workflow: an action cannot set it, and it cancels a superseded run on a new push.
+- Keep the `concurrency` block in your workflow, on the job (not at the workflow level): an action cannot set it, and
+  it cancels a superseded run. A workflow-level block is evaluated before the job `if`, so any comment ("LGTM") would
+  cancel a running paid review.
 - Pull requests from forks, drafts and events other than the four above are skipped with a notice.
 - The action sets up Python and Node, which changes `PATH` for the later steps of the same job.
 - Cost in the first measurement: about $1 and 2 minutes per run.

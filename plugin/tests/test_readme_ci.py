@@ -61,6 +61,43 @@ def test_workflow_permissions_and_concurrency():
         assert needle in text
 
 
+DEMO = Path("/Users/dianaandre/git/acme-notes-demo/.github/workflows/assay-pr-check.yml")
+
+
+def readme_workflow():
+    block = section().split("```yaml\n", 1)[1].split("```", 1)[0]
+    return yaml.safe_load(block)
+
+
+def check_workflow(wf):
+    on = wf.get("on", wf.get(True))
+    assert on["pull_request"]["types"] == ["opened", "reopened", "ready_for_review", "synchronize"]
+    assert on["issue_comment"]["types"] == ["created"]
+    assert on["pull_request_review_comment"]["types"] == ["created"]
+    assert on["pull_request_review"]["types"] == ["submitted"]
+    assert wf["permissions"] == {"contents": "read", "pull-requests": "write", "checks": "write",
+                                 "issues": "write"}
+    assert "concurrency" not in wf
+    job = wf["jobs"]["assay"]
+    assert job["concurrency"]["group"] == (
+        "assay-pr-check-${{ github.event.pull_request.number || github.event.issue.number }}")
+    assert job["concurrency"]["cancel-in-progress"] is True
+    assert "github.event.comment.body" in job["if"] and "github.event.review.body" in job["if"]
+    assert "github.event.review.user.type" in job["if"]
+
+
+def test_readme_workflow_example_parses():
+    check_workflow(readme_workflow())
+
+
+def test_demo_workflow_if_present():
+    import pytest
+
+    if not DEMO.exists():
+        pytest.skip("demo repo not present")
+    check_workflow(yaml.safe_load(DEMO.read_text()))
+
+
 def test_compact_comment_and_questions_comment():
     text = section()
     assert "Assay — open questions" in text
