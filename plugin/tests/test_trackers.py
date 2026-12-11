@@ -318,3 +318,28 @@ def test_item_line_no_linked_item_relates_nothing(svc):
                       body_md="## Assay PR check: Ready\n\n**Item:** no linked item: judged against the PR description\n",
                       data={"verdict": "Ready"})
     assert not svc.refs_from("session", pr.id)
+
+
+def test_branch_search_uses_the_formats_branch_pattern(tmp_path, fake_tracker_hash_keys_format):
+    import os
+    import subprocess
+
+    from assay import branches
+
+    env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.test",
+           "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.test"}
+
+    def git(*args, cwd=None):
+        subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, env=env)
+
+    origin, work = tmp_path / "origin.git", tmp_path / "work"
+    git("init", "-q", "--bare", "-b", "main", str(origin))
+    git("clone", "-q", str(origin), str(work))
+    (work / "a.txt").write_text("a")
+    git("add", ".", cwd=work)
+    git("commit", "-qm", "init", cwd=work)
+    for b in ("main", "12-cart", "112-x"):
+        git("push", "-q", "origin", f"HEAD:refs/heads/{b}", cwd=work)
+    found = branches.search_repos("o/r#12", {"web": {"path": str(work)}}, use_gh=False,
+                                  keys=fake_tracker_hash_keys_format)
+    assert [c["branch"] for c in found] == ["12-cart"]

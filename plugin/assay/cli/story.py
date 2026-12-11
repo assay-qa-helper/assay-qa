@@ -99,7 +99,7 @@ def changes(args):
     if args.no_search:
         pass
     elif repos:
-        found += branches.search_repos(args.key, repos)
+        found += branches.search_repos(args.key, repos, keys=connectors.key_format(project))
     else:
         notes.append("no code repos configured, so no branch search (code.repos.<name>.path)")
     return {"changes": found, "note": "; ".join(notes) or None,
