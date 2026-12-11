@@ -5,6 +5,8 @@
 # read_tools is the allow-list the publish gate trusts: EVERY tool of a recognised test-management server
 # is treated as a write unless it is listed there. A configured server with no map (or no read_tools)
 # is therefore fully gated. Only list a read tool when its name and read-only behaviour are certain.
+# When a server part matches more than one server (catalog or custom), a tool is a read only if every one of them
+# lists it (integrations.is_read_tool): read lists are never pooled.
 # write_tools / other_write_tools are informational (the publisher uses them); they never overlap read_tools.
 # unverified lists mapped operations whose mapping or behaviour (for example upload by file path)
 # is not confirmed.

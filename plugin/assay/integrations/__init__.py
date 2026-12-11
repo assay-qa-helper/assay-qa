@@ -99,21 +99,6 @@ def servers(category: str, tool: str) -> list[dict]:
     return copy.deepcopy(spec["servers"])
 
 
-def gated_servers(category: str) -> list[dict]:
-    """Servers whose tools the publish gate guards: every tool is a write unless is_read_tool says otherwise.
-    Only test-management servers are gated."""
-    if category != "test_management":
-        _category(category)
-        return []
-    return [s for spec in _catalog()[category].values() for s in copy.deepcopy(spec["servers"])]
-
-
-def is_read_tool(category: str, server_id: str, tool_name: str) -> bool:
-    """True only when the server lists the tool as a read; an unknown server or tool is not a read."""
-    return any(tool_name in s["read_tools"] for spec in _category(category).values()
-               for s in spec["servers"] if s["id"] == server_id)
-
-
 def recognise_hints(category: str, tool: str) -> tuple[str, ...]:
     """Every recognise hint of every server of a tool, in catalog order, without repeats."""
     return tuple(dict.fromkeys(h for s in servers(category, tool) for h in s["recognise"]))
@@ -326,6 +311,75 @@ def detect(category: str) -> list[dict]:
             out.append({"tool": entry.get("tool"), "server_id": server_name, "level": "custom", "server": server_name,
                         "capabilities": caps, "report": capability_report(caps)})
     return out
+
+
+# --- the publish gate's rule (tm.operation.classify runs exactly this) ------------------------------------------------
+# Only test-management servers are gated. The PreToolUse hook runs on Python 3.9: keep this part to 3.9 syntax.
+
+def _gate_norm(s: str) -> str:
+    return re.sub(r"[^a-z0-9_-]", "_", s.lower())
+
+
+def gate_servers(server: str) -> tuple[list[tuple[str, list[str]]], bool]:
+    """The recognised test-management servers that the server part of `mcp__<server>__<tool>` is, as (id, read
+    tools), and whether the custom list could not be read (fully or in part).
+
+    Matched: catalog servers by recognise hint; configured servers detected under another name; custom entries by
+    name (the server part is the name, or ends with `_<name>`). A custom entry is matched by its name first and
+    parsed second: a malformed value counts as matched with no reads, and its read_tools keep only plainly-read names
+    (`_is_read_name`, the save-custom rule). When nothing matched, a catalog tool whose name the server part merely
+    contains gives one match with no reads. Raises when the catalog cannot be read."""
+    snorm = _gate_norm(server)
+    matched: list[tuple[str, list[str]]] = []
+    broad: list[str] = []
+    for tool, spec in tools("test_management").items():
+        tool_hints = {_gate_norm(tool), _gate_norm(tool).split("-")[0].split("_")[0]}
+        tool_hit = any(h and len(h) >= 4 and h in snorm for h in tool_hints)
+        for s in spec["servers"]:
+            if any(h and h in snorm for h in (_gate_norm(r) for r in s["recognise"])):
+                matched.append((s["id"], list(s["read_tools"])))
+            elif tool_hit:
+                broad.append(s["id"])
+    try:
+        for found in detect("test_management"):  # a configured server named something else
+            if _gate_norm(found["server"]) == snorm:
+                for s in servers("test_management", found["tool"]):
+                    if s["id"] == found["server_id"]:
+                        matched.append((s["id"], list(s["read_tools"])))
+    except Exception:
+        pass  # name matching above still applies
+    custom_failed = False
+    try:
+        entries = list(custom("test_management").items())
+    except Exception:
+        entries, custom_failed = [], True
+    for name, entry in entries:
+        try:
+            n = _gate_norm(str(name))
+        except Exception:
+            custom_failed = True
+            continue
+        if not (snorm == n or snorm.endswith("_" + n)):
+            continue
+        try:
+            listed = entry.get("read_tools") or []
+            if not isinstance(listed, list) or not all(isinstance(r, str) for r in listed):
+                raise ValueError("read_tools is not a list of names")
+            reads = [_bare(r) for r in listed if _is_read_name(r)]
+        except Exception:  # matched by name, unreadable value: a test-management server with no known reads
+            reads, custom_failed = [], True
+        matched.append((str(name), reads))
+    if not matched and broad:
+        matched = [(broad[0], [])]  # recognised only by name: nothing is known to be a read
+    return matched, custom_failed
+
+
+def is_read_tool(tool_name: str, matched: list[tuple[str, list[str]]]) -> bool:
+    """The gate's read rule: a tool of a recognised test-management server is a read only when EVERY server it
+    matched (gate_servers) lists it as a read. Reads are never pooled across servers: one server's read list cannot
+    open another server's write. Nothing matched, or any matched server not listing it: not a read."""
+    bare = _bare(tool_name)
+    return bool(matched) and all(bare in reads for _id, reads in matched)
 
 
 def status_line(setting: dict) -> str:

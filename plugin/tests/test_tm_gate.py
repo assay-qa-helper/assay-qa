@@ -160,11 +160,38 @@ def test_unreadable_custom_config_keeps_catalog_matches(monkeypatch):
     assert operation.classify("mcp__my-qase-thing__make_case")[0]  # looks like test management: gated
 
 
-def test_malformed_custom_entry_is_skipped_not_fatal(monkeypatch):
-    monkeypatch.setattr(integrations, "custom", lambda cat: {"bad": "a string", "good": {"read_tools": ["get_case"]}})
+def test_malformed_custom_entry_matching_the_server_is_gated(monkeypatch):
+    """A custom entry whose name is the server but whose value is malformed still makes the server a test-management
+    one, with nothing known to be a read; other entries keep working."""
+    entries = {"mytm": "oops", "listy": ["read_tools"], "nulls": {"read_tools": "get_case"},
+               "good": {"read_tools": ["get_case"]}}
+    monkeypatch.setattr(integrations, "custom", lambda cat: entries)
+    for t in ("mcp__mytm__create_case", "mcp__mytm__get_case", "mcp__plugin_x_mytm__create_case",
+              "mcp__listy__make_case", "mcp__nulls__get_case"):
+        assert operation.classify(t)[0], t
+        assert not decide(call(t)).allow, t
     assert operation.classify("mcp__lucius-mcp__create_test_case")[0]
     assert operation.classify("mcp__good__make_case")[0]
     assert not operation.classify("mcp__good__get_case")[0]
+
+
+def test_custom_read_list_naming_a_write_is_not_trusted(monkeypatch):
+    """Custom read_tools pass the same plain-read name rule as save-custom: a write name in the list stays gated."""
+    monkeypatch.setattr(integrations, "custom", lambda cat: {
+        "mytm": {"read_tools": ["create_case", "get_or_create_case", "delete_all", "get_case"]}})
+    for t in ("create_case", "get_or_create_case", "delete_all"):
+        assert not decide(call(f"mcp__mytm__{t}")).allow, t
+    assert decide(call("mcp__mytm__get_case")).allow
+
+
+def test_custom_entry_cannot_open_a_catalog_servers_writes(monkeypatch):
+    """A custom entry named like a catalog server (`xray` matches `plugin_xray-cloud_xray`) cannot make that server's
+    writes reads: a tool is a read only when every server it matched lists it as one."""
+    monkeypatch.setattr(integrations, "custom", lambda cat: {"xray": {"read_tools": ["create_test", "get_test"]}})
+    assert not decide(call(XRAY_WRITE)).allow
+    assert decide(call(XRAY_READ)).allow  # both list it
+    monkeypatch.setattr(integrations, "custom", lambda cat: {"xray": {"read_tools": []}})
+    assert not decide(call(XRAY_READ)).allow  # matched servers disagree: not a read (fail closed)
 
 
 def test_far_future_or_forged_expiry_is_closed():

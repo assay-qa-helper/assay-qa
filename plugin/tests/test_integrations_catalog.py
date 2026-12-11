@@ -60,17 +60,25 @@ def test_xray_plugin_tools_are_all_classified():
     assert "set_preferences" in other and "set_preferences" not in read
 
 
-def test_read_tools_are_an_allow_list():
-    assert integrations.is_read_tool("test_management", "xray-cloud-plugin", "get_test")
-    assert not integrations.is_read_tool("test_management", "xray-cloud-plugin", "create_test")
-    assert not integrations.is_read_tool("test_management", "xray-cloud-plugin", "brand_new_tool")
-    assert not integrations.is_read_tool("test_management", "no-such-server", "get_test")
-    gated = {s["id"] for s in integrations.gated_servers("test_management")}
-    assert "xray-cloud-plugin" in gated and "lucius-mcp" in gated
-    assert integrations.gated_servers("trackers") == []
-    for s in integrations.gated_servers("test_management"):
-        if s["level"] == "known":
-            assert s["read_tools"] == []
+def test_read_tools_are_an_allow_list(monkeypatch):
+    """The rule the publish gate runs (gate_servers + is_read_tool): a read only when the allow-list says so."""
+    monkeypatch.setattr(integrations, "custom", lambda cat: {})
+    matched, failed = integrations.gate_servers("plugin_xray-cloud_xray")
+    assert [i for i, _r in matched] == ["xray-cloud-plugin"] and not failed
+    assert integrations.is_read_tool("mcp__plugin_xray-cloud_xray__get_test", matched)
+    assert not integrations.is_read_tool("mcp__plugin_xray-cloud_xray__create_test", matched)
+    assert not integrations.is_read_tool("mcp__plugin_xray-cloud_xray__brand_new_tool", matched)
+    assert not integrations.is_read_tool("get_test", [])  # no recognised server: nothing is a read
+    assert integrations.gate_servers("lucius-mcp")[0][0][0] == "lucius-mcp"
+    assert integrations.gate_servers("youtrack")[0] == [] and integrations.gate_servers("atlassian")[0] == []
+    # a known (unchecked) server has no reads: all its tools are gated
+    for spec in integrations.tools("test_management").values():
+        for s in spec["servers"]:
+            if s["level"] == "known":
+                assert s["read_tools"] == []
+    # reads are never pooled: two matched servers must both list the tool
+    assert integrations.is_read_tool("get_test", [("a", ["get_test"]), ("b", ["get_test"])])
+    assert not integrations.is_read_tool("create_test", [("a", ["get_test"]), ("b", ["create_test"])])
 
 
 def test_read_tools_validated():

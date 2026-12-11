@@ -93,10 +93,11 @@ def _server_part(tool_name: str):
 
 def classify(tool_name: str):
     """(gated, why) for an MCP tool call: gated is True when the tool belongs to a recognised test-management
-    server and is not on that server's read_tools allow-list. Everything else about it (write_tools maps) is
-    irrelevant: a tool not known to be a read is a write. A non-MCP tool, or an MCP tool of a server that is not
-    a test-management server, is not gated. If the catalog or custom config cannot be read, a tool that looks like
-    a test-management one (by its server name) is gated."""
+    server (`integrations.gate_servers`) and is not a read by `integrations.is_read_tool`: every matched server must
+    list it on its read_tools allow-list. Everything else about it (write_tools maps) is irrelevant: a tool not
+    known to be a read is a write. A non-MCP tool, or an MCP tool of a server that is not a test-management server,
+    is not gated. If the catalog or custom config cannot be read, a tool that looks like a test-management one (by
+    its server name) is gated."""
     server = _server_part(tool_name)
     if server is None:
         return False, ""
@@ -104,48 +105,15 @@ def classify(tool_name: str):
     try:
         from assay import integrations
 
-        bare = integrations._bare(tool_name)
-        matched = []  # (server id, read tools) of the recognised servers this tool's server is
-        broad = []  # servers of a test-management tool whose name the server part merely contains
-        for tool, spec in integrations.tools("test_management").items():
-            tool_hints = {_norm(tool), _norm(tool).split("-")[0].split("_")[0]}
-            tool_hit = any(h and len(h) >= 4 and h in snorm for h in tool_hints)
-            for s in spec["servers"]:
-                hints = {_norm(h) for h in s["recognise"]}
-                if any(h and h in snorm for h in hints):
-                    matched.append((s["id"], s["read_tools"]))
-                elif tool_hit:
-                    broad.append((s["id"], s["read_tools"]))
-        try:
-            for found in integrations.detect("test_management"):  # a configured server named something else
-                if _norm(found["server"]) == snorm:
-                    for s in integrations.servers("test_management", found["tool"]):
-                        if s["id"] == found["server_id"]:
-                            matched.append((s["id"], s["read_tools"]))
-        except Exception:
-            pass  # name matching above still applies
-        custom_failed = False
-        try:
-            entries = integrations.custom("test_management").items()
-        except Exception:
-            entries, custom_failed = [], True
-        for name, entry in entries:
-            try:  # one malformed entry is skipped, not fatal
-                n = _norm(name)
-                if snorm == n or snorm.endswith("_" + n):
-                    matched.append((name, [integrations._bare(r) for r in entry.get("read_tools") or ()]))
-            except Exception:
-                custom_failed = True
-        if custom_failed and not matched and not broad:  # nothing recognised and the custom list is unreliable
-            looks = any(w in snorm for w in _LOOKS_LIKE_TM)
-            return looks, "the custom integrations could not be read" if looks else ""
+        matched, custom_failed = integrations.gate_servers(server)
+        if not matched:
+            if custom_failed:  # nothing recognised and the custom list is unreliable
+                looks = any(w in snorm for w in _LOOKS_LIKE_TM)
+                return looks, "the custom integrations could not be read" if looks else ""
+            return False, ""
+        if integrations.is_read_tool(tool_name, matched):
+            return False, ""
+        return True, matched[0][0]
     except Exception:
         looks = any(w in snorm for w in _LOOKS_LIKE_TM)
         return looks, "the integration catalog could not be read" if looks else ""
-    if not matched:
-        matched = broad[:1] and [(broad[0][0], [])] or []  # recognised only by name: nothing is known to be a read
-    if not matched:
-        return False, ""
-    if any(bare in reads for _id, reads in matched):
-        return False, ""
-    return True, matched[0][0]
