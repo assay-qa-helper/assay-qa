@@ -221,6 +221,13 @@ def publish(svc, state: dict, token: str, out_dir: Path, failure: str | None = N
         version = None
     else:
         version = find_pr_check(svc, state)
+    client = GitHubComments(token, state["repo"], transport=transport)
+    return post_review(client, svc, version, state, out_dir, failure)
+
+
+def post_review(client, svc, version, state: dict, out_dir: Path, failure: str | None = None) -> dict:
+    """Render the comment (with the findings block), upsert it by the marker, create the verdict check and, in
+    knowledge mode, record the post. Shared by `ci publish` and `pr post`."""
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     text = render_comment(version.body_md if version else None, state, failure)
@@ -232,13 +239,81 @@ def publish(svc, state: dict, token: str, out_dir: Path, failure: str | None = N
     bare = out_dir / "pr-check-artifact.md"
     if version:
         bare.write_bytes(version.body_md.encode("utf-8"))
-    client = GitHubComments(token, state["repo"], transport=transport)
     url = client.upsert(state["pr"], text, COMMENT_MARKER)
     if version and state.get("mode") == "knowledge":
         svc.record_post(version.artifact_key, version.version, bare, f"{state['repo']}#{state['pr']}", url)
     return {"url": url, "mode": state.get("mode"), "completed": version is not None,
             "artifact": version.artifact_key if version else None, "version": version.version if version else None,
             "verdict_check": _verdict_check(client, state, version, url)}
+
+
+def github_token(env=None) -> str:
+    """GITHUB_TOKEN, else GH_TOKEN, else the output of `gh auth token`. Never printed."""
+    import subprocess
+
+    env = os.environ if env is None else env
+    token = env.get("GITHUB_TOKEN") or env.get("GH_TOKEN")
+    if token:
+        return token
+    try:
+        done = subprocess.run(["gh", "auth", "token"], capture_output=True, text=True, timeout=20)
+    except (OSError, subprocess.SubprocessError):
+        done = None
+    token = (done.stdout or "").strip() if done and done.returncode == 0 else ""
+    if not token:
+        raise Invalid("no GitHub token: set GITHUB_TOKEN or GH_TOKEN, or run `gh auth login`")
+    return token
+
+
+def post_pr(svc, token: str, repo: str, pr: int, artifact: str, version: int | None = None, transport=None) -> dict:
+    """Post an artifact version as the PR's one Assay comment from a laptop: the same path as CI knowledge mode."""
+    from assay.connectors.github_comments import GitHubComments
+    from assay.connectors.github_pr import GitHubPR
+
+    _, found = svc.get_artifact(artifact, version)
+    head = GitHubPR(token, repo, transport=transport).pull(pr)["head_sha"]
+    state = {"mode": "knowledge", "reason": None, "project": None, "repo": repo, "pr": pr, "head_sha": head}
+    client = GitHubComments(token, repo, transport=transport)
+    return post_review(client, svc, found, state, paths.tmp_dir() / "pr-post")
+
+
+REVIEWED_LINE_RE = re.compile(r"<sub>Assay reviewed (?P<sha>[0-9a-fA-F]+)[^<]*</sub>")
+OUTDATED_TITLE = "Outdated — comment /assay review"
+
+
+def outdated(token: str, repo: str, pr: int, transport=None) -> dict:
+    """Mark our review comment outdated (no database, no AI): rewrite its reviewed line with the number of commits
+    since, and create a neutral verdict check on the new head."""
+    from assay.connectors.github_comments import GitHubComments
+    from assay.connectors.github_pr import GitHubPR
+
+    client = GitHubComments(token, repo, transport=transport)
+    found = client.find(pr, COMMENT_MARKER)
+    if not found:
+        return {"ok": True, "skipped": "no review yet"}
+    body = found.get("body") or ""
+    lines = list(REVIEWED_LINE_RE.finditer(body))
+    block = decode_findings(body)
+    reviewed = (block or {}).get("sha") or (lines[-1]["sha"] if lines else None)
+    if not reviewed:
+        return {"ok": True, "skipped": "the review names no commit"}
+    github = GitHubPR(token, repo, transport=transport)
+    head = github.pull(pr)["head_sha"]
+    if head.startswith(reviewed) or reviewed.startswith(head):
+        return {"ok": True, "skipped": "the review is current"}
+    count = len(github.commits_since(reviewed, head))
+    new_line = (f"<sub>Assay reviewed {reviewed[:7]} · {count} new {'commit' if count == 1 else 'commits'} since — "
+                "comment <code>/assay review</code> for a fresh review</sub>")
+    if lines:
+        last = lines[-1]
+        body = body[:last.start()] + new_line + body[last.end():]
+    else:
+        body = f"{body.rstrip()}\n{new_line}"
+    url = client.edit(found["id"], body)
+    made = client.check_run(head, VERDICT_CHECK, "neutral", OUTDATED_TITLE,
+                            f"The review covers {reviewed[:7]}; the head is now {head[:7]}.\n\n[Full Assay review]({url})")
+    return {"ok": True, "url": url, "commits_since": count, "head_sha": head, "reviewed_sha": reviewed,
+            "verdict_check": "neutral" if made else "skipped: the token lacks the checks: write permission"}
 
 
 VERDICT_CHECK = "Assay verdict"

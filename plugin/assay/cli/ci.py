@@ -21,6 +21,20 @@ def prepare(args):
     return {"state": state}
 
 
+@command("ci", "outdated",
+         help="Mark the PR's Assay review outdated after new commits: its reviewed line gets the commit count and a "
+              "neutral 'Assay verdict' check is created. Reads GITHUB_TOKEN. No database, no AI.",
+         args=[arg("--repo", required=True, help="OWNER/NAME of the repository"),
+               arg("--pr", required=True, type=int, help="pull request number")])
+def outdated(args):
+    from assay import ci
+
+    token = os.environ.get("GITHUB_TOKEN", "")
+    if not token:
+        raise Invalid("GITHUB_TOKEN is not set")
+    return ci.outdated(token, args.repo, args.pr)
+
+
 @command("ci", "publish",
          help="Post the PR check artifact from this CI run as the pull request's one Assay comment (edited in place), "
               "and write the posted Markdown into --out. Reads GITHUB_TOKEN. Never fails because of Assay or Claude: "

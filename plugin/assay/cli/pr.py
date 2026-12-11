@@ -5,6 +5,20 @@ from assay.cli import arg, command
 from assay.errors import Invalid
 
 
+@command("pr", "post",
+         help="Post an artifact version as the pull request's one Assay comment (edited in place, with the findings "
+              "block and the verdict check), the same path CI uses. Token: GITHUB_TOKEN, GH_TOKEN, else `gh auth token`.",
+         args=[arg("--repo", required=True, help="OWNER/NAME of the repository"),
+               arg("--pr", required=True, type=int, help="pull request number"),
+               arg("--artifact", required=True, help="the pr_check artifact key"),
+               arg("--version", type=int, help="the version to post (default: the newest)")])
+def post(args):
+    from assay import ci
+    from assay.cli._common import backend
+
+    return ci.post_pr(backend(), ci.github_token(), args.repo, args.pr, args.artifact, args.version)
+
+
 @command("pr", "discussion",
          help="Write the pull request's discussion (comments, reviews, the previous Assay review) to --out as "
               "Markdown, each comment tagged trusted or untrusted by code. Reads GITHUB_TOKEN, else GH_TOKEN.",

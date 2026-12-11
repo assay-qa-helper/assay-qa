@@ -16,21 +16,27 @@ class GitHubComments(GitHubAPI):
     def _comments(self, pr: int):
         return self._paged(f"/repos/{self.repo}/issues/{pr}/comments")
 
-    def upsert(self, pr: int, body: str, marker: str) -> str:
-        """Edit the first comment carrying `marker` written by this token's user (by login when GET /user answers,
-        else any Bot, as with GITHUB_TOKEN), else create one; the comment's URL."""
+    def find(self, pr: int, marker: str) -> dict | None:
+        """The first comment carrying `marker` written by this token's user (by login when GET /user answers, else
+        any Bot, as with GITHUB_TOKEN); None when there is none."""
         login = self._login()
 
         def ours(user: dict) -> bool:
             return user.get("login") == login if login else user.get("type") == "Bot"
 
-        for found in self._comments(pr):
-            if marker in (found.get("body") or "") and ours(found.get("user") or {}):
-                response = self._send("PATCH", f"/repos/{self.repo}/issues/comments/{found['id']}", json={"body": body})
-                break
-        else:
-            response = self._send("POST", f"/repos/{self.repo}/issues/{pr}/comments", json={"body": body})
-        return response.json()["html_url"]
+        return next((c for c in self._comments(pr) if marker in (c.get("body") or "") and ours(c.get("user") or {})),
+                    None)
+
+    def edit(self, comment_id: int, body: str) -> str:
+        return self._send("PATCH", f"/repos/{self.repo}/issues/comments/{comment_id}",
+                          json={"body": body}).json()["html_url"]
+
+    def upsert(self, pr: int, body: str, marker: str) -> str:
+        """Edit our comment carrying `marker`, else create one; the comment's URL."""
+        found = self.find(pr, marker)
+        if found:
+            return self.edit(found["id"], body)
+        return self._send("POST", f"/repos/{self.repo}/issues/{pr}/comments", json={"body": body}).json()["html_url"]
 
     def check_run(self, sha: str, name: str, conclusion: str, title: str, summary: str) -> bool:
         """Create a completed check run on `sha`. False when the token may not (no `checks: write`: 403/404)."""
