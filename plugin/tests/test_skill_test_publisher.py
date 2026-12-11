@@ -51,8 +51,32 @@ def test_results_uploaded_by_path_never_inline():
     assert "assay tm results --execution" in text and "--out" in text
     assert "import_execution_results" in text
     assert "by file path" in text
-    assert "never read the file" in text.lower() and "base64" in text
+    assert "base64" in text
     assert "same Assay execution" in text or "same tool execution" in text
+
+
+def test_never_read_rule_is_scoped_to_files_with_evidence_bytes():
+    """The Xray JSON and the Allure attachments embed evidence bytes and are never read; the TestRail results file
+    holds only statuses, comments and paths, and the TestRail reference relies on reading it."""
+    flat = " ".join(_skill().split())
+    assert "Never read a file that embeds evidence bytes (the Xray JSON file, the attachments in the Allure" in flat
+    assert "Never read the file," not in flat
+    assert "The TestRail results file holds only statuses, comments and attachment paths: read it" in flat
+    assert "per-test result calls" in " ".join(_ref("testrail.md").split())
+
+
+def test_possible_duplicate_is_the_users_choice():
+    """A same-summary test may be someone else's: stop, show the candidates, ask link+update / create anyway / skip,
+    and link only after the answer."""
+    flat = " ".join(_skill().split())
+    for phrase in ("possible duplicate", "candidate key", "link to it and update it", "create anyway", "skip",
+                   "Run `assay tm link` only after that answer"):
+        assert phrase in flat, phrase
+    ref = " ".join(_ref("xray-cloud-plugin.md").split())
+    assert "already exists; find it with" not in ref and "do not pass `allowDuplicates`" not in ref
+    for phrase in ("possible_duplicates", "candidate key", "link to it and update it", "create anyway",
+                   "`allowDuplicates: true`", "skip", "only after that answer"):
+        assert phrase in ref, phrase
 
 
 def test_link_after_each_create_with_canonical_names_and_version():

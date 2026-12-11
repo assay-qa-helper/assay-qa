@@ -8,8 +8,11 @@ for the AI label, ask the user once.
 
 ## Contract operations
 - **Create test**: `create_test` `{projectKey, summary, description?, steps?: [{action, result?, data?}], testType?: "Manual",
-  folderPath?, labels via fields}`. It refuses a same-summary test (`possible_duplicates`): that means the test already
-  exists; find it with `search_tests`, link it, and do not pass `allowDuplicates`. `summary` is the Assay title;
+  folderPath?, labels via fields}`. It refuses a same-summary test (`possible_duplicates`, with the candidate keys). A
+  same-summary test may be someone else's: stop, show the user the candidate key(s) (`get_test` or `search_tests` for
+  their summaries if needed) and ask them to choose one of three: link to it and update it (`assay tm link` to the
+  chosen key, then update it as a linked test), create anyway (`create_test` again with `allowDuplicates: true`), or
+  skip this test. Never choose for the user; run `assay tm link` only after that answer. `summary` is the Assay title;
   `description` holds the preconditions and `Assay test ACME-T12 v3` and, when there is no story link, the story key
   as plain text.
 - **Update test**: `edit_test` `{projectKey, testKey, summary?, description?, labels?}` (Jira fields).

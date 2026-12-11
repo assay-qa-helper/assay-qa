@@ -58,6 +58,10 @@ Follow the server's reference for tool names and arguments.
    `assay tm link --tool <tool> --kind test --assay <KEY> --tool-key <tool key> --version N`. A linked test:
    update it through the existing link and replace the steps in full (never append to old steps); the link gets the
    new `--version N`. Areas become the folder, component or label per the reference (`folder_root` is the root).
+   A create the tool refuses as a possible duplicate (Xray: `possible_duplicates`) may have found someone else's test:
+   stop, show the user the candidate key(s), and ask them to choose one of three: link to it and update it, create
+   anyway, or skip this test. Run `assay tm link` only after that answer; never link to, update or replace the steps
+   of a candidate on your own.
    The test description says where it came from by plain key (`Assay test ACME-T12 v3`); no links to Assay.
 2. **Story link** (a test-management write, inside the operation; `link_requirement` is the capability):
    - Xray: the test (and, after steps 3 and 4, the plan and execution) is linked to the story's Jira issue when the
@@ -76,10 +80,12 @@ Follow the server's reference for tool names and arguments.
 4. **Executions.** One tool execution per Assay execution: a republish after a rerun updates the same tool execution.
    - Run `assay tm results --execution <KEY> --format xray-json|testrail|allure --out <file>` (the project's
      evidence policy, size limit and status names are applied by it). Then call the server's upload tool
-     (Xray: `import_execution_results`) **with the file path** (`--out`; a directory for Allure). Never read the file,
-     never base64-encode evidence, never paste evidence into a tool call: evidence reaches the tool only inside that
-     file, which the server uploads by file path. The command's `left_out` and `not_sent` lists go into the report to
-     the user.
+     (Xray: `import_execution_results`) **with the file path** (`--out`; a directory for Allure). Never read a file
+     that embeds evidence bytes (the Xray JSON file, the attachments in the Allure directory or named by the TestRail
+     file), never base64-encode evidence, never paste evidence into a tool call: evidence reaches the tool only inside
+     a file the server uploads by path. The TestRail results file holds only statuses, comments and attachment paths:
+     read it when the server needs per-test calls (see the reference). The command's `left_out` and `not_sent` lists
+     go into the report to the user.
    - Do not map statuses by hand when you use the results file: the command maps them (and honours
      `test_management.statuses`). `pass` is passed, `fail` is failed, `blocked` is blocked, `data_issue` is blocked
      with the comment `data issue: <note>`, `not_run` is the tool's not-executed state.
@@ -97,7 +103,8 @@ Follow the server's reference for tool names and arguments.
 
 ## Rules
 - Never write without an open operation; never open one for a subagent.
-- Never publish a draft; never create a duplicate: look up `assay tm links` first.
+- Never publish a draft; never create a duplicate: look up `assay tm links` first. A possible duplicate the tool
+  reports is the user's choice (link to it and update it, create anyway, or skip), never yours.
 - Never call a tool the reference or `assay integrations detect` does not show for this server; never guess a name.
 - If an MCP call is denied by the gate, stop and follow the expiry paragraph in step 3: do not retry from a subagent
   or around it, and do not re-approve on your own.
