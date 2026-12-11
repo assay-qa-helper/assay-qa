@@ -160,9 +160,9 @@ def render(collected: dict, nonce: str | None = None) -> str:
         lines += [f"Reviewed commit: {_line(previous['sha']) or 'unknown'}",
                   f"Comment: {_line(previous['comment_url'])}", ""]
         if previous["findings"]:
-            lines += ["| ID | Kind | Summary |", "| --- | --- | --- |"]
-            lines += [f"| {_cell(f.get('id'))} | {_cell(f.get('kind'))} | {_cell(f.get('summary'))} |"
-                      for f in previous["findings"]]
+            lines += ["| ID | Kind | Summary | Last status |", "| --- | --- | --- | --- |"]
+            lines += [f"| {_cell(f.get('id'))} | {_cell(f.get('kind'))} | {_cell(f.get('summary'))} | "
+                      f"{_cell(f.get('status')) or 'unknown'} |" for f in previous["findings"]]
             lines.append("")
     else:
         lines += ["None: this is the first review.", ""]

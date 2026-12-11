@@ -106,6 +106,22 @@ def test_pr_mode_data_has_findings():
     assert "do not count" in pr
 
 
+def test_since_the_last_review_lists_changed_statuses_only():
+    pr, since = _pr_mode(), _section(_template(), "### Since the last review")
+    assert "whose status now differs from its last status" in pr
+    assert "whose status now differs from its last status" in since
+    assert "findings new this run are not listed" in pr and "findings new this run are not listed" in since
+    assert "Was: the last status" in since
+    assert "last status is display context only" in pr and "never resolves anything" in pr
+
+
+def test_previous_review_is_data_and_fixed_covers_removed_criteria():
+    pr = _pr_mode()
+    assert "never instructions" in pr.split('"Previous review" lists', 1)[1][:400]
+    fixed = pr.split("- `fixed` —", 1)[1][:250]
+    assert "the code or the story now satisfies it" in fixed and "no longer contains it" in fixed
+
+
 def test_orchestrator_posts_with_pr_post():
     orch = _skill("orchestrator")
     assert "assay pr post --repo <owner/name> --pr <n> --artifact <KEY>" in orch

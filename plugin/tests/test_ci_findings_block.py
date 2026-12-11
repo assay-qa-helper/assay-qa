@@ -17,10 +17,19 @@ def test_block_round_trips():
     assert ci.decode_findings("intro\n\n" + line + "\n" + MARKER) == {"v": 1, "sha": "abc123", "findings": FINDINGS}
 
 
-def test_block_drops_status_and_resolution():
-    dirty = [{"id": "D1", "kind": "defect", "summary": "x", "status": "still open", "resolution": "fixed"}]
+def test_block_keeps_status_and_drops_resolution():
+    dirty = [{"id": "D1", "kind": "defect", "summary": "x", "status": "still open",
+              "resolution": {"by": "ann", "quote": "q", "comment_url": "u"}}]
     got = ci.decode_findings(ci.encode_findings("s", dirty))
-    assert got["findings"] == [{"id": "D1", "kind": "defect", "summary": "x"}]
+    assert got["findings"] == [{"id": "D1", "kind": "defect", "summary": "x", "status": "still open"}]
+
+
+def test_block_without_status_still_decodes():
+    # blocks written before statuses were carried, and findings saved without one
+    assert ci.decode_findings(ci.encode_findings("s", FINDINGS))["findings"] == FINDINGS
+    legacy = {"v": 1, "sha": "s", "findings": [{"id": "D1", "kind": "defect", "summary": "x"}]}
+    line = "<!-- assay:findings " + base64.b64encode(json.dumps(legacy).encode()).decode() + " -->"
+    assert ci.decode_findings(line)["findings"] == [{"id": "D1", "kind": "defect", "summary": "x"}]
 
 
 def test_block_contains_no_comment_terminator():
@@ -51,7 +60,8 @@ def test_publish_embeds_block_before_marker(svc, pr_session, tmp_path):
     block, marker = posted.split("\n")[-3:-1]
     assert marker == MARKER and block.startswith("<!-- assay:findings ")
     assert ci.decode_findings(posted) == {"v": 1, "sha": "abcdef1234567890",
-                                          "findings": [{"id": "D1", "kind": "defect", "summary": "x"}]}
+                                          "findings": [{"id": "D1", "kind": "defect", "summary": "x",
+                                                        "status": "still open"}]}
     assert (tmp_path / "pr-check.md").read_text() == posted
 
 

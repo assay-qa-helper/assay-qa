@@ -170,8 +170,10 @@ FINDINGS_VERSION = 1
 
 
 def encode_findings(sha: str, findings: list[dict]) -> str:
-    """The hidden comment line carrying the review's finding IDs, kinds and summaries (never statuses or resolutions)."""
-    kept = [{k: f.get(k) for k in ("id", "kind", "summary")} for f in findings]
+    """The hidden comment line carrying the review's finding IDs, kinds, summaries and statuses (when set), never
+    resolutions. The next review shows the status as context only; it re-judges every status itself."""
+    kept = [{**{k: f.get(k) for k in ("id", "kind", "summary")},
+             **({"status": f["status"]} if f.get("status") else {})} for f in findings]
     payload = json.dumps({"v": FINDINGS_VERSION, "sha": sha, "findings": kept}, ensure_ascii=False)
     return f"<!-- assay:findings {base64.b64encode(payload.encode('utf-8')).decode('ascii')} -->"
 

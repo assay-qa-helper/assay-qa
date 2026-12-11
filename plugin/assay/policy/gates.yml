@@ -9,7 +9,7 @@
 #   <marker agent>   — legacy: the old single active-agent marker, honoured only for an unbound subagent that is not
 #                      assay:* (an upgrade in the middle of a run); session start imports it as an agent run
 #   subagent-unknown — any other subagent, such as the user's own (never falls back to main)
-# `_subagent` is merged into every profile except main.
+# `_subagent` is merged into every profile except main; `_ci` into every profile, main too, when ASSAY_CI=1.
 #
 # Per profile: deny_tools (fnmatch globs; $group expands tool_groups), deny_bash (regexes on the
 # command), require (when `tools` match, the predicate must hold). Tool globs are suffix-based
@@ -53,7 +53,7 @@ tool_groups:
     - mcp__*Claude_Browser__*
 
 bash_patterns:
-  approve: '\bassay["'']?\s+(gate\s+(approve|clear)|session\s+(close|cancel)|test\s+(approve|obsolete|restore|needs-change|origin)|kb\s+(confirm|dispute|accept|reject|activate)|bug\s+(create|link|dismiss|import)|explore\s+approve|area\s+(policy|confirm)|review\s+confirm|artifact\s+(approve|posted|import-drafts)|frontier\s+exclude|role\s+forget|project\s+reset|run\s+void|run\s+bugs\s+(\S+\s+)?(add|remove))\b'
+  approve: '\bassay["'']?\s+(gate\s+(approve|clear)|session\s+(close|cancel)|test\s+(approve|obsolete|restore|needs-change|origin)|kb\s+(confirm|dispute|accept|reject|activate)|bug\s+(create|link|dismiss|import)|explore\s+approve|area\s+(policy|confirm)|review\s+confirm|artifact\s+(approve|posted|import-drafts)|pr\s+post|ci\s+(publish|outdated)|frontier\s+exclude|role\s+forget|project\s+reset|run\s+void|run\s+bugs\s+(\S+\s+)?(add|remove))\b'
   tracker_write: '\bassay["'']?\s+story\s+(comment|tag)\b'
   browser: '\bplaywright-cli\b'
   secret_fill: '\bassay["'']?\s+secret\s+fill\b'
@@ -69,6 +69,11 @@ profiles:
         predicate: gate_present
         gate: tracker_write
         message: "Writing to {key} in the tracker needs the user's approval first: assay gate approve {key} tracker_write"
+
+  # Merged into every profile, main included, when ASSAY_CI=1: the CI Claude run only drafts; the action's own
+  # steps (`assay ci publish`, `assay ci outdated`) post, outside the hook.
+  _ci:
+    deny_bash: [$approve, $gh_write]
 
   _subagent:
     deny_tools: [$tracker_write, $real_browser, mcp__*__browser_run_code_unsafe, mcp__*__createConfluenceContent,

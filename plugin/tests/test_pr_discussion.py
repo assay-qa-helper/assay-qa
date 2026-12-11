@@ -254,6 +254,16 @@ def test_render_shows_trust_and_ids():
     assert "new" in text and "please fix" in text and "Warnings" in text
 
 
+def test_render_previous_review_shows_last_status():
+    findings = [{"id": "D1", "kind": "defect", "summary": "Null deref", "status": "still open"},
+                {"id": "Q2", "kind": "question", "summary": "Why?"}]  # an older block carries no status
+    fake = Fake(issues=[issue(11, "bot", previous_body("aaa111", findings), type_="Bot")])
+    text = pr_discussion.render(pr_discussion.collect(gh(fake), 7))
+    assert "| ID | Kind | Summary | Last status |" in text
+    assert "| D1 | defect | Null deref | still open |" in text
+    assert "| Q2 | question | Why? | unknown |" in text
+
+
 def test_render_marks_trusted():
     fake = Fake(issues=[issue(12, "ann", "ok")], permissions={"ann": "write"})
     text = pr_discussion.render(pr_discussion.collect(gh(fake), 7, on_reply="accept"))
@@ -336,11 +346,42 @@ def test_cli_writes_file_and_summary(tmp_path, monkeypatch, capsys):
 
 
 def test_cli_without_token_fails_cleanly(tmp_path, monkeypatch, capsys):
+    import subprocess
+
     from assay import cli
 
     monkeypatch.delenv("GITHUB_TOKEN", raising=False)
     monkeypatch.delenv("GH_TOKEN", raising=False)
+    monkeypatch.setattr(subprocess, "run", lambda cmd, **kw: subprocess.CompletedProcess(cmd, 1, stdout="", stderr="x"))
     code = cli.main(["pr", "discussion", "--repo", REPO, "--pr", "7", "--out", str(tmp_path / "d.md")])
     result = json.loads(capsys.readouterr().out)
     assert code == 1 and result["ok"] is False
     assert "GITHUB_TOKEN" in result["error"]["message"]
+
+
+def test_cli_falls_back_to_gh_auth_token(tmp_path, monkeypatch, capsys):
+    import subprocess
+
+    from assay import cli
+
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    monkeypatch.delenv("GH_TOKEN", raising=False)
+    calls = []
+
+    def fake_run(cmd, **kw):
+        calls.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, stdout=TOKEN + "\n", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    seen = []
+    real = GitHubPR.__init__
+    fake = Fake(issues=[issue(1, "ann", "hello")], permissions={"ann": "admin"}, editors={"IC_1": None})
+
+    def init(self, token, repo, **kw):
+        seen.append(token)
+        real(self, token, repo, transport=httpx.MockTransport(fake))
+
+    monkeypatch.setattr(GitHubPR, "__init__", init)
+    code = cli.main(["pr", "discussion", "--repo", REPO, "--pr", "7", "--out", str(tmp_path / "d.md")])
+    assert code == 0, capsys.readouterr().out
+    assert calls == [["gh", "auth", "token"]] and seen == [TOKEN]

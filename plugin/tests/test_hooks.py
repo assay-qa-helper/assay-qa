@@ -129,6 +129,27 @@ def test_subagent_cannot_approve_or_post_artifacts_or_link_bugs():
     assert decide(bash("assay artifact save --session ACME-W1 --kind note --title T --file f.md", **SUB)).allow
 
 
+def test_subagent_cannot_post_a_pr_check(monkeypatch):
+    monkeypatch.delenv("ASSAY_CI", raising=False)
+    for cmd in ("assay pr post --repo o/r --pr 1 --artifact ACME-D1", "assay ci publish --repo o/r --pr 1",
+                "assay ci outdated --repo o/r --pr 1"):
+        assert not decide(bash(cmd, **SUB)).allow, cmd
+    assert decide(bash("assay pr post --repo o/r --pr 1 --artifact ACME-D1")).allow  # the main session may
+    assert decide(bash("assay pr discussion --repo o/r --pr 1 --out d.md", **SUB)).allow
+
+
+def test_ci_main_session_cannot_approve_or_post(monkeypatch):
+    monkeypatch.setenv("ASSAY_CI", "1")
+    for cmd in ("assay pr post --repo o/r --pr 1 --artifact ACME-D1", "assay ci publish --repo o/r --pr 1",
+                "gh pr comment 1 --repo o/r --body-file f.md", "assay artifact posted ACME-D1 --version 1",
+                "assay gate approve ACME-12 analysis"):
+        d = decide(bash(cmd))
+        assert not d.allow and "profile=main" in d.message, cmd
+    assert decide(bash("gh pr view 1 --repo o/r --json title")).allow
+    assert decide(bash("assay artifact save --session ACME-W1 --kind pr_check --title T --file f.md")).allow
+    assert not decide(bash("gh pr comment 1 -b hi", **SUB)).allow
+
+
 def test_subagent_import_dry_run_flag_cannot_be_faked_by_redirect_or_heredoc():
     assert decide(bash("assay import x.assay --map A=B --dry-run", **SUB)).allow
     for cmd in ("assay import x.assay --map A=B > --dry-run", "assay import x.assay --map A=B << --dry-run",

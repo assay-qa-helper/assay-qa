@@ -1,8 +1,6 @@
-import os
 from pathlib import Path
 
 from assay.cli import arg, command
-from assay.errors import Invalid
 
 
 @command("pr", "post",
@@ -21,7 +19,8 @@ def post(args):
 
 @command("pr", "discussion",
          help="Write the pull request's discussion (comments, reviews, the previous Assay review) to --out as "
-              "Markdown, each comment tagged trusted or untrusted by code. Reads GITHUB_TOKEN, else GH_TOKEN.",
+              "Markdown, each comment tagged trusted or untrusted by code. Token: GITHUB_TOKEN, GH_TOKEN, else "
+              "`gh auth token`.",
          args=[arg("--repo", required=True, help="OWNER/NAME of the repository"),
                arg("--pr", required=True, type=int, help="pull request number"),
                arg("--out", required=True, help="file to write"),
@@ -30,12 +29,10 @@ def post(args):
                         "(accept), or only --accept-from"),
                arg("--accept-from", default="", help="comma-separated logins and team:ORG/SLUG entries")])
 def discussion(args):
-    from assay import pr_discussion
+    from assay import ci, pr_discussion
     from assay.connectors.github_pr import GitHubPR
 
-    token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN") or ""
-    if not token:
-        raise Invalid("GITHUB_TOKEN is not set (GH_TOKEN is also read)")
+    token = ci.github_token()
     accept_from = [s.strip() for s in args.accept_from.split(",") if s.strip()]
     collected = pr_discussion.collect(GitHubPR(token, args.repo), args.pr, args.on_reply, accept_from)
     out = Path(args.out).expanduser()

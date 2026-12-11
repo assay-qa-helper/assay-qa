@@ -1,11 +1,11 @@
 The PR check comment, the same layout on a laptop and in CI. Write the comment below the line with every
-`{…}` replaced, and nothing above the line. A section marked "omit when …" is left out entirely when that holds
-(heading and table). A section with nothing in it keeps its heading and says `none found` instead of a table.
+`{…}` replaced, and nothing above the line. A section whose note says "omit …" is left out entirely (heading and
+table) when that holds. A section with nothing in it keeps its heading and says `none found` instead of a table.
 Every row carries its finding ID (`AC<n>`, `D<n>`, `R<n>`, `Q<n>`, `F<n>`, `T<n>`, `C<n>`; see the skill's ID
 rules); cite `file:line` at the head SHA; no internal Assay labels; one table row per finding, never a list in
 a sentence. The Acceptance criteria table lists every criterion still in scope (met ones too); any other finding
-that is `fixed`, `resolved by discussion` or `moved out of scope by discussion` appears only in "Since the last
-review", not in the tables below it.
+that is `fixed`, `resolved by discussion` or `moved out of scope by discussion` is in none of the tables below
+"Since the last review" (it is listed there only in the review where its status changed).
 
 ---
 
@@ -17,9 +17,11 @@ review", not in the tables below it.
 
 ### Since the last review
 {omit on a first review (the discussion file's "Previous review" says "None"). One row per previous finding
-whose status is not `still open` (a question: not `open`). Was: the previous summary. Now: the status. Why: the
-deciding quote (short, in quotes), its author as @login and the comment link; for `fixed`, the `file:line` that
-fixes it; for `disputed`, what in the code or story contradicts the answer.}
+whose status now differs from its last status in "Previous review" (`unknown` counts as `still open`, for a
+question `open`); findings new this run are not listed here, and when no status changed the section says
+`no status changed`. Was: the last status. Now: the new status. Why: the deciding quote (short, in quotes), its
+author as @login and the comment link; for `fixed`, the `file:line` or story text that settles it; for
+`disputed`, what in the code or story contradicts the answer.}
 
 | ID | Was | Now | Why (quote, author, link) |
 | --- | --- | --- | --- |
