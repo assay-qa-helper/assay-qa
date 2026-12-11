@@ -168,10 +168,9 @@ def test_pr_post_on_a_laptop_explains_the_check_run_403(svc, pr_session, monkeyp
     assert result["verdict_check"] == "skipped: the workflow token lacks the checks: write permission"
 
 
-def test_version_is_0_8_0():
+def test_version_matches_pyproject():
     from pathlib import Path
 
     import assay
 
-    assert assay.__version__ == "0.8.0"
-    assert 'version = "0.8.0"' in (Path(__file__).parents[1] / "pyproject.toml").read_text()
+    assert f'version = "{assay.__version__}"' in (Path(__file__).parents[1] / "pyproject.toml").read_text()

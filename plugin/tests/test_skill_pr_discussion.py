@@ -9,18 +9,12 @@ TEMPLATE = PLUGIN / "skills" / "tech-analyst" / "templates" / "pr-check.md"
 VISIBLE = ["### Since the last review", "### Not met", "### Defects", "### Regression risk", "### Feature flag",
            "### Root cause", "### Missing tests"]
 
-VISIBLE_TABLES = {
-    "### Not met": "| ID | Criterion | Problem |",
-    "### Defects": "| ID | Problem | Where |",
-    "### Regression risk": "| ID | Risk | Who would notice | Level |",
-    "### Feature flag": "| ID | Ungated change | Where |",
-    "### Root cause": "| ID | Concern | Evidence |",
-    "### Missing tests": "| ID | What should be tested | Gap |",
-}
+# Visible sections whose findings are one bold-numbered line each ("**{n}.** …").
+NUMBERED = ["### Not met", "### Defects", "### Regression risk", "### Feature flag", "### Root cause",
+            "### Missing tests"]
 
-DETAILS_TABLES = ["| ID | Criterion | Verdict | Evidence | Test |",
-                  "| ID | What should be tested | Covered by | Gap |",
-                  "| ID | Where | What a user would see (how to trigger) | Confidence | Caught by a test? |"]
+# Full-review sections listing every finding, one line each.
+DETAILS_LISTS = ["#### Acceptance criteria", "#### Tests", "#### Likely defects", "#### Regression risk"]
 
 
 def _template():
@@ -64,16 +58,38 @@ def test_template_headline_and_tally():
     assert "## Assay PR check:" not in _template()
 
 
-def test_template_visible_sections_in_order_and_tables():
+def test_template_has_no_tables():
+    comment = _comment()
+    assert not [line for line in comment.splitlines() if line.lstrip().startswith("|")]
+    assert "**No tables.**" in _template()
+
+
+def test_template_names_findings_and_numbers_them_in_bold():
+    rules = _template().split("\n---\n", 1)[0]
+    for name in ("Criterion #n", "Defect #n", "Risk #n", "Flag gap #n", "Test #n", "Root cause #n", "Question #n"):
+        assert name in rules, name
+    assert "never as a Markdown numbered list" in rules
+    visible, _ = _visible_and_details()
+    for heading in NUMBERED:
+        assert "**{n}.**" in _section(visible, heading), heading
+
+
+def test_template_links_sit_on_words():
+    rules = _template().split("\n---\n", 1)[0]
+    assert "**Links on words, never bare URLs.**" in rules
+    since = _section(_comment(), "### Since the last review")
+    assert "[disputed](comment URL) by @login" in since and "[resolved](comment URL) by @login" in since
+    assert "{comment link}" not in _comment()
+
+
+def test_template_visible_sections_in_order():
     visible, _ = _visible_and_details()
     lines = visible.splitlines()
     positions = [lines.index(h) for h in VISIBLE]
     assert positions == sorted(positions)
-    for heading, header in VISIBLE_TABLES.items():
-        assert header in _section(visible, heading), heading
     assert "Not covered:" not in _template()
     missing = _section(visible, "### Missing tests")
-    assert "Up to 5: one line" in missing and "AC1 unpin · AC4 limit" in missing
+    assert "Up to 5: one line" in missing and "#1 unpin · #4 pin limit" in missing
     assert "only `medium` and `high`" in _section(visible, "### Regression risk")
     assert "`partial`, `differs`, `not found` or `unclear" in _section(visible, "### Not met")
 
@@ -87,8 +103,8 @@ def test_template_omits_empty_sections():
 def test_template_full_review_holds_the_rest():
     visible, details = _visible_and_details()
     assert "</details>" in details and "**Item:**" in details
-    for header in DETAILS_TABLES:
-        assert header in details and header not in visible, header
+    for heading in DETAILS_LISTS:
+        assert heading in details and heading not in visible, heading
     assert "met ones too" in details and "low ones too" in details
     assert details.index("</details>") < details.index("<sub>Assay PR check · base {sha} · head {sha} · {date}</sub>")
 
@@ -164,7 +180,7 @@ def test_since_the_last_review_lists_changed_statuses_only():
     assert "whose status now differs from its last status" in pr
     assert "whose status now differs from its last status" in since
     assert "findings new this run are not listed" in pr and "findings new this run are not listed" in since
-    assert '`- {ID} → {new status} (@{login}: "{short deciding quote}", {comment link})`' in since
+    assert '`- Defect #2 → [resolved](comment URL) by @login: "{short deciding quote}"`' in since
     assert "last status is display context only" in pr and "never resolves anything" in pr
 
 

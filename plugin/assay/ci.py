@@ -164,7 +164,8 @@ QUESTIONS_MARKER = "<!-- assay:pr-questions -->"
 QUESTIONS_HEADING = "### Assay — open questions"
 QUESTIONS_CLOSING = "Reply here and include assay: to re-check."
 QUESTIONS_ANSWERED = f"{QUESTIONS_HEADING}\n✅ All questions answered."
-QUESTION_LINE_RE = re.compile(r"^\*\*(?P<id>Q\d+)\*\* (?P<text>.+)$", re.M)
+# "**Question #1** text" (current) or "**Q1** text" (comments posted by 0.8.0).
+QUESTION_LINE_RE = re.compile(r"^\*\*(?:Question #(?P<num>\d+)|(?P<id>Q\d+))\*\* (?P<text>.+)$", re.M)
 
 
 def _defuse(text: str) -> str:
@@ -178,16 +179,17 @@ def render_questions(questions: list[dict]) -> str:
     """The questions comment: one line per open question, then the closing line and the marker."""
     lines = [QUESTIONS_HEADING, ""]
     for q in questions:
-        qid = re.sub(r"[^A-Za-z0-9]", "", str(q.get("id") or "")) or "Q"
+        num = re.sub(r"\D", "", str(q.get("id") or ""))
         text = _defuse(" ".join(str(q.get("text") or "").split()))
-        lines.append(f"**{qid}** {text}")
+        lines.append(f"**Question #{num}** {text}" if num else f"**Question** {text}")
         lines.append("")
     return "\n".join(lines + [QUESTIONS_CLOSING, "", QUESTIONS_MARKER])
 
 
 def parse_questions(comment_body: str) -> list[dict]:
     """[{"id", "text"}] from our questions comment (empty when all were answered)."""
-    return [{"id": m["id"], "text": m["text"].strip()} for m in QUESTION_LINE_RE.finditer(comment_body or "")]
+    return [{"id": m["id"] or f"Q{m['num']}", "text": m["text"].strip()}
+            for m in QUESTION_LINE_RE.finditer(comment_body or "")]
 
 
 def _post_questions(client, pr: int, version) -> dict | None:

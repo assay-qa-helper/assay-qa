@@ -363,8 +363,8 @@ retired ID is never reused.
    item (step 2) count too: name each that covers a criterion, with its latest result and whether it
    ran against a version that already contains this change. They are a plus, never a requirement:
    without them the PR's tests decide. A recorded bug for the item that this PR claims to fix must be
-   matched by a criterion or the root-cause step. In the comment this is the Tests table in "Full
-   review" (one row per criterion or finding that needs a test) and, for the rows with a gap, "Missing
+   matched by a criterion or the root-cause step. In the comment this is the Tests list in "Full
+   review" (one line per criterion or finding that needs a test) and, for the lines with a gap, "Missing
    tests"; a missing or partial test is a finding (`T<n>`).
 7b. **Likely defects in this change.** Review the diff as a careful tester-developer would, at full
    depth with the code around it: unhandled errors and empty, null or missing values; boundaries
@@ -395,9 +395,12 @@ retired ID is never reused.
    PR with the same number, or a re-run) can never overwrite each other:
    `mkdir -p "${ASSAY_HOME:-$HOME/.assay}/tmp" && F=$(mktemp "${ASSAY_HOME:-$HOME/.assay}/tmp/pr-check-<owner>-<name>-<n>-XXXXXX")`.
    **Write the comment with `templates/pr-check.md`** (in this skill's directory; read it first and
-   follow its rules). It is exception-based: a headline with the verdict and the item key, one tally
+   follow its rules). It has **no tables**: every section is a short list, findings are named by kind
+   and number (Defect #2 for `D2`, Criterion #3 for `AC3`, written as bold text, never as a Markdown
+   numbered list), and links sit on words (`[disputed](url) by @login`), never bare URLs. It is
+   exception-based: a headline with the verdict and the item key, one tally
    line, then only the sections that have a problem, in the template's order (a section with nothing to
-   report is left out entirely), and everything else — met criteria, evidence, the full Tests table, low
+   report is left out entirely), and everything else — met criteria, evidence, the full Tests list, low
    risks — inside the one collapsed "Full review" block. "Since the last review" appears only on a
    re-review, with one line per previous finding whose status now differs from its last status
    (findings new this run are not listed there). **Questions for the author are not in this comment**:
