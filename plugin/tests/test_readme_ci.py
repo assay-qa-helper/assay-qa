@@ -8,8 +8,8 @@ ACTION = ROOT / ".github/actions/pr-check/action.yml"
 
 
 def section():
-    readme = (ROOT / "README.md").read_text()
-    return readme.split("## PR check in CI", 1)[1].split("\n## ", 1)[0]
+    """The PR check page (moved out of the README into docs/)."""
+    return (ROOT / "docs" / "pr-check.md").read_text()
 
 
 def table_row(text, name):
