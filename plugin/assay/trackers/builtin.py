@@ -2,7 +2,7 @@
 loads without the connectors."""
 from __future__ import annotations
 
-from assay import trackers
+from assay import integrations, trackers
 from assay.trackers.keys import JiraStyleKeys
 
 
@@ -20,9 +20,14 @@ def _jira(tracker: dict, token: str):
                          token_alias=tracker.get("token_alias") or "jira")
 
 
+def _hints(tracker: str, own: tuple[str, ...]) -> tuple[str, ...]:
+    """The tracker's own MCP hints plus the ones the integration catalog recognises for it."""
+    return tuple(dict.fromkeys(own + integrations.recognise_hints("trackers", tracker)))
+
+
 trackers.register(trackers.TrackerType(
     name="youtrack", label="YouTrack", default_token_alias="youtrack", default_base_url=None, needs_email=False,
-    mcp_hints=("youtrack",), keys=JiraStyleKeys("/issue/{key}"), make_connector=_youtrack))
+    mcp_hints=_hints("youtrack", ("youtrack",)), keys=JiraStyleKeys("/issue/{key}"), make_connector=_youtrack))
 trackers.register(trackers.TrackerType(
     name="jira", label="Jira", default_token_alias="jira", default_base_url=None, needs_email=True,
-    mcp_hints=("atlassian", "jira"), keys=JiraStyleKeys("/browse/{key}"), make_connector=_jira))
+    mcp_hints=_hints("jira", ("atlassian", "jira")), keys=JiraStyleKeys("/browse/{key}"), make_connector=_jira))
