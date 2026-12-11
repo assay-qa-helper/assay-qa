@@ -48,8 +48,11 @@ class NumberKeys:
     def branch_pattern(self, key):
         return re.compile(re.escape(key))
 
+    def commit_pattern(self, key, repo_host=None):
+        return re.compile(re.escape(key))
+
     def cli_key(self, command, ctx=None):
-        m = re.search(r"\bfaketr-cli\s+\w+\s+(\d+)\b", command)
+        m =re.search(r"\bfaketr-cli\s+\w+\s+(\d+)\b", command)
         return m.group(1) if m else None
 
 

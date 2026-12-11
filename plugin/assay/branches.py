@@ -9,6 +9,7 @@ import os
 import re
 import shutil
 import subprocess
+from datetime import datetime, timezone
 from pathlib import Path
 
 from assay.trackers import DEFAULT_KEYS
@@ -64,6 +65,70 @@ def _branches(repo: str, path: str, pattern: re.Pattern) -> list[dict]:
     return found
 
 
+MAX_COMMITS = 50
+MAX_COMMIT_BRANCHES = 20
+
+
+def _commits(repo: str, path: str, pattern: re.Pattern, needle: str) -> list[dict]:
+    """Commits on the clone's remote-tracking branches whose message names the story. Local and read-only."""
+    def failed(reason: str) -> list[dict]:
+        return [{"kind": "search_failed", "repo": repo, "found_by": "commit_message", "reason": reason}]
+
+    if not (Path(path) / ".git").exists() and not (Path(path) / "HEAD").exists():
+        return []  # the branch pass already reports a path that is not a clone
+    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+    try:
+        out = subprocess.run(["git", "-C", path, "log", "--remotes=origin", "-F", "-i", f"--grep={needle}",
+                              "-n", "2000", "--format=%H%x1f%cI%x1f%s%x1f%B%x1e"],
+                             capture_output=True, text=True, timeout=TIMEOUT, env=env)
+        if out.returncode != 0:
+            return failed((out.stderr.strip().splitlines() or ["git log failed"])[-1])
+        found = []
+        for record in out.stdout.split("\x1e"):
+            record = record.lstrip("\n")
+            if not record:
+                continue
+            sha, _, rest = record.partition("\x1f")
+            date, _, rest = rest.partition("\x1f")
+            subject, _, body = rest.partition("\x1f")
+            if not pattern.search(f"{subject}\n{body}"):
+                continue
+            contains = subprocess.run(["git", "-C", path, "branch", "-r", "--contains", sha],
+                                      capture_output=True, text=True, timeout=TIMEOUT, env=env)
+            names = [ln.strip() for ln in contains.stdout.splitlines()
+                     if ln.strip() and " -> " not in ln] if contains.returncode == 0 else []
+            found.append({"kind": "commit", "repo": repo, "sha": sha, "subject": subject, "date": date,
+                          "branches": names[:MAX_COMMIT_BRANCHES], "found_by": "commit_message"})
+            if len(found) >= MAX_COMMITS:
+                break
+        return found
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return failed(str(exc))
+
+
+def fetch_times(repos: dict) -> dict[str, str | None]:
+    """When each clone was last fetched (UTC ISO-8601, from FETCH_HEAD), or None if never or unreadable."""
+    times: dict[str, str | None] = {}
+    for name, repo in (repos or {}).items():
+        path = (repo or {}).get("path")
+        if not path:
+            continue
+        path = str(Path(path).expanduser())
+        times[name] = None
+        try:
+            out = subprocess.run(["git", "-C", path, "rev-parse", "--git-path", "FETCH_HEAD"],
+                                 capture_output=True, text=True, timeout=TIMEOUT)
+            if out.returncode != 0 or not out.stdout.strip():
+                continue
+            fh = Path(out.stdout.strip())
+            fh = fh if fh.is_absolute() else Path(path) / fh
+            if fh.exists():
+                times[name] = datetime.fromtimestamp(fh.stat().st_mtime, tz=timezone.utc).isoformat()
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    return times
+
+
 def _pull_requests(repo: str, remote: str, key: str, pattern: re.Pattern, gh: str) -> list[dict]:
     try:
         out = subprocess.run([gh, "pr", "list", "--repo", remote, "--state", "all", "--search", key, "--limit", "50",
@@ -88,7 +153,10 @@ def search_repos(key: str, repos: dict, use_gh: bool = True, keys: KeyFormat = D
     for name, repo in (repos or {}).items():
         repo = repo or {}
         if repo.get("path"):
-            found += _branches(name, str(Path(repo["path"]).expanduser()), pattern)
+            path = str(Path(repo["path"]).expanduser())
+            found += _branches(name, path, pattern)
+            digits = re.findall(r"\d+", key)
+            found += _commits(name, path, keys.commit_pattern(key, repo.get("host")), digits[-1] if digits else key)
         if gh and repo.get("remote"):
             found += _pull_requests(name, repo["remote"], key, pattern, gh)
     return found

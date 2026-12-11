@@ -36,6 +36,7 @@ class KeyFormat(Protocol):
     def url(self, base_url: str, key: str) -> str: ...
     def from_url(self, url: str) -> str | None: ...
     def branch_pattern(self, key: str) -> re.Pattern: ...
+    def commit_pattern(self, key: str, repo_host: str | None = None) -> re.Pattern: ...
     def cli_key(self, command: str, ctx: KeyContext = KeyContext()) -> str | None: ...
 
 
@@ -77,6 +78,10 @@ class JiraStyleKeys:
         """ACME-12 also matches acme-12 and ACME_12, but not ACME-123 or XACME-12."""
         project, _, number = key.partition("-")
         return re.compile(rf"(?<![A-Za-z0-9]){re.escape(project)}[-_ ]?{re.escape(number)}(?![0-9])", re.I)
+
+    def commit_pattern(self, key: str, repo_host: str | None = None) -> re.Pattern:
+        """The key as a whole word, any case: BAD-12 matches bad-12, never BAD-123 or XBAD-12."""
+        return re.compile(rf"(?<![A-Za-z0-9]){re.escape(key)}(?![A-Za-z0-9])", re.I)
 
     def cli_key(self, command: str, ctx: KeyContext = KeyContext()) -> str | None:
         found = self.find(command, ctx)

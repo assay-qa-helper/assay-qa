@@ -1,0 +1,129 @@
+import os
+import subprocess
+
+import pytest
+
+from assay import branches
+from assay.trackers import DEFAULT_KEYS
+
+BASE_ENV = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.test",
+            "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.test"}
+
+
+def git(*args, cwd=None, date=None):
+    env = {**os.environ, **BASE_ENV}
+    if date:
+        env["GIT_COMMITTER_DATE"] = date
+        env["GIT_AUTHOR_DATE"] = date
+    subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, env=env)
+
+
+def commit(work, subject, day, body=None):
+    (work / "f.txt").write_text(subject)
+    git("add", ".", cwd=work)
+    msg = subject if body is None else f"{subject}\n\n{body}"
+    git("commit", "-qm", msg, cwd=work, date=f"2026-01-{day:02d}T10:00:00+00:00")
+
+
+@pytest.fixture
+def clone(tmp_path):
+    origin, work, clone = tmp_path / "origin.git", tmp_path / "work", tmp_path / "clone"
+    git("init", "-q", "--bare", "-b", "main", str(origin))
+    git("clone", "-q", str(origin), str(work))
+    commit(work, "init", 1)
+    commit(work, "BAD-12: fix cart total", 2)
+    git("push", "-q", "origin", "HEAD:refs/heads/release/2.4", cwd=work)
+    commit(work, "tidy", 3, body="refs bad-12")
+    commit(work, "BAD-123 other", 4)
+    commit(work, "XBAD-12 nope", 5)
+    git("push", "-q", "origin", "HEAD:refs/heads/main", cwd=work)
+    git("clone", "-q", str(origin), str(clone))
+    return clone
+
+
+@pytest.fixture
+def clone_never_fetched(clone):
+    fh = Path_fetch_head(clone)
+    if fh.exists():
+        fh.unlink()
+    return clone
+
+
+def Path_fetch_head(clone):
+    from pathlib import Path
+    out = subprocess.run(["git", "-C", str(clone), "rev-parse", "--git-path", "FETCH_HEAD"],
+                         capture_output=True, text=True, check=True).stdout.strip()
+    p = Path(out)
+    return p if p.is_absolute() else Path(clone) / p
+
+
+def test_jira_commit_pattern_whole_word_case_insensitive():
+    p = DEFAULT_KEYS.commit_pattern("BAD-12")
+    assert p.search("BAD-12: x") and p.search("refs bad-12") and not p.search("BAD-123") and not p.search("XBAD-12")
+
+
+def test_commits_found_by_message_with_branches(clone):
+    found = [c for c in branches.search_repos("BAD-12", {"app": {"path": str(clone)}}, use_gh=False)
+             if c["kind"] == "commit"]
+    assert [c["subject"] for c in found] == ["tidy", "BAD-12: fix cart total"]  # newest first
+    a = found[1]
+    assert a["found_by"] == "commit_message" and a["repo"] == "app" and len(a["sha"]) == 40
+    assert sorted(a["branches"]) == ["origin/main", "origin/release/2.4"]
+    assert found[0]["branches"] == ["origin/main"]
+    assert set(a) == {"kind", "repo", "sha", "subject", "date", "branches", "found_by"}
+
+
+def test_non_clone_is_reported_once_by_the_branch_pass(tmp_path):
+    out = branches.search_repos("BAD-12", {"app": {"path": str(tmp_path)}}, use_gh=False)
+    assert len(out) == 1
+    assert out[0]["kind"] == "search_failed" and out[0]["found_by"] == "branch_name"
+
+
+def test_failing_git_log_on_a_clone_is_reported(clone, monkeypatch):
+    real = subprocess.run
+
+    def fake(cmd, *a, **kw):
+        if "log" in cmd:
+            return subprocess.CompletedProcess(cmd, 128, "", "fatal: boom\n")
+        return real(cmd, *a, **kw)
+
+    monkeypatch.setattr(branches.subprocess, "run", fake)
+    out = branches.search_repos("BAD-12", {"app": {"path": str(clone)}}, use_gh=False)
+    failed = [e for e in out if e.get("found_by") == "commit_message"]
+    assert len(failed) == 1
+    assert {"kind": "search_failed", "found_by": "commit_message", "reason": "fatal: boom"}.items() <= failed[0].items()
+
+
+def test_commit_search_never_fetched_clone_still_finds_commits(clone_never_fetched):
+    found = [c for c in branches.search_repos("BAD-12", {"app": {"path": str(clone_never_fetched)}}, use_gh=False)
+             if c["kind"] == "commit"]
+    assert len(found) == 2
+
+
+def test_commits_capped_at_fifty(tmp_path):
+    origin, work = tmp_path / "o.git", tmp_path / "w"
+    git("init", "-q", "--bare", "-b", "main", str(origin))
+    git("clone", "-q", str(origin), str(work))
+    for i in range(55):
+        (work / "f.txt").write_text(str(i))
+        git("add", ".", cwd=work)
+        git("commit", "-qm", f"BAD-12 step {i}", cwd=work)
+    git("push", "-q", "origin", "HEAD:refs/heads/main", cwd=work)
+    found = branches._commits("app", str(work), DEFAULT_KEYS.commit_pattern("BAD-12"), "12")
+    assert len(found) == 50
+
+
+def test_fetch_times(clone_never_fetched, tmp_path):
+    fetched = tmp_path / "fetched"
+    git("clone", "-q", str(clone_never_fetched), str(fetched))
+    git("fetch", "-q", "origin", cwd=fetched)
+    t = branches.fetch_times({"a": {"path": str(clone_never_fetched)}, "b": {"path": str(fetched)}})
+    assert t["a"] is None and t["b"].endswith("+00:00")
+
+
+def test_story_changes_reports_fetched(svc, project, clone, run_cli, monkeypatch):
+    svc.update_project_settings("ACME", 1, {
+        "tracker": {"type": "jira", "access": "mcp"}, "code": {"repos": {"web": {"path": str(clone)}}}})
+    monkeypatch.setattr(branches, "_gh", lambda: None)
+    out = run_cli("story", "changes", "ACME-12", "--project", "ACME")
+    assert set(out["fetched"]) == {"web"}
