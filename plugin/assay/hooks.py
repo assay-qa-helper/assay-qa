@@ -150,23 +150,46 @@ def _matches(names: list[str], patterns: list[str]) -> bool:
     return any(fnmatch.fnmatchcase(n, p) for n in names for p in patterns)
 
 
+_SHIM_KEY = re.compile(r"\b[A-Z][A-Z0-9]{1,15}-\d+\b")
+
+
+class _ShimKeys:
+    """Hook-local Jira/YouTrack key reading, used when the tracker registry cannot be loaded or fails."""
+
+    class _Match:
+        def __init__(self, key: str):
+            self.key = key
+
+    def find(self, text: str) -> list:
+        return [self._Match(m.group()) for m in _SHIM_KEY.finditer(text)]
+
+    def at_start(self, text: str):
+        m = _SHIM_KEY.match(text.strip())
+        return m.group() if m else None
+
+
+_SHIM = _ShimKeys()
+
+
 def _active_format():
     try:
         from assay.trackers import active
 
         return active.active_format()
-    except Exception:  # noqa: BLE001  (the hook must never fail on the cache)
-        from assay.trackers import DEFAULT_KEYS
-
-        return DEFAULT_KEYS
+    except Exception:  # noqa: BLE001  (the hook must never fail on the registry or the cache)
+        return _SHIM
 
 
 def issue_key(payload: dict) -> str | None:
-    fmt = _active_format()
+    ttype = None
     try:
-        from assay.trackers import active
+        from assay.trackers import DEFAULT_KEYS, active
 
         ttype = active.active_tracker()
+        fmt = ttype.keys if ttype else DEFAULT_KEYS
+    except Exception:  # noqa: BLE001
+        fmt = _SHIM
+    try:
         tool_input = _tool_input(payload)
         if ttype is not None and ttype.mcp_issue_key is not None and isinstance(tool_input, dict):
             found = ttype.mcp_issue_key(tool_input)
@@ -177,7 +200,10 @@ def issue_key(payload: dict) -> str | None:
 
     def walk(v: Any):
         if isinstance(v, str):
-            found = fmt.find(v)
+            try:
+                found = fmt.find(v)
+            except Exception:  # noqa: BLE001
+                found = _SHIM.find(v)
             return found[0].key if found else None
         if isinstance(v, dict):
             for k in ("issueId", "issueIdOrKey", "issueKey", "issue", "key", "id"):
@@ -649,7 +675,10 @@ def _status_line() -> str:
 
 def user_prompt_submit(payload: dict) -> str:
     prompt = str(payload.get("prompt") or "").strip()
-    key = _active_format().at_start(prompt)
+    try:
+        key = _active_format().at_start(prompt)
+    except Exception:  # noqa: BLE001  (a broken key format must not break the prompt hook)
+        key = _SHIM.at_start(prompt)
     if key and len(prompt.split()) <= 6:
         return (f"SYSTEM: '{key}' looks like a story key. Invoke the assay:orchestrator skill "
                 "to handle it.")

@@ -126,6 +126,50 @@ def test_remember_then_active_tracker(qa_home):
     assert active.active_format() is trackers.get("youtrack").keys
 
 
+def test_hooks_survive_a_broken_registry(qa_home, monkeypatch):
+    from assay import hooks
+    from assay.trackers import active
+
+    def boom(*a, **k):
+        raise RuntimeError("broken")
+
+    monkeypatch.setattr(active, "active_format", boom)
+    monkeypatch.setattr(active, "active_tracker", boom)
+    assert hooks.issue_key({"tool_name": "mcp__x__y", "tool_input": {"issue": "see BAD-12"}}) == "BAD-12"
+    assert "BAD-12" in hooks.user_prompt_submit({"prompt": "BAD-12"})
+
+
+def test_hooks_survive_a_raising_key_format(qa_home, monkeypatch):
+    from assay import config, hooks
+    from assay.trackers import active
+
+    class Broken:
+        def find(self, *a, **k):
+            raise RuntimeError("broken")
+
+        at_start = find
+
+    fake = trackers.TrackerType(
+        name="brokentr", label="Broken", default_token_alias="b", default_base_url=None, needs_email=False,
+        mcp_hints=(), keys=Broken(), make_connector=lambda s, t: None)
+    trackers.register(fake)
+    try:
+        config.set_value("active_project", "ACME")
+        active.remember("ACME", "brokentr")
+        assert hooks.issue_key({"tool_name": "mcp__x__y", "tool_input": {"issue": "BAD-12"}}) == "BAD-12"
+        assert "BAD-12" in hooks.user_prompt_submit({"prompt": "BAD-12"})
+    finally:
+        trackers.unregister("brokentr")
+
+
+def test_remember_with_unwritable_home_does_not_raise(tmp_path, monkeypatch):
+    from assay.trackers import active
+    blocker = tmp_path / "file"
+    blocker.write_text("x")
+    monkeypatch.setenv("ASSAY_HOME", str(blocker))  # state/ cannot be created under a file
+    active.remember("ACME", "jira")
+
+
 def test_hook_uses_registered_mcp_extractor(qa_home):
     from assay import config, hooks
     from assay.trackers import active
