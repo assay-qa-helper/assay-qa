@@ -101,6 +101,8 @@ profiles:
       # Environment rules and check-ins are the main session's (it carries out the steps, with the user's yes).
       - '\bassay["'']?\s+env\s+(checkin|checkout|rule-add|rule-remove)\b'
       - 'env-checkins\.json'
+      # Machines are the user's own setup (local config); subagents only open and close sessions on them.
+      - '\bassay["'']?\s+machine\s+(add|remove|use|start|stop)\b'
       - 'python[0-9.]*\s+(-c\b|-\s|-$|<<)'
       - '\bpsql\b'
       - 'active-agent\.json'

@@ -171,7 +171,7 @@ def abort(args):
 
 
 def _driver_available(driver):
-    if driver == "cli":
+    if driver in ("cli", "cdp"):  # cdp: desktop apps through playwright-cli
         exe = shutil.which("playwright-cli")
         if not exe:
             return False
@@ -265,7 +265,12 @@ def check(args):
                                 "machines": {e: config.machine_for(out["project"], e, name)
                                              for e in sorted((settings or {}).get("environments") or {})}})
             if entry["kind"] == "desktop" and not driver:
-                hints.append(f"app {name}: desktop apps are listed, but Assay cannot drive them yet")
+                hints.append(f"app {name}: set its driver to drive it (assay app set {name} --driver cdp for an "
+                             "Electron or WebView2 app)")
+            for env_name, machine in out["apps"][-1]["machines"].items():
+                if machine != "local" and driver == "mcp":
+                    hints.append(f"app {name} on {env_name} runs on {machine}: that needs the Playwright CLI driver "
+                                 "(assay config set browser_driver cli)")
         tracker = settings.get("tracker") or {}
         if tracker.get("type") and tracker.get("access") == "mcp":
             out["tracker"] = "mcp"

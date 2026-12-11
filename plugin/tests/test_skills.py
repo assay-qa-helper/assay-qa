@@ -526,3 +526,11 @@ def test_driver_references_follow_contract():
         section = text.split("## Contract", 1)[1].split("\n## ", 1)[0]
         missing = [i for i in CONTRACT_ITEMS if f"**{i}**" not in section]
         assert not missing, (name, missing)
+
+
+def test_cli_driver_opens_and_closes_through_assay():
+    text = (EXECUTOR / "references" / "driver-cli.md").read_text(encoding="utf-8")
+    open_section = text.split("## Open", 1)[1].split("\n## ", 1)[0]
+    assert "assay browser open --session $S --env" in open_section
+    close_section = text.split("## Close", 1)[1]
+    assert "assay browser close --session" in close_section

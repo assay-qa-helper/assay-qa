@@ -12,7 +12,8 @@ offers.
   screen-only drivers.
 - **Evidence**: which evidence it can produce: screenshots, page or window snapshot, video, console, network, app
   logs. A driver never promises evidence it cannot produce.
-- **Place**: what identifies a place in the app map: a URL path for web apps, a window and screen for desktop apps.
+- **Place**: what identifies a place in the app map: a URL path for web apps, a window and screen for desktop apps
+  (for a desktop app over CDP: the window title, then the screen inside it, e.g. `Acme Notes › Settings › Sharing`).
 - **Safety boundary**: what the driver may touch: allowed origins for web, allowed windows or processes for desktop.
 - **Where it runs**: on which machines it works (this computer, a VM, Docker, a remote screen) and whether several
   runs can go in parallel.

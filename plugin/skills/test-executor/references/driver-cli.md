@@ -16,11 +16,15 @@ The full list is in `driver-contract.md`.
 - **Evidence**: screenshots, page HTML, snapshot, console, network and video (**Video and failure evidence**).
 - **Place**: a URL path on the environment's origin.
 - **Safety boundary**: the environment's origin and the project's allowed origins; area exclusions.
-- **Where it runs**: this computer. Runs can go in parallel, each in its own session.
+- **Where it runs**: this computer, or the user's machine for the app (a Playwright server, a Docker container, a
+  CDP browser or desktop app), chosen by `assay browser open`. Runs can go in parallel, each in its own session.
 
 ## Open
 
-`playwright-cli -s=$S open <url>` (add `--headed` when the user wants to watch). Later navigation:
+`assay browser open --session $S --env <environment>` (add `--headed` when the user wants to watch). Assay
+opens the session the way your machine for that app needs: a local browser, a Playwright server in a VM or
+Docker, or a browser or desktop app over CDP. Another app of the test gets its own session:
+`assay browser open --session $S-<app> --env <environment> --app <app>`. Later navigation:
 `playwright-cli -s=$S goto <url>`. If a login page appears and the test needs an account, log in with the
 credential the user stored (`assay credential list` shows the aliases and their fields): for each field,
 `assay secret fill <alias> --field username|password --target <ref> --session $S` (`<ref>` is the field's
@@ -138,4 +142,5 @@ Verified with `@playwright/cli` (`state-save`, `state-load`, named sessions `-s=
 
 ## Close
 
-`playwright-cli -s=$S close` when the last test is finished.
+`assay browser close --session $S` (and each `$S-<app>`) when the last test is finished: it closes a browser
+Assay opened, detaches from a remote one (which keeps running) and stops a desktop app Assay started.

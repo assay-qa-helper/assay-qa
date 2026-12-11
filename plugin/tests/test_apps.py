@@ -88,7 +88,7 @@ def test_setup_check_lists_apps(run_cli, svc):
     assert out["browser_driver"] == "cli" and "driver_available" in out
     assert [(a["name"], a["kind"], a["driver"], a["machines"]) for a in out["apps"]] == [
         ("web", "web", "cli", {}), ("client", "desktop", None, {})]
-    assert any("desktop" in h for h in out["hints"])
+    assert any("app client: set its driver" in h for h in out["hints"])
 
 
 def test_project_browser_driver_still_works_after_app_add(run_cli, svc):
@@ -118,3 +118,16 @@ def test_app_named_only_in_an_older_version_is_in_use(run_cli, svc, tmp_path):
     svc.revise_test(t.key, 1, steps=[Step("Share", "Shared")])
     out = run_cli("app", "remove", "client", "--base-version", ver(svc), ok=False)
     assert out["error"]["code"] == "app_in_use" and t.key in out["error"]["message"]
+
+
+def test_setup_check_hints_cli_for_remote(run_cli, svc):
+    svc.update_project_settings("ACME", ver(svc), {"browser_driver": "mcp",
+                                                   "environments": {"dev1": "https://dev1.acme.test"}})
+    run_cli("machine", "add", "vm", "--kind", "cdp", "--endpoint", "http://10.0.0.5:9222")
+    run_cli("machine", "use", "vm", "--env", "dev1", "--app", "web")
+    run_cli("app", "add", "client", "--kind", "desktop", "--driver", "cdp", "--base-version", ver(svc))
+    out = run_cli("setup", "check")
+    hints = " ".join(out["hints"])
+    assert "web on dev1 runs on vm" in hints and "Playwright CLI" in hints
+    client = next(a for a in out["apps"] if a["name"] == "client")
+    assert client["driver"] == "cdp" and "cannot drive" not in hints

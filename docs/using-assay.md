@@ -37,8 +37,16 @@ A project tests one web app (`web`) unless you add more: `assay app add admin --
 `assay app add client --kind desktop --base-version N` (N from `assay project show`). Each environment then gives every app its address (`assay env app-set dev1 admin --url …`, or
 `--build` for a desktop client), and test steps can name the app they act on, so one test can cross from the
 desktop client to the website. Where *you* run an app — this computer, a VM, Docker, a remote screen — is your own
-setting (`assay machine add`, `assay machine use`), never stored in the project. Desktop apps and machines other
-than this computer are recorded now and driven in a later version.
+setting (`assay machine add`, `assay machine use`), never stored in the project.
+
+With the Playwright CLI driver, Assay reaches each app where you run it: a browser on this computer, a Playwright
+server in a VM (`--kind playwright-server --endpoint ws://…`), a browser or app with a debugging port (`--kind cdp
+--endpoint http://…:9222`), or a Docker container it starts for you with a Playwright version matching yours
+(`--kind docker`). Chromium-based desktop apps — Electron, WebView2 — are driven too (`assay app add client --kind
+desktop --driver cdp`, `assay env app-set dev1 client --build /path/to/App.app`): Assay starts them with a debugging
+port and gets the same snapshots, screenshots, console and network evidence as for a website. One run can go from
+the desktop client to the website; it records each app's driver and machine kind. Other desktop apps (native
+Windows or macOS) come later.
 
 ## Environment rules
 

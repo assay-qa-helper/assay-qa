@@ -1051,3 +1051,12 @@ def test_capture_totp_is_main_session_only():
             who = {"agent_id": f"t{i}", "agent_type": atype}
             _bound(who["agent_id"], agent)
             assert not decide(bash(cmd, **who)).allow, (cmd, agent)
+
+
+def test_subagent_may_open_browser_not_change_machines():
+    for cmd in ["assay browser open --session assay-1 --env dev1 --app client", "assay browser close --session assay-1"]:
+        assert decide(bash(cmd, **SUB)).allow, cmd
+    for cmd in ["assay machine start pw", "assay machine stop pw", "assay machine use vm --env dev1 --app web",
+                "assay machine add vm --kind cdp --endpoint http://x:9222", "assay machine remove vm"]:
+        assert decide(bash(cmd)).allow, cmd
+        assert not decide(bash(cmd, **SUB)).allow, cmd
