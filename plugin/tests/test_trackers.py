@@ -213,3 +213,30 @@ def test_route_survives_a_broken_format(qa_home, monkeypatch):
 
     monkeypatch.setattr(active, "active_format", boom)
     assert route.route("analyse BAD-12 and ACME-T5")["keys"] == ["BAD-12", "ACME-T5"]
+
+
+@pytest.fixture
+def jira_acme(svc):
+    return svc.create_project("ACME", "Acme Notes", {"tracker": {"type": "jira", "base_url": "https://j.example.test",
+                                                                  "token_alias": "jira"}})
+
+
+def test_story_keys_from_text_file(run_cli, svc, jira_acme, tmp_path):
+    f = tmp_path / "pr.txt"
+    f.write_text("Fix cart (BAD-12)\nbranch bad-13-x\nSee ACME-T1, BAD-12")
+    assert run_cli("story", "keys", "--text-file", str(f), "--project", "ACME")["keys"] == ["BAD-12"]
+
+
+def test_story_keys_in_text_order_unique(run_cli, svc, jira_acme, tmp_path):
+    f = tmp_path / "t.txt"
+    f.write_text("BAD-2 then BAD-1 then BAD-2")
+    assert run_cli("story", "keys", "--text-file", str(f), "--repo", "o/r", "--project", "ACME")["keys"] == [
+        "BAD-2", "BAD-1"]
+
+
+def test_story_commands_normalise_the_key(run_cli, svc, jira_acme):
+    out = run_cli("story", "fetch", "not a key", "--project", "ACME", ok=False)
+    assert "is not a Jira issue key" in str(out)
+    run_cli("story", "snapshot", " BAD-1 ", "--title", "t", "--url", "u", "--content-file", __file__,
+            "--project", "ACME")
+    assert svc.find_sources("ACME", "u")[0].metadata["key"] == "BAD-1"
