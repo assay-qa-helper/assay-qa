@@ -14,9 +14,9 @@ Rules:
 - One line per finding; cite `file:line` at the head SHA; no internal Assay labels.
 - **A visible section appears only when it has something to report**; with nothing to report it is left out
   entirely (no heading, no placeholder text). Keep the visible sections in the order below.
-- **Questions are not in this comment.** Assay posts the open questions as a separate comment from
-  `data.questions`. When there are open questions, the review shows only the line
-  `{N} open question(s) → see the questions comment below`.
+- **Questions are not in this comment.** Assay posts them as a separate comment from `data.questions`: the open
+  ones, then the answered ones ticked off with a link to the answer. When there are open questions, the review
+  shows only the line `{N} open question(s) → see the questions comment below`.
 - A finding that is `fixed`, `resolved by discussion` or `moved out of scope by discussion` is in no visible
   section except "Since the last review", and there only in the review where its status changed.
 - **All clear** (Ready — no QA needed and nothing to report): the comment is the headline, the tally

@@ -145,11 +145,11 @@ def test_questions_comment_is_ours_and_rendered_as_reference():
                         issue(3, "ann", "real")])
     result = pr_discussion.collect(gh(fake), 7)
     assert list(by_id(result)) == [3]
-    assert result["questions_asked"] == [{"id": "Q1", "text": "Limit 50 or 100?"},
-                                         {"id": "Q2", "text": "Who | unpins?"}]
+    assert result["questions_asked"] == [{"id": "Q1", "text": "Limit 50 or 100?", "status": "open"},
+                                         {"id": "Q2", "text": "Who | unpins?", "status": "open"}]
     text = pr_discussion.render(result, nonce="abcd1234")
     previous = text.split("## Previous review [abcd1234]", 1)[1].split("## Commits since", 1)[0]
-    assert "Open questions asked last time" in previous
+    assert "Questions asked last time" in previous
     assert "| Q1 | Limit 50 or 100? |" in previous and "| Q2 | Who \\| unpins? |" in previous
 
 
