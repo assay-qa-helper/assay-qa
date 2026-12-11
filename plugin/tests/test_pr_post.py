@@ -57,3 +57,26 @@ def test_pr_post_token_fallback_order(monkeypatch):
 def test_publish_unchanged_after_refactor():
     # the behaviour is pinned by tests/test_ci_publish.py and tests/test_ci_findings_block.py
     assert callable(ci.post_review) and callable(ci.publish)
+
+
+def test_pr_post_rejects_a_non_pr_check_artifact(svc, pr_session):
+    art, _ = svc.save_artifact("ACME", session=pr_session.key, kind="analysis", title="A", body_md="x")
+    with pytest.raises(Invalid):
+        ci.post_pr(svc, TOKEN, REPO, 7, art.key, transport=httpx.MockTransport(PostFake()))
+
+
+def test_pr_post_cli_smoke(svc, pr_session, run_cli, monkeypatch):
+    from assay.connectors import github_api
+
+    art, _ = svc.save_artifact("ACME", session=pr_session.key, kind="pr_check", title="PR check o/app#7",
+                               body_md="Verdict: **Ready with concerns**\n\nFine.\n", data=DATA)
+    fake = PostFake()
+    original = github_api.GitHubAPI.__init__
+
+    def init(self, token, repo, api="https://api.github.com", transport=None):
+        original(self, token, repo, api, httpx.MockTransport(fake))
+
+    monkeypatch.setattr(github_api.GitHubAPI, "__init__", init)
+    monkeypatch.setenv("GITHUB_TOKEN", TOKEN)
+    out = run_cli("pr", "post", "--repo", REPO, "--pr", 7, "--artifact", art.key)
+    assert out["artifact"] == art.key and out["url"].endswith("issuecomment-new")

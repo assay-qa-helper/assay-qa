@@ -34,7 +34,7 @@ def review(id_, login, body, submitted="2026-01-02T12:00:00Z"):
 
 def previous_body(sha="aaa111", findings=None):
     findings = findings if findings is not None else [{"id": "F1", "kind": "bug", "summary": "Null deref"}]
-    return f"{MARKER}\nreview\n{ci.encode_findings(sha, findings)}"
+    return f"review\n{ci.encode_findings(sha, findings)}\n{MARKER}"
 
 
 class Fake:

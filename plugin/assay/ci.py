@@ -178,9 +178,12 @@ def encode_findings(sha: str, findings: list[dict]) -> str:
 
 def decode_findings(comment_body: str) -> dict | None:
     """{"v", "sha", "findings"} from the comment's findings block; None when absent or unreadable."""
-    match = FINDINGS_RE.search(comment_body or "")
-    if not match:
+    body = comment_body or ""
+    end = body.rfind(COMMENT_MARKER)
+    matches = list(FINDINGS_RE.finditer(body if end < 0 else body[:end]))
+    if not matches:
         return None
+    match = matches[-1]
     try:
         data = json.loads(base64.b64decode(match["b64"], validate=True).decode("utf-8"))
     except (ValueError, UnicodeDecodeError):
@@ -271,13 +274,15 @@ def post_pr(svc, token: str, repo: str, pr: int, artifact: str, version: int | N
     from assay.connectors.github_pr import GitHubPR
 
     _, found = svc.get_artifact(artifact, version)
+    if found.kind != "pr_check":
+        raise Invalid(f"{artifact} is a {found.kind} artifact, not a pr_check")
     head = GitHubPR(token, repo, transport=transport).pull(pr)["head_sha"]
     state = {"mode": "knowledge", "reason": None, "project": None, "repo": repo, "pr": pr, "head_sha": head}
     client = GitHubComments(token, repo, transport=transport)
     return post_review(client, svc, found, state, paths.tmp_dir() / "pr-post")
 
 
-REVIEWED_LINE_RE = re.compile(r"<sub>Assay reviewed (?P<sha>[0-9a-fA-F]+)[^<]*</sub>")
+REVIEWED_LINE_RE = re.compile(r"<sub>Assay reviewed (?P<sha>[0-9a-fA-F]+).*?</sub>")
 OUTDATED_TITLE = "Outdated — comment /assay review"
 
 
@@ -294,15 +299,17 @@ def outdated(token: str, repo: str, pr: int, transport=None) -> dict:
     body = found.get("body") or ""
     lines = list(REVIEWED_LINE_RE.finditer(body))
     block = decode_findings(body)
-    reviewed = (block or {}).get("sha") or (lines[-1]["sha"] if lines else None)
+    reviewed = (block or {}).get("sha")
     if not reviewed:
-        return {"ok": True, "skipped": "the review names no commit"}
+        return {"ok": True, "skipped": "no completed review"}
     github = GitHubPR(token, repo, transport=transport)
     head = github.pull(pr)["head_sha"]
     if head.startswith(reviewed) or reviewed.startswith(head):
         return {"ok": True, "skipped": "the review is current"}
     count = len(github.commits_since(reviewed, head))
-    new_line = (f"<sub>Assay reviewed {reviewed[:7]} · {count} new {'commit' if count == 1 else 'commits'} since — "
+    since = ("new commits since (history rewritten)" if count == 0
+             else f"{count} new {'commit' if count == 1 else 'commits'} since")
+    new_line = (f"<sub>Assay reviewed {reviewed[:7]} · {since} — "
                 "comment <code>/assay review</code> for a fresh review</sub>")
     if lines:
         last = lines[-1]

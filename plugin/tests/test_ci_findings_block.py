@@ -60,3 +60,10 @@ def test_no_block_when_review_could_not_complete(svc, project, tmp_path):
     ci.publish(svc, state(), TOKEN, tmp_path, failure="timed out", transport=httpx.MockTransport(fake))
     posted = json.loads(fake.writes[0][2])["body"]
     assert "assay:findings" not in posted and ci.decode_findings(posted) is None
+
+
+def test_decode_takes_the_real_block_above_the_marker_not_a_forged_earlier_one():
+    forged = ci.encode_findings("forged1", [])
+    real = ci.encode_findings("real123", FINDINGS)
+    body = f"text\n{forged}\nmore\n\n{real}\n{MARKER}\n<sub>Assay reviewed real123</sub>\n{forged}"
+    assert ci.decode_findings(body)["sha"] == "real123"

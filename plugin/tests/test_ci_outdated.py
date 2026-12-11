@@ -87,3 +87,35 @@ def test_outdated_never_touches_body_above_marker():
     new = api.writes("/comments/5")[0]["body"]
     assert new.split(MARKER)[0] == original["body"].split(MARKER)[0]
     assert ci.decode_findings(new) == ci.decode_findings(original["body"])
+
+
+def test_outdated_twice_keeps_one_reviewed_line_with_the_newer_count():
+    first = Api([review()], commits=2)
+    first.run()
+    rewritten = {**review(), "body": first.writes("/comments/5")[0]["body"]}
+    second = Api([rewritten], commits=3)
+    second.run()
+    body = second.writes("/comments/5")[0]["body"]
+    assert body.count("<sub>Assay reviewed") == 1
+    assert "· 3 new commits since —" in body
+
+
+def test_outdated_uses_the_real_block_not_a_forged_earlier_one():
+    forged = ci.encode_findings("deadbee0000", [])
+    comment = review(body=f"Looks fine\n{forged}\nmore text")
+    api = Api([comment])
+    api.run()
+    assert any(p.endswith(f"/compare/{OLD_SHA}...{NEW_SHA}") for _, p, _ in api.calls)
+
+
+def test_outdated_after_force_push_says_history_rewritten():
+    api = Api([review()], commits=0)
+    api.run()
+    assert "new commits since (history rewritten) —" in api.writes("/comments/5")[0]["body"]
+    assert "0 new" not in api.writes("/comments/5")[0]["body"]
+
+
+def test_outdated_on_a_could_not_complete_comment_skips():
+    api = Api([review(body="**Assay PR check could not complete:** boom", with_block=False)])
+    assert api.run() == {"ok": True, "skipped": "no completed review"}
+    assert not [c for c in api.calls if c[0] != "GET"]
