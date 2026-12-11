@@ -33,8 +33,8 @@ bugs, tracker writes, PR comments — waits for your yes.
 
 ## Apps and machines
 
-A project tests one web app (`web`) unless you add more: `assay app add admin --kind web`, `assay app add client
---kind desktop`. Each environment then gives every app its address (`assay env app-set dev1 admin --url …`, or
+A project tests one web app (`web`) unless you add more: `assay app add admin --kind web --base-version N`,
+`assay app add client --kind desktop --base-version N` (N from `assay project show`). Each environment then gives every app its address (`assay env app-set dev1 admin --url …`, or
 `--build` for a desktop client), and test steps can name the app they act on, so one test can cross from the
 desktop client to the website. Where *you* run an app — this computer, a VM, Docker, a remote screen — is your own
 setting (`assay machine add`, `assay machine use`), never stored in the project. Desktop apps and machines other

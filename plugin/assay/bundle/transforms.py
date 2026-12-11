@@ -25,6 +25,7 @@ NO_TRANSFORM_NEEDED: dict[int, str] = {
     35: "new empty table (imports), foreign keys on the import_id columns (null in older bundles) and wider kind "
         "checks; no existing row changes",
     36: "wider credentials type check (adds login_totp); no existing row changes",
+    37: "a column comment only (steps may carry app); older steps are read unchanged",
 }
 
 

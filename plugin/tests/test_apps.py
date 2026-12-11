@@ -16,7 +16,8 @@ def ver(svc):
 
 def test_project_without_apps_has_web(run_cli):
     out = run_cli("app", "list")["apps"]
-    assert out == [{"name": "web", "kind": "web", "driver": None, "description": "", "default": True}]
+    assert out == [{"name": "web", "kind": "web", "driver": None, "description": "", "effective_driver": None,
+                    "default": True}]
 
 
 def test_add_keeps_implicit_web(run_cli, svc):
@@ -88,3 +89,32 @@ def test_setup_check_lists_apps(run_cli, svc):
     assert [(a["name"], a["kind"], a["driver"], a["machines"]) for a in out["apps"]] == [
         ("web", "web", "cli", {}), ("client", "desktop", None, {})]
     assert any("desktop" in h for h in out["hints"])
+
+
+def test_project_browser_driver_still_works_after_app_add(run_cli, svc):
+    run_cli("project", "set", "ACME", "browser_driver", "mcp", "--base-version", ver(svc))
+    run_cli("app", "add", "client", "--kind", "desktop", "--base-version", ver(svc))
+    assert svc.get_project("ACME").settings["apps"]["web"]["driver"] is None
+    run_cli("project", "set", "ACME", "browser_driver", "cli", "--base-version", ver(svc))
+    assert run_cli("setup", "check")["browser_driver"] == "cli"
+    web = run_cli("app", "list")["apps"][0]
+    assert (web["driver"], web["effective_driver"]) == (None, "cli")
+
+
+def test_default_app_cannot_be_removed(run_cli, svc):
+    svc.update_project_settings("ACME", ver(svc), {"environments": {"dev1": "https://web.dev1.test"}})
+    run_cli("app", "add", "admin", "--kind", "web", "--base-version", ver(svc))
+    run_cli("env", "app-set", "dev1", "admin", "--url", "https://admin.dev1.test", "--base-version", ver(svc))
+    out = run_cli("app", "remove", "web", "--base-version", ver(svc), ok=False)
+    assert out["error"]["code"] == "invalid" and "default" in out["error"]["message"]
+    assert svc.environment_info("ACME", "dev1", "admin")["url"] == "https://admin.dev1.test"
+
+
+def test_app_named_only_in_an_older_version_is_in_use(run_cli, svc, tmp_path):
+    from assay.models import Step
+    run_cli("app", "add", "client", "--kind", "desktop", "--base-version", ver(svc))
+    t = svc.draft_test("ACME", "Share", "", [Step("Share", "Shared", app="client")], story_ref="ACME-1")
+    svc.approve_test(t.key, 1)
+    svc.revise_test(t.key, 1, steps=[Step("Share", "Shared")])
+    out = run_cli("app", "remove", "client", "--base-version", ver(svc), ok=False)
+    assert out["error"]["code"] == "app_in_use" and t.key in out["error"]["message"]

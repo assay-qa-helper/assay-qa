@@ -32,7 +32,7 @@ def apps_of(settings: dict | None) -> dict[str, dict]:
     settings = settings or {}
     stored = settings.get("apps")
     if not stored:
-        return {DEFAULT_APP: {"kind": "web", "driver": settings.get("browser_driver"), "description": ""}}
+        return {DEFAULT_APP: {"kind": "web", "driver": None, "description": ""}}  # driven by browser_driver
     if not isinstance(stored, dict):
         raise Invalid("project setting apps must be a mapping of app name to {kind, driver}")
     return {name: validate_app(name, entry) for name, entry in stored.items()}
@@ -47,8 +47,15 @@ def default_app(settings: dict | None) -> str:
 
 
 def tests_using_app(svc, project: str, app: str) -> list[str]:
-    """Keys of tests whose latest version has a step naming `app`."""
-    return [t.key for t in svc.list_tests(project) if any(getattr(s, "app", None) == app for s in t.steps)]
+    """Keys of tests with any version (approved ones included, which runs may still use) that has a step naming `app`."""
+    import json
+
+    with svc.db.connect() as conn:
+        rows = conn.execute("""select distinct t.key from tests t join projects p on p.id = t.project_id
+                               join test_versions v on v.test_id = t.id
+                               where p.key = %s and v.steps @> %s::jsonb order by t.key""",
+                            (project, json.dumps([{"app": app}]))).fetchall()
+    return [r["key"] for r in rows]
 
 
 def effective_driver(cfg: dict, settings: dict | None, app: str) -> str | None:

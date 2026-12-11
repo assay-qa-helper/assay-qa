@@ -50,3 +50,16 @@ def test_export_shows_app_prefix(svc):
                        story_ref="ACME-1")
     text = _test_text(svc, svc.get_test(t.key), datetime.now(timezone.utc))[1]
     assert "| 1 | [client] Share it |" in text and "| 2 | Look |" in text
+
+
+def test_unknown_step_keys_are_ignored_on_read():
+    from assay.service.tests import step_from
+    s = step_from({"action": "A", "expected": "B", "basis": "rule", "citation": None, "app": "web", "later": 1})
+    assert (s.action, s.app) == ("A", "web")
+
+
+def test_steps_with_app_need_a_newer_client(svc):
+    from assay.bundle import transforms
+    from assay.storage import migrate
+    latest = max(n for n, _, _ in migrate._migrations())
+    assert latest >= 37 and 37 in transforms.NO_TRANSFORM_NEEDED

@@ -21,10 +21,18 @@ FIELDS = ("title", "preconditions", "steps", "story_ref", "knowledge_revision_id
 BASES = ("rule", "observed")
 
 
+STEP_FIELDS = ("action", "expected", "basis", "citation", "app")
+
+
+def step_from(d: dict) -> Step:
+    """A Step from stored or given JSON; keys a newer version may add are ignored rather than crashing."""
+    return Step(**{k: d[k] for k in STEP_FIELDS if k in d})
+
+
 def _steps(steps) -> list[Step]:
     out = []
     for s in steps or []:
-        s = s if isinstance(s, Step) else Step(**s)
+        s = s if isinstance(s, Step) else step_from(s)
         if not s.action.strip() or not s.expected.strip():
             raise Invalid("every step needs an action and an expected result")
         if s.basis not in BASES:
@@ -40,7 +48,7 @@ class TestsMixin(ServiceBase):
         kids = [x["knowledge_revision_id"] for x in conn.execute(
             "select knowledge_revision_id from test_version_knowledge where test_version_id = %s order by ctid", (r["id"],))]
         return TestVersion(r["id"], r["key"], r["project_key"], r["version"], r["title"], r["preconditions"],
-                           [Step(**s) for s in r["steps"]], r["story_ref"], r["status"], kids, r["author"],
+                           [step_from(s) for s in r["steps"]], r["story_ref"], r["status"], kids, r["author"],
                            r["approved_by"], r["approved_at"], r["created_at"], r.get("area_ref"), self._marks(conn, r["test_id"]),
                            [a["key"] for a in self._areas_of(conn, r["test_id"])],
                            r.get("origin_session"), r.get("origin_provenance"), r.get("agent_run_id"),

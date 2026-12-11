@@ -71,14 +71,15 @@ settings already saved (see step 0).
 6. **Apps (optional).** By default a project tests one web app, `web`. If the product has more (a second web
    app such as a back office, or a desktop client), ask for each a short name and what it is, and add it:
    `assay app add <name> --kind web|desktop --description "<text>" --base-version N`. Desktop apps are listed
-   but cannot be driven yet. Per environment, each extra app gets its address:
+   but cannot be driven yet. Their addresses come with the environments (6b).
+6b. **Environments.** Ask which environments tests run against (for example `local`, `staging`) and
+   their base URLs. Set each with `assay project set KEY environments.<name> <url> --base-version N`.
+   Internal and local URLs are fine: the browser runs on this machine.
+   With more than one app (6), give each other app its address per environment:
    `assay env app-set <env> <app> --url <url>` (web) or `--build <path or version> [--server <host>]`
    (desktop), with `--base-version N`. Where the user runs an app (a VM, Docker, a remote screen) is their
    own setting: `assay machine add …` and `assay machine use <machine> --env <env> --app <app>`; nothing
    but `local` drives anything yet.
-6b. **Environments.** Ask which environments tests run against (for example `local`, `staging`) and
-   their base URLs. Set each with `assay project set KEY environments.<name> <url> --base-version N`.
-   Internal and local URLs are fine: the browser runs on this machine.
    Then ask once whether there are rules for using an environment (reserve it first, connect a VPN, a
    deploy window). Team rules: `assay env rule-add <env> --id <id> --when before|while --do "<text>"
    [--undo "<text>"] --base-version N`; the user's own steps: the same with `--local` instead of

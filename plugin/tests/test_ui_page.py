@@ -2093,3 +2093,19 @@ def test_import_preview_artifact_shows_categories_as_tables(seeded):
     for want in ("Rows by table", "knowledge_items", "already present", "Renumbered keys", "ACME-T1 → ACME-T7",
                  "session ACME-1 changed on both sides", "needs a decision", "one revision left out"):
         assert want in text, want
+
+
+def test_test_page_shows_and_keeps_step_apps(seeded, svc):
+    from assay.models import Step
+    svc.update_project_settings("ACME", svc.get_project("ACME").settings_version, {
+        **(svc.get_project("ACME").settings or {}), "apps": {"web": {"kind": "web"}, "client": {"kind": "desktop"}}})
+    t = svc.draft_test("ACME", "Cross-app share", "", [Step("Create notebook", "Created", app="client"),
+                                                       Step("Open shared", "Listed", app="web")], story_ref="ACME-1")
+    result = _render(seeded, [
+        {"hash": f"#/p/ACME/tests/{t.key}", "click": ["Edit…"]},
+        {"actions": [{"type": ["Action 1", "Create a notebook"]}, {"wait": 50}]},
+        {"click": ["Save as draft"]},
+    ], canned={f"POST /api/tests/{t.key}/edit": {"ok": True, "test": {"version": 2}}})
+    assert "[client] Create notebook" in result["steps"][0]["text"]
+    steps = result["posts"][0]["body"]["steps"]
+    assert [s.get("app") for s in steps] == ["client", "web"]

@@ -34,6 +34,9 @@ Then log the phase: `assay session phase KEY execution --step "running <N> tests
    Admin"). A step that would break one is not done: record it `blocked` with the rule id in the reason.
    The main session has already carried out the `before` steps; `env_rules_pending` from `run start`
    means it has not: return at once and say so.
+   **Steps that name another app** (`app` other than the project's default, see `assay app list`): Assay
+   cannot drive other apps yet. Never open another app's address in this browser. Record such a step
+   `blocked` with the reason "Assay cannot drive <app> yet" (trial: `not_runnable`).
 3. **Check every saved login before any run.** For each role the tests use, load its saved session
    (driver reference, **Saved sessions**) and open the base URL. A redirect to a login or SSO page, a
    sign-in form, or a 401 means the login has expired (or was never saved). Then **start no run** for any

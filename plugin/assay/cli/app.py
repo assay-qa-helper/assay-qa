@@ -1,14 +1,15 @@
 """Apps of a project (assay app list/add/set/remove). Shared with the team: written to the project's settings."""
 import copy
 
-from assay import apps
+from assay import apps, config
 from assay.cli import arg, command
 from assay.cli._common import PROJECT_ARG, backend, project_key
 from assay.errors import Invalid, NotFound
 
 
 def _row(settings: dict, name: str, entry: dict) -> dict:
-    return {"name": name, **entry, "default": name == apps.default_app(settings)}
+    return {"name": name, **entry, "effective_driver": apps.effective_driver(config.load(), settings, name),
+            "default": name == apps.default_app(settings)}
 
 
 def _save(svc, key: str, base_version: int, found: dict) -> dict:
@@ -64,6 +65,9 @@ def remove(args):
         raise NotFound(f"the project has no app {args.name}")
     if len(found) == 1:
         raise Invalid("a project keeps at least one app")
+    if args.name == apps.default_app({"apps": found}):
+        raise Invalid(f"{args.name} is the default app: steps without an app act on it and each environment's url is "
+                      "its address, so it cannot be removed")
     using = apps.tests_using_app(svc, key, args.name)
     if using:
         more = f" and {len(using) - 5} more" if len(using) > 5 else ""

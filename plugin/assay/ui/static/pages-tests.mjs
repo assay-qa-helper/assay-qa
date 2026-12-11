@@ -120,7 +120,7 @@ function StepsTab({ test }) {
     <table class="tbl">
       <thead><tr><th>#</th><th>Action</th><th>Expected</th><th>Basis</th></tr></thead>
       <tbody>${test.steps.map((s, i) => html`<tr key=${i}>
-        <td>${i + 1}</td><td>${s.action}</td><td>${s.expected}</td><td><${Basis} step=${s} /></td></tr>`)}</tbody>
+        <td>${i + 1}</td><td>${s.app ? `[${s.app}] ` : ""}${s.action}</td><td>${s.expected}</td><td><${Basis} step=${s} /></td></tr>`)}</tbody>
     </table>`;
 }
 
@@ -146,9 +146,9 @@ export function diffLines(a, b, sig = (x) => String(x)) {
   return out;
 }
 
-// A step diff: steps are the same when action, expected and basis match.
+// A step diff: steps are the same when app, action, expected and basis match.
 function diffSteps(a, b) {
-  return diffLines(a, b, (s) => `${s.action}\u0000${s.expected}\u0000${s.basis}`);
+  return diffLines(a, b, (s) => `${s.app || ""}\u0000${s.action}\u0000${s.expected}\u0000${s.basis}`);
 }
 
 function FieldChange({ label, from, to }) {
@@ -230,7 +230,7 @@ function EditTestBody({ test, close }) {
   const ok = !!title.trim() && steps.length > 0 && steps.every((s) => s.action.trim() && s.expected.trim());
   const done = (draft) => close({ title: title.trim(), preconditions: pre, draft,
     steps: steps.map((s) => ({ action: s.action, expected: s.expected, basis: s.basis || "rule",
-                               citation: s.citation || null })) });
+                               citation: s.citation || null, ...(s.app ? { app: s.app } : {}) })) });
   return html`<form onSubmit=${(e) => { e.preventDefault(); if (ok) done(false); }}>
     <h3>Edit ${test.key} (v${test.version})</h3>
     <label class="field">Title <input aria-label="Title" value=${title} onInput=${(e) => setTitle(e.target.value)} />
