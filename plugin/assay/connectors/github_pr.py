@@ -5,9 +5,11 @@ from assay.connectors.github_api import GitHubAPI
 
 _EDITORS_QUERY = (
     "query($ids: [ID!]!) { nodes(ids: $ids) { "
-    "... on IssueComment { id editor { login } } "
-    "... on PullRequestReviewComment { id editor { login } } "
-    "... on PullRequestReview { id editor { login } } } }")
+    "... on IssueComment { id lastEditedAt editor { login } } "
+    "... on PullRequestReviewComment { id lastEditedAt editor { login } } "
+    "... on PullRequestReview { id lastEditedAt editor { login } } } }")
+
+GHOST = "ghost"
 
 
 class GitHubPR(GitHubAPI):
@@ -62,8 +64,21 @@ class GitHubPR(GitHubAPI):
                 return {}
             for node in body["data"].get("nodes") or []:
                 if node and node.get("id"):
-                    out[node["id"]] = (node.get("editor") or {}).get("login")
+                    login = (node.get("editor") or {}).get("login")
+                    if login:
+                        out[node["id"]] = login
+                    elif node.get("lastEditedAt"):
+                        out[node["id"]] = GHOST  # edited by an account that no longer exists
+                    else:
+                        out[node["id"]] = None
         return out
+
+    def me(self) -> str | None:
+        """The token's own login; None when GET /user is not allowed (the workflow's GITHUB_TOKEN)."""
+        response = self._send("GET", "/user", allow=(403, 404))
+        if response.status_code >= 400:
+            return None
+        return (response.json() or {}).get("login") or None
 
     def react(self, comment_id: int, content: str, review_comment: bool = False) -> None:
         kind = "pulls" if review_comment else "issues"

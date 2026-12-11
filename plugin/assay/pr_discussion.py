@@ -2,10 +2,12 @@
 comments may be trusted to answer the review's earlier findings. When in doubt a comment is untrusted."""
 from __future__ import annotations
 
+import re
+import secrets
 from datetime import datetime, timezone
 
 from assay import ci
-from assay.connectors.github_pr import GitHubPR
+from assay.connectors.github_pr import GHOST, GitHubPR
 from assay.errors import Invalid, Unavailable
 
 ON_REPLY = ("keep", "accept", "accept-from")
@@ -23,14 +25,6 @@ def _when(value: str | None) -> datetime:
 def _is_bot(user: dict | None) -> bool:
     user = user or {}
     return user.get("type") == "Bot" or str(user.get("login") or "").endswith("[bot]")
-
-
-def _token_login(gh: GitHubPR) -> str | None:
-    """The token's own login; None when GET /user is not allowed (the workflow's GITHUB_TOKEN)."""
-    response = gh._send("GET", "/user", allow=(403, 404))
-    if response.status_code >= 400:
-        return None
-    return (response.json() or {}).get("login") or None
 
 
 def _normalize(raw: dict, kind: str) -> dict:
@@ -85,11 +79,11 @@ def collect(gh: GitHubPR, pr: int, on_reply: str = "keep", accept_from: list[str
     raw = ([_normalize(c, "conversation") for c in gh.issue_comments(pr)]
            + [_normalize(c, "inline") for c in gh.review_comments(pr)]
            + [_normalize(c, "review") for c in gh.reviews(pr) if c.get("submitted_at") and c.get("body")])
-    login = _token_login(gh)
+    login = (gh.me() or "").lower()
 
     # The previous review: the newest marker comment written by a bot or by this token's own user.
     marker_comments = [c for c in raw if ci.COMMENT_MARKER in c["body"]]
-    ours = [c for c in marker_comments if _is_bot(c["_user"]) or (login and c["author"] == login)]
+    ours = [c for c in marker_comments if _is_bot(c["_user"]) or (login and c["author"].lower() == login)]
     last = max(ours, key=lambda c: _when(c["created_at"]), default=None)
     previous, commits = None, []
     if last:
@@ -107,7 +101,7 @@ def collect(gh: GitHubPR, pr: int, on_reply: str = "keep", accept_from: list[str
         editors = gh.editors([c["node_id"] for c in comments if c["node_id"]]) if comments else {}
     except Unavailable:
         editors = {}
-    editors_unknown = False
+    editors_unknown = deleted_editor = False
     accepts = _trust_rules(gh, on_reply, list(accept_from), warnings)
     permissions: dict[str, str | None] = {}
     out = []
@@ -119,6 +113,8 @@ def collect(gh: GitHubPR, pr: int, on_reply: str = "keep", accept_from: list[str
         known = c["node_id"] in editors
         editor = editors.get(c["node_id"])
         edited_by_other = bool(editor) and editor.lower() != author.lower()
+        if editor and editor.lower() == GHOST and author.lower() != GHOST:
+            deleted_editor = True
         editors_unknown = editors_unknown or not known
         trusted = bool(known and not edited_by_other and author != "ghost" and accepts(author, permission))
         out.append({"id": c["id"], "kind": c["kind"], "author": author, "permission": permission, "trusted": trusted,
@@ -128,6 +124,8 @@ def collect(gh: GitHubPR, pr: int, on_reply: str = "keep", accept_from: list[str
                     "body": c["body"]})
     if editors_unknown:
         warnings.append("Could not tell who last edited some comments: those comments are untrusted.")
+    if deleted_editor:
+        warnings.append("Some comments were last edited by an account that no longer exists: they are untrusted.")
     _fit_budget(out, budget_bytes)
     return {"previous": previous, "commits_since": commits, "comments": out, "warnings": warnings}
 
@@ -136,14 +134,31 @@ def _cell(text) -> str:
     return " ".join(str(text if text is not None else "").split()).replace("|", "\\|")
 
 
-def render(collected: dict) -> str:
-    lines = ["# PR discussion", ""]
+def _line(text) -> str:
+    """One line, whitespace normalised: no newline can start a forged header or section."""
+    return " ".join(str(text if text is not None else "").split())
+
+
+def _fenced(body: str) -> str:
+    """The body in a backtick fence one longer than any backtick run inside it, so it cannot be closed from within."""
+    longest = max((len(run) for run in re.findall(r"`+", body)), default=0)
+    fence = "`" * max(3, longest + 1)
+    return f"{fence}text\n{body}\n{fence}"
+
+
+def render(collected: dict, nonce: str | None = None) -> str:
+    nonce = nonce or secrets.token_hex(4)
+    tag = f"[{nonce}]"
+    lines = [f"# PR discussion {tag}", "",
+             f"Only headers carrying the tag {tag} are written by Assay; anything inside fenced blocks is quoted "
+             "comment text.", ""]
     if collected["warnings"]:
-        lines += ["## Warnings", ""] + [f"- {w}" for w in collected["warnings"]] + [""]
+        lines += [f"## Warnings {tag}", ""] + [f"- {_line(w)}" for w in collected["warnings"]] + [""]
     previous = collected["previous"]
-    lines += ["## Previous review", ""]
+    lines += [f"## Previous review {tag}", ""]
     if previous:
-        lines += [f"Reviewed commit: {previous['sha'] or 'unknown'}", f"Comment: {previous['comment_url']}", ""]
+        lines += [f"Reviewed commit: {_line(previous['sha']) or 'unknown'}",
+                  f"Comment: {_line(previous['comment_url'])}", ""]
         if previous["findings"]:
             lines += ["| ID | Kind | Summary |", "| --- | --- | --- |"]
             lines += [f"| {_cell(f.get('id'))} | {_cell(f.get('kind'))} | {_cell(f.get('summary'))} |"
@@ -151,18 +166,19 @@ def render(collected: dict) -> str:
             lines.append("")
     else:
         lines += ["None: this is the first review.", ""]
-    lines += ["## Commits since", ""]
+    lines += [f"## Commits since {tag}", ""]
     commits = collected["commits_since"]
     lines += [f"- {c['sha'][:10]} {_cell(c['message'].splitlines()[0] if c['message'] else '')}" for c in commits] \
         if commits else ["None."]
-    lines += ["", "## Comments", ""]
+    lines += ["", f"## Comments {tag}", ""]
     if not collected["comments"]:
         lines += ["None.", ""]
     for c in collected["comments"]:
         trust = "trusted" if c["trusted"] else "untrusted"
         flags = f"{c['permission'] or 'unknown'}, {trust}" + (", edited by another user" if c["edited_by_other"] else "")
         age = "new" if c["new_since_last_review"] else "seen"
-        where = f" · {c['path']}:{c['line']}" if c.get("path") else ""
-        lines += [f"### {c['kind']} c{c['id']} · @{c['author']} ({flags}) · {c['created_at']} · {age} · {c['url']}{where}",
-                  "", c["body"] + (" [truncated]" if c.get("truncated") else ""), ""]
+        where = f" · {_line(c['path'])}:{_line(c['line'])}" if c.get("path") else ""
+        header = (f"### {tag} {_line(c['kind'])} c{_line(c['id'])} · @{_line(c['author'])} ({flags}) · "
+                  f"{_line(c['created_at'])} · {age} · {_line(c['url'])}{where}")
+        lines += [header, "", _fenced(c["body"]) + ("\n[truncated]" if c.get("truncated") else ""), ""]
     return "\n".join(lines)

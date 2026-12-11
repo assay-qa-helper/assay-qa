@@ -98,6 +98,21 @@ def test_editors_batches_and_maps():
     assert len(out) == 150 and out["n0"] == "ed" and out["n1"] is None
 
 
+def test_editors_deleted_editor_is_ghost_not_never_edited():
+    def handler(request):
+        return httpx.Response(200, json={"data": {"nodes": [
+            {"id": "a", "lastEditedAt": "2026-01-01T00:00:00Z", "editor": None},
+            {"id": "b", "lastEditedAt": None, "editor": None},
+            {"id": "c", "lastEditedAt": "2026-01-01T00:00:00Z", "editor": {"login": "ed"}}]}})
+    assert client(handler).editors(["a", "b", "c"]) == {"a": "ghost", "b": None, "c": "ed"}
+
+
+def test_me_returns_login_or_none():
+    assert client(lambda r: httpx.Response(200, json={"login": "diana"})).me() == "diana"
+    assert client(lambda r: httpx.Response(403, json={})).me() is None
+    assert client(lambda r: httpx.Response(404, json={})).me() is None
+
+
 def test_editors_graphql_error_is_empty():
     assert client(lambda r: httpx.Response(200, json={"errors": [{"message": "x"}]})).editors(["a"]) == {}
     assert client(lambda r: httpx.Response(502, json={})).editors(["a"]) == {}
