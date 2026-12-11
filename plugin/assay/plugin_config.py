@@ -423,6 +423,8 @@ def plugin_stamp() -> str:
 
 
 def bootstrap_needed() -> bool:
+    if os.environ.get("ASSAY_CI") == "1":  # CI runs the plugin from its checkout; `assay ci prepare` did the setup
+        return False
     if not (paths.venv_dir() / "bin" / "python").exists():
         return True
     stamp = _stamp_file()

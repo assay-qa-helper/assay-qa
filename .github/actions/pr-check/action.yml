@@ -1,0 +1,192 @@
+name: Assay PR check
+description: Run Assay's PR check on a pull request and post the verdict as a comment.
+
+inputs:
+  anthropic-api-key:
+    description: Anthropic API key for the Claude Code run.
+    required: true
+  github-token:
+    description: Token used to read the pull request and post the comment.
+    default: ${{ github.token }}
+  database-url:
+    description: Postgres URL of the Assay database.
+    default: ""
+  tracker:
+    description: Tracker kind (for example jira).
+    default: ""
+  tracker-access:
+    description: How Assay reaches the tracker.
+    default: api
+  tracker-url:
+    description: Tracker base URL.
+    default: ""
+  tracker-email:
+    description: Tracker account email.
+    default: ""
+  tracker-token:
+    description: Tracker API token.
+    default: ""
+  project:
+    description: Assay project key.
+    default: ""
+  max-turns:
+    description: Maximum Claude Code turns.
+    default: "80"
+  assay-ref:
+    description: Optional override. A git ref of assay-qa to install instead of the action's own checkout.
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    - name: Skip forks and missing API key
+      id: guard
+      shell: bash
+      env:
+        HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+        THIS_REPO: ${{ github.repository }}
+        API_KEY: ${{ inputs.anthropic-api-key }}
+      run: |
+        if [ -z "$HEAD_REPO" ]; then
+          echo "::notice::Assay PR check skipped: not a pull_request event."
+          echo "skip=true" >> "$GITHUB_OUTPUT"
+        elif [ "$HEAD_REPO" != "$THIS_REPO" ]; then
+          echo "::notice::Assay PR check skipped: pull request comes from a fork."
+          echo "skip=true" >> "$GITHUB_OUTPUT"
+        elif [ -z "$API_KEY" ]; then
+          echo "::notice::Assay PR check skipped: no Anthropic API key available."
+          echo "skip=true" >> "$GITHUB_OUTPUT"
+        else
+          echo "skip=false" >> "$GITHUB_OUTPUT"
+        fi
+
+    - name: Locate Assay
+      if: steps.guard.outputs.skip != 'true'
+      shell: bash
+      env:
+        ASSAY_REF: ${{ inputs.assay-ref }}
+        GH_TOKEN: ${{ inputs.github-token }}
+        ACTION_PATH: ${{ github.action_path }}
+      run: |
+        # By default Assay comes from this action's own checkout, so code and action never drift apart.
+        if [ -z "$ASSAY_REF" ]; then
+          src="$(cd "$ACTION_PATH/../../../plugin" && pwd)"
+        else
+          # An explicit override: actions/checkout cannot write outside the workspace, so fetch by hand.
+          auth="Authorization: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')"
+          git init -q "$RUNNER_TEMP/assay"
+          git -C "$RUNNER_TEMP/assay" remote add origin https://github.com/assay-qa-helper/assay-qa.git
+          git -C "$RUNNER_TEMP/assay" -c "http.extraheader=$auth" fetch -q --depth 1 origin "$ASSAY_REF"
+          git -C "$RUNNER_TEMP/assay" checkout -q FETCH_HEAD
+          src="$RUNNER_TEMP/assay/plugin"
+        fi
+        echo "ASSAY_PLUGIN_SRC=$src" >> "$GITHUB_ENV"
+
+    - name: Set up Python
+      if: steps.guard.outputs.skip != 'true'
+      uses: actions/setup-python@v6
+      with:
+        python-version: "3.12"
+
+    - name: Install Assay
+      if: steps.guard.outputs.skip != 'true'
+      shell: bash
+      run: python -m pip install "$ASSAY_PLUGIN_SRC"
+
+    # An npm or Node hiccup must not turn the job red: the Claude step then fails and publish posts
+    # "could not complete".
+    - name: Set up Node
+      if: steps.guard.outputs.skip != 'true'
+      continue-on-error: true
+      uses: actions/setup-node@v5
+      with:
+        node-version: "22"
+
+    - name: Install Claude Code
+      if: steps.guard.outputs.skip != 'true'
+      continue-on-error: true
+      shell: bash
+      run: npm i -g @anthropic-ai/claude-code@2.1.341
+
+    - name: Prepare Assay
+      id: prepare
+      if: steps.guard.outputs.skip != 'true'
+      continue-on-error: true
+      shell: bash
+      env:
+        ASSAY_HOME: ${{ runner.temp }}/assay-home
+        ASSAY_CI: "1"
+        ASSAY_DATABASE_URL: ${{ inputs.database-url }}
+        CLAUDE_PLUGIN_OPTION_TRACKER: ${{ inputs.tracker }}
+        CLAUDE_PLUGIN_OPTION_TRACKER_ACCESS: ${{ inputs.tracker-access }}
+        CLAUDE_PLUGIN_OPTION_TRACKER_URL: ${{ inputs.tracker-url }}
+        CLAUDE_PLUGIN_OPTION_TRACKER_EMAIL: ${{ inputs.tracker-email }}
+        CLAUDE_PLUGIN_OPTION_TRACKER_TOKEN: ${{ inputs.tracker-token }}
+        CLAUDE_PLUGIN_OPTION_PROJECT_KEY: ${{ inputs.project }}
+        PR_REPO: ${{ github.repository }}
+        PR_NUMBER: ${{ github.event.pull_request.number }}
+        PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      run: |
+        assay ci prepare --workspace "$GITHUB_WORKSPACE" --repo "$PR_REPO" \
+          --pr "$PR_NUMBER" --head-sha "$PR_HEAD_SHA"
+
+    - name: Run Claude
+      id: claude
+      if: steps.guard.outputs.skip != 'true' && steps.prepare.outcome == 'success'
+      continue-on-error: true
+      shell: bash
+      working-directory: ${{ github.workspace }}
+      env:
+        ANTHROPIC_API_KEY: ${{ inputs.anthropic-api-key }}
+        GH_TOKEN: ${{ inputs.github-token }}
+        ASSAY_HOME: ${{ runner.temp }}/assay-home
+        ASSAY_CI: "1"
+        PR_REPO: ${{ github.repository }}
+        PR_NUMBER: ${{ github.event.pull_request.number }}
+        MAX_TURNS: ${{ inputs.max-turns }}
+        PROMPT_FILE: ${{ github.action_path }}/prompt.md
+      run: |
+        prompt="$(cat "$PROMPT_FILE")"
+        prompt="${prompt//\{repo\}/$PR_REPO}"
+        prompt="${prompt//\{pr\}/$PR_NUMBER}"
+        timeout 20m claude -p "$prompt" \
+          --plugin-dir "$ASSAY_PLUGIN_SRC" \
+          --permission-mode acceptEdits \
+          --allowedTools "Bash,Read,Grep,Glob,Agent,Task,Skill,Write,Edit" \
+          --max-turns "$MAX_TURNS"
+
+    - name: Publish
+      id: publish
+      if: steps.guard.outputs.skip != 'true'
+      continue-on-error: true
+      shell: bash
+      env:
+        ASSAY_HOME: ${{ runner.temp }}/assay-home
+        ASSAY_CI: "1"
+        ASSAY_DATABASE_URL: ${{ inputs.database-url }}
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+        CLAUDE_OUTCOME: ${{ steps.claude.outcome }}
+        PREPARE_OUTCOME: ${{ steps.prepare.outcome }}
+      run: |
+        args=(--out "$RUNNER_TEMP/assay-out")
+        if [ "$PREPARE_OUTCOME" != "success" ]; then
+          args+=(--failure "Prepare step $PREPARE_OUTCOME")
+        elif [ "$CLAUDE_OUTCOME" != "success" ]; then
+          args+=(--failure "Claude step $CLAUDE_OUTCOME")
+        fi
+        result="$(assay ci publish "${args[@]}")" || true
+        echo "$result"
+        if ! printf '%s' "$result" | grep -Eq '"ok": *true'; then
+          echo "::warning::Assay could not post the PR check comment"
+        elif printf '%s' "$result" | grep -Eq '"completed": *false'; then
+          echo "::warning::Assay PR check could not complete"
+        fi
+
+    - name: Upload Assay output
+      if: steps.guard.outputs.skip != 'true'
+      continue-on-error: true
+      uses: actions/upload-artifact@v5
+      with:
+        name: assay-pr-check-${{ github.job }}-${{ github.run_attempt }}
+        path: ${{ runner.temp }}/assay-out
+        if-no-files-found: ignore

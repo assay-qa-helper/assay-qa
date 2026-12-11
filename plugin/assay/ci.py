@@ -1,0 +1,209 @@
+"""`assay ci prepare`: make Assay ready for a headless CI run before Claude starts.
+
+Knowledge mode uses the team's shared database (ASSAY_DATABASE_URL) when it is reachable, at this Assay's schema
+version, and already has the project. Anything else falls back to a throwaway mode: the local database under the CI's
+ASSAY_HOME, with the project created from the install settings. The result is written to a state file that
+`assay ci publish` reads. No password or token is ever returned or written.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Mapping
+
+from assay import config, paths, plugin_config
+from assay.errors import Invalid, SchemaMismatch
+
+CONNECT_TIMEOUT_S = "10"
+_URL_PASSWORD = re.compile(r"(postgres(?:ql)?://[^:/@\s]*:)[^@\s]*@", re.IGNORECASE)
+_KEYWORD_PASSWORD = re.compile(r"(password\s*=\s*)('[^']*'|\S+)", re.IGNORECASE)
+
+
+def redact(text: str) -> str:
+    """Replace the password in any postgres(ql)://user:pass@ (and password=...) with ***."""
+    return _KEYWORD_PASSWORD.sub(r"\1***", _URL_PASSWORD.sub(r"\1***@", text))
+
+
+def state_file() -> Path:
+    return paths.home() / "ci" / "state.json"
+
+
+def _backend():
+    from assay.backend import get_backend
+
+    return get_backend(config.load())
+
+
+def _short(exc: Exception, url: str) -> str:
+    message = getattr(exc, "message", None) or str(exc)
+    line = message.strip().splitlines()[0] if message.strip() else type(exc).__name__
+    line = line.split("; ", 1)[0] if line.startswith("database unreachable") else line
+    password = config.split_database_password(url)[1] if url else None
+    if password:
+        line = line.replace(password, "***")
+    return redact(line)[:300]
+
+
+def _category(detail: str) -> str:
+    """A short, host- and user-free category for a connection failure: it goes into a public PR comment."""
+    text = detail.lower()
+    if "timeout" in text or "timed out" in text:
+        return "timeout"
+    if "authentication failed" in text or "no password supplied" in text or "password" in text:
+        return "authentication failed"
+    if "connection refused" in text:
+        return "connection refused"
+    return "unreachable"
+
+
+def _unreachable(exc: Exception, url: str) -> str:
+    detail = _short(exc, url)
+    sys.stderr.write(f"assay ci prepare: database not reachable: {detail}\n")  # the job log only, redacted
+    return "database not reachable: " + _category(detail)
+
+
+def _probe(url: str, key: str) -> str | None:
+    """None when the shared database is usable for this project, else the reason it is not."""
+    from assay.storage.db import Database
+
+    previous = os.environ.get("PGCONNECT_TIMEOUT")
+    os.environ["PGCONNECT_TIMEOUT"] = CONNECT_TIMEOUT_S
+    try:
+        db = Database.open({"database_url": url}, migrate_remote=False)
+        with db.connect() as conn:
+            found = conn.execute("select 1 from projects where key = %s", (key,)).fetchone()
+    except SchemaMismatch as exc:
+        return _short(exc, url)
+    except Exception as exc:  # a connection or query failure is "not usable", never a failed CI run
+        return _unreachable(exc, url)
+    finally:
+        if previous is None:
+            os.environ.pop("PGCONNECT_TIMEOUT", None)
+        else:
+            os.environ["PGCONNECT_TIMEOUT"] = previous
+    return None if found else f"project {key} not in the database"
+
+
+def _write_state(state: dict) -> None:
+    f = state_file()
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(json.dumps(state, indent=2), encoding="utf-8")
+
+
+def prepare(env: Mapping[str, str], workspace: Path, repo: str, pr: int, head_sha: str) -> dict:
+    """Write a 'failed' state first so `publish` can always report; the full state replaces it on success."""
+    started = datetime.now(timezone.utc).isoformat()
+    failed = {"mode": "failed", "reason": None, "repo": repo, "pr": pr, "head_sha": head_sha, "started_at": started}
+    _write_state(failed)
+    paths.tmp_dir().mkdir(parents=True, exist_ok=True)
+    try:
+        return _prepare(env, workspace, repo, pr, head_sha, started)
+    except Exception as exc:
+        _write_state({**failed, "reason": redact(getattr(exc, "message", None) or str(exc))[:300]})
+        raise
+
+
+def _prepare(env: Mapping[str, str], workspace: Path, repo: str, pr: int, head_sha: str, started: str) -> dict:
+    opts = plugin_config.read_options(env)
+    for option, action_input in (("project_key", "project"), ("tracker_url", "tracker-url")):
+        if not opts.get(option):
+            raise Invalid(f"{action_input} is not set (action input `{action_input}`, variable "
+                          f"{plugin_config.PREFIX}{option.upper()}); the Assay PR check needs it")
+    key = opts["project_key"].upper()
+    workspace = Path(workspace)
+    url = (env.get("ASSAY_DATABASE_URL") or "").strip()
+
+    reason = _probe(url, key) if url else "no ASSAY_DATABASE_URL"
+    opts.pop("database_url", None)
+    notes = []
+    if reason is None:
+        # The shared project is never written: only this machine's token, driver, active project and checkout.
+        config.set_value("database_url", url)
+        if opts.get("browser_driver"):
+            config.set_value("browser_driver", opts["browser_driver"].lower())
+        if opts.get("tracker_token"):
+            from assay import secrets
+
+            tracker = ((_backend().get_project(key).settings or {}).get("tracker")) or {}
+            if tracker.get("token_alias"):
+                secrets.provider().set(tracker["token_alias"], opts["tracker_token"])
+            else:
+                notes.append("shared project has no tracker token alias")
+        config.set_value("active_project", key)
+        cfg = config.load()
+        cfg.setdefault("repo_paths", {})[repo] = str(workspace)
+        config.save(cfg)
+    else:
+        config.set_value("database_url", None)  # a reused ASSAY_HOME must not keep a stale shared url
+        plugin_config.apply(opts, _backend, replace=False)
+        config.set_value("active_project", key)
+        svc = _backend()
+        project = svc.get_project(key)
+        settings = dict(project.settings or {})
+        code = dict(settings.get("code") or {})
+        repos = dict(code.get("repos") or {})
+        repos[repo.split("/")[-1]] = {"path": str(workspace), "remote": repo}
+        settings["code"] = {**code, "repos": repos}
+        svc.update_project_settings(key, project.settings_version, settings)
+
+    state = {"mode": "knowledge" if reason is None else "throwaway", "reason": reason, "project": key, "repo": repo,
+             "pr": pr, "head_sha": head_sha, "started_at": started}
+    if notes:
+        state["notes"] = notes
+    _write_state(state)
+    return state
+
+
+COMMENT_MARKER = "<!-- assay:pr-check -->"
+DISCLAIMER = ("> ⚠️ **Not knowledge-aware.** This check ran without Assay's database ({reason}), so it did not use "
+              "approved analyses, product knowledge, Assay tests or recorded bugs. It judged the change against the "
+              "diff, the code and the tracker item only.")
+
+
+def find_pr_check(svc, state: dict):
+    """The newest pr_check artifact version for this PR that this run saved, else None. The title is matched without
+    regard to case; in throwaway mode, where the database holds only this run, any pr_check saved since the run
+    started is taken when none has the expected title."""
+    title = f"PR check {state['repo']}#{state['pr']}".casefold()
+    started = datetime.fromisoformat(state["started_at"])
+    recent = [a.latest for a in svc.list_artifacts(state["project"], kind="pr_check")
+              if a.latest.created_at >= started]
+    found = [v for v in recent if (v.title or "").strip().casefold() == title]
+    if not found and state.get("mode") == "throwaway":
+        found = recent
+    return max(found, key=lambda v: v.created_at, default=None)
+
+
+def render_comment(body: str | None, state: dict, failure: str | None = None) -> str:
+    parts = []
+    if state.get("mode") == "throwaway":
+        parts.append(DISCLAIMER.format(reason=state.get("reason") or "unavailable"))
+    parts.append(body if body is not None else f"**Assay PR check could not complete:** {failure or 'no result was produced'}")
+    return "\n\n".join(parts) + f"\n\n{COMMENT_MARKER}\n<sub>Assay reviewed {state['head_sha'][:7]}</sub>"
+
+
+def publish(svc, state: dict, token: str, out_dir: Path, failure: str | None = None, transport=None) -> dict:
+    """Post (or edit) the PR's one Assay comment and write what was posted into `out_dir`."""
+    from assay.connectors.github_comments import GitHubComments
+
+    if state.get("mode") == "failed":
+        failure = state.get("reason") or failure
+        version = None
+    else:
+        version = find_pr_check(svc, state)
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    text = render_comment(version.body_md if version else None, state, failure)
+    (out_dir / "pr-check.md").write_bytes(text.encode("utf-8"))
+    bare = out_dir / "pr-check-artifact.md"
+    if version:
+        bare.write_bytes(version.body_md.encode("utf-8"))
+    url = GitHubComments(token, state["repo"], transport=transport).upsert(state["pr"], text, COMMENT_MARKER)
+    if version and state.get("mode") == "knowledge":
+        svc.record_post(version.artifact_key, version.version, bare, f"{state['repo']}#{state['pr']}", url)
+    return {"url": url, "mode": state.get("mode"), "completed": version is not None,
+            "artifact": version.artifact_key if version else None, "version": version.version if version else None}

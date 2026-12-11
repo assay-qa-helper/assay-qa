@@ -15,6 +15,19 @@ def _migrations() -> list[tuple[int, str, str]]:
     return sorted(out)
 
 
+def bundled_version() -> int:
+    """The highest migration number this Assay ships."""
+    return max(v for v, _, _ in _migrations())
+
+
+def db_version(db) -> int:
+    """The database's schema version (0 when it has none yet). Read-only: never migrates."""
+    with db.connect() as conn:
+        if conn.execute("select to_regclass('schema_migrations') as t").fetchone()["t"] is None:
+            return 0
+        return conn.execute("select coalesce(max(version), 0) as v from schema_migrations").fetchone()["v"]
+
+
 def apply(db, upto: int | None = None) -> int:
     """Apply pending migrations (only those numbered <= `upto` when given); return the latest applied version."""
     with db.connect() as conn:

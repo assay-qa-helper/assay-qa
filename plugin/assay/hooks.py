@@ -528,7 +528,8 @@ def session_start(env=None) -> str:
     from assay import plugin_config
 
     env = os.environ if env is None else env
-    opts = plugin_config.read_options(env)
+    in_ci = os.environ.get("ASSAY_CI") == "1"  # `assay ci prepare` already saved and applied the options
+    opts = {} if in_ci else plugin_config.read_options(env)
     if opts:  # kept for a later `assay setup finish` outside hooks, where Claude Code does not pass them
         try:
             plugin_config.save_options(opts)
@@ -570,7 +571,26 @@ def _db_mode(cfg: dict) -> str:
     return f"remote {hostport}"
 
 
+def _upgrade_note(svc) -> tuple[int, int] | None:
+    """The shared-database upgrade to announce once: this open's own, or one an earlier process recorded (the
+    background bootstrap, or this session's import_legacy_marker / apply opens). Consumes the record."""
+    from assay.storage import db as storage_db
+
+    try:
+        recorded = storage_db.pop_upgrade()
+    except Exception:  # never block the session over the announcement
+        recorded = None
+    old = getattr(getattr(svc, "db", None), "upgraded_from", None)
+    if old:
+        from assay.storage import migrate
+
+        return old, migrate.bundled_version()
+    return recorded
+
+
 def _status_line() -> str:
+    from assay.errors import SchemaMismatch
+
     try:
         from assay import config
 
@@ -581,6 +601,20 @@ def _status_line() -> str:
             settings = svc.get_project(cfg["active_project"]).settings
             driver = driver or settings.get("browser_driver")
         db = "ok (" + _db_mode(cfg) + ")"
+        upgrade = _upgrade_note(svc)
+        if upgrade:
+            db += (f", upgraded from version {upgrade[0]} to {upgrade[1]}; "
+                   "teammates on older Assay must update the plugin")
+    except SchemaMismatch as exc:
+        if exc.db_version > exc.client_version:
+            from assay.storage.db import Database
+
+            db = (f"is newer than this Assay (version {exc.db_version}, this Assay knows up to "
+                  f"{exc.client_version}). " + Database.update_hint())
+        else:
+            db = "unavailable: " + exc.message
+        project = locals().get("project", "none")
+        driver = locals().get("driver")
     except Exception as exc:
         db = "unavailable: " + (getattr(exc, "message", None) or str(exc) or type(exc).__name__)
         project = locals().get("project", "none")
