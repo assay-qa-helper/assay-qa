@@ -30,7 +30,10 @@ def for_project(project: Project) -> TrackerConnector:
 
 def key_format(project: Project) -> KeyFormat:
     """The issue key format of the project's tracker (the Jira/YouTrack format without a known tracker)."""
+    from assay.trackers import active
+
     ttype = trackers.for_settings(project.settings)
+    active.remember(project.key, ttype.name if ttype else None)
     return ttype.keys if ttype else trackers.DEFAULT_KEYS
 
 

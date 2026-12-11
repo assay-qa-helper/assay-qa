@@ -101,3 +101,43 @@ def test_normalise_key_uses_project_format():
     assert connectors.normalise_key(p, " BAD-12 ") == "BAD-12"
     with pytest.raises(Invalid, match="is not a Jira issue key"):
         connectors.normalise_key(p, "#12")
+
+
+def test_active_format_falls_back_without_project_or_cache(qa_home):
+    from assay.trackers import active, DEFAULT_KEYS
+    assert active.active_format() is DEFAULT_KEYS
+
+
+def test_active_format_survives_corrupt_cache(qa_home, monkeypatch):
+    from assay import config
+    from assay.trackers import active, DEFAULT_KEYS
+    config.set_value("active_project", "ACME")
+    (qa_home / "state").mkdir(parents=True, exist_ok=True)
+    (qa_home / "state" / "tracker-types.json").write_text("{not json")
+    assert active.active_format() is DEFAULT_KEYS
+
+
+def test_remember_then_active_tracker(qa_home):
+    from assay import config
+    from assay.trackers import active
+    config.set_value("active_project", "ACME")
+    active.remember("ACME", "youtrack")
+    assert active.active_tracker().name == "youtrack"
+    assert active.active_format() is trackers.get("youtrack").keys
+
+
+def test_hook_uses_registered_mcp_extractor(qa_home):
+    from assay import config, hooks
+    from assay.trackers import active
+    fake = trackers.TrackerType(
+        name="faketr", label="Fake", default_token_alias="faketr", default_base_url=None, needs_email=False,
+        mcp_hints=(), keys=JiraStyleKeys("/x/{key}"), make_connector=lambda s, t: None,
+        mcp_issue_key=lambda ti: str(ti.get("id")) if ti.get("id") else None)
+    trackers.register(fake)
+    try:
+        config.set_value("active_project", "ACME")
+        active.remember("ACME", "faketr")
+        assert hooks.issue_key({"tool_name": "mcp__x__update_work_item", "tool_input": {"id": 4521}}) == "4521"
+    finally:
+        trackers.unregister("faketr")
+    assert "faketr" not in trackers.names()

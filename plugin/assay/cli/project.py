@@ -57,8 +57,14 @@ def set_(args):
 
 @command("project", "use", help="Make a project the active one", args=[arg("key")])
 def use(args):
-    backend().get_project(args.key)
+    project = backend().get_project(args.key)
     config.set_value("active_project", args.key)
+    try:
+        from assay import connectors
+
+        connectors.key_format(project)  # remembers the project's tracker type for the hooks
+    except Exception:  # noqa: BLE001  (a project without a tracker still works)
+        pass
     return {"active_project": args.key}
 
 

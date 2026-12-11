@@ -32,6 +32,11 @@ def register(t: TrackerType) -> None:
     _REGISTRY[t.name] = t
 
 
+def unregister(name: str) -> None:
+    """Remove a tracker type (for tests that register a fake one)."""
+    _REGISTRY.pop(name, None)
+
+
 def names() -> tuple[str, ...]:
     return tuple(_REGISTRY)
 

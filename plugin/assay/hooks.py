@@ -21,7 +21,6 @@ from assay._yaml import yaml
 REGISTERED_AGENTS = {"test-reviewer": "test-reviewer", "explorer": "explorer", "tech-analyst": "tech-analyst"}
 MARKER_AGENTS = {"test-reviewer", "explorer", "test-executor", "tech-analyst"}  # names of dispatch templates
 FILE_WRITE_TOOLS = {"Write", "Edit", "NotebookEdit", "MultiEdit"}
-ISSUE_KEY = re.compile(r"\b[A-Z][A-Z0-9]{1,15}-\d+\b")
 POLICY_FILE = Path(__file__).resolve().parent / "policy" / "gates.yml"
 SETUP_MSG = "Assay's database is unavailable ({reason}). Run /assay:setup, then retry."
 # A subagent's first command binds it to its own agent run; the hook does the binding before the command runs.
@@ -151,11 +150,35 @@ def _matches(names: list[str], patterns: list[str]) -> bool:
     return any(fnmatch.fnmatchcase(n, p) for n in names for p in patterns)
 
 
+def _active_format():
+    try:
+        from assay.trackers import active
+
+        return active.active_format()
+    except Exception:  # noqa: BLE001  (the hook must never fail on the cache)
+        from assay.trackers import DEFAULT_KEYS
+
+        return DEFAULT_KEYS
+
+
 def issue_key(payload: dict) -> str | None:
+    fmt = _active_format()
+    try:
+        from assay.trackers import active
+
+        ttype = active.active_tracker()
+        tool_input = _tool_input(payload)
+        if ttype is not None and ttype.mcp_issue_key is not None and isinstance(tool_input, dict):
+            found = ttype.mcp_issue_key(tool_input)
+            if found:
+                return found
+    except Exception:  # noqa: BLE001
+        pass
+
     def walk(v: Any):
         if isinstance(v, str):
-            m = ISSUE_KEY.search(v)
-            return m.group(0) if m else None
+            found = fmt.find(v)
+            return found[0].key if found else None
         if isinstance(v, dict):
             for k in ("issueId", "issueIdOrKey", "issueKey", "issue", "key", "id"):
                 if k in v:
@@ -626,9 +649,9 @@ def _status_line() -> str:
 
 def user_prompt_submit(payload: dict) -> str:
     prompt = str(payload.get("prompt") or "").strip()
-    m = ISSUE_KEY.match(prompt)
-    if m and len(prompt.split()) <= 6:
-        return (f"SYSTEM: '{m.group(0)}' looks like a story key. Invoke the assay:orchestrator skill "
+    key = _active_format().at_start(prompt)
+    if key and len(prompt.split()) <= 6:
+        return (f"SYSTEM: '{key}' looks like a story key. Invoke the assay:orchestrator skill "
                 "to handle it.")
     return ""
 
