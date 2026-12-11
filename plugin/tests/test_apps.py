@@ -48,7 +48,6 @@ def test_cannot_remove_last_app(run_cli, svc):
     assert out["error"]["code"] == "invalid"
 
 
-@pytest.mark.xfail(strict=True, reason="steps name apps from Task 4")
 def test_cannot_remove_app_in_use(run_cli, svc, tmp_path):
     run_cli("app", "add", "client", "--kind", "desktop", "--base-version", ver(svc))
     f = tmp_path / "t.json"

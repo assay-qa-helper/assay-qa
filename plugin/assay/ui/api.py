@@ -427,7 +427,7 @@ def _confirm_many(svc, b, p):
     return {"confirmed": [r.to_dict() for r in svc.confirm_many(p, pairs)]}
 
 
-STEP_KEYS = ("action", "expected", "basis", "citation")
+STEP_KEYS = ("action", "expected", "basis", "citation", "app")
 
 
 def _edit_steps(b) -> list[dict]:
@@ -445,8 +445,13 @@ def _edit_steps(b) -> list[dict]:
             raise Invalid(f"step {i}: basis must be rule or observed")
         if s.get("citation") is not None and not isinstance(s["citation"], str):
             raise Invalid(f"step {i}: citation must be text")
-        out.append({"action": s["action"].strip(), "expected": s["expected"].strip(),
-                    "basis": s.get("basis", "rule"), "citation": s.get("citation") or None})
+        if s.get("app") is not None and not isinstance(s["app"], str):
+            raise Invalid(f"step {i}: app must be text")
+        step = {"action": s["action"].strip(), "expected": s["expected"].strip(),
+                "basis": s.get("basis", "rule"), "citation": s.get("citation") or None}
+        if s.get("app"):
+            step["app"] = s["app"]
+        out.append(step)
     return out
 
 

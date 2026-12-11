@@ -131,6 +131,13 @@ class Step(Record):
     expected: str
     basis: str = "rule"           # rule: backed by knowledge, docs or an answer; observed: current behaviour only
     citation: str | None = None   # "<source id>::<exact quote>" for a rule-based expected result
+    app: str | None = None        # the app the step acts on; None: the project's default app
+
+    def to_dict(self) -> dict:
+        d = super().to_dict()
+        if d.get("app") is None:
+            d.pop("app", None)  # steps without an app are stored exactly as before apps existed
+        return d
 
 
 @dataclass(frozen=True)
@@ -157,6 +164,11 @@ class TestVersion(Record):
     provenance: str | None = None  # how that is known: recorded, exact, story, inferred, unknown, set_by_user
     agent_run_id: UUID | None = None  # the agent run that wrote this version
     open_marks: list = field(default_factory=list)  # [{id, label, other, reason}] pair marks still open on the test
+
+    def to_dict(self) -> dict:
+        d = super().to_dict()
+        d["steps"] = [s.to_dict() for s in self.steps]  # asdict() bypasses Step.to_dict (which drops an unset app)
+        return d
 
 
 @dataclass(frozen=True)

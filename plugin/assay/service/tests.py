@@ -218,6 +218,15 @@ class TestsMixin(ServiceBase):
         steps = _steps(steps)
         t = conn.execute("select project_id, origin from tests where id = %s", (test_id,)).fetchone()
         project_id = t["project_id"]
+        named = sorted({s.app for s in steps if s.app is not None})
+        if named:
+            from assay import apps
+
+            settings = conn.execute("select settings from projects where id = %s", (project_id,)).fetchone()["settings"]
+            known = apps.apps_of(settings)
+            unknown = [a for a in named if a not in known]
+            if unknown:
+                raise Invalid(f"no app {unknown[0]} in this project; steps can act on {', '.join(known)}")
         if t["origin"] == "exploration" and not story_ref:
             uncited = [i for i, s in enumerate(steps, 1) if s.basis == "rule" and not s.citation]
             if uncited:
