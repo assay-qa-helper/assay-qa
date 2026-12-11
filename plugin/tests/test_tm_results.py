@@ -134,9 +134,9 @@ def test_xray_without_execution_link_or_test_link(svc, world, tmp_path):
     _publish(svc, world, "xray-cloud", execution=False)
     svc.tm_link("ACME", "xray-cloud", "test", world["keys"]["fail"], "QA-101")  # keep
     with svc.db.connect() as conn:
-        conn.execute("delete from tm_link_versions where link_id in (select id from tm_links where assay_key = %s)",
-                     (world["keys"]["blocked"],))
-        conn.execute("delete from tm_links where assay_key = %s", (world["keys"]["blocked"],))
+        blocked = "select id from tm_links where item_id = (select id from tests where key = %s)"
+        conn.execute(f"delete from tm_link_versions where link_id in ({blocked})", (world["keys"]["blocked"],))
+        conn.execute(f"delete from tm_links where id in ({blocked})", (world["keys"]["blocked"],))
     items = results.collect(svc, world["exec"], results.EVIDENCE_DEFAULT)
     out = tmp_path / "x.json"
     res = results.write_xray_json(items, out, 25 * 1024 * 1024)

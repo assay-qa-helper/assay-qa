@@ -69,7 +69,8 @@ _KEY_RE = re.compile(r"^[A-Z][A-Z0-9]{1,15}$")  # service/projects.py KEY_RE
 # uuid columns without a foreign key that name a row: (table, column)
 _POLYMORPHIC = (("refs", "from_id"), ("refs", "to_id"), ("approvals", "subject_id"),
                 ("pair_marks", "a_id"), ("pair_marks", "b_id"),
-                ("test_plan_entries", "ref_id"))  # a test or a test set, by kind
+                ("test_plan_entries", "ref_id"),  # a test or a test set, by kind
+                ("tm_links", "item_id"))  # a test, set, plan or execution, by kind
 # jsonb columns holding an array of row uuids (as strings): the remap rewrites their elements
 _JSON_UUID_ARRAYS = (("explorations", "area_ids"),)
 # every other jsonb column, known to hold no row ids (settings, free-form content, counters, structured text)
@@ -249,7 +250,8 @@ def _search_path(conn, schema: str):
 
 def remap(conn, staging: Staging, plan: Plan, pairs: dict[str, str], identities: bool = True) -> None:
     """Rewrite incoming ids in staging, old -> new: every foreign key column (from pg_constraint, self-references
-    included), the polymorphic columns (refs ends, approvals.subject_id, pair_marks.a_id/b_id, keeping a_id < b_id)
+    included), the polymorphic columns (refs ends, approvals.subject_id, pair_marks.a_id/b_id keeping a_id < b_id,
+    test_plan_entries.ref_id, tm_links.item_id)
     and, with `identities`, the rows' own uuid identity. Records the pairs in plan.id_remap and <schema>._id_remap."""
     if not pairs:
         return

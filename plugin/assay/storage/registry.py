@@ -103,7 +103,8 @@ _add("trial_rounds", _direct("trial_rounds", ("explorations", "users")))
 _add("refs", _direct("refs", ("users",)))  # polymorphic from/to, but the row itself carries project_id
 _add("imports", _direct("imports", ("users",)))  # a bundle applied to a project (0035): re-importing it is a no-op
 _add("pair_marks", _direct("pair_marks", ("users", "sessions", "agent_runs", "imports")))  # a_id/b_id: polymorphic
-_add("tm_links", _direct("tm_links"))  # Assay key -> test-management tool key (0036); republishing updates the row
+# an Assay item -> its test-management tool key (0036); item_id is polymorphic by kind, so its targets are parents
+_add("tm_links", _direct("tm_links", ("tests", "test_sets", "test_plans", "executions")))
 _add("credentials", _direct("credentials", ("users",), ("project_id", "alias")))  # aliases and names, never values
 _add("artifacts", _direct("artifacts", ("sessions",)))
 _add("key_aliases", _direct("key_aliases", ("imports",)))  # old key -> new key after a merge

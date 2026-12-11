@@ -1,18 +1,21 @@
 -- Test-management links: which key in an external test-management tool (Xray, TestRail, Allure TestOps, ...) an Assay
--- test, set, plan or execution was published as. `tool` is the integration catalog's tool name, stored as given.
--- Republishing the same item updates tool_key and updated_at on its one row. tm_link_versions is the history of the
--- test versions published to the link: one row per (link, version); publishing a version again refreshes published_at.
+-- test, set, plan or execution was published as. `tool` is the integration catalog's tool name. item_id is the item's
+-- id, polymorphic by kind (tests, test_sets, test_plans or executions): no foreign key, like test_plan_entries.ref_id.
+-- A key can change (a merge renumbers it) but the id does not, so the link follows the item; reads join back to the
+-- item's current key. Republishing the same item updates tool_key and updated_at on its one row. tm_link_versions is
+-- the history of the test versions published to the link: one row per (link, version); publishing a version again
+-- refreshes published_at.
 
 CREATE TABLE tm_links (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   project_id uuid NOT NULL REFERENCES projects(id),
   tool text NOT NULL CHECK (tool <> ''),
   kind text NOT NULL CHECK (kind IN ('test','set','plan','execution')),
-  assay_key text NOT NULL CHECK (assay_key <> ''),
+  item_id uuid NOT NULL,
   tool_key text NOT NULL CHECK (tool_key <> ''),
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now(),
-  UNIQUE (project_id, tool, kind, assay_key)
+  UNIQUE (project_id, tool, kind, item_id)
 );
 
 CREATE TABLE tm_link_versions (
