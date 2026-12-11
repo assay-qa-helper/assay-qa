@@ -15,6 +15,9 @@ element ref from the latest snapshot). Assay types the value itself and prints n
 secret with `fill` or `type`, and never print one. Only credentials registered with `assay credential add`
 can be filled; any other stored secret is refused. A credential that is not stored on this machine is a
 `missing_prerequisite` step (see the skill).
+- **Authenticator 2FA** (a `login_totp` credential): after the password, fill the code field with
+  `assay secret fill <alias> --field totp --target <ref> --session $S`. Assay types the current code; the
+  authenticator secret is never shown. A code is valid for 30 seconds: fill it right before submitting.
 - After `secret fill` the **username** can show in the snapshots you read (a textbox's current value is part
   of the snapshot), so it can reach the transcript. A password field's value is not shown. Do not copy a
   username into an actual result, reason or label by hand.

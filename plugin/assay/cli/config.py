@@ -84,3 +84,13 @@ def secret_env(args):
     from assay import secret_inject
     cmd = args.cmd[1:] if args.cmd[:1] == ["--"] else args.cmd
     return secret_inject.run_with_env(args.alias, _registered_fields(args), cmd)
+
+
+@command("secret", "code", help="The current authenticator (TOTP) code of a registered login_totp credential; "
+         "the secret itself is never printed", args=[arg("alias"), PROJECT_ARG])
+def secret_code(args):
+    from assay import secret_inject, totp
+    if "totp" not in _registered_fields(args):
+        raise Invalid(f"credential `{args.alias}` has no authenticator secret (register it with --type login_totp)")
+    return {"alias": args.alias, "code": secret_inject.value_for(args.alias, "totp"),
+            "valid_for_seconds": totp.valid_for_seconds()}

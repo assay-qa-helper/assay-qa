@@ -14,7 +14,9 @@ no `secret fill`, so ask the user to log in in the MCP browser window, then save
 this machine is a `missing_prerequisite` step (see the skill). API tools that need a stored secret
 (`assay secret env <alias> -- <command>`, registered credentials only) are for the main session only: a
 subagent is refused, so record the step as `blocked` and say in the observation that the main session
-has to make that call. Once the user has logged in, a username can show in the snapshots you read; a
+has to make that call. With a `login_totp` credential the user can leave the code to you: when the login asks for the
+authenticator code, run `assay secret code <alias>` and type the `code` it returns (valid for
+`valid_for_seconds`; the authenticator secret itself is never shown). Once the user has logged in, a username can show in the snapshots you read; a
 password field's value does not. Do not copy a username into an actual result, reason or label by hand.
 
 ## Resize

@@ -177,3 +177,34 @@ def test_env_child_gets_no_assay_secret_variables_and_times_out(monkeypatch):
     monkeypatch.setattr(secret_inject, "TIMEOUT", 1)
     with pytest.raises(Invalid, match="timed out"):
         secret_inject.run_with_env("tok", ["token"], ["sleep", "5"])
+
+
+TOTP_SECRET = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
+
+
+def test_fill_totp_types_current_code(svc, fake_cli, capsys, monkeypatch):
+    svc.add_credential("ACME", "editor", "login_totp")
+    secrets.provider().set("editor.totp", TOTP_SECRET)
+    monkeypatch.setattr("time.time", lambda: 59)
+    code, out, err = _run(capsys, "secret", "fill", "editor", "--field", "totp", "--target", "e7", "--session", "s1")
+    assert code == 0
+    assert fake_cli.read_text().split("\n")[:5] == ["-s=s1", "fill", "e7", "--", "287082"]
+    assert TOTP_SECRET not in out and TOTP_SECRET not in err
+
+
+def test_secret_code_prints_code_never_secret(svc, capsys, monkeypatch):
+    svc.add_credential("ACME", "editor", "login_totp")
+    secrets.provider().set("editor.totp", TOTP_SECRET)
+    monkeypatch.setattr("time.time", lambda: 59)
+    code, out, _ = _run(capsys, "secret", "code", "editor")
+    assert code == 0
+    data = json.loads(out)
+    assert data["code"] == "287082" and data["alias"] == "editor"
+    assert data["valid_for_seconds"] == 1
+    assert TOTP_SECRET not in out
+
+
+def test_secret_code_needs_totp_field(capsys):
+    secrets.provider().set("paypal-test-account.password", VALUE)
+    code, out, _ = _run(capsys, "secret", "code", "paypal-test-account")
+    assert code != 0 and VALUE not in out

@@ -24,6 +24,9 @@ def value_for(alias: str, field: str | None) -> str:
         raise Invalid(f"`{key}` is not set on this machine; record the step: assay run step <run_id> <n> "
                       f"--status missing_prerequisite --credential {alias} --reason \"…\"",
                       code="missing_credential")
+    if field == "totp":  # the stored value is the authenticator secret; what gets typed is the current code
+        from assay import totp
+        return totp.code(value)
     return value
 
 

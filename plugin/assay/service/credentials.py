@@ -12,6 +12,7 @@ from assay.service.base import ServiceBase
 
 DEFAULT_FIELDS = {
     "login": ["username", "password"],
+    "login_totp": ["username", "password", "totp"],  # totp: the authenticator app's base32 secret
     "api_token": ["token"],
     "api_key": ["key"],
     "oauth_client": ["client_id", "client_secret"],
