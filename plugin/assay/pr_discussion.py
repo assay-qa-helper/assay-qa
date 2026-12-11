@@ -11,7 +11,10 @@ from assay.connectors.github_pr import GHOST, GitHubPR
 from assay.errors import Invalid, Unavailable
 
 ON_REPLY = ("keep", "accept", "accept-from")
+AUTHORS = ("collaborators", "all")
 TRUSTED_PERMISSIONS = {"write", "maintain", "admin"}
+COLLABORATOR_ASSOCIATIONS = {"OWNER", "MEMBER", "COLLABORATOR"}
+WITHHELD = "[withheld: comment from a non-collaborator]"
 
 
 def _when(value: str | None) -> datetime:
@@ -33,7 +36,8 @@ def _normalize(raw: dict, kind: str) -> dict:
             "_user": user, "created_at": raw.get("submitted_at") if kind == "review" else raw.get("created_at"),
             "updated_at": raw.get("updated_at") or raw.get("submitted_at") or raw.get("created_at"),
             "url": raw.get("html_url"), "path": raw.get("path"), "line": raw.get("line"),
-            "in_reply_to": raw.get("in_reply_to_id"), "body": raw.get("body") or ""}
+            "in_reply_to": raw.get("in_reply_to_id"), "body": raw.get("body") or "",
+            "association": str(raw.get("author_association") or "").upper()}
 
 
 def _trust_rules(gh: GitHubPR, on_reply: str, accept_from: list[str], warnings: list[str]):
@@ -72,9 +76,13 @@ def _fit_budget(comments: list[dict], budget_bytes: int) -> None:
 
 
 def collect(gh: GitHubPR, pr: int, on_reply: str = "keep", accept_from: list[str] = (),
-            budget_bytes: int = 60_000) -> dict:
+            budget_bytes: int = 60_000, authors: str = "collaborators") -> dict:
+    """`authors`: whose comment text is shown - collaborators (OWNER, MEMBER, COLLABORATOR by GitHub's
+    author_association; anyone else keeps the header, untrusted, with the body withheld) or all."""
     if on_reply not in ON_REPLY:
         raise Invalid(f"--on-reply must be one of {', '.join(ON_REPLY)}")
+    if authors not in AUTHORS:
+        raise Invalid(f"--authors must be one of {', '.join(AUTHORS)}")
     warnings: list[str] = []
     raw = ([_normalize(c, "conversation") for c in gh.issue_comments(pr)]
            + [_normalize(c, "inline") for c in gh.review_comments(pr)]
@@ -123,12 +131,14 @@ def collect(gh: GitHubPR, pr: int, on_reply: str = "keep", accept_from: list[str
         if editor and editor.lower() == GHOST and author.lower() != GHOST:
             deleted_editor = True
         editors_unknown = editors_unknown or not known
-        trusted = bool(known and not edited_by_other and author != "ghost" and accepts(author, permission))
+        withheld = authors == "collaborators" and c["association"] not in COLLABORATOR_ASSOCIATIONS
+        trusted = bool(known and not edited_by_other and author != "ghost" and not withheld
+                       and accepts(author, permission))
         out.append({"id": c["id"], "kind": c["kind"], "author": author, "permission": permission, "trusted": trusted,
                     "edited_by_other": edited_by_other, "created_at": c["created_at"],
                     "new_since_last_review": cutoff is None or _when(c["created_at"]) > cutoff,
                     "url": c["url"], "path": c["path"], "line": c["line"], "in_reply_to": c["in_reply_to"],
-                    "body": c["body"]})
+                    "body": WITHHELD if withheld else c["body"], "withheld": withheld})
     if editors_unknown:
         warnings.append("Could not tell who last edited some comments: those comments are untrusted.")
     if deleted_editor:

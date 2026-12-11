@@ -71,9 +71,10 @@ profiles:
         message: "Writing to {key} in the tracker needs the user's approval first: assay gate approve {key} tracker_write"
 
   # Merged into every profile, main included, when ASSAY_CI=1: the CI Claude run only drafts; the action's own
-  # steps (`assay ci publish`, `assay ci outdated`, `assay ci react`) post, outside the hook.
+  # steps (`assay ci publish`, `assay ci outdated`, `assay ci react`) post, outside the hook. The action's own step
+  # also collects the discussion: Claude must not re-run `assay pr discussion` with other trust settings.
   _ci:
-    deny_bash: [$approve, $gh_write]
+    deny_bash: [$approve, $gh_write, '\bassay["'']?\s+pr\s+discussion\b']
 
   _subagent:
     deny_tools: [$tracker_write, $real_browser, mcp__*__browser_run_code_unsafe, mcp__*__createConfluenceContent,

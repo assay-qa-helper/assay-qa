@@ -27,14 +27,18 @@ def post(args):
                arg("--on-reply", default="keep", choices=["keep", "accept", "accept-from"],
                    help="whose replies may answer earlier findings: nobody (keep), anyone with write access "
                         "(accept), or only --accept-from"),
-               arg("--accept-from", default="", help="comma-separated logins and team:ORG/SLUG entries")])
+               arg("--accept-from", default="", help="comma-separated logins and team:ORG/SLUG entries"),
+               arg("--authors", default="collaborators", choices=["collaborators", "all"],
+                   help="whose comment text is shown: collaborators (OWNER, MEMBER, COLLABORATOR; anyone else's "
+                        "body is withheld, the header kept) or all")])
 def discussion(args):
     from assay import ci, pr_discussion
     from assay.connectors.github_pr import GitHubPR
 
     token = ci.github_token()
     accept_from = [s.strip() for s in args.accept_from.split(",") if s.strip()]
-    collected = pr_discussion.collect(GitHubPR(token, args.repo), args.pr, args.on_reply, accept_from)
+    collected = pr_discussion.collect(GitHubPR(token, args.repo), args.pr, args.on_reply, accept_from,
+                                      authors=args.authors)
     out = Path(args.out).expanduser()
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(pr_discussion.render(collected), encoding="utf-8")

@@ -24,7 +24,7 @@ def test_action_inputs():
     assert set(inputs) == {
         "anthropic-api-key", "github-token", "database-url", "tracker", "tracker-access",
         "tracker-url", "tracker-email", "tracker-token", "project", "max-turns", "assay-ref",
-        "on-reply", "accept-from", "discussion-token",
+        "on-reply", "accept-from", "discussion-token", "discussion-authors",
     }
     assert inputs["anthropic-api-key"]["required"] is True
     assert inputs["github-token"]["default"] == "${{ github.token }}"
@@ -125,6 +125,13 @@ def test_inputs_on_reply_accept_from_discussion_token():
     assert inputs["on-reply"]["default"] == "keep"
     assert inputs["accept-from"]["default"] == ""
     assert inputs["discussion-token"]["default"] == ""
+
+
+def test_discussion_authors_input_is_passed_to_the_collector():
+    assert load()["inputs"]["discussion-authors"]["default"] == "collaborators"
+    step = step_by_id("discussion")
+    assert step["env"]["DISCUSSION_AUTHORS"] == "${{ inputs.discussion-authors }}"
+    assert '--authors "$DISCUSSION_AUTHORS"' in step["run"]
 
 
 def test_outdated_mode_runs_no_claude():

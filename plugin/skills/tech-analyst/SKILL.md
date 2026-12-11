@@ -288,7 +288,8 @@ retired ID is never reused.
    - **bugs** already recorded for it (`assay bug list --test TEST` for those tests).
    No item at all: the pull request's own description is the only spec.
 2b. **The discussion.** If a discussion file is given (`--param discussion=<path>`, or the CI prompt names
-   one), read it. Otherwise (a run outside CI) write it yourself:
+   one), read it; in CI never collect it yourself (the hooks refuse it): a missing file means the discussion
+   could not be read. Otherwise (a run outside CI) write it yourself:
    `mkdir -p "${ASSAY_HOME:-$HOME/.assay}/tmp" && assay pr discussion --repo <owner/name> --pr <n> --out "${ASSAY_HOME:-$HOME/.assay}/tmp/discussion-<n>.md"`
    (add `--on-reply <keep|accept|accept-from>` and `--accept-from <list>` only when the dispatch passed
    `--param on_reply=…` / `--param accept_from=…`; the default `keep` trusts nobody's reply). If the command

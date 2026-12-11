@@ -151,6 +151,17 @@ def test_ci_main_session_cannot_approve_or_post(monkeypatch):
     assert not decide(bash("gh pr comment 1 -b hi", **SUB)).allow
 
 
+def test_ci_claude_cannot_rerun_the_discussion_collector(monkeypatch):
+    # the action's own step collects the discussion; Claude must not re-run it with other trust settings
+    monkeypatch.setenv("ASSAY_CI", "1")
+    for cmd in ("assay pr discussion --repo o/r --pr 1 --out d.md --authors all",
+                "assay pr discussion --repo o/r --pr 1 --out d.md --on-reply accept"):
+        assert not decide(bash(cmd)).allow, cmd
+        assert not decide(bash(cmd, **SUB)).allow, cmd
+    monkeypatch.delenv("ASSAY_CI")
+    assert decide(bash("assay pr discussion --repo o/r --pr 1 --out d.md")).allow
+
+
 def test_subagent_import_dry_run_flag_cannot_be_faked_by_redirect_or_heredoc():
     assert decide(bash("assay import x.assay --map A=B --dry-run", **SUB)).allow
     for cmd in ("assay import x.assay --map A=B > --dry-run", "assay import x.assay --map A=B << --dry-run",

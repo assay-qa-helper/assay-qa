@@ -47,6 +47,11 @@ inputs:
     description: >-
       Token for reading the PR discussion (team membership needs read:org); empty uses github-token.
     default: ""
+  discussion-authors:
+    description: >-
+      Whose comment text Claude sees: collaborators (owners, members and collaborators; anyone else's comment keeps
+      its header, untrusted, with the text withheld) or all.
+    default: collaborators
 
 runs:
   using: composite
@@ -220,9 +225,10 @@ runs:
         PR_NUMBER: ${{ steps.resolve.outputs.pr }}
         ON_REPLY: ${{ inputs.on-reply }}
         ACCEPT_FROM: ${{ inputs.accept-from }}
+        DISCUSSION_AUTHORS: ${{ inputs.discussion-authors }}
       run: |
         assay pr discussion --repo "$PR_REPO" --pr "$PR_NUMBER" --out "$ASSAY_HOME/tmp/discussion.md" \
-          --on-reply "$ON_REPLY" --accept-from "$ACCEPT_FROM"
+          --on-reply "$ON_REPLY" --accept-from "$ACCEPT_FROM" --authors "$DISCUSSION_AUTHORS"
 
     - name: Run Claude
       id: claude
