@@ -95,11 +95,28 @@ class AreasMixin(ServiceBase):
                       Jsonb(list(exclusions or [])), self.actor.id, merged_into, note))
         return _area(conn.execute(AREA_SELECT + " where r.area_id = %s and r.version = %s", (area_id, version)).fetchone())
 
+    def _live_areas_named(self, conn, project_id, name: str) -> list[dict]:
+        """The live (not retired) areas whose current name is `name`, ignoring case and outer spaces:
+        [{id, key, parent_area_id}] in key order."""
+        return conn.execute("""select a.id, a.key, r.parent_area_id from area_revisions r join areas a on a.id = r.area_id
+                               where a.project_id = %s and r.status <> 'retired'
+                                 and lower(btrim(r.name)) = lower(btrim(%s))""" + LATEST + " order by a.seq",
+                            (project_id, name or "")).fetchall()
+
+    def _check_name_free(self, conn, project_id, name: str, parent_id, area_id=None) -> None:
+        """An area name is used once among live areas under the same parent (Conflict names the area holding it)."""
+        taken = [r for r in self._live_areas_named(conn, project_id, name)
+                 if r["parent_area_id"] == parent_id and r["id"] != area_id]
+        if taken:
+            raise Conflict(f"area {taken[0]['key']} is already named {name.strip()!r} here; use it, or merge into it")
+
     def _propose_area(self, conn, project: str, name: str, description: str = "", parent: str | None = None,
                       status: str = "proposed", note: str | None = None) -> Area:
         p = self._project_row(conn, project)
         parent_id = self._parent_id(conn, p["id"], parent)
+        # The project lock also serialises the name check: two concurrent creates of one name make one area.
         conn.execute("select id from projects where id = %s for update", (p["id"],))
+        self._check_name_free(conn, p["id"], name, parent_id)
         seq = conn.execute("select coalesce(max(seq), 0) + 1 as n from areas where project_id = %s",
                            (p["id"],)).fetchone()["n"]
         aid = conn.execute("insert into areas (project_id, key, seq) values (%s,%s,%s) returning id",
@@ -135,6 +152,11 @@ class AreasMixin(ServiceBase):
             parent_id = cur["parent_area_id"] if parent is None else self._parent_id(conn, area["project_id"], parent)
             if parent_id != cur["parent_area_id"]:
                 self._check_not_below(conn, area["id"], parent_id, key)
+            if (name is not None and name.strip().lower() != current.name.strip().lower()) \
+                    or parent_id != cur["parent_area_id"]:
+                conn.execute("select id from projects where id = %s for update", (area["project_id"],))
+                self._check_name_free(conn, area["project_id"], current.name if name is None else name,
+                                      parent_id, area["id"])
             # Only the user revises an area (main session or UI), so a rename or move keeps its status.
             if status is None:
                 status = current.status
@@ -284,6 +306,11 @@ class AreasMixin(ServiceBase):
                 row = self._area_row(conn, area)[1]
                 if row["status"] == "retired" and not row["merged_into_area_id"]:
                     raise Invalid(f"area {area} is retired")
+            else:
+                # A "new" name that one live area already has is a suggestion for that area.
+                named = self._live_areas_named(conn, t["project_id"], new_name)
+                if len(named) == 1:
+                    area_id, new_name = named[0]["id"], None
             dup = conn.execute("""select s.id from area_suggestions s where s.test_id = %s and s.status = 'open'
                                   and (s.area_id = %s or (s.area_id is null and lower(s.new_name) = lower(%s)))""",
                                (t["id"], area_id, new_name)).fetchone()
@@ -327,8 +354,19 @@ class AreasMixin(ServiceBase):
                 if self._area_row(conn, key)[1]["status"] == "retired":
                     raise Invalid(f"area {key} is retired and was not merged into another")
             else:
-                project = conn.execute("select key from projects where id = %s", (row["project_id"],)).fetchone()["key"]
-                key = self._propose_area(conn, project, row["new_name"]).key
+                # Several tests may suggest one new name: the first accept creates the area, the rest land in it.
+                conn.execute("select id from projects where id = %s for update", (row["project_id"],))
+                named = self._live_areas_named(conn, row["project_id"], row["new_name"])
+                top = [r for r in named if r["parent_area_id"] is None]
+                if top or len(named) == 1:
+                    key = (top or named)[0]["key"]
+                elif named:
+                    raise Invalid(f"several areas are named {row['new_name']!r} "
+                                  f"({', '.join(r['key'] for r in named)}); suggest one of them by key")
+                else:
+                    project = conn.execute("select key from projects where id = %s",
+                                           (row["project_id"],)).fetchone()["key"]
+                    key = self._propose_area(conn, project, row["new_name"]).key
             self._add_test_areas(conn, test, [key])
             return self._decide_suggestion(conn, row, "accepted", note)
 

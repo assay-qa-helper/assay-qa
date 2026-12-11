@@ -81,7 +81,9 @@ one-time link.
   test version never changes — an edit makes a new one.
 - **Bugs:** drafts and filed bugs; each run shows its bug as the draft or as a link to the tracker issue.
 - **Areas:** a tree of areas with their tests, pages and knowledge; file tests into several areas at once, rename,
-  move, merge or retire an area, set its exploration safety, accept the reviewer's area suggestions.
+  move, merge or retire an area, set its exploration safety, accept the reviewer's area suggestions. A name is used
+  once among live areas under the same parent: a second area with it is refused, and suggestions that name it (or
+  name a new area several times) all land in one area. Duplicates made before this rule: merge them into one.
 
 The page never runs anything: "Copy run command" gives you the line to paste into Claude Code. `assay ui --stop`
 stops it.

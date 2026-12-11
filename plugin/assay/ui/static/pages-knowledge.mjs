@@ -267,7 +267,8 @@ function KnowledgeDetail({ project, itemId }) {
         <div class="muted small">${c.source_title || c.source_id}${c.source_kind ? ` · ${words(c.source_kind)}` : ""}</div>
         <p class="body">“${c.quote}”</p></div>`)
       : html`<p class="muted">It cites no source.</p>`}
-    <${EvidenceBlock} project=${project} refs=${refs.data && refs.data.from} />
+    <${EvidenceBlock} project=${project}
+      refs=${refs.data && refs.data.from.filter((r) => r.origin !== "citations")} />
     <${ReferencedBy} project=${project} refs=${refs.data && refs.data.to} />
     <h3>Tests that cite it</h3>
     ${d.tests.length ? html`<table class="tbl">
@@ -282,7 +283,8 @@ function KnowledgeDetail({ project, itemId }) {
     ${origins.derived_from.length || origins.citations.length ? html`<ul>
         ${origins.derived_from.map((r, i) => html`<li key=${"r" + i}>${words(r.rel)}
           <a href=${refHref(project, r.to_kind, r.to_key || r.to_id)}>${r.title || r.to_key || r.to_id}</a></li>`)}
-        ${origins.citations.map((c, i) => html`<li key=${"c" + i}>quoted from ${c.source_title || c.source_id}</li>`)}</ul>`
+        ${origins.citations.filter((c, i, all) => all.findIndex((o) => o.source_id === c.source_id) === i)
+          .map((c, i) => html`<li key=${"c" + i}>quoted from ${c.source_title || c.source_id}</li>`)}</ul>`
       : html`<p class="muted">Nothing recorded: no session or source is linked to it.</p>`}
     <h3>Revisions and decisions</h3>
     <table class="tbl">

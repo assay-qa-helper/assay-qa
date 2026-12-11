@@ -140,7 +140,8 @@ look; it does not limit where you are allowed to go, and each page is judged by 
    - `entity` — a business object and its states; structured `{"states": [...], "transitions": [...]}`
    - `flow` — a workflow as steps; `locator` — a stable way to reach an element
    A page belongs to one area. A part of the app no listed area fits: `assay area propose "<name>"
-   --description "..."` (it stays proposed until the user confirms it), re-read `assay explore status` (its policy
+   --description "..."` (it stays proposed until the user confirms it; when it is refused because an area already
+   has that name, use the area the refusal names), re-read `assay explore status` (its policy
    now applies), then use its key. Existing
    tests related to what you saw whose areas look wrong or missing: `assay test areas KEY` to see
    them, then `assay area suggest KEY <area> --reason "<what you saw>"` (or `--new "<name>"` for a
