@@ -11,13 +11,15 @@ import shutil
 import subprocess
 from pathlib import Path
 
+from assay.trackers import DEFAULT_KEYS
+from assay.trackers.keys import KeyFormat
+
 TIMEOUT = 30
 
 
 def key_pattern(key: str) -> re.Pattern:
     """ACME-12 also matches acme-12 and ACME_12, but not ACME-123 or XACME-12."""
-    project, _, number = key.partition("-")
-    return re.compile(rf"(?<![A-Za-z0-9]){re.escape(project)}[-_ ]?{re.escape(number)}(?![0-9])", re.I)
+    return DEFAULT_KEYS.branch_pattern(key)
 
 
 def changes_from_field(field_name: str, text: str) -> list[dict]:
@@ -79,8 +81,8 @@ def _pull_requests(repo: str, remote: str, key: str, pattern: re.Pattern, gh: st
             for r in rows if pattern.search(r.get("headRefName") or "") or pattern.search(r.get("title") or "")]
 
 
-def search_repos(key: str, repos: dict, use_gh: bool = True) -> list[dict]:
-    pattern = key_pattern(key)
+def search_repos(key: str, repos: dict, use_gh: bool = True, keys: KeyFormat = DEFAULT_KEYS) -> list[dict]:
+    pattern = keys.branch_pattern(key)
     gh = _gh() if use_gh else None
     found = []
     for name, repo in (repos or {}).items():

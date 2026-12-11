@@ -1,10 +1,11 @@
 import re
+import shlex
 import shutil
 import subprocess
 import sys
 import uuid
 
-from assay import agent_bindings, config, dispatch, paths, route as routing, secrets
+from assay import agent_bindings, config, dispatch, paths, route as routing, secrets, trackers
 from assay.cli import arg, command
 from assay.cli._common import PROJECT_ARG, backend, project_key
 from assay.errors import Invalid, NotFound, QAError
@@ -63,9 +64,9 @@ def _dispatch_session(svc, args, project, params):
         if session.lifecycle != "open":
             if session.subject_kind == "story" and session.lifecycle == "closed":
                 # A story keeps one session for its life: session init reopens it; --new would make a second.
-                how = f"reopen it with: assay session init {session.subject_ref} --flow <flow> --mode <mode>"
+                how = f"reopen it with: assay session init {shlex.quote(session.subject_ref)} --flow <flow> --mode <mode>"
             else:
-                how = f"start a new one with: assay session init {args.key} --new --flow <flow> --mode <mode>"
+                how = f"start a new one with: assay session init {shlex.quote(args.key)} --new --flow <flow> --mode <mode>"
             raise Invalid(f"{args.key}'s newest session {session.key} is {session.lifecycle}; {how}")
         return session.key
     except NotFound:
@@ -256,7 +257,8 @@ def check(args):
             out["tracker"] = "mcp"
             hints.append(f"tracker: {tracker['type']} through its MCP server; check that /mcp lists it as connected")
         elif tracker.get("type"):
-            alias = tracker.get("token_alias") or "youtrack"
+            ttype = trackers.for_settings({"tracker": tracker})
+            alias = tracker.get("token_alias") or (ttype.default_token_alias if ttype else "youtrack")
             out["tracker"] = "ok" if secrets.provider().get(alias) else "missing_token"
             from assay import plugin_config
 

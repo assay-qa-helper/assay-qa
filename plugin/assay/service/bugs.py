@@ -11,25 +11,33 @@ from psycopg.types.json import Jsonb
 from assay.errors import Conflict, Invalid, NotFound
 from assay.models import Bug
 from assay.service.base import ServiceBase
+from assay.trackers import DEFAULT_KEYS, keys_for_settings
+from assay.trackers.keys import KeyFormat
 
-_TRACKER_KEY = re.compile(r"[A-Z][A-Z0-9_]*-\d+")
 _ASSAY_KEY = re.compile(r"[A-Z][A-Z0-9_]*-B\d+")
-_ISSUE_PATH = re.compile(r"/(?:browse|issue)/([A-Z][A-Z0-9_]*-\d+)(?:/|$)")
 
 
-def parse_bug_link(text: str) -> tuple[str, str]:
-    """A pasted bug link or key -> ("tracker", key) or ("assay", key). A tracker URL ends /browse/KEY (Jira) or
-    /issue/KEY[/title] (YouTrack); a bare KEY-12 is a tracker key; PROJECT-B3 is an Assay bug."""
+def parse_bug_link(text: str, keys: KeyFormat = DEFAULT_KEYS) -> tuple[str, str]:
+    """A pasted bug link or key -> ("tracker", key) or ("assay", key). A tracker URL or bare key is read with the
+    project's key format (Jira: /browse/KEY, YouTrack: /issue/KEY[/title], a bare KEY-12); PROJECT-B3 is an Assay
+    bug."""
     s = text.strip() if isinstance(text, str) else ""
     if _ASSAY_KEY.fullmatch(s):
         return "assay", s
-    if _TRACKER_KEY.fullmatch(s):
-        return "tracker", s
+    if (key := keys.parse(s)):
+        return "tracker", key
     if re.match(r"https?://", s):
-        m = _ISSUE_PATH.search(urlparse(s).path)
-        if m:
-            return "tracker", m.group(1)
+        if (key := keys.from_url(urlparse(s).path)):
+            return "tracker", key
     raise Invalid(f"not a tracker link or key: {text!r}")
+
+
+def parse_snapshot_title(title: str | None, keys: KeyFormat = DEFAULT_KEYS) -> tuple[str, str] | None:
+    """An issue snapshot's title "KEY: summary" -> (key, summary), or None when it is not of that form."""
+    head, sep, rest = (title or "").lstrip().partition(":")
+    key = keys.parse(head.strip()) if sep else None
+    rest = rest.strip()
+    return (key, rest) if key and rest else None
 
 
 BUG_STATUSES = ("draft", "filed", "dismissed")
@@ -169,10 +177,12 @@ class BugsMixin(ServiceBase):
         if not isinstance(inputs, list) or not inputs or not all(isinstance(i, str) for i in inputs):
             raise Invalid("give one or more bug links or keys")
         parsed: dict[tuple[str, str], str] = {}
-        for text in inputs:  # all of them first: one bad input refuses the call
-            parsed.setdefault(parse_bug_link(text), text)
         with self.db.connect() as conn:
             run = self._run_row(conn, run_id)
+            keys = keys_for_settings(conn.execute("select settings from projects where id = %s",
+                                                  (run["project_id"],)).fetchone()["settings"])
+            for text in inputs:  # all of them first: one bad input refuses the call
+                parsed.setdefault(parse_bug_link(text, keys), text)
             if step is not None:
                 count = len(self._version_steps(conn, run))
                 if isinstance(step, bool) or not isinstance(step, int) or not 1 <= step <= count:
@@ -295,9 +305,10 @@ class BugsMixin(ServiceBase):
                                    where project_id = %s and kind = 'issue_snapshot' order by created_at""",
                                 (p["id"],)).fetchall()
             test_key = re.compile(rf"\b{re.escape(project)}-T\d+\b")
+            fmt = keys_for_settings(p["settings"])
             for s in rows:
-                m = re.match(r"^\s*([A-Z][A-Z0-9_]*-\d+)\s*:\s*(.+)$", s["title"] or "")
-                if not m or m.group(1) in known or not re.search(r"(?i)\bfound by\b", s["content"] or ""):
+                m = parse_snapshot_title(s["title"], fmt)
+                if not m or m[0] in known or not re.search(r"(?i)\bfound by\b", s["content"] or ""):
                     continue
                 keys = [k for k in dict.fromkeys(test_key.findall(s["content"]))
                         if conn.execute("select 1 from tests where key = %s and project_id = %s",
@@ -315,9 +326,9 @@ class BugsMixin(ServiceBase):
                                      (k, p["id"], s["created_at"])).fetchone()
                     if r:
                         runs.append(str(r["id"]))
-                found.append({"tracker_key": m.group(1), "summary": m.group(2).strip(), "tracker_url": s["origin"],
+                found.append({"tracker_key": m[0], "summary": m[1], "tracker_url": s["origin"],
                               "tests": keys, "runs": runs})
-                known.add(m.group(1))
+                known.add(m[0])
         if dry_run:
             return found
         out = []

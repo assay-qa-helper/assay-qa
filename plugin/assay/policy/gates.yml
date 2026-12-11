@@ -15,6 +15,15 @@
 # command), require (when `tools` match, the predicate must hold). Tool globs are suffix-based
 # (mcp__*__name) so renaming an MCP server never silently opens a gate.
 #
+# A `require` rule may also carry (all optional, purely additive):
+#   bash: [<regex or $pattern>]  — the rule applies to a Bash command matching one of them (as deny_bash is matched),
+#                                  in addition to the tools it names; the story key is then read from the command
+#                                  by the active tracker's key format (a vendor CLI's own command line)
+#   trackers: [<type>, ...]      — the rule applies only when the active project's tracker type is listed; without
+#                                  the field it always applies (an unknown tracker type matches no listed type)
+#   predicate: deny              — always refuses, with `message`, before any database call (e.g. creating issues
+#                                  through a vendor CLI); gate_present is the usual predicate
+#
 # If Assay's database cannot be reached, every call in a gated group (tracker_write, and any
 # tool named by a `require` rule) is blocked; nothing else is affected. No gate state is cached.
 

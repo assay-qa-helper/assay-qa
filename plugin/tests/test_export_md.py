@@ -393,3 +393,14 @@ def test_export_code_report_as_its_own_file_and_in_the_session_zip(svc, project)
     files = export_md.render(svc, "session", s.key, now=NOW)
     assert files[f"{s.key}/{name}"] == text
     assert "## Code analysis" in files[f"{s.key}/index.md"] and name in files[f"{s.key}/index.md"]
+
+
+def test_session_export_of_a_hash_key_story_stays_inside_the_export_root(svc, project, tmp_path):
+    s = svc.open_session("ACME", "o/r#12", "A", "analysis")
+    svc.add_source("ACME", "code", "Impact analysis o/r#12", "# Technical analysis\n\nbody", "code-analysis:o/r#12")
+    root = tmp_path / "out"
+    res = export_md.export(svc, "session", s.key, out_dir=root)
+    assert res.files
+    for f in res.files:
+        assert f.resolve().is_relative_to(root.resolve()) and "#" not in str(f.relative_to(root))
+    assert "o/r#12" in (root / s.key / "index.md").read_text()

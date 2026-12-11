@@ -4,9 +4,26 @@ from assay.cli._common import PROJECT_ARG, backend, project_key, read_text
 
 
 def _ctx(args):
+    """Backend, project key and connector; args.key (when the command has one) becomes the tracker's own key form."""
     svc = backend()
     key = project_key(args)
-    return svc, key, connectors.for_project(svc.get_project(key))
+    project = svc.get_project(key)
+    if getattr(args, "key", None) is not None:
+        args.key = connectors.normalise_key(project, args.key)
+    return svc, key, connectors.for_project(project)
+
+
+@command("story", "keys", help="Tracker issue keys found in a text file, in text order",
+         args=[arg("--text-file", required=True), arg("--repo"), PROJECT_ARG])
+def keys(args):
+    svc = backend()
+    project = svc.get_project(project_key(args))
+    ctx = connectors.key_context(project, kind="pr" if args.repo else "text", repo=args.repo)
+    found = []
+    for m in connectors.key_format(project).find(read_text(args.text_file), ctx):
+        if m.key not in found:
+            found.append(m.key)
+    return {"keys": found}
 
 
 @command("story", "fetch", help="Fetch a story from the tracker and store a snapshot source",
@@ -44,8 +61,10 @@ def tag(args):
                arg("--content-file", required=True), PROJECT_ARG])
 def snapshot(args):
     svc = backend()
-    src = svc.add_source(project_key(args), "issue_snapshot", args.title, read_text(args.content_file), args.url,
-                         {"key": args.key, "via": "mcp"})
+    key = project_key(args)
+    story_key = connectors.normalise_key(svc.get_project(key), args.key)
+    src = svc.add_source(key, "issue_snapshot", args.title, read_text(args.content_file), args.url,
+                         {"key": story_key, "via": "mcp"})
     return {"source_id": str(src.id)}
 
 
@@ -58,6 +77,7 @@ def changes(args):
     svc = backend()
     key = project_key(args)
     project = svc.get_project(key)
+    args.key = connectors.normalise_key(project, args.key)
     settings = project.settings or {}
     tracker = settings.get("tracker") or {}
     found, notes = [], []
@@ -77,7 +97,7 @@ def changes(args):
     if args.no_search:
         pass
     elif repos:
-        found += branches.search_repos(args.key, repos)
+        found += branches.search_repos(args.key, repos, keys=connectors.key_format(project))
     else:
         notes.append("no code repos configured, so no branch search (code.repos.<name>.path)")
     return {"changes": found, "note": "; ".join(notes) or None,

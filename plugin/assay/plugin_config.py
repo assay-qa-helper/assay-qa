@@ -15,13 +15,13 @@ import subprocess
 import time
 from pathlib import Path
 
-from assay import paths
+from assay import paths, trackers
 from assay.errors import Invalid
 
 PREFIX = "CLAUDE_PLUGIN_OPTION_"
-SUPPORTED_TRACKERS = ("youtrack", "jira")
+SUPPORTED_TRACKERS = trackers.names()
 # Trackers Assay can call itself with a token; the others work only through their MCP server.
-API_TRACKERS = ("youtrack", "jira")
+API_TRACKERS = trackers.api_names()
 ACCESS_MODES = ("api", "mcp")
 PLUGIN_ROOT = Path(__file__).resolve().parent.parent
 SETUP_LOCK_MAX_AGE = 15 * 60
@@ -110,11 +110,11 @@ def _mcp_servers() -> list[tuple[str, str]]:
     return out
 
 
-TRACKER_MCP_HINTS = {"youtrack": ("youtrack",), "jira": ("atlassian", "jira")}
-
-
 def tracker_mcp_available(tracker: str) -> bool:
-    hints = TRACKER_MCP_HINTS.get(tracker, ())
+    try:
+        hints = trackers.get(tracker).mcp_hints
+    except Invalid:
+        hints = ()
     return any(h in name.lower() or h in where.lower() for name, where in _mcp_servers() for h in hints)
 
 
@@ -336,10 +336,15 @@ def apply(opts: dict, backend_factory, replace: bool = False) -> dict:
             settings["environments"] = saved_envs
         svc.update_project_settings(key, project.settings_version, settings)
         applied.append("project")
-    stored_tracker = (svc.get_project(key).settings or {}).get("tracker") or {}
+    stored_settings = svc.get_project(key).settings or {}
+    from assay.trackers import active
+
+    active.remember_settings(key, stored_settings)  # the hooks read the tracker from this record
+    stored_tracker = stored_settings.get("tracker") or {}
     if access == "api" and not stored_tracker.get("base_url"):
         missing.append("tracker_url")
-    if (access == "api" and tracker == "jira" and not stored_tracker.get("email")
+    if (access == "api" and tracker in trackers.names() and trackers.get(tracker).needs_email
+            and not stored_tracker.get("email")
             and re.match(r"^https?://[^/]+\.atlassian\.net(/|$)", stored_tracker.get("base_url") or "")):
         missing.append("tracker_email")  # Jira Cloud API tokens go with the account's email
     if not conflict("active_project", cfg.get("active_project"), key):

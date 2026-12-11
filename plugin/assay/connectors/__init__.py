@@ -1,7 +1,8 @@
 """Tracker connectors and the story operations built on them."""
 from __future__ import annotations
 
-from assay import config, secrets
+from assay import config, secrets, trackers
+from assay.trackers.keys import KeyContext, KeyFormat
 from assay.connectors.base import Issue, TrackerConnector
 from assay.errors import Invalid, NotApproved, NotFound
 from assay.models import Project, Source
@@ -17,23 +18,45 @@ def for_project(project: Project) -> TrackerConnector:
                       "read the story with the tracker's MCP tools, save it with `assay story snapshot KEY "
                       "--title T --url U --content-file F`, and write comments with the MCP tools after the "
                       "user approves (gate tracker_write)")
-    if kind not in ("youtrack", "jira"):
-        raise Invalid(f"tracker type '{kind}' is not supported yet (supported: youtrack, jira)")
+    ttype = trackers.get(kind)
     if not tracker.get("base_url"):
         raise Invalid(f"project {project.key}: set tracker.base_url")
-    alias = tracker.get("token_alias") or kind
+    alias = tracker.get("token_alias") or ttype.default_token_alias
     token = secrets.provider().get(alias)
-    label = "YouTrack" if kind == "youtrack" else "Jira"
     if not token:
-        raise Invalid(f"no {label} token stored; set the token with: assay secret set {alias}")
-    if kind == "jira":
-        from assay.connectors.jira import JiraConnector
+        raise Invalid(f"no {ttype.label} token stored; set the token with: assay secret set {alias}")
+    return ttype.make_connector({**tracker, "token_alias": alias}, token)
 
-        return JiraConnector(tracker["base_url"], token, email=tracker.get("email"), fields=tracker.get("fields"),
-                             token_alias=alias)
-    from assay.connectors.youtrack import YouTrackConnector
 
-    return YouTrackConnector(tracker["base_url"], token, tracker.get("fields"), token_alias=alias)
+def key_format(project: Project) -> KeyFormat:
+    """The issue key format of the project's tracker (the Jira/YouTrack format without a known tracker)."""
+    from assay.trackers import active
+
+    ttype = trackers.for_settings(project.settings)
+    active.remember_settings(project.key, project.settings)
+    return ttype.keys if ttype else trackers.DEFAULT_KEYS
+
+
+def key_context(project: Project, kind: str = "text", repo: str | None = None) -> KeyContext:
+    """How keys are read for a project: `kind` and `repo` from the caller, the default repository from the
+    project's tracker settings."""
+    tracker = (project.settings or {}).get("tracker") or {}
+    default_repo = tracker.get("default_repo") if isinstance(tracker, dict) else None
+    return KeyContext(kind=kind, repo=repo, default_repo=default_repo or None)
+
+
+def normalise_key(project: Project, raw: str, ctx: KeyContext | None = None) -> str:
+    """The tracker issue key behind what the user typed; raises when it is not one."""
+    ttype = trackers.for_settings(project.settings)
+    if ttype is None:
+        return raw.strip()
+    raw = raw.strip()
+    key = ttype.keys.parse(raw, ctx if ctx is not None else key_context(project))
+    if key is None and getattr(ttype.keys, "passthrough_unparsed", False):
+        return raw
+    if key is None:
+        raise Invalid(f"{raw!r} is not a {ttype.label} issue key")
+    return key
 
 
 def fetch_story(svc, project: str, key: str, connector: TrackerConnector) -> tuple[Issue, Source]:
@@ -103,10 +126,12 @@ def issue_url(project: Project, key: str) -> str | None:
     base = str(tracker.get("base_url") or "").rstrip("/")
     if not base or not key:
         return None
-    return f"{base}/browse/{key}" if tracker.get("type") == "jira" else f"{base}/issue/{key}"
+    ttype = trackers.for_settings(project.settings)
+    fmt = ttype.keys if ttype else trackers.get("youtrack").keys  # no known tracker: the /issue/KEY form
+    return fmt.url(base, key)
 
 
 def summary_lookup(project: Project):
     """`key -> issue summary` for linking a tracker issue by hand. Any failure (no tracker, no token, no network, no
     such issue) raises, and the caller falls back to the key."""
-    return lambda key: for_project(project).fetch_issue(key).summary
+    return lambda key: for_project(project).fetch_issue(key).title

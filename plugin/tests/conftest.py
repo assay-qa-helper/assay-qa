@@ -145,3 +145,60 @@ def pass_step(svc, run_id, n, actual="saw it"):
     """Attach a screenshot to step n, then record it passed, as an executor must."""
     attach_proof(svc, run_id, n)
     return svc.record_step(run_id, n, "passed", actual)
+
+
+@pytest.fixture
+def fake_tracker_hash_keys_format():
+    """A KeyFormat for '#<n>' references, normalised to 'o/r#<n>' (no registration)."""
+    import re
+
+    from assay.trackers.keys import KeyMatch
+
+    class HashKeys:
+        _find = re.compile(r"(?<![\w/])#(\d+)\b")
+
+        def find(self, text, ctx=None):
+            return [KeyMatch(m.start(), m.group(), f"o/r#{m.group(1)}") for m in self._find.finditer(text)]
+
+        def at_start(self, text):
+            m = re.match(r"#(\d+)\b", text.strip())
+            return f"o/r#{m.group(1)}" if m else None
+
+        def parse(self, raw, ctx=None):
+            m = re.fullmatch(r"(?:o/r)?#(\d+)", raw.strip())
+            return f"o/r#{m.group(1)}" if m else None
+
+        def display(self, key):
+            return "#" + key.rpartition("#")[2]
+
+        def url(self, base_url, key):
+            return base_url.rstrip("/") + "/o/r/issues/" + key.rpartition("#")[2]
+
+        def from_url(self, url):
+            return None
+
+        def branch_pattern(self, key):
+            return re.compile(rf"^{re.escape(key.rpartition('#')[2])}-")
+
+        def cli_key(self, command, ctx=None):
+            found = self.find(command)
+            return found[0].key if found else None
+
+    return HashKeys()
+
+
+@pytest.fixture
+def fake_tracker_hash_keys(qa_home, fake_tracker_hash_keys_format):
+    """Registers tracker type 'faketr' with '#<n>' keys and makes it the active tracker of project ACME."""
+    from assay import config, trackers
+    from assay.trackers import active
+
+    trackers.register(trackers.TrackerType(
+        name="faketr", label="Fake", default_token_alias="faketr", default_base_url=None, needs_email=False,
+        mcp_hints=(), keys=fake_tracker_hash_keys_format, make_connector=lambda settings, token: None, api=False))
+    try:
+        config.set_value("active_project", "ACME")
+        active.remember("ACME", "faketr")
+        yield fake_tracker_hash_keys_format
+    finally:
+        trackers.unregister("faketr")

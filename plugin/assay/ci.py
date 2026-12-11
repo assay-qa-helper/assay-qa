@@ -135,6 +135,12 @@ def _prepare(env: Mapping[str, str], workspace: Path, repo: str, pr: int, head_s
             else:
                 notes.append("shared project has no tracker token alias")
         config.set_value("active_project", key)
+        try:
+            from assay.trackers import active
+
+            active.remember_settings(key, _backend().get_project(key).settings)  # the hooks read the tracker here
+        except Exception:  # noqa: BLE001  (the hooks then read it from the database)
+            pass
         cfg = config.load()
         cfg.setdefault("repo_paths", {})[repo] = str(workspace)
         config.save(cfg)

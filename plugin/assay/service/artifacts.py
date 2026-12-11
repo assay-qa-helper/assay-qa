@@ -14,6 +14,7 @@ from assay.errors import Invalid, NotFound
 from assay.models import Artifact, ArtifactVersion, RefTarget, parse_ref
 from assay.secrets import known_values, scrub
 from assay.service.base import ServiceBase
+from assay.trackers import keys_for_settings
 
 KINDS = ("analysis", "grooming", "test_design", "review", "coverage", "pr_check", "handoff_spec",
          "execution_report", "exploration_report", "note", "kb_check")
@@ -21,7 +22,7 @@ IMPORT_KINDS = ("import_preview", "import_applied")  # written by `assay import`
 MAX_BODY_BYTES = 1024 * 1024
 KEY_RE = re.compile(r"^(.+)-D(\d+)$")
 PR_REF_RE = re.compile(r"^[^/\s#]+/[^/\s#]+#\d+$")
-ITEM_LINE_RE = re.compile(r"\*\*Item:\*\*\s*([A-Z][A-Z0-9_]*-\d+)")
+ITEM_LINE_RE = re.compile(r"\*\*Item:\*\*\s*(\S+)")
 A_SELECT = """select a.*, p.key as project_key, s.key as session_key,
                      v.version, v.title, v.body_md, v.data, v.status, v.agent_run_id, v.created_at as v_created_at,
                      u.name as author,
@@ -55,6 +56,22 @@ def _scrub_json(value, known):
     if isinstance(value, dict):
         return {k: _scrub_json(v, known) for k, v in value.items()}
     return value
+
+
+def _item_key(fmt, token: str) -> str | None:
+    """The key a PR check's `**Item:**` token starts with, read with the project's key format: its optional prefix()
+    first (the Jira/YouTrack form reads `ACME-12)` or `ACME-12abc` as before key formats), else a key found at the
+    start, else the whole token without trailing punctuation. A format that fails names no item: saving the check
+    never fails over it."""
+    try:
+        prefix = getattr(fmt, "prefix", None)
+        key = prefix(token) if callable(prefix) else None
+        if key:
+            return key
+        found = fmt.find(token)
+        return found[0].key if found and found[0].start == 0 else fmt.parse(token.rstrip(".,;:)]}>—"))
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def _split_key(key: str) -> tuple[str, int]:
@@ -191,7 +208,10 @@ class ArtifactsMixin(ServiceBase):
         if isinstance(data.get("item"), str):
             items = [data["item"], *items]
         if not items and (m := ITEM_LINE_RE.search(body_md)):
-            items = [m.group(1)]
+            settings = conn.execute("select settings from projects where id = %s", (project_id,)).fetchone()["settings"]
+            key = _item_key(keys_for_settings(settings), m.group(1))
+            if key:
+                items = [key]
         for item in dict.fromkeys(i.strip() for i in items if isinstance(i, str) and i.strip()):
             story = conn.execute("""select id from sessions where project_id = %s and subject_kind = 'story'
                                     and subject_ref = %s and merged_into is null

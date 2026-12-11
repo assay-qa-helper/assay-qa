@@ -21,7 +21,6 @@ from assay._yaml import yaml
 REGISTERED_AGENTS = {"test-reviewer": "test-reviewer", "explorer": "explorer", "tech-analyst": "tech-analyst"}
 MARKER_AGENTS = {"test-reviewer", "explorer", "test-executor", "tech-analyst"}  # names of dispatch templates
 FILE_WRITE_TOOLS = {"Write", "Edit", "NotebookEdit", "MultiEdit"}
-ISSUE_KEY = re.compile(r"\b[A-Z][A-Z0-9]{1,15}-\d+\b")
 POLICY_FILE = Path(__file__).resolve().parent / "policy" / "gates.yml"
 SETUP_MSG = "Assay's database is unavailable ({reason}). Run /assay:setup, then retry."
 # A subagent's first command binds it to its own agent run; the hook does the binding before the command runs.
@@ -48,7 +47,15 @@ def load_policy(path: Path | None = None) -> dict:
         return out
 
     def bash(items):
-        return [patterns.get(it[1:], it) if str(it).startswith("$") else it for it in items or []]
+        out = []
+        for it in items or []:
+            if str(it).startswith("$"):
+                if it[1:] not in patterns:  # a misspelt name would never match, and the rule would silently fail open
+                    raise ValueError(f"gate policy names unknown bash pattern '{it}' (bash_patterns has no '{it[1:]}')")
+                out.append(patterns[it[1:]])
+            else:
+                out.append(it)
+        return out
 
     profiles = {}
     for name, block in (raw.get("profiles") or {}).items():
@@ -56,7 +63,8 @@ def load_policy(path: Path | None = None) -> dict:
         profiles[name] = {
             "deny_tools": tools(block.get("deny_tools")),
             "deny_bash": bash(block.get("deny_bash")),
-            "require": [{**r, "tools": tools(r.get("tools"))} for r in block.get("require") or []],
+            "require": [{**r, "tools": tools(r.get("tools")), "bash": bash(r.get("bash"))}
+                        for r in block.get("require") or []],
         }
     return {"groups": groups, "patterns": patterns, "profiles": profiles}
 
@@ -151,11 +159,140 @@ def _matches(names: list[str], patterns: list[str]) -> bool:
     return any(fnmatch.fnmatchcase(n, p) for n in names for p in patterns)
 
 
+_SHIM_KEY = re.compile(r"\b[A-Z][A-Z0-9]{1,15}-\d+\b")
+
+
+class _ShimKeys:
+    """Hook-local Jira/YouTrack key reading, used when the tracker registry cannot be loaded or fails."""
+
+    class _Match:
+        def __init__(self, key: str):
+            self.key = key
+
+    def find(self, text: str) -> list:
+        return [self._Match(m.group()) for m in _SHIM_KEY.finditer(text)]
+
+    def at_start(self, text: str):
+        m = _SHIM_KEY.match(text.strip())
+        return m.group() if m else None
+
+
+_SHIM = _ShimKeys()
+
+
+def _active_format():
+    try:
+        from assay.trackers import active
+
+        return active.active_format()
+    except Exception:  # noqa: BLE001  (the hook must never fail on the registry or the cache)
+        return _SHIM
+
+
+def _rule_tracker_type(backend_factory: Callable[[], Any], svc_box: list) -> tuple[str | None, str | None]:
+    """The active project's tracker type for rules scoped to trackers, and why the call must be refused (or None).
+    The remembered type is used when there is one; otherwise the project is read from the database (the backend is
+    kept in svc_box for the gate check) and remembered. A database that cannot answer refuses: a tracker-scoped rule
+    never fails open. Without an active project there is nothing to gate."""
+    try:
+        from assay import config
+
+        project = config.load().get("active_project")
+    except Exception as exc:  # noqa: BLE001
+        return None, SETUP_MSG.format(reason=getattr(exc, "message", None) or str(exc) or type(exc).__name__)
+    if not project:
+        return None, None
+    try:
+        from assay.trackers import active
+
+        known = active.entry(str(project))
+    except Exception:  # noqa: BLE001  (an unreadable cache: ask the database)
+        known = None
+    if known is not None:
+        return known.get("type"), None
+    try:
+        svc = svc_box[0] if svc_box else backend_factory()
+        svc_box[:] = [svc]
+        settings = svc.get_project(str(project)).settings or {}
+    except Exception as exc:  # noqa: BLE001
+        if getattr(exc, "code", None) == "not_found":
+            return None, None  # the active project does not exist: nothing to gate
+        return None, SETUP_MSG.format(reason=getattr(exc, "message", None) or str(exc) or type(exc).__name__)
+    try:
+        from assay.trackers import active
+
+        active.remember_settings(str(project), settings)
+    except Exception:  # noqa: BLE001
+        pass
+    tracker = settings.get("tracker") if isinstance(settings, dict) else None
+    kind = tracker.get("type") if isinstance(tracker, dict) else None
+    return (kind if isinstance(kind, str) and kind else None), None
+
+
+def _rule_applies(rule: dict, names: list[str], tool: str, command: str, ttype: Callable[[], str | None]) -> str | None:
+    """How a require rule applies to this call: "tools", "bash", or None. A rule with `trackers` applies only when the
+    active project's tracker type is listed."""
+    if _matches(names, rule.get("tools") or []):
+        via = "tools"
+    elif tool == "Bash" and any(re.search(p, command) for p in rule.get("bash") or []):
+        via = "bash"
+    else:
+        return None
+    trackers = rule.get("trackers")
+    if trackers and ttype() not in [str(t) for t in trackers]:
+        return None
+    return via
+
+
+def _cli_key(command: str, svc: Any) -> str | None:
+    """The story key a vendor-CLI command names, read with the active tracker's key format."""
+    default_repo = None
+    try:
+        from assay import config
+        from assay.trackers import active
+
+        project = config.load().get("active_project")
+        known = active.entry(project) if project else None
+        if known is not None:
+            default_repo = known.get("default_repo")
+        elif project:
+            default_repo = ((svc.get_project(project).settings or {}).get("tracker") or {}).get("default_repo")
+    except Exception:  # noqa: BLE001
+        default_repo = None
+    try:
+        from assay.trackers.keys import KeyContext
+
+        return _active_format().cli_key(command, KeyContext(default_repo=default_repo))
+    except Exception:  # noqa: BLE001
+        found = _SHIM.find(command)
+        return found[0].key if found else None
+
+
 def issue_key(payload: dict) -> str | None:
+    ttype = None
+    try:
+        from assay.trackers import DEFAULT_KEYS, active
+
+        ttype = active.active_tracker()
+        fmt = ttype.keys if ttype else DEFAULT_KEYS
+    except Exception:  # noqa: BLE001
+        fmt = _SHIM
+    try:
+        tool_input = _tool_input(payload)
+        if ttype is not None and ttype.mcp_issue_key is not None and isinstance(tool_input, dict):
+            found = ttype.mcp_issue_key(tool_input)
+            if found:
+                return found
+    except Exception:  # noqa: BLE001
+        pass
+
     def walk(v: Any):
         if isinstance(v, str):
-            m = ISSUE_KEY.search(v)
-            return m.group(0) if m else None
+            try:
+                found = fmt.find(v)
+            except Exception:  # noqa: BLE001
+                found = _SHIM.find(v)
+            return found[0].key if found else None
         if isinstance(v, dict):
             for k in ("issueId", "issueIdOrKey", "issueKey", "issue", "key", "id"):
                 if k in v:
@@ -404,23 +541,43 @@ def pre_tool_use(payload: dict, policy: dict, backend_factory: Callable[[], Any]
             if re.search(pat, command):
                 return deny(f"this command is reserved for the main session (pattern {pat}).")
 
-    applicable = [r for r in rules["require"] if _matches(names, r.get("tools") or [])]
+    command = str(_tool_input(payload).get("command") or "") if tool == "Bash" else ""
+    ttype_cache: list = []  # [(tracker type, refusal)], resolved once and only when a tracker-scoped rule matches
+    svc_box: list = []  # the backend, when resolving the tracker type already built it
+
+    def ttype() -> str | None:
+        if not ttype_cache:
+            ttype_cache.append(_rule_tracker_type(backend_factory, svc_box))
+        return ttype_cache[0][0]
+
+    applicable = []
+    for r in rules["require"]:
+        via = _rule_applies(r, names, tool, command, ttype)
+        if via:
+            applicable.append((r, via))
+    for r, _via in applicable:
+        if r.get("predicate") == "deny":  # always refused, before any backend call
+            return deny(str(r.get("message") or "this call is not allowed"))
+    if ttype_cache and ttype_cache[0][1]:  # a tracker-scoped rule matched but the tracker could not be read
+        return deny(ttype_cache[0][1])
     if not applicable:
         _log_implicit_phase(payload, context, rail_factory or backend_factory)
         return Decision(True)
     try:
-        svc = backend_factory()
+        svc = svc_box[0] if svc_box else backend_factory()
     except Exception as exc:  # no venv, missing deps, database down: fail closed for gated calls only
         reason = getattr(exc, "message", None) or str(exc) or type(exc).__name__
         return deny(SETUP_MSG.format(reason=reason))
-    key = issue_key(payload)
+    tool_key = issue_key(payload) if any(v == "tools" for _r, v in applicable) else None
     project = None
     if profile != "main":  # a subagent's own item and project, from its agent run binding
-        key = key or (context or {}).get("item")
         project = (context or {}).get("project")
-    for rule in applicable:
+    for rule, via in applicable:
         if rule.get("predicate") != "gate_present":
             return deny(f"policy names unknown predicate '{rule.get('predicate')}'")
+        key = tool_key if via == "tools" else _cli_key(command, svc)
+        if profile != "main":
+            key = key or (context or {}).get("item")
         gate = str(rule.get("gate"))
         message = str(rule.get("message") or f"gate {gate} required").replace("{key}", key or "<STORY-KEY>")
         if not key and profile == "main":
@@ -602,6 +759,12 @@ def _status_line() -> str:
         if cfg.get("active_project"):
             settings = svc.get_project(cfg["active_project"]).settings
             driver = driver or settings.get("browser_driver")
+            try:
+                from assay.trackers import active
+
+                active.remember_settings(cfg["active_project"], settings)  # the gates read the tracker from it
+            except Exception:  # noqa: BLE001  (never block the session over it)
+                pass
         db = "ok (" + _db_mode(cfg) + ")"
         upgrade = _upgrade_note(svc)
         if upgrade:
@@ -626,9 +789,12 @@ def _status_line() -> str:
 
 def user_prompt_submit(payload: dict) -> str:
     prompt = str(payload.get("prompt") or "").strip()
-    m = ISSUE_KEY.match(prompt)
-    if m and len(prompt.split()) <= 6:
-        return (f"SYSTEM: '{m.group(0)}' looks like a story key. Invoke the assay:orchestrator skill "
+    try:
+        key = _active_format().at_start(prompt)
+    except Exception:  # noqa: BLE001  (a broken key format must not break the prompt hook)
+        key = _SHIM.at_start(prompt)
+    if key and len(prompt.split()) <= 6:
+        return (f"SYSTEM: '{key}' looks like a story key. Invoke the assay:orchestrator skill "
                 "to handle it.")
     return ""
 
