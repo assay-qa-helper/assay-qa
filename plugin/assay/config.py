@@ -21,6 +21,7 @@ DEFAULTS: dict[str, Any] = {
     "database_previous": None,
     "secrets": {"provider": "file"},
     "repo_paths": {},  # {"owner/name": "/this/machine/path"}: local folder for a repo, never stored in the project
+    "environment_rules": {},  # {PROJECT: {env: [rules]}}: personal environment rules (assay env rule add --local)
 }
 ALLOWED: dict[str, tuple | None] = {
     "mode": ("solo",),
@@ -103,6 +104,25 @@ def save(cfg: dict) -> None:
     path = paths.config_file()
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(yaml.safe_dump(cfg, sort_keys=False, allow_unicode=True), encoding="utf-8")
+
+
+
+def local_env_rules(project: str, env: str) -> list[dict]:
+    """This user's personal rules for an environment of a project (never stored in the project)."""
+    rules = ((load().get("environment_rules") or {}).get(project) or {}).get(env) or []
+    return [r for r in rules if isinstance(r, dict)]
+
+
+def set_local_env_rules(project: str, env: str, rules: list[dict]) -> None:
+    cfg = load()
+    per_project = cfg.setdefault("environment_rules", {}).setdefault(project, {})
+    if rules:
+        per_project[env] = rules
+    else:
+        per_project.pop(env, None)
+        if not per_project:
+            cfg["environment_rules"].pop(project, None)
+    save(cfg)
 
 
 def _coerce(value: str | None):
