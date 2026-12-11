@@ -8,7 +8,7 @@ from assay.cli._common import PROJECT_ARG, project_key
 from assay.errors import Invalid, NotFound
 
 NAME_RE = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
-NEEDS = {"playwright-server": "endpoint", "cdp": "endpoint", "docker": "image", "screen": "host", "runner": "host"}
+NEEDS = {"playwright-server": "endpoint", "cdp": "endpoint", "docker": None, "screen": "host", "runner": "host"}
 KINDS = tuple(NEEDS)
 
 
@@ -21,17 +21,18 @@ def list_(args):
 @command("machine", "add", help="Add a machine: a Playwright server or browser in a VM (playwright-server, cdp), a "
          "Docker image, a remote screen (screen) or a runner",
          args=[arg("name"), arg("--kind", required=True), arg("--endpoint"), arg("--image"), arg("--network"),
+               arg("--port", type=int, help="docker: the host port of its Playwright server (default 3000)"),
                arg("--host"), arg("--via", choices=["rdp", "vnc"])])
 def add(args):
     if not NAME_RE.match(args.name) or args.name == "local":
         raise Invalid("machine name: lower-case letters, digits, '-' or '_', starting with a letter; not 'local'")
     if args.kind not in KINDS:
         raise Invalid(f"machine kind must be one of {list(KINDS)}")
-    if not getattr(args, NEEDS[args.kind]):
+    if NEEDS[args.kind] and not getattr(args, NEEDS[args.kind]):
         raise Invalid(f"a {args.kind} machine needs --{NEEDS[args.kind]}")
     if args.name in config.machines():
         raise Invalid(f"you already have a machine {args.name}")
-    entry = {"kind": args.kind, **{k: getattr(args, k) for k in ("endpoint", "image", "network", "host", "via")
+    entry = {"kind": args.kind, **{k: getattr(args, k) for k in ("endpoint", "image", "network", "port", "host", "via")
                                    if getattr(args, k)}}
     config.set_machine(args.name, entry)
     return {"machine": {"name": args.name, **entry}}
@@ -56,3 +57,27 @@ def use(args):
     key = project_key(args)
     config.set_machine_for(key, args.env, args.app, args.name)
     return {"project": key, "environment": args.env, "app": args.app, "machine": args.name}
+
+
+def _docker_machine(name: str) -> dict:
+    machine = config.machines().get(name)
+    if not machine:
+        raise NotFound(f"you have no machine {name}")
+    if machine.get("kind") != "docker":
+        raise Invalid(f"{name} is a {machine.get('kind')} machine; only docker machines are started and stopped by Assay")
+    return machine
+
+
+@command("machine", "start", help="Start a docker machine's Playwright server (browser open also starts it)",
+         args=[arg("name")])
+def start(args):
+    from assay import browser_sessions
+    return {"machine": args.name, "endpoint": browser_sessions.ensure_container(args.name, _docker_machine(args.name))}
+
+
+@command("machine", "stop", help="Stop a docker machine's container", args=[arg("name")])
+def stop(args):
+    from assay import browser_sessions
+    _docker_machine(args.name)
+    browser_sessions.stop_container(args.name)
+    return {"machine": args.name, "stopped": True}

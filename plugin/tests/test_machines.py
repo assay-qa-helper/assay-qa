@@ -23,14 +23,14 @@ def test_add_list_remove(run_cli):
 
 
 @pytest.mark.parametrize("argv", [("a", "--kind", "playwright-server"), ("a", "--kind", "cdp"),
-                                  ("a", "--kind", "docker"), ("a", "--kind", "screen"), ("a", "--kind", "ftp"),
+                                  ("a", "--kind", "screen"), ("a", "--kind", "ftp"),
                                   ("Bad", "--kind", "runner")])
 def test_kind_fields_validated(run_cli, argv):
     run_cli("machine", "add", *argv, ok=False)
 
 
 def test_use_per_project_env_app(run_cli, svc):
-    run_cli("machine", "add", "pw", "--kind", "docker", "--image", "mcr.microsoft.com/playwright:v1.50.0")
+    run_cli("machine", "add", "pw", "--kind", "docker")
     run_cli("machine", "use", "pw", "--env", "dev1", "--app", "web")
     assert config.machine_for("ACME", "dev1", "web") == "pw"
     assert config.machine_for("ACME", "dev2", "web") == "local"

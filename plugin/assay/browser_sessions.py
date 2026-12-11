@@ -6,9 +6,14 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import shutil
 import signal
+import socket
 import subprocess
 import tempfile
+import time
+from pathlib import Path
 
 from assay import paths
 from assay.errors import Invalid
@@ -16,6 +21,8 @@ from assay.errors import Invalid
 DRIVER = "playwright-cli"
 TIMEOUT = 120
 NOT_DRIVABLE = ("screen", "runner")
+CONTAINER_PORT = 3000
+START_TIMEOUT = 60
 
 
 def _state_file():
@@ -64,6 +71,80 @@ def attach(session: str, *, endpoint: str | None = None, cdp: str | None = None)
     _pw("attach", f"--endpoint={endpoint}" if endpoint else f"--cdp={cdp}", f"--session={session}")
 
 
+def playwright_version() -> str:
+    """The playwright-core version playwright-cli uses: a Playwright server must have the same major.minor."""
+    exe = shutil.which(DRIVER)
+    if exe:
+        root = Path(os.path.realpath(exe)).parent
+        for candidate in (root / "node_modules" / "playwright-core" / "package.json",
+                          root.parent / "lib" / "node_modules" / "@playwright" / "cli" / "node_modules"
+                          / "playwright-core" / "package.json"):
+            try:
+                return json.loads(candidate.read_text(encoding="utf-8"))["version"]
+            except (OSError, ValueError, KeyError):
+                continue
+    raise Invalid(f"cannot tell which Playwright version {DRIVER} uses, so no matching server image can be chosen; "
+                  "give the machine an image yourself: assay machine add NAME --kind docker --image …",
+                  code="playwright_version_unknown")
+
+
+def _base(version: str) -> str:
+    return re.match(r"\d+\.\d+\.\d+", version).group(0)
+
+
+def default_image() -> str:
+    return f"mcr.microsoft.com/playwright:v{_base(playwright_version())}-noble"
+
+
+def server_version(image: str) -> str:
+    """The Playwright version to run the server with: the image's own when its tag says it, else the client's."""
+    m = re.search(r"playwright:v(\d+\.\d+\.\d+)", image)
+    return m.group(1) if m else _base(playwright_version())
+
+
+def _wait_port(port: int, timeout: float) -> None:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            with socket.create_connection(("127.0.0.1", port), timeout=1):
+                return
+        except OSError:
+            time.sleep(0.5)
+    raise Invalid(f"nothing answers on port {port} after {int(timeout)} s", code="machine_did_not_start")
+
+
+def _docker(*args: str, check=True) -> str:
+    try:
+        proc = subprocess.run(["docker", *args], capture_output=True, text=True, errors="replace", timeout=TIMEOUT)
+    except FileNotFoundError:
+        raise Invalid("docker is not installed or not on PATH") from None
+    if check and proc.returncode != 0:
+        tail = " ".join((proc.stderr or proc.stdout or "").strip().splitlines()[-2:])
+        raise Invalid(f"docker {args[0]} failed: {tail}")
+    return proc.stdout
+
+
+def container_name(machine_name: str) -> str:
+    return f"assay-{machine_name}"
+
+
+def ensure_container(machine_name: str, machine: dict) -> str:
+    """Start the machine's Playwright server container unless it runs; its endpoint."""
+    name, port = container_name(machine_name), int(machine.get("port") or CONTAINER_PORT)
+    running = _docker("ps", "--filter", f"name=^{name}$", "--format", "{{.Names}}").split()
+    if name not in running:
+        image = machine.get("image") or default_image()
+        command = f"npx -y playwright@{server_version(image)} run-server --port {CONTAINER_PORT} --host 0.0.0.0"
+        _docker("run", "-d", "--rm", "--init", "--name", name, "-p", f"{port}:{CONTAINER_PORT}",
+                *(["--network", machine["network"]] if machine.get("network") else []), image, "/bin/sh", "-c", command)
+    _wait_port(port, START_TIMEOUT)
+    return f"ws://127.0.0.1:{port}/"
+
+
+def stop_container(machine_name: str) -> None:
+    _docker("stop", container_name(machine_name), check=False)
+
+
 def open_session(session: str, app: str, machine_name: str, machine: dict | None, url: str | None,
                  headed: bool = False) -> dict:
     """Open `session` for a web app at `url` on the given machine (None: this computer)."""
@@ -78,6 +159,8 @@ def open_session(session: str, app: str, machine_name: str, machine: dict | None
         attach(session, endpoint=machine["endpoint"])
     elif kind == "cdp":
         attach(session, cdp=machine["endpoint"])
+    elif kind == "docker":
+        attach(session, endpoint=ensure_container(machine_name, machine))
     else:
         raise Invalid(f"machine {machine_name}: kind {kind} is not supported here")
     _remember(session, {"mode": "attach", "app": app, "machine": machine_name})
