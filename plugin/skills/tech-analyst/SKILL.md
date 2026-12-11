@@ -81,6 +81,13 @@ combines, each entry marked with `found_by`:
   (`ACME-12`, `acme-12`, `ACME_12`; never `ACME-123`), read from the remote with `git ls-remote`.
 - `pull_request_search` — pull requests (any state) whose title or head branch contains the key,
   for repos with a GitHub `remote`, through `gh`.
+- `commit_message` — commits on the remote branches of each configured repo whose message names
+  the story (`BAD-12`, `bad-12`; never `BAD-123`), with the branches that contain them, so a
+  squash-merged change is found after its branch is deleted and you can see whether it reached
+  `main` or a release branch. A `search_truncated` entry means more commits matched than were
+  listed; say so.
+  - The search reads what the clone last fetched: `fetched` gives each repo's last fetch time. If it is old, fetch
+    first (`git -C <path> fetch --quiet origin`, as § Reading says) and run `assay story changes` again.
 - `search_failed` — a repo that could not be searched, and why. Say so; it is not "no branch".
 
 Do the same for subtasks and for linked stories the description names as part of the change.
@@ -93,8 +100,9 @@ Do the same for subtasks and for linked stories the description names as part of
   against that pull request's base, otherwise against the default branch.
 - Any branch or pull request the user or caller names directly is part of the change set.
   Everything found by name, by a field or by the tracker that nobody named is shown to the user as
-  a candidate list (repo, branch or pull request, state, found by), and only the ones they confirm
-  are analysed. When nothing is found and no repo search failed, ask the user for the branch.
+  a candidate list (repo, branch, pull request or commit, state, found by), and only the ones they
+  confirm are analysed. Analyse a confirmed commit with `git -C <path> show <sha>` (diff range
+  `<sha>^..<sha>`). When nothing is found and no repo search failed, ask the user for the branch.
 
 An empty list is not proof that no change exists: integrations lag and links are optional (Rule 4).
 
