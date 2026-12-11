@@ -405,7 +405,8 @@ retired ID is never reused.
    cite `file:line` at the head SHA; no internal Assay labels.
    Save that file as an artifact:
    `assay artifact save --session <W> --kind pr_check --title "PR check <owner/name>#<n>" --file "$F"
-   --data '{"verdict": "<verdict>", "items": ["<item KEY>"], "findings": [{"id": "D1", "kind": "defect", "summary": "<one line>", "status": "still open", "resolution": null}], "questions": [{"id": "Q1", "text": "<the question>"}]}'`
+   --data '{"verdict": "<verdict>", "head_sha": "<the head SHA you reviewed>", "items": ["<item KEY>"], "findings": [{"id": "D1", "kind": "defect", "summary": "<one line>", "status": "still open", "resolution": null}], "questions": [{"id": "Q1", "text": "<the question>"}]}'`
+   (`head_sha`: the full head SHA this review read the code at; `assay pr post` posts the review against it.)
    (`questions`: the questions for the author whose status is `open`, open ones only — each one line,
    self-contained, without internal Assay labels; `[]` when none are open).
    (`items`: the tracker keys step 2 found, none when there is no item; a key that has a story session links

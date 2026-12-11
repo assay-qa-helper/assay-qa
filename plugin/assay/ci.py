@@ -195,7 +195,7 @@ def _post_questions(client, pr: int, version) -> dict | None:
     exists, else nothing. None when there was no review to take questions from."""
     if not version:
         return None
-    questions = [q for q in ((version.data or {}).get("questions") or []) if isinstance(q, dict) and q.get("text")]
+    questions = [q for q in _as_list((version.data or {}).get("questions")) if isinstance(q, dict) and q.get("text")]
     if questions:
         return {"state": "open", "count": len(questions),
                 "url": client.upsert(pr, render_questions(questions), QUESTIONS_MARKER)}
@@ -204,6 +204,13 @@ def _post_questions(client, pr: int, version) -> dict | None:
         return {"state": "none", "count": 0, "url": None}
     return {"state": "answered", "count": 0,
             "url": client.edit(found["id"], f"{QUESTIONS_ANSWERED}\n\n{QUESTIONS_MARKER}")}
+
+
+def _as_list(value) -> list:
+    """`value` when it is a list, else [] (AI-written data may hold anything)."""
+    return value if isinstance(value, list) else []
+
+
 DISCLAIMER = ("> ⚠️ **Not knowledge-aware.** This check ran without Assay's database ({reason}), so it did not use "
               "approved analyses, product knowledge, Assay tests or recorded bugs. It judged the change against the "
               "diff, the code and the tracker item only.")
@@ -217,13 +224,20 @@ def encode_findings(sha: str, findings: list[dict]) -> str:
     """The hidden comment line carrying the review's finding IDs, kinds, summaries and statuses (when set), never
     resolutions. The next review shows the status as context only; it re-judges every status itself."""
     kept = [{**{k: f.get(k) for k in ("id", "kind", "summary")},
-             **({"status": f["status"]} if f.get("status") else {})} for f in findings]
+             **({"status": f["status"]} if f.get("status") else {})} for f in _as_list(findings) if isinstance(f, dict)]
     payload = json.dumps({"v": FINDINGS_VERSION, "sha": sha, "findings": kept}, ensure_ascii=False)
     return f"<!-- assay:findings {base64.b64encode(payload.encode('utf-8')).decode('ascii')} -->"
 
 
 def decode_findings(comment_body: str) -> dict | None:
     """{"v", "sha", "findings"} from the comment's findings block; None when absent or unreadable."""
+    found = _findings_block(comment_body)
+    return found[1] if found else None
+
+
+def _findings_block(comment_body: str):
+    """(the block's match, its decoded data) for the last findings block above the marker; None when absent or
+    unreadable."""
     body = comment_body or ""
     end = body.rfind(COMMENT_MARKER)
     matches = list(FINDINGS_RE.finditer(body if end < 0 else body[:end]))
@@ -236,7 +250,7 @@ def decode_findings(comment_body: str) -> dict | None:
         return None
     if not isinstance(data, dict) or data.get("v") != FINDINGS_VERSION or not isinstance(data.get("findings"), list):
         return None
-    return data
+    return match, data
 
 
 def find_pr_check(svc, state: dict):
@@ -275,24 +289,55 @@ def publish(svc, state: dict, token: str, out_dir: Path, failure: str | None = N
     return post_review(client, svc, version, state, out_dir, failure)
 
 
-def post_review(client, svc, version, state: dict, out_dir: Path, failure: str | None = None) -> dict:
+PREVIOUS_REVIEW_OPEN = "<details><summary>Previous review</summary>"
+CHECK_SKIPPED_CI = "skipped: the workflow token lacks the checks: write permission"
+CHECK_SKIPPED_LAPTOP = "skipped: this token cannot create check runs (only GitHub App / workflow tokens can)"
+
+
+def _keep_previous(text: str, old_body: str) -> str:
+    """The could-not-complete comment `text` over our previous review `old_body`: the failure line, the previous
+    review text collapsed below it, then the previous findings block and reviewed line, unchanged. `text` alone when
+    the previous comment has no readable findings block."""
+    found = _findings_block(old_body)
+    if not found:
+        return text
+    match, data = found
+    prior = old_body[:match.start()].rstrip()
+    if PREVIOUS_REVIEW_OPEN in prior:  # the previous run failed too: keep the review it was keeping, not nested
+        prior = prior.split(PREVIOUS_REVIEW_OPEN, 1)[1].rsplit("</details>", 1)[0].strip()
+    footer = old_body[old_body.rfind(COMMENT_MARKER):]
+    lines = list(REVIEWED_LINE_RE.finditer(footer))
+    reviewed = lines[-1].group(0) if lines else f"<sub>Assay reviewed {str(data.get('sha'))[:7]}</sub>"
+    head = text[:text.rfind(f"\n\n{COMMENT_MARKER}\n")]
+    return (f"{head}\n\n{PREVIOUS_REVIEW_OPEN}\n\n{prior}\n\n</details>\n{match.group(0)}\n{COMMENT_MARKER}\n"
+            f"{reviewed}")
+
+
+def post_review(client, svc, version, state: dict, out_dir: Path, failure: str | None = None,
+                check_skipped: str = CHECK_SKIPPED_CI) -> dict:
     """Render the comment (with the findings block), upsert it by the marker, create the verdict check and, in
-    knowledge mode, record the post. Shared by `ci publish` and `pr post`."""
+    knowledge mode, record the post. Shared by `ci publish` and `pr post`. `check_skipped`: the result when the
+    token may not create the verdict check."""
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     text = render_comment(version.body_md if version else None, state, failure)
+    previous = None
     if version:
-        block = encode_findings(state["head_sha"], (version.data or {}).get("findings") or [])
+        block = encode_findings(state["head_sha"], (version.data or {}).get("findings"))
         at = text.rfind(f"\n{COMMENT_MARKER}\n")
         text = f"{text[:at]}\n{block}{text[at:]}"
+    else:  # a failed run keeps the previous review's findings block, so the next review and `ci outdated` still work
+        previous = client.find(state["pr"], COMMENT_MARKER)
+        if previous:
+            text = _keep_previous(text, previous.get("body") or "")
     (out_dir / "pr-check.md").write_bytes(text.encode("utf-8"))
     bare = out_dir / "pr-check-artifact.md"
     if version:
         bare.write_bytes(version.body_md.encode("utf-8"))
-    url = client.upsert(state["pr"], text, COMMENT_MARKER)
+    url = client.edit(previous["id"], text) if previous else client.upsert(state["pr"], text, COMMENT_MARKER)
     if version and state.get("mode") == "knowledge":
         svc.record_post(version.artifact_key, version.version, bare, f"{state['repo']}#{state['pr']}", url)
-    verdict_check = _verdict_check(client, state, version, url)
+    verdict_check = _verdict_check(client, state, version, url, check_skipped)
     return {"url": url, "mode": state.get("mode"), "completed": version is not None,
             "artifact": version.artifact_key if version else None, "version": version.version if version else None,
             "verdict_check": verdict_check, "questions": _post_questions(client, state["pr"], version)}
@@ -324,10 +369,35 @@ def post_pr(svc, token: str, repo: str, pr: int, artifact: str, version: int | N
     _, found = svc.get_artifact(artifact, version)
     if found.kind != "pr_check":
         raise Invalid(f"{artifact} is a {found.kind} artifact, not a pr_check")
-    head = GitHubPR(token, repo, transport=transport).pull(pr)["head_sha"]
-    state = {"mode": "knowledge", "reason": None, "project": None, "repo": repo, "pr": pr, "head_sha": head}
+    data = found.data if isinstance(found.data, dict) else {}
+    if not (isinstance(data.get("verdict"), str) and data["verdict"].strip()):
+        raise Invalid("this version has no verdict data; save it with --data from the review")
     client = GitHubComments(token, repo, transport=transport)
-    return post_review(client, svc, found, state, paths.tmp_dir() / "pr-post")
+    _one_posting_identity(client, pr)
+    reviewed = data.get("head_sha")
+    if isinstance(reviewed, str) and SHA_RE.fullmatch(reviewed):
+        head = reviewed  # the commit the review analysed, not whatever the head is now
+    else:
+        head = GitHubPR(token, repo, transport=transport).pull(pr)["head_sha"]
+    state = {"mode": "knowledge", "reason": None, "project": None, "repo": repo, "pr": pr, "head_sha": head}
+    skipped = CHECK_SKIPPED_CI if os.environ.get("ASSAY_CI") == "1" else CHECK_SKIPPED_LAPTOP
+    return post_review(client, svc, found, state, paths.tmp_dir() / "pr-post", check_skipped=skipped)
+
+
+SHA_RE = re.compile(r"[0-9a-fA-F]{7,40}")
+
+
+def _one_posting_identity(client, pr: int) -> None:
+    """Refuse when the PR's Assay review comment was posted by another identity than this token's (for example the
+    workflow's github-actions[bot]): two identities would keep two review comments on one pull request."""
+    login = client.login()
+    if not login:
+        return
+    for c in client.comments(pr):
+        author = (c.get("user") or {}).get("login")
+        if author and author != login and f"{COMMENT_MARKER}\n<sub>Assay reviewed" in (c.get("body") or ""):
+            raise Invalid(f"This pull request's Assay review is posted by {author}; comment /assay review to "
+                          "re-review it there.")
 
 
 REVIEWED_LINE_RE = re.compile(r"<sub>Assay reviewed (?P<sha>[0-9a-fA-F]+).*?</sub>")
@@ -388,7 +458,7 @@ def _summary(body: str, url: str) -> str:
     return f"{first}\n\n[Full Assay review]({url})".strip()
 
 
-def _verdict_check(client, state: dict, version, url: str) -> str | None:
+def _verdict_check(client, state: dict, version, url: str, skipped: str = CHECK_SKIPPED_CI) -> str | None:
     """Create the non-blocking "Assay verdict" check run; its conclusion, a "skipped: …" reason, or None when there
     is no recognisable verdict (no review, or the review could not complete)."""
     verdict = ((version.data or {}).get("verdict") if version else None) or None
@@ -396,7 +466,7 @@ def _verdict_check(client, state: dict, version, url: str) -> str | None:
     if not conclusion:
         return None
     if not client.check_run(state["head_sha"], VERDICT_CHECK, conclusion, verdict.strip(), _summary(version.body_md, url)):
-        return "skipped: the workflow token lacks the checks: write permission"
+        return skipped
     return conclusion
 
 

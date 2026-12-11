@@ -147,6 +147,13 @@ def test_pr_mode_data_has_findings_and_open_questions():
     assert "do not count" in pr
 
 
+def test_pr_mode_data_saves_the_reviewed_head_sha():
+    # `assay pr post` posts against the commit the review analysed, not a head that moved since
+    pr = _pr_mode()
+    assert '"head_sha": "<the head SHA you reviewed>"' in pr
+    assert "`head_sha`: the full head SHA" in pr
+
+
 def test_pr_mode_questions_are_a_separate_comment():
     pr = _pr_mode()
     assert "separate comment" in pr and "Open questions asked last time" in pr

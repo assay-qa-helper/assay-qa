@@ -16,6 +16,14 @@ class GitHubComments(GitHubAPI):
     def _comments(self, pr: int):
         return self._paged(f"/repos/{self.repo}/issues/{pr}/comments")
 
+    def login(self) -> str | None:
+        """The token's own login; None for a token that may not call GET /user (the workflow's GITHUB_TOKEN)."""
+        return self._login()
+
+    def comments(self, pr: int) -> list[dict]:
+        """Every conversation comment on the pull request, by anyone."""
+        return list(self._comments(pr))
+
     def find(self, pr: int, marker: str) -> dict | None:
         """The first comment carrying `marker` written by this token's user (by login when GET /user answers, else
         any Bot, as with GITHUB_TOKEN); None when there is none."""
