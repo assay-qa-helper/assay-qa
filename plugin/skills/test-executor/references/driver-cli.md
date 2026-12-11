@@ -5,6 +5,19 @@ Use this reference when `assay setup check` reports `browser_driver: cli`. Comma
 name: every run gets its own, so parallel runs never share a browser. Install: `npm install -g @playwright/cli@latest`, then
 `playwright-cli install-browser`.
 
+## Contract
+
+The full list is in `driver-contract.md`.
+
+- **Session**: a named `playwright-cli` session per run (`-s=$S`). Logins with `assay secret fill`; saved per role and
+  environment (**Saved sessions**).
+- **Observe**: `snapshot`: an element tree with refs (**Snapshot**).
+- **Act**: click, fill, type, select, press, hover on a ref from the latest snapshot (**Act**).
+- **Evidence**: screenshots, page HTML, snapshot, console, network and video (**Video and failure evidence**).
+- **Place**: a URL path on the environment's origin.
+- **Safety boundary**: the environment's origin and the project's allowed origins; area exclusions.
+- **Where it runs**: this computer. Runs can go in parallel, each in its own session.
+
 ## Open
 
 `playwright-cli -s=$S open <url>` (add `--headed` when the user wants to watch). Later navigation:

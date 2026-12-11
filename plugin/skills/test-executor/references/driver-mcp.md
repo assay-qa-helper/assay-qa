@@ -6,6 +6,20 @@ There is one MCP browser per Claude Code session, so a second browser agent in t
 The prompt carries no `browser session` line for this driver: use the MCP browser of your Claude Code session.
 If binding was refused for that reason, tell the main session to use the CLI driver.
 
+## Contract
+
+The full list is in `driver-contract.md`.
+
+- **Session**: the Playwright MCP browser of this Claude Code session; one at a time. A role signs in by the user
+  in that window; the login is saved per role and environment (**Saved sessions**).
+- **Observe**: `browser_snapshot`: an element tree with refs (**Snapshot**).
+- **Act**: click, type, fill, select, press, hover on a ref from the latest snapshot (**Act**).
+- **Evidence**: screenshots, page snapshot, console and network; video only when the server runs with
+  `--caps devtools` (**Video and failure evidence**).
+- **Place**: a URL path on the environment's origin.
+- **Safety boundary**: the environment's origin and the project's allowed origins; area exclusions.
+- **Where it runs**: this computer. One run per Claude Code session (the MCP browser is shared).
+
 ## Open
 
 `browser_navigate` with `url`. If a login page appears and the test needs an account: this driver has

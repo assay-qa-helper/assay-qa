@@ -104,9 +104,9 @@ Story: {story key or "none"} · Generated: {date} · From test version {N} · Fr
 {data, roles, settings and how the data is created — as business facts, not setup clicks}
 
 ## Steps
-| # | Action | Target (product terms) | Data | Assert after |
-|---|--------|------------------------|------|--------------|
-| 1 | {verb, or "Run flow: {name}"} | {what, in product terms} | {exact values} | {the exact expected behaviour} |
+| # | App | Action | Target (product terms) | Data | Assert after |
+|---|-----|--------|------------------------|------|--------------|
+| 1 | {the step's app; the project's only app when there is one} | {verb, or "Run flow: {name}"} | {what, in product terms} | {exact values} | {the exact expected behaviour} |
 
 ## Teardown
 {what to remove or restore so the case leaves nothing behind}

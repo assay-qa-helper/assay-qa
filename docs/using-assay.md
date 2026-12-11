@@ -31,6 +31,15 @@ bugs, tracker writes, PR comments — waits for your yes.
   then types the current code. Whoever holds the key holds the second factor: use it for test accounts only. SMS,
   e-mail or push codes and SSO still need you to sign in once, and the login is saved.
 
+## Apps and machines
+
+A project tests one web app (`web`) unless you add more: `assay app add admin --kind web`, `assay app add client
+--kind desktop`. Each environment then gives every app its address (`assay env app-set dev1 admin --url …`, or
+`--build` for a desktop client), and test steps can name the app they act on, so one test can cross from the
+desktop client to the website. Where *you* run an app — this computer, a VM, Docker, a remote screen — is your own
+setting (`assay machine add`, `assay machine use`), never stored in the project. Desktop apps and machines other
+than this computer are recorded now and driven in a later version.
+
 ## Environment rules
 
 Rules for using an environment — "reserve dev1 on the booking page first", "connect the VPN", "no runs 12:00–13:00"
