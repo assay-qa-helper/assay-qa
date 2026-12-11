@@ -74,7 +74,8 @@ assay:knowledge steps (the user confirms or not).
 ## 5. Open questions for the product owner
 
 Each question the product owner must answer: `assay question open "<question>" --source <source_id>
-[--knowledge <item>]`. Phrase it so it can be answered with a fact or an example, and say why it
+[--knowledge <item>] --session <W>` (in a story session; you run inline with no agent run, so without `--session`
+the question is missing from the session page). Phrase it so it can be answered with a fact or an example, and say why it
 matters for testing.
 
 ## 6. Save the analysis
