@@ -185,3 +185,25 @@ def test_hook_uses_registered_mcp_extractor(qa_home):
     finally:
         trackers.unregister("faketr")
     assert "faketr" not in trackers.names()
+
+
+def test_route_orders_assay_and_tracker_keys_by_position(qa_home):
+    from assay import route
+    r = route.route("rerun ACME-T5 from ACME-E7 for BAD-12")
+    assert r["keys"] == ["ACME-T5", "ACME-E7", "BAD-12"] and r["key"] == "ACME-T5"
+
+
+def test_route_uses_tracker_format_when_registered(qa_home, fake_tracker_hash_keys):
+    from assay import route
+    assert route.route("analyse #12")["keys"] == ["o/r#12"]
+
+
+def test_route_survives_a_broken_format(qa_home, monkeypatch):
+    from assay import route
+    from assay.trackers import active
+
+    def boom(*a, **k):
+        raise RuntimeError("broken")
+
+    monkeypatch.setattr(active, "active_format", boom)
+    assert route.route("analyse BAD-12 and ACME-T5")["keys"] == ["BAD-12", "ACME-T5"]

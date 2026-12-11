@@ -3,7 +3,10 @@ from __future__ import annotations
 
 import re
 
-KEY = re.compile(r"\b[A-Z][A-Z0-9]{1,15}-[TASPEB]?\d+\b")
+from assay.trackers.keys import KeyContext
+
+# Assay's own test, story-analysis, ... keys; they are never tracker keys.
+_ASSAY_KEY = re.compile(r"\b[A-Z][A-Z0-9]{1,15}-[TASPEB]\d+\b")
 
 # Order matters: more specific phrases first; first match wins.
 INTENTS: list[tuple[str, list[str]]] = [
@@ -49,9 +52,27 @@ INTENTS: list[tuple[str, list[str]]] = [
 MODE_BY_INTENT = {"groom": "grooming", "analyse": "analysis", "reanalyse": "analysis", "design_tests": "analysis"}
 
 
+def _find_keys(text: str) -> list[str]:
+    """Assay keys and the active tracker's keys, in text order, without duplicates."""
+    found = [(m.start(), m.group()) for m in _ASSAY_KEY.finditer(text)]
+    try:
+        from assay.trackers import active
+
+        found += [(m.start, m.key) for m in active.active_format().find(text, KeyContext(kind="prompt"))]
+    except Exception:  # noqa: BLE001  routing must never fail because of a tracker format
+        from assay.trackers import DEFAULT_KEYS
+
+        found += [(m.start, m.key) for m in DEFAULT_KEYS.find(text, KeyContext(kind="prompt"))]
+    keys: list[str] = []
+    for _, key in sorted(found, key=lambda f: f[0]):
+        if key not in keys:
+            keys.append(key)
+    return keys
+
+
 def route(message: str) -> dict:
     text = (message or "").strip()
-    keys = KEY.findall(text)
+    keys = _find_keys(text)
     result = {"intent": "ambiguous", "mode": None, "key": keys[0] if keys else None, "keys": keys}
     lowered = text.lower()
     for intent, patterns in INTENTS:
