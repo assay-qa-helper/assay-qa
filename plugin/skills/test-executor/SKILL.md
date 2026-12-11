@@ -27,8 +27,13 @@ Then log the phase: `assay session phase KEY execution --step "running <N> tests
 
 1. `assay setup check` → `browser_driver`. Read `references/driver-mcp.md` or
    `references/driver-cli.md` (only the one that matches) and `references/browser-judgment.md`.
-2. `assay project show` → `settings.environments[environment]` is the base URL. Missing → stop and
-   report that the environment has no URL.
+2. `assay project show` → `settings.environments[environment]` is the base URL (or its `url` when it is a
+   mapping). Missing → stop and report that the environment has no URL.
+   **Environment rules:** `assay env rules <environment> --kind <run|trial> --role <role>…` → keep every
+   `while` rule for the whole run (for example a deploy window, or "never change global settings as
+   Admin"). A step that would break one is not done: record it `blocked` with the rule id in the reason.
+   The main session has already carried out the `before` steps; `env_rules_pending` from `run start`
+   means it has not: return at once and say so.
 3. **Check every saved login before any run.** For each role the tests use, load its saved session
    (driver reference, **Saved sessions**) and open the base URL. A redirect to a login or SSO page, a
    sign-in form, or a 401 means the login has expired (or was never saved). Then **start no run** for any

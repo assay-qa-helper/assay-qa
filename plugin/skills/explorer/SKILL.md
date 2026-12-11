@@ -47,7 +47,9 @@ Then log the phase: `assay session phase KEY exploration --step "exploring <goal
 1. `assay setup check` → `browser_driver`; read the matching driver reference in the
    assay:test-executor skill (`references/driver-mcp.md` or `references/driver-cli.md`)
    and its `references/browser-judgment.md`.
-2. `assay project show` → `settings.environments[environment]` for the URL.
+2. `assay project show` → `settings.environments[environment]` for the URL (its `url` when it is a mapping).
+   `assay env rules <environment> --kind explore --role <role>…` → keep every `while` rule for the whole
+   exploration; an action that would break one is not taken (record why as an observation).
 3. Walk the workflow as each relevant role. On each page, inventory every control and try every
    option and editable section (as in survey mode, step 2 of the loop), not only the path the story
    describes. Each area's exclusions (`assay area show <key>` → `exclusions`) hold here as in survey mode

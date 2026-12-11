@@ -71,6 +71,14 @@ settings already saved (see step 0).
 6. **Environments.** Ask which environments tests run against (for example `local`, `staging`) and
    their base URLs. Set each with `assay project set KEY environments.<name> <url> --base-version N`.
    Internal and local URLs are fine: the browser runs on this machine.
+   Then ask once whether there are rules for using an environment (reserve it first, connect a VPN, a
+   deploy window). Team rules: `assay env rule-add <env> --id <id> --when before|while --do "<text>"
+   [--undo "<text>"] --base-version N`; the user's own steps: the same with `--local` instead of
+   `--base-version`. Rules can also be added any time later.
+   Roles that log in with an authenticator app (2FA codes): register the login as
+   `assay credential add <alias> --type login_totp`, and have the user store the key shown under "can't
+   scan the code?" with `! assay secret set <alias>.totp` (never in chat). Assay then types the current
+   code itself.
 7. **Check.** Run `assay setup check` until `database` is `ok`, `tracker` is `ok` and
    `driver_available` is true. For each remaining hint, tell the user exactly what to do.
 8. **Roles and exploration (optional).** For exploring the app, ask which roles matter (for example

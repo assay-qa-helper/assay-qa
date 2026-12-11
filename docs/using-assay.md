@@ -24,6 +24,23 @@ bugs, tracker writes, PR comments — waits for your yes.
   sub-execution; every test and plan keeps its history.
 - "Show the report for the checkout area" opens a local page with the tests, every run's evidence and the coverage
   table. It never leaves your machine.
+- Logins with an authenticator app (2FA codes) run without you: register the account as a `login_totp` credential
+  and store its authenticator key once; Assay types the current code itself. SMS, e-mail or push codes and SSO still
+  need you to sign in once, and the login is saved.
+
+## Environment rules
+
+Rules for using an environment — "reserve dev1 on the booking page first", "connect the VPN", "no runs 12:00–13:00"
+— are kept by Assay, not left to memory. Team rules live in the project (`assay env rule-add dev1 … --base-version
+N`), your own steps only on your machine (`--local`). A rule is `before` (with an optional `undo`) or `while`, and
+can be limited to kinds of work (`--kind run|trial|explore`), areas or, for `while` rules, roles.
+
+Before exploring or running on an environment, Assay shows its `before` steps in order — yours first, then the
+team's — carries them out with your yes (or hands you the ones only a person can do) and checks in
+(`assay env checkin`). A run or exploration is refused until every applicable step is checked in; a check-in lasts
+12 hours. When the work is done, `assay env checkout` lists the undo steps, last done first, and the next session
+reminds you of any left open. In CI only rules marked `--ci auto` can be carried out; an environment with any other
+`before` rule is refused there, naming the rule.
 
 ## Bugs
 

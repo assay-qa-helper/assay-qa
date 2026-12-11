@@ -104,6 +104,18 @@ user asks about knowledge health and show its findings (duplicates, contradictio
    same tests (the same execution, or a new trial round for the same drafts). A run the executor finished
    only because the login expired is voided after the rerun (`assay run void <run> --reason "login
    expired: <role>" --replaced-by <rerun>`), with the user's agreement as for any void.
+8. **Environment rules come first.** Before dispatching an explorer or a test-executor, and before a trial
+   round, run `assay env rules <env> --kind <explore|run|trial> --area <key>…` (each area of the work).
+   Carry out its `before` steps in the order given (personal first, then the team's). A step that writes
+   somewhere else (a booking page, the tracker, a chat message) is shown to the user and done only on
+   their yes; a step only a person can do (connect a VPN, badge in) is handed to the user. Then
+   `assay env checkin <env> --done <id>…` (a check-in lasts 12 hours; `checked_in` in the output shows
+   what is already done). `run start` and `explore start` refuse with `env_rules_pending` while a step is
+   missing: carry it out, check in, retry. `env_rules_need_person` (in CI) means stop and report. Pass
+   the `while` rules to the subagent in its task (they hold for the whole run). If two rules contradict
+   each other, show both to the user and ask; never pick one. When the work on that environment is done,
+   `assay env checkout <env>` lists the `undo` steps still pending, last done first: carry them out (same
+   approval rule), then `assay env checkout <env> --undone <id>…`.
 
 ## 4. Gates
 
