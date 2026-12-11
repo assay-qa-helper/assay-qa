@@ -7,11 +7,11 @@ PLUGIN = Path(__file__).resolve().parents[1]
 TEMPLATE = PLUGIN / "skills" / "tech-analyst" / "templates" / "pr-check.md"
 
 # Visible sections, shown only when they have problems, in this order.
-VISIBLE = ["### Since the last review", "### Not met", "### Defects", "### Regression risk", "### Feature flag",
+VISIBLE = ["### Since the last review", "### Defects", "### Not verified", "### Regression risk", "### Feature flag",
            "### Root cause", "### Missing tests"]
 
 # Visible sections whose findings are one bold-numbered line each ("**{n}.** …").
-NUMBERED = ["### Not met", "### Defects", "### Regression risk", "### Feature flag", "### Root cause",
+NUMBERED = ["### Defects", "### Not verified", "### Regression risk", "### Feature flag", "### Root cause",
             "### Missing tests"]
 
 # Full-review sections listing every finding, one line each.
@@ -54,7 +54,8 @@ def test_template_headline_and_tally():
     first = comment.strip().splitlines()[0]
     assert first.startswith("## {✅ Ready — no QA needed | ⚪ Ready with concerns | ❌ Needs QA or changes} — ")
     tally = [line for line in comment.strip().splitlines() if line.strip()][1]
-    assert "4 of 7 criteria met · 6 defects · 5 tests missing" in tally and "only the non-zero parts" in tally
+    assert "3 of 7 criteria met · 5 defects (4 criteria not met, 1 other) · 7 tests missing" in tally
+    assert "only the non-zero parts" in tally and "tested or not" in tally and "recomputes this line" in tally
     assert "all {N} criteria met · no findings" in _template()
     assert "## Assay PR check:" not in _template()
 
@@ -101,7 +102,11 @@ def test_template_visible_sections_in_order():
     missing = _section(visible, "### Missing tests")
     assert "Up to 5: one line" in missing and "**1.** unpin · **4.** pin limit" in missing
     assert "only `medium` and `high`" in _section(visible, "### Regression risk")
-    assert "`partial`, `differs`, `not found` or `unclear" in _section(visible, "### Not met")
+    defects = _section(visible, "### Defects")
+    assert "**Criteria not met**" in defects and "**Other**" in defects
+    assert "`partial`, `differs` or `not found`" in defects and "never repeated" in defects
+    assert "`not code-visible` or `unclear" in _section(visible, "### Not verified")
+    assert "### Not met" not in visible
 
 
 def test_template_omits_empty_sections():
