@@ -343,3 +343,23 @@ def test_branch_search_uses_the_formats_branch_pattern(tmp_path, fake_tracker_ha
     found = branches.search_repos("o/r#12", {"web": {"path": str(work)}}, use_gh=False,
                                   keys=fake_tracker_hash_keys_format)
     assert [c["branch"] for c in found] == ["12-cart"]
+
+
+def test_session_hint_quotes_a_hash_key_for_the_shell(svc, project):
+    from assay.errors import NotFound
+    with pytest.raises(NotFound) as e:
+        svc.get_session("o/r#12")
+    assert "assay session init 'o/r#12' --flow A" in str(e.value)
+
+
+def test_closed_story_session_hint_quotes_a_hash_key(run_cli, svc, project):
+    from assay import config
+    config.set_value("active_project", "ACME")
+    run_cli("session", "init", "o/r#12", "--flow", "A", "--mode", "analysis")
+    run_cli("session", "close", "o/r#12")
+    out = run_cli("dispatch", "start", "explorer", "o/r#12", ok=False)
+    assert "reopen it with: assay session init 'o/r#12' --flow" in out["error"]["message"]
+
+
+def test_url_quotes_a_key_in_the_path():
+    assert JIRA.url("https://x.atlassian.net", "A/B#1") == "https://x.atlassian.net/browse/A%2FB%231"

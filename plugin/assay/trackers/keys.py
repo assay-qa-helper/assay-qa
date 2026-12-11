@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+from urllib.parse import quote
 from dataclasses import dataclass
 from typing import Literal, Protocol
 
@@ -60,7 +61,7 @@ class JiraStyleKeys:
         return key
 
     def url(self, base_url: str, key: str) -> str:
-        return base_url.rstrip("/") + self.url_template.format(key=key)
+        return base_url.rstrip("/") + self.url_template.format(key=quote(key, safe=""))
 
     def from_url(self, url: str) -> str | None:
         m = _ISSUE_PATH_RE.search(url)

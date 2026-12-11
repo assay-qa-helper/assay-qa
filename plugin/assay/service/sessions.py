@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import copy
 import re
+import shlex
 from datetime import datetime, timedelta, timezone
 
 from psycopg.types.json import Jsonb
@@ -66,7 +67,7 @@ def _session(r) -> Session:
 
 
 def _not_found(ref: str) -> NotFound:
-    return NotFound(f"no session for {ref}; start one with: assay session init {ref} --flow A --mode analysis")
+    return NotFound(f"no session for {ref}; start one with: assay session init {shlex.quote(ref)} --flow A --mode analysis")
 
 
 def resolve_session(conn, ref: str, project: str | None = None, lock: bool = False):
