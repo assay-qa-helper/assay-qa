@@ -1,0 +1,91 @@
+---
+name: test-publisher
+description: Use (inline, from assay:orchestrator) to publish approved Assay tests, sets, plans or execution results to the project's test-management tool (Xray, TestRail or Allure TestOps) through its MCP server — one preview, one approval, then the writes, with evidence uploaded by file path.
+---
+
+# Test publisher
+
+Runs **inline in the main session**, never a subagent: the publish gate denies every test-management write to a
+subagent, and a subagent can never open the publish operation. `assay` means `"${CLAUDE_PLUGIN_ROOT}/bin/assay"`.
+You publish only what the user approves in one question. Assay has no API client for these tools: every write
+is an MCP call.
+
+## 1. Inputs and checks
+The input is a test, set, plan or execution key.
+- Settings: `assay project show` → `settings.test_management` (`tool`, `server`, `project`, `folder_root`,
+  `evidence`, `statuses`). Missing: stop and point to setup (step 13, test management).
+- Capabilities: `assay integrations detect` lists the configured servers and which operations each has
+  (create test, steps, sets, plans, executions, upload, `link_requirement`). The tool names and argument shapes are in
+  the reference for the server: `references/xray-cloud-plugin.md`, `references/testrail.md`,
+  `references/allure-testops.md`. An operation the server lacks is not done; say so in the preview.
+  The server itself is not reachable (not configured in Claude Code): stop and say so.
+- Tests: `assay test show KEY` gives the latest version, its `status` and its `story_ref`. Publish only an
+  `approved` version, and publish that version (the one an execution ran, for results). **Refuse** a draft
+  or an unapproved version: name it and say the user approves it first (`assay test approve`, through the
+  orchestrator). An obsolete test is not published as new work; see step 5.
+- Sets and plans: `assay set show` / `assay plan show` resolve the tests. A test inside that has no approved version is
+  refused the same way.
+- Executions: `assay execution show KEY`; it must be finished.
+
+## 2. Preview
+Lists, no tables. Name items by plain key. Show:
+- What will be created and what will be updated: `assay tm links --tool <tool>` per item (the tool is `xray-cloud`,
+  `testrail` or `allure-testops`). A linked item is updated through its tool key, never created again.
+- Unpublished tests that a set, plan or execution pulls in: they will be created first.
+- Per test, the story link: `linked to RND-915`, or `not linked: <why>` (rules in step 4).
+- The evidence that will go, per the project's evidence policy, or `statuses only: this server cannot upload files`.
+- Version notes: the test version the tool holds against the version being published (`assay tm links` shows
+  published versions), and an execution that ran an older version.
+- Capabilities the server lacks.
+
+## 3. One question, then the operation
+Ask one question: "Publish this to <tool>?". Only on an explicit yes:
+`assay tm approve --scope "<one-line preview summary>"`. It opens the publish operation (30 minutes, or until
+`assay tm done`); without it every write below is denied. Do every write inside it, then run `assay tm done`
+(also when you stop early or something fails). A longer job: ask again with `assay tm approve` rather than
+working around the gate.
+
+## 4. Writes (in this order)
+Follow the server's reference for tool names and arguments.
+1. **Tests.** New test: create it (title, preconditions, steps with action and expected result), then **always**
+   `assay tm link --tool <tool> --kind test --assay <KEY> --tool-key <tool key> --version N`. A linked test:
+   update it through the existing link and replace the steps in full (never append to old steps); the link gets the
+   new `--version N`. Areas become the folder, component or label per the reference (`folder_root` is the root).
+   The test description says where it came from by plain key (`Assay test ACME-T12 v3`); no links to Assay.
+2. **Story link** (a test-management write, inside the operation; `link_requirement` is the capability):
+   - Xray: the test, and the execution and plan, are linked to the story's Jira issue when the story is a Jira
+     issue on the same Jira site. The Xray plugin has no link tool: link through the tracker's MCP (for example the
+     Atlassian MCP issue-link operation, link type "Tests": the test tests the story), see the reference.
+   - TestRail: the story key goes into the case's References field.
+   - Allure TestOps: an issue link with the story key, through the instance's matching issue-tracker integration.
+   - Otherwise there is no link: the test description names the story key as plain text, and the preview said
+     `not linked: <why>` (for example "story is not a Jira issue", "different Jira site", "server cannot link").
+3. **Sets and plans.** Create (or update through the link), then `assay tm link --tool <tool> --kind set|plan …`.
+   Add the member tests by their tool keys. A republish adds missing members; it never creates a duplicate.
+4. **Executions.** One tool execution per Assay execution: a republish after a rerun updates the same tool execution.
+   - Run `assay tm results --execution <KEY> --format xray-json|testrail|allure --out <file>` (the project's
+     evidence policy, size limit and status names are applied by it). Then call the server's upload tool
+     (Xray: `import_execution_results`) **with the file path** (`--out`; a directory for Allure). Never read the file,
+     never base64-encode evidence, never paste evidence into a tool call: evidence reaches the tool only inside that
+     file, which the server uploads by file path. The command's `left_out` and `not_sent` lists go into the report to
+     the user.
+   - Do not map statuses by hand when you use the results file: the command maps them (and honours
+     `test_management.statuses`). `pass` is passed, `fail` is failed, `blocked` is blocked, `data_issue` is blocked
+     with the comment `data issue: <note>`, `not_run` is the tool's not-executed state.
+   - Server cannot upload files: per-test status calls (the server's report-results tool) with the same mapping, and
+     the preview said `statuses only: this server cannot upload files`.
+   - Comments name Assay items by plain key: `Assay test ACME-T12 v3 · execution ACME-E3`. Never a link to Assay's
+     UI or files, never `#` followed by a number.
+   - After the tool execution exists: `assay tm link --tool <tool> --kind execution --assay <E> --tool-key <key>`.
+5. **Obsolete tests.** An Assay test with the obsolete mark that is already published: set the tool's lifecycle label
+   or status (Xray `set_lifecycle_label` with `obsolete`); never delete.
+
+## 5. Finish
+`assay tm done`. Report what was created, updated and linked (tool keys by plain key), what was left out and why, and any
+`not linked: <why>`. Nothing else is written to the tool.
+
+## Rules
+- Never write without an open operation; never open one for a subagent.
+- Never publish a draft; never create a duplicate: look up `assay tm links` first.
+- Never call a tool the reference or `assay integrations detect` does not show for this server; never guess a name.
+- If an MCP call is denied by the gate, stop: do not retry from a subagent or around it.
