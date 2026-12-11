@@ -55,7 +55,8 @@ def load_policy(path: Path | None = None) -> dict:
         profiles[name] = {
             "deny_tools": tools(block.get("deny_tools")),
             "deny_bash": bash(block.get("deny_bash")),
-            "require": [{**r, "tools": tools(r.get("tools"))} for r in block.get("require") or []],
+            "require": [{**r, "tools": tools(r.get("tools")), "bash": bash(r.get("bash"))}
+                        for r in block.get("require") or []],
         }
     return {"groups": groups, "patterns": patterns, "profiles": profiles}
 
@@ -178,6 +179,50 @@ def _active_format():
         return active.active_format()
     except Exception:  # noqa: BLE001  (the hook must never fail on the registry or the cache)
         return _SHIM
+
+
+def _active_tracker_type() -> str | None:
+    try:
+        from assay.trackers import active
+
+        return active.tracker_type()
+    except Exception:  # noqa: BLE001  (the hook must never fail on the registry or the cache)
+        return None
+
+
+def _rule_applies(rule: dict, names: list[str], tool: str, command: str, ttype: Callable[[], str | None]) -> str | None:
+    """How a require rule applies to this call: "tools", "bash", or None. A rule with `trackers` applies only when the
+    active project's tracker type is listed."""
+    if _matches(names, rule.get("tools") or []):
+        via = "tools"
+    elif tool == "Bash" and any(re.search(p, command) for p in rule.get("bash") or []):
+        via = "bash"
+    else:
+        return None
+    trackers = rule.get("trackers")
+    if trackers and ttype() not in [str(t) for t in trackers]:
+        return None
+    return via
+
+
+def _cli_key(command: str, svc: Any) -> str | None:
+    """The story key a vendor-CLI command names, read with the active tracker's key format."""
+    default_repo = None
+    try:
+        from assay import config
+
+        project = config.load().get("active_project")
+        if project:
+            default_repo = ((svc.get_project(project).settings or {}).get("tracker") or {}).get("default_repo")
+    except Exception:  # noqa: BLE001
+        default_repo = None
+    try:
+        from assay.trackers.keys import KeyContext
+
+        return _active_format().cli_key(command, KeyContext(default_repo=default_repo))
+    except Exception:  # noqa: BLE001
+        found = _SHIM.find(command)
+        return found[0].key if found else None
 
 
 def issue_key(payload: dict) -> str | None:
@@ -453,7 +498,22 @@ def pre_tool_use(payload: dict, policy: dict, backend_factory: Callable[[], Any]
             if re.search(pat, command):
                 return deny(f"this command is reserved for the main session (pattern {pat}).")
 
-    applicable = [r for r in rules["require"] if _matches(names, r.get("tools") or [])]
+    command = str(_tool_input(payload).get("command") or "") if tool == "Bash" else ""
+    ttype_cache: list = []
+
+    def ttype() -> str | None:
+        if not ttype_cache:
+            ttype_cache.append(_active_tracker_type())
+        return ttype_cache[0]
+
+    applicable = []
+    for r in rules["require"]:
+        via = _rule_applies(r, names, tool, command, ttype)
+        if via:
+            applicable.append((r, via))
+    for r, _via in applicable:
+        if r.get("predicate") == "deny":  # always refused, before any backend call
+            return deny(str(r.get("message") or "this call is not allowed"))
     if not applicable:
         _log_implicit_phase(payload, context, rail_factory or backend_factory)
         return Decision(True)
@@ -462,14 +522,16 @@ def pre_tool_use(payload: dict, policy: dict, backend_factory: Callable[[], Any]
     except Exception as exc:  # no venv, missing deps, database down: fail closed for gated calls only
         reason = getattr(exc, "message", None) or str(exc) or type(exc).__name__
         return deny(SETUP_MSG.format(reason=reason))
-    key = issue_key(payload)
+    tool_key = issue_key(payload) if any(v == "tools" for _r, v in applicable) else None
     project = None
     if profile != "main":  # a subagent's own item and project, from its agent run binding
-        key = key or (context or {}).get("item")
         project = (context or {}).get("project")
-    for rule in applicable:
+    for rule, via in applicable:
         if rule.get("predicate") != "gate_present":
             return deny(f"policy names unknown predicate '{rule.get('predicate')}'")
+        key = tool_key if via == "tools" else _cli_key(command, svc)
+        if profile != "main":
+            key = key or (context or {}).get("item")
         gate = str(rule.get("gate"))
         message = str(rule.get("message") or f"gate {gate} required").replace("{key}", key or "<STORY-KEY>")
         if not key and profile == "main":
