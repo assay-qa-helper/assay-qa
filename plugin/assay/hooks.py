@@ -559,7 +559,25 @@ def session_start(env=None) -> str:
         found = plugin_config.pending_message(_default_backend())
     except Exception:  # never block the session over it
         found = None
-    return line + ("\n" + found if found else "")
+    reminders = checkin_reminders()
+    return line + ("\n" + found if found else "") + "".join("\n" + r for r in reminders)
+
+
+def checkin_reminders() -> list[str]:
+    """One line per environment check-in with undo steps still pending (reads only the local state file)."""
+    try:
+        from assay import env_checkins
+
+        out = []
+        for c in env_checkins.status():
+            if not c["pending"]:
+                continue
+            steps = "; ".join(f"{p['id']} — {p['undo']}" for p in c["pending"])
+            out.append(f"Assay: you are still checked in to {c['env']} ({c['project']}) since {c['at']}"
+                       f"{' (stale)' if c['stale'] else ''}; still to undo: {steps}")
+        return out
+    except Exception:  # never block the session over it
+        return []
 
 
 def _db_mode(cfg: dict) -> str:

@@ -994,3 +994,27 @@ def test_test_reviewer_cannot_propose_or_revise_but_may_open_questions():
         assert decide(bash(cmd, **rev)).allow, cmd
     # other agents are unchanged
     assert decide(bash("assay question open x", agent_id="ta1", agent_type="assay:tech-analyst")).allow
+
+
+def test_session_start_reminds_pending_undo():
+    import json
+    from datetime import datetime, timedelta, timezone
+
+    from assay import paths
+
+    assert hooks.checkin_reminders() == []
+    f = paths.home() / "state" / "env-checkins.json"
+    f.parent.mkdir(parents=True, exist_ok=True)
+    now = datetime.now(timezone.utc)
+    f.write_text(json.dumps({"ACME": {
+        "dev1": {"at": now.isoformat(), "done": ["vpn", "reserve"], "undo": {"reserve": "Remove your reservation."},
+                 "undone": []},
+        "qa": {"at": (now - timedelta(hours=13)).isoformat(), "done": ["x"], "undo": {"x": "Undo x."}, "undone": []},
+        "dev2": {"at": now.isoformat(), "done": ["vpn"], "undo": {}, "undone": []}}}))
+    lines = hooks.checkin_reminders()
+    assert len(lines) == 2
+    dev1 = next(line for line in lines if "dev1 (ACME)" in line)
+    assert "reserve" in dev1 and "Remove your reservation." in dev1 and "(stale)" not in dev1
+    assert "(stale)" in next(line for line in lines if "qa (ACME)" in line)
+    f.write_text("{not json")
+    assert hooks.checkin_reminders() == []
