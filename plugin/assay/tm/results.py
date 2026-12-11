@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from assay import paths
+from assay.errors import Invalid
 
 EVIDENCE_DEFAULT = {"passed": "final", "failed": "full", "video": "failed"}
 
@@ -256,9 +257,39 @@ def write_testrail(items, out: Path, limit_bytes: int, statuses: dict | None = N
     return {"path": str(out), "left_out": left_out, "items": len(sendable), "not_sent": not_sent}
 
 
+_ALLURE_FILE = re.compile(r"^[^/]*-(result\.json|container\.json|attachment(\.[A-Za-z0-9]+)?)$")
+
+
+def _clear_allure_dir(out_dir: Path, items) -> None:
+    """Make `out_dir` hold only what this write puts there: the uploader sends the whole directory, so a stale result
+    or attachment (another execution's) would be published too. Files that are Allure results (`*-result.json`,
+    `*-container.json`, `*-attachment*`) are removed; a directory under Assay's own `tmp/tm` is emptied unless it
+    holds this execution's evidence copies; any other non-empty directory is refused, nothing in it touched."""
+    if not out_dir.exists():
+        return
+    if not out_dir.is_dir():
+        raise Invalid(f"--out {out_dir} is a file; Allure results go into a directory")
+    entries = list(out_dir.iterdir())
+    if not entries:
+        return
+    resolved = out_dir.resolve()
+    own_root = (paths.tmp_dir() / "tm").resolve()
+    evidence = [Path(e.path).resolve() for i in items for e in i.evidence]
+    ours = own_root in resolved.parents and not any(resolved == p or resolved in p.parents for p in evidence)
+    if not ours and not all(p.is_file() and _ALLURE_FILE.match(p.name) for p in entries):
+        raise Invalid(f"--out {out_dir} holds other files; choose an empty or new directory for the Allure results")
+    for p in entries:
+        if p.is_dir() and not p.is_symlink():
+            shutil.rmtree(p)
+        else:
+            p.unlink()
+
+
 def write_allure(items, out_dir: Path, limit_bytes: int, statuses: dict | None = None) -> dict:
-    """allure-results directory: one `<uuid>-result.json` per test, its attachments copied next to it."""
+    """allure-results directory: one `<uuid>-result.json` per test, its attachments copied next to it. Stale Allure
+    files in the directory are removed first; a directory holding anything else is refused (`_clear_allure_dir`)."""
     out_dir = Path(out_dir)
+    _clear_allure_dir(out_dir, items)
     out_dir.mkdir(parents=True, exist_ok=True)
     left_out = _fit(items, limit_bytes, lambda: _attachment_bytes(items))
     for i in items:

@@ -14,7 +14,8 @@ directory or attachment by file path is to be confirmed at setup; until it is, p
   story, the Jira integration configured in that TestOps instance). With no matching integration: `not linked: <why>`.
 - Sets and plans: a test plan or a launch scope holding the cases; create, then `assay tm link`.
 - Execution results: `assay tm results --execution <E> --format allure --out <directory>` writes an Allure results
-  directory. Hand its path to the server's upload tool when it has one that takes a path; otherwise per-test status
+  directory (a new or empty one: stale Allure files in it are removed, a directory holding other files is
+  refused). Hand its path to the server's upload tool when it has one that takes a path; otherwise per-test status
   calls. Statuses: blocked and data_issue are `skipped`, `not_run` is `skipped` (renamable through
   `test_management.statuses`).
 - Obsolete: the case's status or tag, when the server has a tool for it.

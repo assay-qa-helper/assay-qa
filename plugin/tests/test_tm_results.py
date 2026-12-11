@@ -199,6 +199,47 @@ def test_allure_includes_unpublished_test(svc, world, tmp_path):
     assert not any(l["name"] == "ALLURE_ID" for l in doc["labels"])
 
 
+def test_allure_replaces_stale_results_in_its_directory(svc, world, tmp_path):
+    """Results and attachments left by an earlier write (another execution) are removed, never uploaded again."""
+    out = tmp_path / "ar"
+    out.mkdir()
+    (out / "0000-stale-result.json").write_text("{}")
+    (out / "0000-stale-1234-attachment.png").write_bytes(b"old")
+    (out / "0000-container.json").write_text("{}")
+    items = results.collect(svc, world["exec"], results.EVIDENCE_DEFAULT, tool="allure-testops")
+    results.write_allure(items, out, 25 * 1024 * 1024)
+    names = {p.name for p in out.iterdir()}
+    assert not names & {"0000-stale-result.json", "0000-stale-1234-attachment.png", "0000-container.json"}
+    assert len([n for n in names if n.endswith("-result.json")]) == 5
+
+
+def test_allure_refuses_a_directory_holding_other_files(svc, world, tmp_path):
+    from assay.errors import Invalid
+
+    out = tmp_path / "mine"
+    out.mkdir()
+    (out / "notes.txt").write_text("keep me")
+    (out / "0000-stale-result.json").write_text("{}")
+    items = results.collect(svc, world["exec"], results.EVIDENCE_DEFAULT, tool="allure-testops")
+    with pytest.raises(Invalid, match="empty"):
+        results.write_allure(items, out, 25 * 1024 * 1024)
+    assert {p.name for p in out.iterdir()} == {"notes.txt", "0000-stale-result.json"}  # nothing touched
+
+
+def test_allure_empties_its_own_directory_under_assay_tmp(svc, world, qa_home):
+    from assay import paths
+
+    out = paths.tmp_dir() / "tm" / "allure-out"
+    (out / "sub").mkdir(parents=True)
+    (out / "sub" / "old.png").write_bytes(b"old")
+    (out / "leftover.txt").write_text("x")
+    items = results.collect(svc, world["exec"], results.EVIDENCE_DEFAULT, tool="allure-testops")
+    results.write_allure(items, out, 25 * 1024 * 1024)
+    names = {p.name for p in out.iterdir()}
+    assert "sub" not in names and "leftover.txt" not in names
+    assert len([n for n in names if n.endswith("-result.json")]) == 5
+
+
 def test_over_limit_evidence_named_in_comment(svc, world, tmp_path):
     _publish(svc, world, "xray-cloud")
     items = results.collect(svc, world["exec"], results.EVIDENCE_DEFAULT)
