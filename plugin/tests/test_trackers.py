@@ -300,6 +300,16 @@ def test_item_line_reads_the_projects_format(svc, fake_tracker_hash_keys):
     assert [str(r["to_id"]) for r in svc.refs_from("session", pr.id) if r["rel"] == "relates_to"] == [str(story.id)]
 
 
+@pytest.mark.parametrize("token", ["ACME-12-foo", "ACME-12)", "ACME-12—title", "ACME-12,"])
+def test_item_line_prefix_matches_like_before(svc, token):
+    svc.create_project("ACME", "Acme", {})
+    story = svc.open_session("ACME", "ACME-12", "A", "analysis")
+    pr = svc.open_session("ACME", "acme/web#7", "pr", "pr", subject_kind="pr")
+    svc.save_artifact("ACME", session=pr.key, kind="pr_check", title="PR check",
+                      body_md=f"## Assay PR check: Ready\n\n**Item:** {token} Share\n", data={"verdict": "Ready"})
+    assert [str(r["to_id"]) for r in svc.refs_from("session", pr.id) if r["rel"] == "relates_to"] == [str(story.id)]
+
+
 def test_item_line_no_linked_item_relates_nothing(svc):
     svc.create_project("ACME", "Acme", {})
     svc.open_session("ACME", "ACME-12", "A", "analysis")

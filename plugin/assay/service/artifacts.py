@@ -193,7 +193,10 @@ class ArtifactsMixin(ServiceBase):
             items = [data["item"], *items]
         if not items and (m := ITEM_LINE_RE.search(body_md)):
             settings = conn.execute("select settings from projects where id = %s", (project_id,)).fetchone()["settings"]
-            if (key := keys_for_settings(settings).parse(m.group(1).rstrip(",;:—"))):
+            fmt, token = keys_for_settings(settings), m.group(1)
+            found = fmt.find(token)
+            key = found[0].key if found and found[0].start == 0 else fmt.parse(token.rstrip(",;:—"))
+            if key:
                 items = [key]
         for item in dict.fromkeys(i.strip() for i in items if isinstance(i, str) and i.strip()):
             story = conn.execute("""select id from sessions where project_id = %s and subject_kind = 'story'
