@@ -107,6 +107,37 @@ def test_errors_never_echo_the_token():
         assert str(status) in str(e.value)
 
 
+def test_sign_in_page_and_redirect_are_refusals():
+    cases = [httpx.Response(203, text="<html>Sign in</html>", headers={"content-type": "text/html"}),
+             httpx.Response(302, headers={"location": "https://spsprodweu.vssps.visualstudio.com/_signin"}),
+             httpx.Response(200, text="<html>Sign in</html>", headers={"content-type": "text/html"})]
+    for resp in cases:
+        api = api_with(lambda r, resp=resp: resp)
+        with pytest.raises(Unavailable) as e:
+            api.get("_apis/projects", need="Project (Read)")
+        assert "Project (Read)" in str(e.value) and TOKEN not in str(e.value)
+        with pytest.raises(Unavailable):
+            list(api.paged("_apis/projects"))
+
+
+def test_bearer_auth_on_paged():
+    seen = []
+
+    def handler(request: httpx.Request):
+        seen.append(request.headers["Authorization"])
+        return httpx.Response(200, json={"value": [{"id": 1}]})
+
+    assert list(api_with(handler, bearer=True).paged("_apis/x")) == [{"id": 1}]
+    assert seen == [f"Bearer {TOKEN}"]
+
+
+def test_401_names_the_need_text():
+    api = api_with(lambda r: httpx.Response(401))
+    with pytest.raises(Unavailable) as e:
+        api.get("_apis/x", need="Code (Read)")
+    assert "(401)" in str(e.value) and "Code (Read)" in str(e.value)
+
+
 def test_unreachable_never_echoes_the_token():
     def handler(request):
         raise httpx.ConnectError("boom", request=request)

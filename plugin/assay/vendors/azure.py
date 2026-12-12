@@ -69,10 +69,11 @@ class AzureAPI:
             raise Unavailable(f"Azure DevOps is unreachable ({type(exc).__name__}) for {method} "
                               f"{urlparse(url).path}") from None
         status = response.status_code
-        if status < 400 or status in allow:
+        if status in allow or (status < 400 and status != 203 and not 300 <= status < 400):
             return response
         path = response.request.url.path
-        if status in (401, 403):
+        # A 203 sign-in page or a 3xx redirect to the sign-in is Azure's usual answer to a bad or expired token.
+        if status in (401, 403) or status == 203 or 300 <= status < 400:
             hint = need or "check the token's scopes"
             raise Unavailable(f"Azure DevOps refused the request ({status}): {hint}")
         if status == 404:
@@ -80,13 +81,23 @@ class AzureAPI:
         raise Unavailable(f"Azure DevOps returned HTTP {status} for {method} {path}")
 
     def get(self, path: str, api: str = "default", need: str | None = None, **params) -> dict:
-        return self._send("GET", path, api=api, need=need, params=params).json()
+        return self._json(self._send("GET", path, api=api, need=need, params=params), need)
+
+    @staticmethod
+    def _json(response: httpx.Response, need: str | None) -> dict:
+        try:
+            body = response.json()
+        except ValueError:
+            # A 200 HTML page (the sign-in page) instead of JSON.
+            hint = need or "check the token's scopes"
+            raise Unavailable(f"Azure DevOps refused the request ({response.status_code}): {hint}") from None
+        return body
 
     def paged(self, path: str, api: str = "default", need: str | None = None, **params) -> Iterator[dict]:
         params = dict(params)
         while True:
             response = self._send("GET", path, api=api, need=need, params=params)
-            yield from response.json().get("value") or []
+            yield from self._json(response, need).get("value") or []
             token = response.headers.get("x-ms-continuationtoken")
             if not token:
                 return
