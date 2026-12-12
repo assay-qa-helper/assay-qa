@@ -245,3 +245,11 @@ def test_refused_token_is_unavailable_without_the_token():
     with pytest.raises(Unavailable) as err:
         host({("GET", PR): httpx.Response(401)}).pull_request("P/r", 12)
     assert TOKEN not in str(err.value)
+
+
+def test_missing_url_names_the_real_settings():
+    with pytest.raises(Invalid) as caught:
+        AzureReposHost(TOKEN, api=None).pull_request("P/r", 12)
+    message = caught.value.message
+    assert "tracker.base_url" in message and "code_hosts.azure.base_url" in message and "--host-url" in message
+    assert "code.api" not in message and "--azure-url" not in message

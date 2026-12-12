@@ -114,8 +114,12 @@ class AzureDiscussion:
         self._names: dict[str, str] = {}  # identity id -> uniqueName, as seen on the comments
 
     @staticmethod
-    def _bot(unique: str) -> bool:
-        return bool(_AZURE_BUILD_SERVICE.search(unique)) or "[bot]" in unique.lower()
+    def _bot(unique: str, descriptor: str = "") -> bool:
+        """A Build Service identity (uniqueName `Build\\<guid>` or `... Build Service (org)`, or a `svc.` descriptor),
+        or a name ending in `[bot]`, as on GitHub."""
+        low = unique.lower()
+        return (bool(_AZURE_BUILD_SERVICE.search(unique)) or low.startswith("build\\") or low.endswith("[bot]")
+                or descriptor.lower().startswith("svc."))
 
     def comments(self, pr: int) -> list[dict]:
         out = []
@@ -135,7 +139,8 @@ class AzureDiscussion:
                     self._names[str(author["id"])] = unique
                 cid = f"{tid}.{c.get('id')}"
                 parent = c.get("parentCommentId")
-                user = {"login": unique or None, "type": "Bot" if self._bot(unique) else "User"}
+                bot = self._bot(unique, str(author.get("descriptor") or ""))
+                user = {"login": unique or None, "type": "Bot" if bot else "User"}
                 raw = {"id": cid, "node_id": f"azure:{cid}", "user": user, "created_at": c.get("publishedDate"),
                        "updated_at": c.get("lastUpdatedDate") or c.get("publishedDate"),
                        "html_url": self.client.url(pr, tid), "path": path, "line": line,

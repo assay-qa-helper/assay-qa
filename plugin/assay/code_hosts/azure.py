@@ -79,7 +79,8 @@ class AzureReposHost:
 
     def _http(self) -> AzureAPI:
         if not self.api:
-            raise Invalid("Azure Repos needs the organization or collection URL (code.api or --azure-url)")
+            raise Invalid("Azure Repos needs the organization or collection URL: set tracker.base_url (an Azure Boards "
+                          "tracker) or code_hosts.azure.base_url, or pass --host-url")
         if self._client is None:
             self._client = AzureAPI(self.api, self.token or "", bearer=self.bearer, transport=self.transport)
         return self._client

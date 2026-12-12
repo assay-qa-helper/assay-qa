@@ -69,6 +69,17 @@ def test_azure_discussion_skips_system_and_build_service():
     assert TOKEN not in pr_discussion.render(result)
 
 
+def test_azure_build_identities_by_unique_name_or_descriptor_are_bots():
+    build = comment(1, "Build\\0b7c1f2e-1111-4222-8333-444455556666", "automated", display="x")
+    svc = comment(1, "someone", "automated too")
+    svc["author"]["descriptor"] = "svc.YmFzZTY0"
+    threads = [{"id": 1, "comments": [build]}, {"id": 2, "comments": [svc]},
+               {"id": 3, "comments": [comment(1, "[bot] fan", "a person whose name starts with [bot]")]},
+               {"id": 4, "comments": [comment(1, "dependabot[bot]", "bump")]}]
+    result = pr_discussion.collect(source(threads), 12)
+    assert [(c["id"], c["author"]) for c in result["comments"]] == [("3.1", "[bot] fan")]
+
+
 def test_azure_previous_review_is_the_build_service_marker_thread():
     marker = f"Assay verdict\n{ci.COMMENT_MARKER}"
     threads = [{"id": 9, "comments": [comment(1, "Fabrikam Build Service (acme)", marker, author_id="bs")]},
