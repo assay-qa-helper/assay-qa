@@ -6,7 +6,7 @@ ROOT = Path(__file__).parents[2]
 DIR = ROOT / "ci-templates/azure-pipelines"
 PIPELINE = DIR / "assay-pr-check.yml"
 STEPS = DIR / "steps.yml"
-README = ROOT / "README.md"
+README = ROOT / "docs/pr-check.md"
 
 RUNNER_ARGS = (
     "--host azure",
@@ -49,7 +49,7 @@ def test_secrets_are_mapped_explicitly():
     env = runner_step(pipeline_steps())["env"]
     assert env["SYSTEM_ACCESSTOKEN"] == "$(System.AccessToken)"
     assert env["ANTHROPIC_API_KEY"] == "$(ANTHROPIC_API_KEY)"
-    for name in ("ASSAY_DATABASE_URL", "ASSAY_ON_REPLY", "ASSAY_ACCEPT_FROM",
+    for name in ("ASSAY_DATABASE_URL", "ASSAY_ON_REPLY", "ASSAY_ACCEPT_FROM", "ASSAY_DISCUSSION_AUTHORS",
                  "CLAUDE_PLUGIN_OPTION_TRACKER", "CLAUDE_PLUGIN_OPTION_TRACKER_ACCESS",
                  "CLAUDE_PLUGIN_OPTION_TRACKER_URL", "CLAUDE_PLUGIN_OPTION_TRACKER_TOKEN",
                  "CLAUDE_PLUGIN_OPTION_TRACKER_PROJECT", "CLAUDE_PLUGIN_OPTION_PROJECT_KEY"):
@@ -85,7 +85,7 @@ def test_never_fails_the_pipeline():
     for steps in (pipeline_steps(), template_steps()):
         assert runner_step(steps)["continueOnError"] is True
         publish = next(s for s in steps if s.get("task", "").startswith("PublishPipelineArtifact@1"))
-        assert publish["condition"] == "always()"
+        assert publish["condition"] == "and(always(), eq(variables['ASSAY_OUT_READY'], 'true'))"
         assert publish["continueOnError"] is True
         assert publish["inputs"]["artifact"] == "assay-pr-check"
         assert publish["inputs"]["targetPath"] == "$(Build.ArtifactStagingDirectory)/assay"
@@ -97,6 +97,8 @@ def test_never_fails_the_pipeline():
 def test_skips_forks_and_missing_key():
     guide = next(s for s in pipeline_steps() if "ASSAY_SKIP" in s.get("pwsh", ""))["pwsh"]
     assert "System.PullRequest.IsFork" in guide
+    assert "Build.Reason" in guide and "PullRequest" in guide
+    assert "ASSAY_OUT_READY" in runner_step(pipeline_steps())["pwsh"]
     assert "ANTHROPIC_API_KEY" in guide
     assert "##vso[task.logissue type=warning]" in guide
     assert "##vso[task.setvariable variable=ASSAY_SKIP]true" in guide

@@ -59,34 +59,8 @@ Answer the install questions (your tracker, browser driver, test environments), 
 
 ## Azure Pipelines PR check
 
-For Azure Repos, copy [`ci-templates/azure-pipelines/assay-pr-check.yml`](ci-templates/azure-pipelines/assay-pr-check.yml)
-into your repository and create a pipeline from it. It runs the same PR check as the GitHub Action and posts the
-verdict as a pull request comment.
-
-**Variables** (pipeline variables; mark the secrets as secret, and map them in `env:` as the template does):
-
-| Variable | Needed | Notes |
-|---|---|---|
-| `ANTHROPIC_API_KEY` | yes, secret | without it the check is skipped with a warning |
-| `ASSAY_TRACKER`, `ASSAY_TRACKER_ACCESS`, `ASSAY_TRACKER_URL`, `ASSAY_TRACKER_PROJECT`, `ASSAY_PROJECT_KEY` | for story context | your tracker settings |
-| `ASSAY_TRACKER_TOKEN` | secret | the tracker token |
-| `ASSAY_DATABASE_URL` | optional, secret | the team's shared knowledge database |
-| `ASSAY_ON_REPLY`, `ASSAY_ACCEPT_FROM` | optional | how replies in the thread count, as in the GitHub Action |
-| `ASSAY_REF` | optional | the Assay branch or tag; set in the file, default `main` |
-
-**Trigger.** Azure Repos ignores `pr:` triggers. A project admin adds a Build validation branch policy on the
-target branch (Repos, Branches, Branch policies) that runs this pipeline. Draft pull requests do not trigger it.
-
-**Permissions.** Grant `<Project> Build Service (<org>)` (or `Project Collection Build Service (<org>)` when "Limit
-job authorization scope" is off) the "Contribute to pull requests" permission on the repository and the
-"View work items" permission on the area.
-
-**Your own pipeline.** To keep your own pipeline, declare this repository under `resources.repositories` and use
-[`steps.yml`](ci-templates/azure-pipelines/steps.yml) as `template: ci-templates/azure-pipelines/steps.yml@assay`.
-`type: github` needs a GitHub service connection in your project; the exact block is in the template's comments.
-
-The Assay steps never fail the pipeline: they run with `continueOnError`, and the output is published as the
-`assay-pr-check` artifact.
+On Azure Repos, copy [`ci-templates/azure-pipelines/assay-pr-check.yml`](ci-templates/azure-pipelines/assay-pr-check.yml)
+and create a pipeline from it. Setup, variables and permissions: [PR check in CI](docs/pr-check.md#azure-pipelines-pr-check).
 
 ## Read more
 

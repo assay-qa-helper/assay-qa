@@ -221,4 +221,41 @@ Notes:
 - The action sets up Python and Node, which changes `PATH` for the later steps of the same job.
 - Cost in the first measurement: about $1 and 2 minutes per run.
 
+## Azure Pipelines PR check
+
+For Azure Repos, copy [`ci-templates/azure-pipelines/assay-pr-check.yml`](../ci-templates/azure-pipelines/assay-pr-check.yml)
+into your repository and create a pipeline from it. It runs the same PR check as the GitHub Action and posts the
+verdict as a pull request comment.
+
+**Variables** (pipeline variables; mark the secrets as secret, and map them in `env:` as the template does):
+
+| Variable | Needed | Notes |
+|---|---|---|
+| `ANTHROPIC_API_KEY` | yes, secret | without it the check is skipped with a warning |
+| `ASSAY_TRACKER`, `ASSAY_TRACKER_ACCESS`, `ASSAY_TRACKER_URL`, `ASSAY_TRACKER_PROJECT`, `ASSAY_PROJECT_KEY` | for story context | your tracker settings |
+| `ASSAY_TRACKER_TOKEN` | secret | the tracker token |
+| `ASSAY_DATABASE_URL` | optional, secret | the team's shared knowledge database |
+| `ASSAY_ON_REPLY`, `ASSAY_ACCEPT_FROM`, `ASSAY_DISCUSSION_AUTHORS` | optional | how replies in the thread count, as in the GitHub Action |
+
+`ASSAY_REF` (the Assay branch or tag, default `main`) is defined in the pipeline file itself: you copied the file,
+so edit it there.
+
+**Trigger.** Azure Repos ignores `pr:` triggers. A project admin adds a Build validation branch policy on the
+target branch (Repos, Branches, Branch policies) that runs this pipeline. Draft pull requests do not trigger it.
+Pull requests from forks and runs that are not pull request builds (a manual queue) are skipped with a warning.
+
+**Permissions.** Grant `<Project> Build Service (<org>)` (or `Project Collection Build Service (<org>)` when "Limit
+job authorization scope" is off) the "Contribute to pull requests" permission on the repository and the
+"View work items" permission on the area.
+
+**Replies.** `--authors collaborators` hides no one on Azure Repos: every commenter already has access to the
+project, so every reply is read.
+
+**Your own pipeline.** To keep your own pipeline, declare this repository under `resources.repositories` and use
+[`steps.yml`](../ci-templates/azure-pipelines/steps.yml) as `template: ci-templates/azure-pipelines/steps.yml@assay`.
+`type: github` needs a GitHub service connection in your project; the exact block is in the template's comments.
+
+The Assay steps never fail the pipeline: they run with `continueOnError`, and the output is published as the
+`assay-pr-check` artifact.
+
 Next: [Integrations](integrations.md) · [Your data](your-data.md)

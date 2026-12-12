@@ -43,6 +43,8 @@ jobs:
           $why = ''
           if ([string]::IsNullOrWhiteSpace($env:ANTHROPIC_API_KEY) -or $env:ANTHROPIC_API_KEY.StartsWith('$' + '(')) {
             $why = 'ANTHROPIC_API_KEY is not set'
+          } elseif ('$(Build.Reason)' -ne 'PullRequest') {
+            $why = 'this is not a pull request run'
           } elseif ('$(System.PullRequest.IsFork)' -eq 'True') {
             $why = 'the pull request comes from a fork'
           }
@@ -72,6 +74,8 @@ jobs:
           foreach ($e in Get-ChildItem env: | Where-Object { $_.Value -like ('$' + '(*)') }) {
             Remove-Item "env:$($e.Name)"
           }
+          New-Item -ItemType Directory -Force -Path $(Build.ArtifactStagingDirectory)/assay | Out-Null
+          Write-Host "##vso[task.setvariable variable=ASSAY_OUT_READY]true"
           git clone --depth 1 --branch $(ASSAY_REF) https://github.com/assay-qa-helper/assay-qa $(Agent.TempDirectory)/assay
           python -P $(Agent.TempDirectory)/assay/plugin/assay/ci_runner.py all `
             --assay-src $(Agent.TempDirectory)/assay/plugin `
@@ -98,10 +102,11 @@ jobs:
           CLAUDE_PLUGIN_OPTION_PROJECT_KEY: $(ASSAY_PROJECT_KEY)
           ASSAY_ON_REPLY: $(ASSAY_ON_REPLY)
           ASSAY_ACCEPT_FROM: $(ASSAY_ACCEPT_FROM)
+          ASSAY_DISCUSSION_AUTHORS: $(ASSAY_DISCUSSION_AUTHORS)
 
       - task: PublishPipelineArtifact@1
         displayName: Publish Assay output
-        condition: always()
+        condition: and(always(), eq(variables['ASSAY_OUT_READY'], 'true'))
         continueOnError: true
         inputs:
           targetPath: $(Build.ArtifactStagingDirectory)/assay
