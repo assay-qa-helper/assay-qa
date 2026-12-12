@@ -194,9 +194,23 @@ def jira_project(local, monkeypatch):
                         dataclasses.replace(code_hosts.get("azure"), make=CapturingHost))
     for var in ("SYSTEM_ACCESSTOKEN", "ASSAY_AZURE_TOKEN"):
         monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("ASSAY_CI", "1")  # the runner sets it
     ci.state_file().parent.mkdir(parents=True, exist_ok=True)
     ci.state_file().write_text(json.dumps(run_state()))
     return local
+
+
+def test_outside_ci_a_leftover_run_state_is_not_used(run_cli, jira_project, monkeypatch):
+    from assay.cli import story
+
+    monkeypatch.delenv("ASSAY_CI", raising=False)
+    monkeypatch.setenv("SYSTEM_ACCESSTOKEN", TOKEN)
+    CapturingHost.made = {}
+    out = run_cli("pr", "view", "--host", "azure", "--repo", REPO, "--number", 5, ok=False)
+    assert "set the Azure DevOps organization URL" in out["error"]["message"]
+    assert CapturingHost.made == {}
+    settings = jira_project.get_project("ACME").settings
+    assert story._other_hosts("ACME", settings, {"web": {"remote": REPO, "host": "azure"}}) == {}
 
 
 def test_pr_view_with_a_jira_tracker_uses_the_runs_host_url_and_bearer(run_cli, jira_project, monkeypatch):

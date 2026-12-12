@@ -143,8 +143,12 @@ def host_token(host: str, env: Mapping[str, str]) -> tuple[str | None, bool]:
 def with_run_host(name: str, conn: dict | None, env: Mapping[str, str] | None = None) -> dict:
     """A non-GitHub host's `make()` arguments with this CI run's fallbacks: the state's `host_url` when the settings
     give no URL (the run's host is `name`), and the host token from the environment (SYSTEM_ACCESSTOKEN with Bearer,
-    ASSAY_AZURE_TOKEN with Basic) when no alias secret was found. What the settings give is kept."""
+    ASSAY_AZURE_TOKEN with Basic) when no alias secret was found. What the settings give is kept. Only inside CI
+    (ASSAY_CI=1, set by the runner): on a laptop a leftover state file is never used."""
+    env = os.environ if env is None else env
     conn = dict(conn or {})
+    if env.get("ASSAY_CI") != "1":
+        return conn
     if not conn.get("api"):
         try:
             state = json.loads(state_file().read_text(encoding="utf-8"))
@@ -153,7 +157,7 @@ def with_run_host(name: str, conn: dict | None, env: Mapping[str, str] | None = 
         if isinstance(state, dict) and state.get("host") == name and state.get("host_url"):
             conn["api"] = state["host_url"]
     if conn.get("api") and not conn.get("token"):
-        token, bearer = host_token(name, os.environ if env is None else env)
+        token, bearer = host_token(name, env)
         if token:
             conn.update(token=token, bearer=bearer)
     return conn
