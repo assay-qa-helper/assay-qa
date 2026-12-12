@@ -189,15 +189,17 @@ def _active_format():
         return _SHIM
 
 
-def _rule_tracker_type(backend_factory: Callable[[], Any], svc_box: list) -> tuple[str | None, str | None]:
-    """The active project's tracker type for rules scoped to trackers, and why the call must be refused (or None).
+def _rule_tracker_type(backend_factory: Callable[[], Any], svc_box: list,
+                       bound_project: str | None = None) -> tuple[str | None, str | None]:
+    """The tracker type, for rules scoped to trackers, of the project a subagent is bound to (`bound_project`) or else
+    of the active project, and why the call must be refused (or None).
     The remembered type is used when there is one; otherwise the project is read from the database (the backend is
     kept in svc_box for the gate check) and remembered. A database that cannot answer refuses: a tracker-scoped rule
     never fails open. Without an active project there is nothing to gate."""
     try:
         from assay import config
 
-        project = config.load().get("active_project")
+        project = bound_project or config.load().get("active_project")
     except Exception as exc:  # noqa: BLE001
         return None, SETUP_MSG.format(reason=getattr(exc, "message", None) or str(exc) or type(exc).__name__)
     if not project:
@@ -574,7 +576,8 @@ def pre_tool_use(payload: dict, policy: dict, backend_factory: Callable[[], Any]
 
     def ttype() -> str | None:
         if not ttype_cache:
-            ttype_cache.append(_rule_tracker_type(backend_factory, svc_box))
+            bound = (context or {}).get("project") if profile != "main" else None
+            ttype_cache.append(_rule_tracker_type(backend_factory, svc_box, str(bound) if bound else None))
         return ttype_cache[0][0]
 
     applicable = []

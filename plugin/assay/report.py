@@ -208,16 +208,29 @@ class _Builder:
 
 
 def _project_for_story(svc, story_key: str) -> str:
-    prefix = story_key.rsplit("-", 1)[0]
-    try:
-        return svc.get_project(prefix).key
-    except NotFound:
-        from assay import config
+    from assay import config
+    from assay.trackers.keys import JiraStyleKeys
 
-        active = config.load().get("active_project")
-        if not active:
-            raise Invalid(f"no project for story {story_key}; set the active project (assay project use KEY)")
-        return active
+    prefix = story_key.rsplit("-", 1)[0]
+    if JiraStyleKeys("").at_start(story_key) == story_key:
+        try:
+            return svc.get_project(prefix).key
+        except NotFound:
+            pass
+    else:  # not a PROJ-123 key (an Azure work item id): the story's session knows its project
+        try:
+            return svc.get_session(story_key, kind="story").project_key
+        except (NotFound, Invalid):
+            pass
+        if "-" in story_key:  # an unusual Jira-style key keeps its old reading
+            try:
+                return svc.get_project(prefix).key
+            except NotFound:
+                pass
+    active = config.load().get("active_project")
+    if not active:
+        raise Invalid(f"no project for story {story_key}; set the active project (assay project use KEY)")
+    return active
 
 
 def build(svc, scope: str, key: str) -> Path:
