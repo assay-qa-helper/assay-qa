@@ -1113,3 +1113,66 @@ def test_subagents_cannot_run_the_peekaboo_cli():
         assert not decide(bash(cmd, **who)).allow, cmd
         assert decide(bash(cmd)).allow, cmd
     assert decide(bash("assay browser open --session s-notes --env dev1 --app notes", **who)).allow
+
+
+WINDOWS_CORE = ["windows_list_windows", "windows_snapshot", "windows_click", "windows_type", "windows_fill",
+                "windows_get_text", "windows_send_keys", "windows_focus", "windows_screenshot", "windows_batch",
+                "windows_wait_for"]
+WINDOWS_RISKY = ["windows_launch", "windows_close"]
+
+
+def _win(name, server="flaui", **who):
+    return {"tool_name": f"mcp__{server}__{name}", "tool_input": {"handle": "w1"}, **who}
+
+
+def test_main_session_unaffected_by_windows_gates():
+    for name in WINDOWS_CORE + WINDOWS_RISKY:
+        assert decide(_win(name)).allow, name
+
+
+def test_windows_tools_denied_for_reviewer_analyst_designer():
+    for i, (agent, atype, ok) in enumerate([
+            ("test-executor", "assay:test-executor", True), ("explorer", "assay:explorer", True),
+            ("tech-analyst", "assay:tech-analyst", False), ("test-reviewer", "assay:test-reviewer", False),
+            ("analyst", "assay:feature-analyst", False), ("designer", "assay:test-designer", False)]):
+        who = {"agent_id": f"wn{i}", "agent_type": atype}
+        _bound(who["agent_id"], agent)
+        for name in WINDOWS_CORE:
+            assert decide(_win(name, **who)).allow is ok, (agent, name)
+    assert not decide(_win("windows_snapshot", **SUB)).allow
+
+
+def test_windows_snapshot_fill_allowed_for_executor_explorer_under_any_server_name():
+    who = {"agent_id": "wa1", "agent_type": "assay:test-executor"}
+    _bound(who["agent_id"], "test-executor")
+    for server in ("flaui", "winpilot", "plugin_x_desk"):
+        for name in ("windows_snapshot", "windows_fill"):
+            assert decide(_win(name, server=server, **who)).allow, (server, name)
+
+
+def test_windows_launch_close_denied_for_executor():
+    for i, (agent, atype) in enumerate([("test-executor", "assay:test-executor"), ("explorer", "assay:explorer")]):
+        who = {"agent_id": f"wl{i}", "agent_type": atype}
+        _bound(who["agent_id"], agent)
+        for name in WINDOWS_RISKY:
+            for server in ("flaui", "winpilot"):
+                assert not decide(_win(name, server=server, **who)).allow, (agent, server, name)
+
+
+def test_bash_flaui_denied_for_subagents():
+    who = {"agent_id": "wb1", "agent_type": "assay:test-executor"}
+    _bound(who["agent_id"], "test-executor")
+    for cmd in ["C:/tools/FlaUI.Mcp.exe", "winpilot-mcp.exe --stdio", "dotnet run --project C:/src/FlaUI-MCP"]:
+        assert not decide(bash(cmd, **who)).allow, cmd
+        assert decide(bash(cmd)).allow, cmd
+
+
+def test_powershell_uia_denied_for_subagents():
+    who = {"agent_id": "wp1", "agent_type": "assay:explorer"}
+    _bound(who["agent_id"], "explorer")
+    for cmd in ['powershell -Command "Add-Type -AssemblyName UIAutomationClient"',
+                "pwsh -c '[System.Windows.Forms.SendKeys]::SendWait(\"x\")'",
+                'powershell.exe -NoProfile -Command "$w.SetForegroundWindow()"']:
+        assert not decide(bash(cmd, **who)).allow, cmd
+        assert decide(bash(cmd)).allow, cmd
+    assert decide(bash("powershell -Command Get-Date", **who)).allow

@@ -49,6 +49,8 @@ tool_groups:
   # Peekaboo (native macOS apps) under whatever name its MCP server was added; the executor and explorer only.
   desktop:
     - mcp__*peekaboo*__*
+    # FlaUI-MCP / WinPilot.Mcp (native Windows apps) under any server name: their tools are all windows_*.
+    - mcp__*__windows_*
   # Never for helper agents: it plans on its own, drives a browser outside Assay, sends screenshots to an AI provider,
   # reads or writes the clipboard, moves windows between Spaces, launches or quits any app (assay browser open/close
   # does that for the app under test), moves or closes any window, or works the Dock. A deny list: a tool a later
@@ -63,6 +65,9 @@ tool_groups:
     - mcp__*peekaboo*__app
     - mcp__*peekaboo*__window
     - mcp__*peekaboo*__dock
+    # Windows driver: launching or closing any app or window (assay browser open/close does that for the app).
+    - mcp__*__windows_launch
+    - mcp__*__windows_close
   real_browser:
     - mcp__claude-in-chrome__*
     - mcp__computer-use__*
@@ -129,6 +134,9 @@ profiles:
       - '\b(ba|z|k|da)?sh\s+-c\b'
       - '(^|[\s;&|(`])eval\s'
       - '\bosascript\b'
+      # The Windows driver's own servers, and PowerShell UI Automation or synthetic keys (best effort, as above).
+      - '(?i)flaui|winpilot'
+      - '(?i)\b(powershell|pwsh)(\.exe)?\b[^|;&\n]*(UIAutomation|SendKeys|SendWait|SetForegroundWindow)'
       - 'python[0-9.]*\s+(-c\b|-\s|-$|<<)'
       - '\bpsql\b'
       - 'active-agent\.json'
