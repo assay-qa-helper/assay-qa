@@ -98,7 +98,7 @@ _AZ_AT_START_RE = re.compile(r"(?:AB)?#(\d{1,9})(?!\w)", re.I)
 _AZ_PARSE_RE = re.compile(r"(?:AB#|#)?(\d{1,9})", re.I)
 _AZ_BARE_RE = re.compile(r"(?:(?:story|item|bug|work item|analy[sz]e|groom|test|review)\s+#?)?(\d{1,9})", re.I)
 _AZ_WORKITEM_RE = re.compile(r"/_workitems/edit/(\d+)(?=[/?#]|$)")
-_AZ_CLI_RE = re.compile(r"\baz\s+boards\s+work-item\s+(?:update|show|delete)\b[^|;&\n]*?\s--id(?:=|\s+)(\d{1,9})\b")
+_AZ_CLI_RE = re.compile(r"\baz\s+boards\s+work-item\s+(?:update|show|delete)\b[^|;&\n]*?\s--id(?:=|\s+)[\"']?(\d{1,9})\b")
 _URL_RE = re.compile(r"https?://[^\s<>\"')\]]+")
 
 

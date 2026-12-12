@@ -61,7 +61,8 @@ def normalise_key(project: Project, raw: str, ctx: KeyContext | None = None) -> 
     if key is None and getattr(ttype.keys, "passthrough_unparsed", False):
         return raw
     if key is None:
-        raise Invalid(f"{raw!r} is not a {ttype.label} issue key (expected {example})")
+        hint = f" (expected {example})" if ttype.name == "azure" else ""  # other trackers keep main's wording
+        raise Invalid(f"{raw!r} is not a {ttype.label} issue key{hint}")
     return key
 
 

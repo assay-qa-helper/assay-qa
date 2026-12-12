@@ -46,3 +46,10 @@ def test_cli_key():
     assert K.cli_key("az boards work-item update --id 4521 --state Done") == "4521"
     assert K.cli_key("az boards work-item update --id=77") == "77"
     assert K.cli_key("az boards query --wiql x") is None
+
+
+def test_cli_key_reads_quoted_ids():
+    assert K.cli_key('az boards work-item update --id "4521" --state Done') == "4521"
+    assert K.cli_key("az boards work-item update --id '4521'") == "4521"
+    assert K.cli_key("az boards work-item update --id='77'") == "77"
+    assert K.cli_key('az boards work-item show --id="9"') == "9"

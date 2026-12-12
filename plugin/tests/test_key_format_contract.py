@@ -56,6 +56,15 @@ def test_normalise_key_explains_the_shape():
     assert connectors.normalise_key(p, " AB#7 ") == "7"
 
 
+def test_unparsed_key_message_is_unchanged_outside_azure(qa_home, fake_tracker_hash_keys):
+    p = types.SimpleNamespace(key="ACME", settings={"tracker": {"type": "faketr"}})
+    with pytest.raises(Invalid) as exc:
+        connectors.normalise_key(p, "garbage")
+    assert str(exc.value) == "'garbage' is not a Fake issue key"
+    j = types.SimpleNamespace(key="ACME", settings={"tracker": {"type": "jira", "base_url": "https://x"}})
+    assert connectors.normalise_key(j, "#12") == "#12"  # Jira passes unparsed text through, no error
+
+
 def test_normalise_key_wraps_a_raising_format():
     class Boom:
         def parse(self, raw, ctx=None):
