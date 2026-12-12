@@ -176,11 +176,13 @@ def _driver_available(driver):
 
         return peekaboo.available()
     if driver in ("cli", "cdp"):  # cdp: desktop apps through playwright-cli
-        exe = shutil.which("playwright-cli")
+        from assay import procs
+
+        exe = procs.cli("playwright-cli")
         if not exe:
             return False
         try:
-            return subprocess.run([exe, "--version"], capture_output=True, timeout=20).returncode == 0
+            return subprocess.run([*exe, "--version"], capture_output=True, timeout=20).returncode == 0
         except (OSError, subprocess.SubprocessError):
             return False
     if driver == "mcp":
@@ -231,13 +233,27 @@ def reuse(args):
     return plugin_config.reuse("keep" if args.keep else "replace", os.environ, backend)
 
 
+def _local_db(cfg: dict) -> bool:
+    return not cfg.get("database_url")
+
+
+def _platform() -> str:
+    return {"darwin": "macos", "win32": "windows"}.get(sys.platform, "linux")
+
+
 @command("setup", "check", help="Report what is set up and what is missing")
 def check(args):
+    import platform
+
     cfg = config.load()
-    out = {"python": sys.version.split()[0], "venv": paths.venv_dir().is_dir(), "database": "ok",
-           "project": cfg.get("active_project"), "tracker": "not_configured",
+    out = {"python": sys.version.split()[0], "platform": _platform(), "venv": paths.venv_dir().is_dir(),
+           "database": "ok", "project": cfg.get("active_project"), "tracker": "not_configured",
            "browser_driver": cfg.get("browser_driver"), "driver_available": False, "hints": []}
     hints = out["hints"]
+    if out["platform"] == "windows" and platform.machine().upper() in ("ARM64", "AARCH64") \
+            and _local_db(cfg):
+        hints.append("Assay's Python is ARM64; the local database needs x64 Python 3.12 (run /assay:setup again, "
+                     "or set database_url to another Postgres)")
     try:
         svc = backend()
     except QAError as exc:

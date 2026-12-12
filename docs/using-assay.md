@@ -3,6 +3,9 @@
 You talk to Assay in Claude Code, in plain language, usually with a story key. Every decision — knowledge, tests,
 bugs, tracker writes, PR comments — waits for your yes.
 
+Assay runs in Claude Code on macOS, Linux and Windows. On Windows, Claude Code needs Git for Windows, and Assay
+installs its own x64 Python 3.12 on the first start (see the setup skill's Windows section).
+
 ## Stories
 
 - "analyse ACME-12", "groom ACME-12" — reads the story, checks it against what Assay knows, lists ambiguities and

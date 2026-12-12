@@ -137,6 +137,16 @@ settings already saved (see step 0).
    thinking effort the same way, and the value `none` removes an override. If the account may not
    use a model, Claude Code or Assay falls back to an allowed one.
 
+## Windows
+
+Assay runs in Claude Code on Windows too. Claude Code there needs **Git for Windows**: its Bash tool and Assay's
+hooks run in Git Bash. For the Playwright CLI driver install **Node.js** (then `npm install -g
+@playwright/cli@latest`). The first start, or `/assay:setup`, installs an **x64 Python 3.12** for Assay through uv
+(the local database ships only for that Python; Windows on ARM runs it under emulation), so nothing else is needed.
+If `assay setup check` says Assay's Python is ARM64, run `/assay:setup` again, or point Assay at another Postgres
+with `database_url`. Files under `~/.assay` are protected by the user profile's permissions there (Windows has no
+`chmod 600`).
+
 ## Moving to a shared database
 
 Only when the user wants to move from the local database to a shared PostgreSQL. These commands are for the main
