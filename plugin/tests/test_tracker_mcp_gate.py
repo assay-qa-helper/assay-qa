@@ -206,6 +206,33 @@ def test_microsofts_server_under_any_name_is_recognised_by_its_args(azure, svc, 
     assert decide({"tool_name": "mcp__ado__wit_work_item", "tool_input": {"id": 4521}}, svc).allow
 
 
+def test_the_mcp_server_list_is_parsed_once_per_file_change(tmp_path, monkeypatch):
+    """M10: ~/.claude.json is parsed at most once per change ((path, mtime_ns, size)), not on every MCP call."""
+    import os
+
+    home = tmp_path / "home"
+    home.mkdir()
+    claude = home / ".claude.json"
+    claude.write_text(json.dumps({"mcpServers": {"aaa": {"url": "https://a.test"}}}))
+    monkeypatch.setattr(Path, "home", lambda: home)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(plugin_config, "_mcp_servers", REAL_MCP_SERVERS)
+    parsed = []
+    real_parse = plugin_config._parse_json_file
+    monkeypatch.setattr(plugin_config, "_parse_json_file", lambda f: parsed.append(f.name) or real_parse(f))
+    for _ in range(3):
+        assert plugin_config._mcp_servers() == [("aaa", "https://a.test")]
+    assert parsed == [".claude.json"]
+    # same size, newer mtime: read again
+    claude.write_text(json.dumps({"mcpServers": {"bbb": {"url": "https://b.test"}}}))
+    st = claude.stat()
+    os.utime(claude, ns=(st.st_atime_ns, st.st_mtime_ns + 5_000_000_000))
+    assert plugin_config._mcp_servers() == [("bbb", "https://b.test")]
+    assert parsed == [".claude.json", ".claude.json"]
+    claude.unlink()
+    assert plugin_config._mcp_servers() == []
+
+
 def test_a_tool_without_key_args_falls_back_to_the_walk(azure):
     found = integrations.tracker_classify(SERVER + "wit_some_new_tool", {"workItemId": 4521, "text": "see #77"},
                                           "azure")
@@ -258,6 +285,22 @@ def test_subagent_bound_to_an_azure_project_is_denied_while_jira_is_active(qa_ho
     assert not d.allow and LABEL_DENY in d.message
 
 
+def test_subagent_bound_to_a_jira_project_is_denied_azure_server_writes(qa_home, svc, project):
+    """M1: a recognised tracker server's writes are denied to every subagent, whatever its project's tracker."""
+    config.set_value("active_project", "ACME")
+    active.remember("ACME", "jira")
+    agent_bindings.write("agent-j", {"agent_run_id": "r1", "agent": "explorer", "item": "ACME-12", "mode": "story",
+                                     "project": "ACME"})
+    bound = {"agent_id": "agent-j"}
+    d = decide({**mcp("wit_work_item_write", action="update", id=4521), **bound})
+    assert not d.allow and LABEL_DENY in d.message
+    d = decide({**mcp("wit_work_item_write", action="update", id=4521), **SUB})
+    assert not d.allow and LABEL_DENY in d.message
+    assert decide({**mcp("wit_work_item", id=4521), **bound}).allow
+    # main in a Jira project is not decided by the Azure map
+    assert decide(mcp("wit_work_item_write", action="update", id=4521), svc).allow
+
+
 JIRA_CALLS = [
     {"tool_name": "mcp__atlassian__createJiraIssue", "tool_input": {"projectKey": "ACME", "summary": "x"}},
     {"tool_name": "mcp__atlassian__editJiraIssue", "tool_input": {"issueIdOrKey": "ACME-12", "fields": {}}},
@@ -270,17 +313,22 @@ JIRA_CALLS = [
 
 @pytest.mark.parametrize("tracker", ["jira", "youtrack"])
 def test_jira_project_unchanged(qa_home, svc, project, monkeypatch, tracker):
-    """In a Jira or YouTrack project the new path never decides: every call is decided as with no tracker map."""
+    """In a Jira or YouTrack project the new path never decides in main, nor for a subagent's Jira or YouTrack calls:
+    those are decided as with no tracker map. (M1: a subagent's Azure-server writes are denied whatever the project's
+    tracker, see test_subagent_bound_to_a_jira_project_is_denied_azure_server_writes.)"""
     config.set_value("active_project", "ACME")
     active.remember("ACME", tracker)
     svc.open_session("ACME", "ACME-12", "A", "analysis")
-    payloads = JIRA_CALLS + [{**p, **SUB} for p in JIRA_CALLS]
+    tracker_calls = [p for p in JIRA_CALLS if not p["tool_name"].startswith(SERVER)]
+    payloads = JIRA_CALLS + [{**p, **SUB} for p in tracker_calls]
     with_gate = [decide(p, svc) for p in payloads]
+    azure_sub = [decide({**p, **SUB}, svc) for p in JIRA_CALLS if p["tool_name"].startswith(SERVER)]
     monkeypatch.setattr(integrations, "tracker_classify", lambda *a: pytest.fail("the tracker map was consulted"))
     monkeypatch.setattr(integrations, "mapped_tracker_types", lambda: [])
     without = [decide(p, svc) for p in payloads]
     assert with_gate == without
     assert not with_gate[1].allow and "assay gate approve ACME-12 tracker_write" in with_gate[1].message
+    assert azure_sub and all(not d.allow and "main session" in d.message for d in azure_sub)
 
 
 def test_mapped_tracker_types_are_those_with_a_map():

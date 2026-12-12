@@ -91,6 +91,35 @@ def _server_where(spec: dict) -> str:
     return " ".join(str(p) for p in parts if p is not None and str(p)).strip()
 
 
+# path -> ((mtime_ns, size), parsed JSON or None): ~/.claude.json is often megabytes and the hooks read the server list
+# on every MCP call, so each source file is parsed at most once per change.
+_JSON_CACHE: dict = {}
+
+
+def _parse_json_file(f: Path):
+    """The file's JSON, or None when it cannot be read or parsed."""
+    try:
+        return json.loads(f.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def _cached_json(f: Path):
+    """The file's JSON (None when missing or unreadable), parsed again only when its (path, mtime_ns, size) changed."""
+    try:
+        st = f.stat()
+    except OSError:
+        _JSON_CACHE.pop(str(f), None)
+        return None
+    key = (st.st_mtime_ns, st.st_size)
+    hit = _JSON_CACHE.get(str(f))
+    if hit is not None and hit[0] == key:
+        return hit[1]
+    data = _parse_json_file(f)
+    _JSON_CACHE[str(f)] = (key, data)
+    return data
+
+
 def _mcp_servers() -> list[tuple[str, str]]:
     """(name, url, or command and arguments) of every MCP server Claude Code knows: user and project scope in
     ~/.claude.json, the current folder's .mcp.json, and installed plugins (by name)."""
@@ -103,20 +132,18 @@ def _mcp_servers() -> list[tuple[str, str]]:
                 out.append((str(name), _server_where(spec)))
 
     for f in (Path.home() / ".claude.json", Path.cwd() / ".mcp.json"):
-        try:
-            data = json.loads(f.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+        data = _cached_json(f)
+        if not isinstance(data, dict):
             continue
         collect(data.get("mcpServers"))
         for proj in (data.get("projects") or {}).values() if isinstance(data.get("projects"), dict) else []:
             if isinstance(proj, dict):
                 collect(proj.get("mcpServers"))
-    try:
-        installed = json.loads((Path.home() / ".claude" / "plugins" / "installed_plugins.json").read_text())
-        plugins = installed.get("plugins", installed) if isinstance(installed, dict) else {}
-        out.extend((str(name), "plugin") for name in plugins)
-    except (OSError, ValueError, AttributeError):
-        pass
+    installed = _cached_json(Path.home() / ".claude" / "plugins" / "installed_plugins.json")
+    if isinstance(installed, dict):
+        plugins = installed.get("plugins", installed)
+        if isinstance(plugins, (dict, list)):
+            out.extend((str(name), "plugin") for name in plugins)
     return out
 
 

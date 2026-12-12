@@ -543,8 +543,8 @@ def _tracker_write_message(rules: dict) -> str:
 def _tracker_mcp_gate(tool: str, tool_input: dict, profile: str, rules: dict, ttype: Callable[[], str | None],
                       ttype_cache: list, svc_box: list, backend_factory: Callable[[], Any]) -> str | None:
     """The tracker MCP gate, for trackers whose catalog entry has a map (azure; Jira and YouTrack have none and keep
-    the glob rules). The call is classified by integrations.tracker_classify: a subagent never writes to the tracker
-    (create, scope or key write); in the main session a key write needs the tracker_write gate of every key's story
+    the glob rules). The call is classified by integrations.tracker_classify: a subagent never writes to a recognised
+    tracker server (create, scope or key write), whatever its project's tracker type (M1); in the main session a key write needs the tracker_write gate of every key's story
     (a key without a QA session passes), creates and scope writes pass. Reads and unrecognised tools pass here, so the
     glob rules still apply after. The project's tracker type is read only for a tool a mapped tracker recognises; a
     failure to decide refuses the call."""
@@ -571,6 +571,18 @@ def _tracker_mcp_gate(tool: str, tool_input: dict, profile: str, rules: dict, tt
             found[kind] = c
     if not found:
         return None  # not a tracker server: nothing to decide, and no database call
+    if profile != "main":
+        # every write of a recognised tracker server is denied to subagents, whatever the project's tracker type
+        writes = [k for k, c in found.items() if c.get("kind") not in ("read", "unrecognised")]
+        if not writes:
+            return None
+        try:
+            from assay import trackers
+
+            label = trackers.get(writes[0]).label
+        except Exception:  # noqa: BLE001
+            label = writes[0]
+        return f"writing to {label} is reserved for the main session: return the request to it"
     current = ttype()
     if ttype_cache and ttype_cache[0][1]:
         return ttype_cache[0][1]

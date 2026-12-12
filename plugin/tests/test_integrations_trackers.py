@@ -288,6 +288,25 @@ def test_compare_tools_reports_old_server():
         integrations.compare_tools("trackers", "nope", [])
 
 
+@pytest.mark.parametrize("tool", ["jira", "youtrack"])
+def test_save_custom_tracker_refuses_a_type_without_a_catalog_map(tool):
+    """The gate reads custom maps only for tracker types with a catalog map (azure today): a jira or youtrack entry
+    would be saved and silently ignored."""
+    with pytest.raises(Invalid, match=r"only for trackers with a catalog map \(azure\)"):
+        integrations.save_custom("trackers", tool, "my-server", {"fetch_issue": "get_issue"}, ["get_issue"])
+    assert "trackers" not in ((config.load().get("integrations") or {}).get("custom") or {})
+
+
+def test_cli_save_custom_help_offers_only_mapped_tracker_types():
+    from assay.cli import integrations as cli_integrations
+
+    text = open(cli_integrations.__file__, encoding="utf-8").read()
+    start = text.index('"integrations", "save-custom"') if '"integrations", "save-custom"' in text else 0
+    block = text[start:text.index("def save_custom", start)]
+    block = __import__("re").sub(r'"\s*\n\s*"', "", block)  # join the adjacent string literals
+    assert "for trackers azure" in block and "jira, youtrack or azure" not in block
+
+
 def test_cli_compare(run_cli, tmp_path):
     f = tmp_path / "tools.json"
     f.write_text(json.dumps([{"name": "wit_get_work_item", "inputSchema": {}}, "core_list_projects"]))

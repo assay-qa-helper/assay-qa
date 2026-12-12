@@ -483,6 +483,10 @@ def save_custom(category: str, tool: str, server_name: str, mapping: dict, read_
         raise Invalid("a custom integration needs a tool name and a server name")
     if tool not in known:
         raise Invalid(f"a custom {category} server is for one of the tools {known}, not '{tool}'")
+    if tracker and tool not in mapped_tracker_types():
+        # the gate reads custom maps only for these types: any other entry would be saved and silently ignored
+        raise Invalid(f"a custom tracker mapping is only for trackers with a catalog map "
+                      f"({', '.join(mapped_tracker_types())}), not '{tool}': {tool} keeps its built-in rules")
     if tracker and offered_tools is not None:
         for s in _category(category)[tool]["servers"]:
             if s["tools"] and compare_tools(category, s["id"], offered_tools)["matches"]:

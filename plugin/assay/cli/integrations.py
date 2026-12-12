@@ -72,7 +72,7 @@ def compare(args):
          help="Save an approved Other-server mapping in the local Assay config (never in the shared project)",
          args=[CATEGORY, arg("--tool", required=True,
                              help="the catalog tool it serves: xray-cloud, testrail or allure-testops; for trackers "
-                                  "jira, youtrack or azure"),
+                                  "azure (the trackers with a catalog map; Jira and YouTrack keep their own rules)"),
                arg("--server", required=True), arg("--mapping", required=True, help="JSON {operation: tool name}"),
                arg("--read-tools", default="[]", help="JSON list of tools that only read"),
                arg("--unverified", default="[]", help="JSON list of mapped operations that are not verified"),
