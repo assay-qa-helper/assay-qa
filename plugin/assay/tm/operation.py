@@ -77,7 +77,8 @@ def close() -> bool:
 
 # --- which MCP tools the gate guards --------------------------------------------------------------------------------
 
-_LOOKS_LIKE_TM = ("xray", "testrail", "allure", "testops", "tcm", "zephyr", "qase", "testmo", "practitest")
+_LOOKS_LIKE_TM = ("xray", "testrail", "allure", "testops", "tcm", "zephyr", "qase", "testmo", "practitest", "testlink",
+                  "testiny", "kiwitcms")
 
 
 def _norm(s: str) -> str:
@@ -107,10 +108,11 @@ def classify(tool_name: str):
 
         matched, custom_failed = integrations.gate_servers(server)
         if not matched:
-            if custom_failed:  # nothing recognised and the custom list is unreliable
-                looks = any(w in snorm for w in _LOOKS_LIKE_TM)
-                return looks, "the custom integrations could not be read" if looks else ""
-            return False, ""
+            # nothing recognised: a server whose name says it is a test-management tool (with no mapping on this
+            # machine, e.g. a teammate's) is gated all the same; anything else is not a test-management server
+            looks = any(w in snorm for w in _LOOKS_LIKE_TM)
+            why = "the custom integrations could not be read" if custom_failed else "no mapping on this machine"
+            return looks, why if looks else ""
         if integrations.is_read_tool(tool_name, matched):
             return False, ""
         return True, matched[0][0]

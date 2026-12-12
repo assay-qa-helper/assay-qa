@@ -51,6 +51,21 @@ def unarchive(args):
     return {"project": backend().unarchive_project(args.key).to_dict()}
 
 
+def _refuse_orphaning_links(svc, key: str, before: dict, after: dict) -> None:
+    """Changing test_management.tool hides every link recorded under the old tool name; the next publish would create
+    every test again. Refused while such links exist (`assay tm unlink` removes them first, if that is really meant)."""
+    from assay.errors import Invalid
+
+    old = ((before or {}).get("test_management") or {}).get("tool")
+    new = ((after or {}).get("test_management") or {}).get("tool")
+    if old and new != old:
+        links = svc.tm_links(key, tool=old)
+        if links:
+            raise Invalid(f"{key} has {len(links)} test-management link(s) under the tool '{old}': changing "
+                          f"test_management.tool to '{new}' would hide them and the next publish would create every "
+                          f"item again. Keep '{old}' (setup on another machine reuses it).")
+
+
 @command("project", "set", help="Set a project setting, e.g. tracker.base_url or browser_driver",
          args=[arg("key"), arg("path"), arg("value"), arg("--base-version", type=int, required=True)])
 def set_(args):
@@ -67,9 +82,15 @@ def set_(args):
         value = tm_settings.coerce_value(args.path, args.value)
         tm_settings.check_setting(args.path, value, current.settings)
     settings = set_dotted(copy.deepcopy(current.settings), args.path, value)
+    if args.path == "test_management" or args.path.startswith("test_management."):
+        _refuse_orphaning_links(svc, args.key, current.settings, settings)
     project = svc.update_project_settings(args.key, args.base_version, settings)
     if args.path == "tracker" or args.path.startswith("tracker."):
         _remember_tracker(project)
+    if args.path == "test_management" or args.path.startswith("test_management."):
+        from assay import integrations
+
+        integrations.remember_tm_server(project.settings)  # the publish gate knows this server from now on
     return {"project": project.to_dict()}
 
 
@@ -83,6 +104,9 @@ def use(args):
         connectors.key_format(project)  # remembers the project's tracker type for the hooks
     except Exception:  # noqa: BLE001  (a project without a tracker still works)
         pass
+    from assay import integrations
+
+    integrations.remember_tm_server(project.settings)  # the publish gate knows the project's server on this machine
     return {"active_project": args.key}
 
 

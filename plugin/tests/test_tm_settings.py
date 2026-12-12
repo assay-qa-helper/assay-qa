@@ -127,3 +127,9 @@ def test_setup_other_tool_flow():
     for phrase in order:
         assert phrase in flat, phrase
     assert [flat.index(p) for p in order] == sorted(flat.index(p) for p in order)
+
+
+def test_setup_reuses_the_projects_other_tool_name():
+    flat = " ".join(_skill().split())
+    assert ("When the project already has a `test_management.tool` that is not a catalog tool, reuse that name and "
+            "its `test_management.server`") in flat

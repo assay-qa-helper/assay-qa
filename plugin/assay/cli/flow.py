@@ -256,6 +256,7 @@ def check(args):
 
         tm = settings.get("test_management")
         if isinstance(tm, dict) and tm.get("tool"):
+            integrations.remember_tm_server(settings)  # the publish gate knows the project's server on this machine
             out["test_management"] = integrations.status_line(tm)
         tracker = settings.get("tracker") or {}
         if tracker.get("type") and tracker.get("access") == "mcp":

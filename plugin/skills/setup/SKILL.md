@@ -161,7 +161,10 @@ settings already saved (see step 0).
       are the tools `xray-cloud`, `testrail` and `allure-testops`. **Other** means a test-management tool that is
       none of these (Qase, TestLink, …): ask for a short lowercase name for the tool (`qase`, `testlink`:
       letters, digits and dashes; Assay refuses a name that looks like a catalog tool or a tracker and says which to
-      use), and ask which MCP server in Claude Code is that tool's; then map it as in step 4.
+      use), and ask which MCP server in Claude Code is that tool's; then map it as in step 4. When the project already has a
+      `test_management.tool` that is not a catalog tool, reuse that name and its `test_management.server` (a
+      teammate set it up): do not ask for a new name, save only this machine's mapping (step 4) under that server
+      name, and change no project setting; links recorded under that tool name stay valid only if the name stays.
    2. Run `assay integrations detect` and look for a configured server of the chosen tool (it matches Claude
       Code's MCP list by the catalog's `recognise` hints and reports its capabilities). A `recommended` server is
       used as it is. A `known` server is recognised but its catalog map is not verified (often empty, so every one

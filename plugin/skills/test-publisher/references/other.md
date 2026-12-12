@@ -1,8 +1,9 @@
 # A test-management tool outside the catalog ("Other")
 
 The project's `test_management.tool` is a name the user gave at setup (`qase`, `testlink`, …), and its server's
-mapping was approved at setup and saved on this machine. `assay integrations detect` shows that mapping (contract
-operation → the server's tool) and its capabilities. Use only the tools the mapping names: never guess a tool name.
+mapping was approved at setup and saved on this machine. `assay integrations detect` shows that mapping: the custom
+entry's `tools` (contract operation → the server's tool), `read_tools` and capabilities. Use only the tools the
+mapping names: never guess a tool name.
 Read each tool's input schema in Claude Code before the first call. If this machine has no mapping for the server
 (setup ran on another machine), stop and point to setup.
 

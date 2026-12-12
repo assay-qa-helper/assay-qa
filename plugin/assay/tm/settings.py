@@ -51,7 +51,9 @@ def validate(setting, complete: bool = False) -> dict:
             raise Invalid("set test_management.tool before test_management.server")
         ids = _server_ids(tool)
         if server not in ids:
-            raise Invalid(f"test_management.server '{server}' is not a known {tool} server; known or saved custom: {ids}")
+            raise Invalid(f"test_management.server '{server}' is not a known {tool} server; known or saved custom: "
+                          f"{ids}. If the project already uses it, this machine has no mapping for it yet: run "
+                          f"/assay:setup test-management")
     for key in ("project", "folder_root"):
         if out.get(key) is not None and (not isinstance(out[key], str) or not out[key].strip()):
             raise Invalid(f"test_management.{key} must be a non-empty string")
