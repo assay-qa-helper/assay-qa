@@ -18,6 +18,14 @@ def secrets_file() -> Path:
     return home() / "secrets.yml"
 
 
+IS_WINDOWS = os.name == "nt"
+
+
+def venv_python() -> Path:
+    """The venv's interpreter: Scripts/python.exe on Windows, bin/python elsewhere."""
+    return venv_dir() / ("Scripts/python.exe" if IS_WINDOWS else "bin/python")
+
+
 def venv_dir() -> Path:
     return home() / "venv"
 

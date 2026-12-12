@@ -18,17 +18,24 @@ fail() {
 }
 step() { echo "[assay-setup $(date '+%H:%M:%S')] $1"; }
 
+# Git Bash on Windows: venvs keep programs in Scripts/*.exe, and the local database (pgserver) has wheels only for
+# x64 CPython 3.12, so Assay gets that Python (Windows on ARM runs it under emulation).
+case "${ASSAY_UNAME:-$(uname -s 2>/dev/null)}" in
+  MINGW*|MSYS*|CYGWIN*) WIN=1; VBIN="Scripts"; EXE=".exe"; UVPY="cpython-3.12-windows-x86_64-none" ;;
+  *) WIN=""; VBIN="bin"; EXE=""; UVPY="" ;;
+esac
+
 ok() { "$1" -c 'import sys; sys.exit(0 if (3, 11) <= sys.version_info[:2] <= (3, 12) else 1)' 2>/dev/null; }
 step "finding Python 3.11 or 3.12"
 PY=""
 # Search from / without VIRTUAL_ENV so a virtualenv of whatever project Claude Code was started in
 # is never picked up; Assay's venv must not depend on another project's environment.
 UV="$(command -v uv 2>/dev/null || true)"
-if [ -z "$UV" ] && [ -x "$QA_HOME/tools/bin/uv" ]; then  # the uv Assay installed for itself earlier
-  UV="$QA_HOME/tools/bin/uv"; UV_PYTHON_INSTALL_DIR="$QA_HOME/python"; export UV_PYTHON_INSTALL_DIR
+if [ -z "$UV" ] && [ -x "$QA_HOME/tools/$VBIN/uv$EXE" ]; then  # the uv Assay installed for itself earlier
+  UV="$QA_HOME/tools/$VBIN/uv$EXE"; UV_PYTHON_INSTALL_DIR="$QA_HOME/python"; export UV_PYTHON_INSTALL_DIR
 fi
-uvfind() { (cd / && env -u VIRTUAL_ENV "$UV" python find --no-project '>=3.11,<3.13' 2>/dev/null) || true; }
-uvget() { "$UV" python install 3.12 >/dev/null 2>&1 && PY="$(uvfind)"; }
+uvfind() { (cd / && env -u VIRTUAL_ENV "$UV" python find --no-project "${UVPY:->=3.11,<3.13}" 2>/dev/null) || true; }
+uvget() { "$UV" python install "${UVPY:-3.12}" >/dev/null 2>&1 && PY="$(uvfind)"; }
 if [ -n "$UV" ]; then
   PY="$(uvfind)"
   [ -n "$PY" ] || uvget
@@ -46,8 +53,8 @@ if [ -z "$PY" ]; then
     step "no Python 3.11 or 3.12 here: installing uv for Assay only, then Python 3.12"
     rm -rf "$QA_HOME/tools"
     if "$ANY" -m venv "$QA_HOME/tools" >/dev/null 2>&1 \
-       && "$QA_HOME/tools/bin/python" -m pip install -q uv >/dev/null 2>&1; then
-      UV="$QA_HOME/tools/bin/uv"
+       && "$QA_HOME/tools/$VBIN/python$EXE" -m pip install -q uv >/dev/null 2>&1; then
+      UV="$QA_HOME/tools/$VBIN/uv$EXE"
       UV_PYTHON_INSTALL_DIR="$QA_HOME/python"; export UV_PYTHON_INSTALL_DIR
       uvget
     fi
@@ -60,8 +67,8 @@ PY="$("$PY" -c 'import sys; print(getattr(sys, "_base_executable", None) or sys.
 step "creating the environment with $PY"
 "$PY" -m venv "$QA_HOME/venv" || fail "Could not create $QA_HOME/venv with $PY."
 step "installing packages"
-"$QA_HOME/venv/bin/python" -m pip install -q --upgrade pip || fail "pip could not upgrade itself; check the network."
-"$QA_HOME/venv/bin/python" -m pip install -q "$PLUGIN_ROOT" || fail "Installing Assay's packages failed; check the network and the log."
+"$QA_HOME/venv/$VBIN/python$EXE" -m pip install -q --upgrade pip || fail "pip could not upgrade itself; check the network."
+"$QA_HOME/venv/$VBIN/python$EXE" -m pip install -q "$PLUGIN_ROOT" || fail "Installing Assay's packages failed; check the network and the log."
 step "starting the database and applying the install settings"
 "$PLUGIN_ROOT/bin/assay" setup finish || fail "Assay is installed, but applying the install settings failed; see the log."
 step "done"

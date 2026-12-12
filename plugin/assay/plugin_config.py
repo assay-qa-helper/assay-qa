@@ -11,11 +11,12 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import time
 from pathlib import Path
 
-from assay import paths
+from assay import paths, procs
 from assay.errors import Invalid
 
 PREFIX = "CLAUDE_PLUGIN_OPTION_"
@@ -425,7 +426,7 @@ def plugin_stamp() -> str:
 def bootstrap_needed() -> bool:
     if os.environ.get("ASSAY_CI") == "1":  # CI runs the plugin from its checkout; `assay ci prepare` did the setup
         return False
-    if not (paths.venv_dir() / "bin" / "python").exists():
+    if not paths.venv_python().exists():
         return True
     stamp = _stamp_file()
     return not stamp.exists() or stamp.read_text().strip() != plugin_stamp()
@@ -450,8 +451,9 @@ def setup_log() -> Path:
 
 def _spawn_setup(log: Path) -> None:
     with open(log, "ab") as out:
-        subprocess.Popen(["/bin/sh", str(PLUGIN_ROOT / "bin" / "assay-setup")], stdout=out, stderr=out,
-                         stdin=subprocess.DEVNULL, start_new_session=True, env=dict(os.environ))
+        shell = shutil.which("bash") or shutil.which("sh") or "/bin/sh"  # Git Bash's on Windows
+        subprocess.Popen([shell, str(PLUGIN_ROOT / "bin" / "assay-setup")], stdout=out, stderr=out,
+                         stdin=subprocess.DEVNULL, env=dict(os.environ), **procs.detached())
 
 
 def start_bootstrap() -> str:

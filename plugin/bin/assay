@@ -5,10 +5,20 @@
 case "$0" in */*) BIN_DIR="${0%/*}" ;; *) BIN_DIR="." ;; esac
 PLUGIN_ROOT="$(cd "$BIN_DIR/.." && pwd)"
 QA_HOME="${ASSAY_HOME:-$HOME/.assay}"
-PY="$QA_HOME/venv/bin/python"
+# Git Bash on Windows (Claude Code runs hooks and its Bash tool there): the venv keeps python.exe in Scripts, and
+# Python wants PYTHONPATH as Windows paths joined by ";". ASSAY_UNAME only lets tests fake the platform.
+case "${ASSAY_UNAME:-$(uname -s 2>/dev/null)}" in
+  MINGW*|MSYS*|CYGWIN*)
+    PY="$QA_HOME/venv/Scripts/python.exe"; SEP=";"
+    ROOT_FOR_PY="$(cygpath -w "$PLUGIN_ROOT" 2>/dev/null || printf '%s' "$PLUGIN_ROOT")" ;;
+  *) PY="$QA_HOME/venv/bin/python"; SEP=":"; ROOT_FOR_PY="$PLUGIN_ROOT" ;;
+esac
 if [ ! -x "$PY" ]; then
-  PY="$(command -v python3 2>/dev/null)"
-  if [ -n "$PY" ] && ! "$PY" -c 'import sys' >/dev/null 2>&1; then PY=""; fi
+  PY=""
+  for c in python3 python; do
+    CAND="$(command -v "$c" 2>/dev/null)"
+    if [ -n "$CAND" ] && "$CAND" -c 'import sys' >/dev/null 2>&1; then PY="$CAND"; break; fi
+  done
 fi
 if [ -z "$PY" ]; then
   if [ "$1" = "hook" ]; then
@@ -21,4 +31,4 @@ if [ -z "$PY" ]; then
   echo '{"ok": false, "error": {"code": "unavailable", "message": "no Python found; run /assay:setup"}}'
   exit 1
 fi
-PYTHONPATH="$PLUGIN_ROOT${PYTHONPATH:+:$PYTHONPATH}" exec "$PY" -m assay "$@"
+PYTHONPATH="$ROOT_FOR_PY${PYTHONPATH:+$SEP$PYTHONPATH}" exec "$PY" -m assay "$@"
