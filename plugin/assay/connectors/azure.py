@@ -26,6 +26,7 @@ LINK_TYPES = {"related": "System.LinkTypes.Related", "relates": "System.LinkType
               "blocks": "System.LinkTypes.Dependency-Forward", "predecessor": "System.LinkTypes.Dependency-Reverse",
               "successor": "System.LinkTypes.Dependency-Forward"}
 MAX_BATCH = 200
+WIQL_HINT = re.compile(r"\s*select\b.+\bfrom\s+workitems\b", re.I | re.S)
 
 
 def _text(value) -> str:
@@ -43,7 +44,7 @@ def _to_html(text: str) -> str:
 
 def _id(key: str) -> str:
     key = str(key).strip().lstrip("#")
-    if not key.isdigit():
+    if not re.fullmatch(r"[0-9]+", key):
         raise Invalid(f"{key!r} is not an Azure Boards work item id (expected e.g. 4521)")
     return key
 
@@ -105,14 +106,20 @@ class AzureBoardsConnector:
         criteria = _text(f.get("Microsoft.VSTS.Common.AcceptanceCriteria"))
         if criteria:
             body = f"{body}\n\nAcceptance criteria:\n{criteria}".lstrip("\n")
-        comments = []
-        try:
-            page = self.api.get(f"{self._proj}/_apis/wit/workItems/{wid}/comments", api="comments", need=self._need)
-        except NotFound:
-            page = {}
-        for c in page.get("comments") or []:
-            comments.append({"author": (c.get("createdBy") or {}).get("displayName") or "unknown",
-                             "created": c.get("createdDate"), "text": _text(c.get("text"))})
+        comments, token = [], None
+        while True:
+            params = {"continuationToken": token} if token else {}
+            try:
+                page = self.api.get(f"{self._proj}/_apis/wit/workItems/{wid}/comments", api="comments",
+                                    need=self._need, **params)
+            except NotFound:
+                page = {}
+            for c in page.get("comments") or []:
+                comments.append({"author": (c.get("createdBy") or {}).get("displayName") or "unknown",
+                                 "created": c.get("createdDate"), "text": _text(c.get("text"))})
+            token = page.get("continuationToken")
+            if not token:
+                break
         links, attachments = [], []
         for rel in raw.get("relations") or []:
             kind, attrs = rel.get("rel"), rel.get("attributes") or {}
@@ -125,20 +132,20 @@ class AzureBoardsConnector:
             else:
                 links.append({"type": attrs.get("name") or kind, "key": _tail_id(rel.get("url"))})
         iteration = str(f.get("System.IterationPath") or "")
-        sprint = iteration.replace("/", "\\").split("\\")[-1] if iteration else None
+        sprint = iteration.split("\\")[-1] if "\\" in iteration else ""  # the root iteration is no sprint
         url = ((raw.get("_links") or {}).get("html") or {}).get("href") or f"{self.org}/_workitems/edit/{wid}"
         return Issue(str(raw.get("id") or wid), f.get("System.Title") or "", body, f.get("System.State"),
-                     sprint or None, [], comments, links, attachments, url, raw)
+                     sprint, [], comments, links, attachments, url, raw)
 
     def search(self, query: str, limit: int = 20) -> list[IssueSummary]:
         """Text starting with SELECT is WIQL, sent as it is; other text matches titles (and the id for digits)."""
         query = query.strip()
         limit = max(1, min(int(limit), MAX_BATCH))
-        if query[:6].lower() == "select":
+        if WIQL_HINT.match(query):
             wiql = query
         else:
             safe = query.replace("'", "''")
-            by_id = f" OR [System.Id] = {query}" if query.isdigit() else ""
+            by_id = f" OR [System.Id] = {query}" if re.fullmatch(r"[0-9]+", query) else ""
             wiql = (f"SELECT [System.Id] FROM WorkItems WHERE [System.TeamProject] = @project AND "
                     f"([System.Title] CONTAINS '{safe}'{by_id})")
         resp = self.api._send("POST", f"{self._proj}/_apis/wit/wiql", allow=(400,), need=self._need,
@@ -196,7 +203,7 @@ class AzureBoardsConnector:
             if len(parts) != 3:
                 continue
             _, repo_id, ref = parts
-            kind = {"commit": "commit", "pullrequestid": "pr", "ref": "branch"}[m.group(1).lower()]
+            kind = {"commit": "commit", "pullrequestid": "pull_request", "ref": "branch"}[m.group(1).lower()]
             if kind == "branch":
                 if not ref.startswith("GB"):
                     continue  # a tag
@@ -205,9 +212,17 @@ class AzureBoardsConnector:
                 repos = self._repo_names()
             repo = repos.get(repo_id.lower(), repo_id)
             base = f"{self.org}/{self._proj}/_git/{quote(repo, safe='')}"
-            url = {"commit": f"{base}/commit/{ref}", "pr": f"{base}/pullrequest/{ref}",
-                   "branch": f"{base}?version=GB{quote(ref, safe='')}"}[kind]
-            out.append({"kind": kind, "repo": repo, "ref": ref, "url": url, "found_by": "tracker_link"})
+            # the keys Jira's linked_changes returns (unknown values are None); `story changes` adds found_by
+            if kind == "branch":
+                out.append({"kind": "branch", "branch": ref, "repo": repo,
+                            "url": f"{base}?version=GB{quote(ref, safe='')}"})
+            elif kind == "pull_request":
+                out.append({"kind": "pull_request", "id": ref, "title": None, "url": f"{base}/pullrequest/{ref}",
+                            "state": None, "head_branch": None, "base_branch": None, "repo": repo,
+                            "author": None, "date": None})
+            else:
+                out.append({"kind": "commit", "commit": ref, "message": None, "urls": [f"{base}/commit/{ref}"],
+                            "repo": repo, "author": None, "date": None})
         return out
 
     def _repo_names(self) -> dict[str, str]:
@@ -296,7 +311,7 @@ class AzureBoardsConnector:
     def add_comment(self, key: str, text: str) -> str:
         wid = _id(key)
         resp = self.api._send("POST", f"{self._proj}/_apis/wit/workItems/{wid}/comments", api="comments",
-                              need=self._need, json={"text": text})
+                              need=self._need, json={"text": _to_html(text)})
         return str(self.api._json(resp, self._need).get("id"))
 
     def add_tag(self, key: str, tag: str) -> None:
@@ -311,10 +326,20 @@ class AzureBoardsConnector:
         self._patch(wid, [{"op": "add", "path": "/fields/System.Tags", "value": "; ".join(current + [tag])}],
                     f"tagging {wid}")
 
+    def has_type(self, name: str) -> bool:
+        """Whether the project has a work item type of this name (also true on processes inherited from Basic)."""
+        try:
+            self.api.get(f"{self._proj}/_apis/wit/workitemtypes/{quote(name, safe='')}", need=self._need)
+        except NotFound:
+            return False
+        return True
+
     def process_name(self) -> str:
         """The project's process template, for example "Basic", "Agile", "Scrum" or "CMMI"."""
-        body = self.api.get(f"_apis/projects/{self._proj}/properties", api="properties", need=self._need,
-                            keys="System.Process Template")
+        # the properties endpoint takes a project id; the projects endpoint accepts a name
+        project_id = self.api.get(f"_apis/projects/{self._proj}", need=self._need).get("id") or self._proj
+        body = self.api.get(f"_apis/projects/{quote(str(project_id), safe='')}/properties", api="properties",
+                            need=self._need, keys="System.Process Template")
         for prop in body.get("value") or []:
             if prop.get("name") == "System.Process Template":
                 return str(prop.get("value") or "")

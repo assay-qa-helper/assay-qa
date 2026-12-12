@@ -26,6 +26,12 @@ def board(calls=None, **kw):
         if method == "GET" and path == "/acme/_apis/wit/workitems/4521":
             return httpx.Response(200, json=state["item"])
         if method == "GET" and path == "/acme/Acme/_apis/wit/workItems/4521/comments":
+            if state.get("paged") and not request.url.params.get("continuationToken"):
+                return httpx.Response(200, json={**fx("comments-4521.json"), "comments":
+                                                 fx("comments-4521.json")["comments"][:1],
+                                                 "continuationToken": "next-page"})
+            if state.get("paged"):
+                return httpx.Response(200, json={"comments": fx("comments-4521.json")["comments"][1:]})
             return httpx.Response(200, json=fx("comments-4521.json"))
         if method == "POST" and path == "/acme/Acme/_apis/wit/wiql":
             return httpx.Response(200, json=fx("wiql-result.json"))
@@ -51,8 +57,14 @@ def board(calls=None, **kw):
             return httpx.Response(200, json=fx("repositories.json"))
         if method == "GET" and path == "/acme/_apis/wit/fields":
             return httpx.Response(200, json=fx("fields-list.json"))
-        if method == "GET" and path == "/acme/_apis/projects/Acme/properties":
+        if method == "GET" and path == "/acme/_apis/projects/Acme":
+            return httpx.Response(200, json={"id": "11111111-1111-4111-8111-111111111111", "name": "Acme"})
+        if method == "GET" and path == "/acme/_apis/projects/11111111-1111-4111-8111-111111111111/properties":
             return httpx.Response(200, json=fx("project-properties.json"))
+        if method == "GET" and path == "/acme/Acme/_apis/wit/workitemtypes/Bug":
+            return httpx.Response(200, json={"name": "Bug"})
+        if method == "GET" and path.startswith("/acme/Acme/_apis/wit/workitemtypes/"):
+            return httpx.Response(404, json={"message": "no such type"})
         return httpx.Response(500)
 
     conn = AzureBoardsConnector(BASE, "tok", "Acme", transport=httpx.MockTransport(handler), **kw)
@@ -225,13 +237,18 @@ def test_linked_changes_resolves_artifact_links():
     conn, calls = board()
     changes = conn.linked_changes("4521")
     by_kind = {c["kind"]: c for c in changes}
-    assert set(by_kind) == {"commit", "pr", "branch"}
+    assert set(by_kind) == {"commit", "pull_request", "branch"}
     sha = "0123456789abcdef0123456789abcdef01234567"
-    assert by_kind["commit"] == {"kind": "commit", "repo": "acme-web", "ref": sha,
-                                 "url": f"{BASE}/Acme/_git/acme-web/commit/{sha}", "found_by": "tracker_link"}
-    assert by_kind["pr"]["ref"] == "88" and by_kind["pr"]["url"] == f"{BASE}/Acme/_git/acme-web/pullrequest/88"
-    assert by_kind["branch"]["ref"] == "feature/4521-login" and by_kind["branch"]["repo"] == "acme-web"
-    assert all(c["found_by"] == "tracker_link" for c in changes)
+    # the same keys Jira's linked_changes returns for each kind
+    assert by_kind["commit"] == {"kind": "commit", "commit": sha, "message": None,
+                                 "urls": [f"{BASE}/Acme/_git/acme-web/commit/{sha}"], "repo": "acme-web",
+                                 "author": None, "date": None}
+    assert set(by_kind["pull_request"]) == {"kind", "id", "title", "url", "state", "head_branch", "base_branch",
+                                            "repo", "author", "date"}
+    assert by_kind["pull_request"]["id"] == "88" and by_kind["pull_request"]["repo"] == "acme-web"
+    assert by_kind["pull_request"]["url"] == f"{BASE}/Acme/_git/acme-web/pullrequest/88"
+    assert by_kind["branch"]["branch"] == "feature/4521-login" and by_kind["branch"]["repo"] == "acme-web"
+    assert set(by_kind["branch"]) == {"kind", "branch", "repo", "url"}
     assert len([c for c in calls if c.url.path.endswith("/git/repositories")]) == 1
 
 
@@ -255,8 +272,87 @@ def test_field_changes_unknown_field_is_reported():
 def test_process_name():
     conn, calls = board()
     assert conn.process_name() == "Basic"
-    assert calls[0].url.params["keys"] == "System.Process Template"
-    assert calls[0].url.params["api-version"] == "7.0-preview.1"
+    assert calls[0].url.path == "/acme/_apis/projects/Acme"  # the id is resolved from the name first
+    assert calls[1].url.params["keys"] == "System.Process Template"
+    assert calls[1].url.params["api-version"] == "7.0-preview.1"
+
+
+def test_has_type():
+    conn, _ = board()
+    assert conn.has_type("Bug") is True
+    assert conn.has_type("Issue") is False
+
+
+def test_add_comment_is_sent_as_html():
+    conn, calls = board()
+    conn.add_comment("4521", "line one\nx < y & z")
+    sent = json.loads(next(c for c in calls if c.method == "POST").content)["text"]
+    assert sent == "line one<br>x &lt; y &amp; z"
+
+
+def test_search_title_starting_with_select_is_text_search():
+    conn, calls = board()
+    conn.search("Select all checkbox does nothing")
+    wiql = json.loads(next(c for c in calls if c.url.path.endswith("/wiql")).content)["query"]
+    assert "CONTAINS 'Select all checkbox does nothing'" in wiql
+
+
+def test_search_multiline_wiql_passes_through():
+    conn, calls = board()
+    query = "SELECT [System.Id]\nFROM WorkItems\nWHERE [System.State] = 'Doing'"
+    conn.search(query)
+    assert json.loads(next(c for c in calls if c.url.path.endswith("/wiql")).content)["query"] == query
+
+
+def test_search_non_ascii_digits_are_not_an_id():
+    conn, calls = board()
+    conn.search("٤٥٢١")
+    wiql = json.loads(next(c for c in calls if c.url.path.endswith("/wiql")).content)["query"]
+    assert "[System.Id] =" not in wiql
+
+
+def test_root_iteration_is_no_sprint():
+    conn, _ = board()
+    conn._state["item"]["fields"]["System.IterationPath"] = "Acme"
+    assert conn.fetch_issue("4521").sprint == ""
+
+
+def test_comments_follow_the_continuation_token():
+    conn, calls = board()
+    conn._state["paged"] = True
+    assert [c["author"] for c in conn.fetch_issue("4521").comments] == ["Sam Tester", "Dana Dev"]
+    assert [c.url.params.get("continuationToken") for c in calls if c.url.path.endswith("/comments")] == \
+        [None, "next-page"]
+
+
+# --- `assay bug fields` default type ---------------------------------------------------------------
+
+def test_bug_fields_cli_uses_bugs_type_on_azure(project, run_cli, monkeypatch):
+    from assay import connectors
+
+    conn, calls = board(bugs={"type": "Issue"})
+    monkeypatch.setattr(connectors, "for_project", lambda p: conn)
+    out = run_cli("bug", "fields", "--project", "ACME")
+    assert "Microsoft.VSTS.Common.Priority" in [f["id"] for f in out["fields"]]
+    assert calls[0].url.path.endswith("/workitemtypes/Issue/fields")
+
+
+def test_bug_fields_cli_jira_still_asks_for_bug(project, run_cli, monkeypatch):
+    from assay import connectors
+    from assay.connectors.jira import JiraConnector
+
+    seen = []
+
+    def handler(request):
+        seen.append(request.url.path)
+        if request.url.path.endswith("/issuetypes"):
+            return httpx.Response(200, json={"values": [{"id": "1", "name": "Bug"}], "total": 1})
+        return httpx.Response(200, json={"values": [], "total": 0})
+
+    jira = JiraConnector("https://acme.atlassian.net", "tok", transport=httpx.MockTransport(handler))
+    monkeypatch.setattr(connectors, "for_project", lambda p: jira)
+    run_cli("bug", "fields", "--project", "ACME")
+    assert seen[-1].endswith("/issuetypes/1")
 
 
 def test_project_is_required():
