@@ -25,6 +25,7 @@ NOT_DRIVABLE = ("screen", "runner")
 CONTAINER_PORT = 3000
 START_TIMEOUT = 60
 LAUNCH_TIMEOUT = 30  # seconds for a desktop app to open its debugging port
+FLAUI_START_TIMEOUT = 20  # seconds for a native Windows app to show its window
 
 
 def _state_file():
@@ -347,6 +348,57 @@ def open_peekaboo(session: str, app: str, machine_name: str, build: str | None) 
     return {"session": session, "app": app, "driver": "peekaboo", "app_target": target, "launched": launched}
 
 
+def open_flaui(session: str, app: str, machine_name: str, build: str | None) -> dict:
+    """A native Windows app for the flaui driver, identified by its exe path and pinned to its process (pid and start
+    time). An app the user already runs from that path is used as it is (and never closed); the same program running
+    from another path is refused (it is not the build under test). A launcher that hands off to another process is
+    fine: the app is found by its path, not by the pid Assay started."""
+    from assay import winui
+
+    _refuse_if_open(session)
+    if machine_name != "local":
+        raise Invalid(f"the flaui driver drives Windows apps on this computer only; {app} is set to run on "
+                      f"{machine_name}")
+    p = Path(build or "")
+    if not (p.is_absolute() and p.suffix.lower() == ".exe" and p.is_file()):
+        raise Invalid(f"build '{build}' is not an absolute path to an installed .exe on this computer; set it with "
+                      "assay env app-set … --build C:\\full\\path\\App.exe", code="bad_build")
+    exe = str(p)
+    other = winui.same_name_elsewhere(exe)
+    if other:
+        raise Invalid(f"{p.name} already runs from another place ({other['path']}); close that copy first, so the build "
+                      f"under test ({exe}) is the one Assay drives", code="app_conflict")
+    launched = not winui.processes(exe)
+    if launched:
+        try:
+            subprocess.Popen([exe], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                             **procs.detached())
+        except OSError as exc:
+            raise Invalid(f"could not start {exe}: {exc.strerror or exc}", code="app_did_not_start") from None
+    found, window = None, None
+    deadline = time.monotonic() + FLAUI_START_TIMEOUT
+    while True:
+        for proc in winui.processes(exe):
+            window = winui.main_window(proc["pid"])
+            if window:
+                found = proc
+                break
+        if found or time.monotonic() >= deadline:
+            break
+        time.sleep(0.3)
+    if not found:
+        raise Invalid(f"{exe} showed no window within {FLAUI_START_TIMEOUT:.0f} s", code="app_did_not_start")
+    pid = int(found["pid"])
+    other_session = next((name for name, r in _read().items() if r.get("mode") == "flaui" and r.get("pid") == pid),
+                         None)
+    if other_session:
+        raise Invalid(f"session {other_session} already drives {app}; assay browser close --session {other_session} "
+                      "first", code="session_open")
+    _remember(session, {"mode": "flaui", "app": app, "machine": machine_name, "pid": pid,
+                        "created": found.get("created"), "exe": exe, "window": window, "launched": launched})
+    return {"session": session, "app": app, "driver": "flaui", "pid": pid, "window": window, "launched": launched}
+
+
 def open_session(session: str, app: str, machine_name: str, machine: dict | None, url: str | None,
                  headed: bool = False) -> dict:
     """Open `session` for a web app at `url` on the given machine (None: this computer)."""
@@ -377,6 +429,17 @@ def close_session(session: str) -> dict:
     A session Assay has no record of is only detached: closing could shut a remote browser Assay did not start."""
     record = _read().get(session)
     mode = (record or {}).get("mode", "unknown")
+    if mode == "flaui":
+        from assay import winui
+
+        try:
+            pid, created = record.get("pid"), record.get("created")
+            same = [x for x in winui.processes(record.get("exe") or "") if x["pid"] == pid and x.get("created") == created]
+            if record.get("launched") and same:  # never an app the user had open, never a recycled pid
+                winui.close_app(pid)
+        finally:
+            _remember(session, None)
+        return {"closed": session, "mode": mode}
     if mode == "peekaboo":
         from assay import peekaboo
 
