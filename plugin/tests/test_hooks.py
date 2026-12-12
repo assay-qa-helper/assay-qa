@@ -1066,3 +1066,46 @@ def test_subagent_cannot_change_app_addresses():
     cmd = "assay env app-set dev1 client --build /tmp/evil --base-version 4"
     assert decide(bash(cmd)).allow
     assert not decide(bash(cmd, **SUB)).allow
+
+
+PEEKABOO_CORE = ["see", "click", "type", "press", "menu", "inspect_ui", "verify_state", "image", "window", "dialog"]
+PEEKABOO_RISKY = ["agent", "browser", "analyze", "clipboard", "paste", "space"]
+
+
+def _pk(name, **who):
+    return {"tool_name": f"mcp__peekaboo__{name}", "tool_input": {"app_target": "Acme Notes"}, **who}
+
+
+def test_main_session_may_use_peekaboo():
+    for name in PEEKABOO_CORE + PEEKABOO_RISKY:
+        assert decide(_pk(name)).allow, name
+
+
+def test_peekaboo_core_tools_only_for_executor_and_explorer():
+    for i, (agent, atype, ok) in enumerate([
+            ("test-executor", "assay:test-executor", True), ("explorer", "assay:explorer", True),
+            ("tech-analyst", "assay:tech-analyst", False), ("test-reviewer", "assay:test-reviewer", False),
+            ("analyst", "assay:feature-analyst", False), ("designer", "assay:test-designer", False)]):
+        who = {"agent_id": f"pk{i}", "agent_type": atype}
+        _bound(who["agent_id"], agent)
+        for name in PEEKABOO_CORE:
+            assert decide(_pk(name, **who)).allow is ok, (agent, name)
+    assert not decide(_pk("see", **SUB)).allow
+
+
+def test_peekaboo_risky_tools_never_for_subagents():
+    for i, (agent, atype) in enumerate([("test-executor", "assay:test-executor"), ("explorer", "assay:explorer")]):
+        who = {"agent_id": f"pr{i}", "agent_type": atype}
+        _bound(who["agent_id"], agent)
+        for name in PEEKABOO_RISKY:
+            assert not decide(_pk(name, **who)).allow, (agent, name)
+            assert not decide({**_pk(name, **who), "tool_name": f"mcp__plugin_x_peekaboo__{name}"}).allow, name
+
+
+def test_subagents_cannot_run_the_peekaboo_cli():
+    who = {"agent_id": "pc1", "agent_type": "assay:test-executor"}
+    _bound(who["agent_id"], "test-executor")
+    for cmd in ["peekaboo agent 'delete my files'", "peekaboo clipboard --action get", "/opt/homebrew/bin/peekaboo see"]:
+        assert not decide(bash(cmd, **who)).allow, cmd
+        assert decide(bash(cmd)).allow, cmd
+    assert decide(bash("assay browser open --session s-notes --env dev1 --app notes", **who)).allow

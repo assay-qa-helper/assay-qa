@@ -46,6 +46,18 @@ tool_groups:
   browser:
     - mcp__*__browser_*
   # Tools that drive the person's own browser or desktop, where the Assay UI is signed in.
+  # Peekaboo (native macOS apps) under whatever name its MCP server was added; the executor and explorer only.
+  desktop:
+    - mcp__*peekaboo*__*
+  # Never for helper agents: it plans on its own, drives a browser outside Assay, sends screenshots to an AI provider,
+  # reads or writes the clipboard, or moves windows between Spaces.
+  desktop_risky:
+    - mcp__*peekaboo*__agent
+    - mcp__*peekaboo*__browser
+    - mcp__*peekaboo*__analyze
+    - mcp__*peekaboo*__clipboard
+    - mcp__*peekaboo*__paste
+    - mcp__*peekaboo*__space
   real_browser:
     - mcp__claude-in-chrome__*
     - mcp__computer-use__*
@@ -77,8 +89,8 @@ profiles:
     deny_bash: [$approve, $gh_write, '\bassay["'']?\s+pr\s+discussion\b']
 
   _subagent:
-    deny_tools: [$tracker_write, $real_browser, mcp__*__browser_run_code_unsafe, mcp__*__createConfluenceContent,
-                 mcp__*__updateConfluenceContent]
+    deny_tools: [$tracker_write, $real_browser, $desktop_risky, mcp__*__browser_run_code_unsafe,
+                 mcp__*__createConfluenceContent, mcp__*__updateConfluenceContent]
     deny_bash:
       - $approve
       - $tracker_write
@@ -105,6 +117,8 @@ profiles:
       - '\bassay["'']?\s+machine\s+(add|remove|use|start|stop)\b'
       # An app's address or build is shared project data, and a build is a program Assay starts.
       - '\bassay["'']?\s+env\s+app-set\b'
+      # Peekaboo's own command line (agent, clipboard, …): agents use its MCP tools and Assay's commands only.
+      - '(^|[\s/;&|(])peekaboo\b'
       - 'python[0-9.]*\s+(-c\b|-\s|-$|<<)'
       - '\bpsql\b'
       - 'active-agent\.json'
@@ -117,15 +131,15 @@ profiles:
       - '\b(curl|wget|nc)\b[^|;&\n]*(127\.0\.0\.1|localhost)'
 
   subagent-unknown:
-    deny_tools: [$browser]
+    deny_tools: [$browser, $desktop]
     deny_bash: [$browser, $secret_fill, $flag_set]
 
   tech-analyst:
-    deny_tools: [$browser, Agent]
+    deny_tools: [$browser, $desktop, Agent]
     deny_bash: [$browser, $secret_fill, $flag_set, $repo_write, $gh_write]
 
   test-reviewer:
-    deny_tools: [$browser, Agent]
+    deny_tools: [$browser, $desktop, Agent]
     deny_bash:
       - $browser
       - $secret_fill
@@ -133,11 +147,11 @@ profiles:
       - '\bassay["'']?\s+kb\s+(propose|revise)\b'
 
   analyst:
-    deny_tools: [$browser, Agent]
+    deny_tools: [$browser, $desktop, Agent]
     deny_bash: [$browser, $secret_fill, $flag_set]
 
   designer:
-    deny_tools: [$browser, Agent]
+    deny_tools: [$browser, $desktop, Agent]
     deny_bash: [$browser, $secret_fill, $flag_set]
 
   explorer:
