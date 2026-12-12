@@ -649,8 +649,9 @@ def stop_local_database(wait_s: float = 30.0) -> dict:
 
     On GitHub's hosted runners the machine is discarded after the job, so a left-over server never mattered; on a
     self-hosted runner it would keep running after every job. A fast shutdown (SIGINT) ends it cleanly."""
-    import signal
     import time
+
+    from assay import procs
 
     try:
         from pgserver.utils import PostmasterInfo
@@ -659,15 +660,12 @@ def stop_local_database(wait_s: float = 30.0) -> dict:
     info = PostmasterInfo.read_from_pgdata(paths.pg_dir())
     if info is None or not info.is_running():
         return {"stopped": False, "reason": "no local database is running"}
-    try:
-        os.kill(info.pid, signal.SIGINT)
-    except ProcessLookupError:
+    if not procs.alive(info.pid):
         return {"stopped": False, "reason": "no local database is running"}
+    procs.interrupt(info.pid)
     deadline = time.monotonic() + wait_s
     while time.monotonic() < deadline:
-        try:
-            os.kill(info.pid, 0)
-        except ProcessLookupError:
+        if not procs.alive(info.pid):
             return {"stopped": True, "pid": info.pid}
         time.sleep(0.2)
     return {"stopped": False, "pid": info.pid, "reason": f"still running after {wait_s:.0f}s"}

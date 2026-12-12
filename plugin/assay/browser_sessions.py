@@ -5,12 +5,10 @@ the machine (local config) decides how the session is made. Which sessions Assay
 from __future__ import annotations
 
 import contextlib
-import fcntl
 import json
 import os
 import re
 import shutil
-import signal
 import socket
 import subprocess
 import tempfile
@@ -18,6 +16,7 @@ import time
 from pathlib import Path
 
 from assay import paths
+from assay import filelock, procs
 from assay.errors import Invalid
 
 DRIVER = "playwright-cli"
@@ -52,14 +51,8 @@ def _write(data: dict) -> None:
 @contextlib.contextmanager
 def _locked():
     """Serialise read-modify-write of the state file across parallel runs (a lost record could close a remote browser)."""
-    lock = _state_file().with_suffix(".lock")
-    lock.parent.mkdir(parents=True, exist_ok=True)
-    with open(lock, "w") as fh:
-        fcntl.flock(fh, fcntl.LOCK_EX)
-        try:
-            yield
-        finally:
-            fcntl.flock(fh, fcntl.LOCK_UN)
+    with filelock.locked(_state_file().with_suffix(".lock")):
+        yield
 
 
 def _remember(session: str, record: dict | None) -> None:
@@ -80,7 +73,8 @@ def _refuse_if_open(session: str) -> None:
 
 def _pw(*args: str) -> None:
     try:
-        proc = subprocess.run([DRIVER, *args], capture_output=True, text=True, errors="replace", timeout=TIMEOUT)
+        proc = subprocess.run([*(procs.cli(DRIVER) or [DRIVER]), *args], capture_output=True, text=True,
+                              errors="replace", timeout=TIMEOUT)
     except FileNotFoundError:
         raise Invalid(f"{DRIVER} is not installed or not on PATH (npm install -g @playwright/cli@latest)") from None
     except subprocess.TimeoutExpired:
@@ -104,9 +98,9 @@ def attach(session: str, *, endpoint: str | None = None, cdp: str | None = None)
 
 def playwright_version() -> str:
     """The playwright-core version playwright-cli uses: a Playwright server must have the same major.minor."""
-    exe = shutil.which(DRIVER)
-    if exe:
-        root = Path(os.path.realpath(exe)).parent
+    cmd = procs.cli(DRIVER)
+    if cmd:
+        root = Path(os.path.realpath(cmd[-1])).parent
         for candidate in (root / "node_modules" / "playwright-core" / "package.json",
                           root.parent / "lib" / "node_modules" / "@playwright" / "cli" / "node_modules"
                           / "playwright-core" / "package.json"):
@@ -218,11 +212,7 @@ def validate_build(build: str | None) -> str:
 
 
 def _command_of(pid: int) -> str:
-    try:
-        return subprocess.run(["ps", "-o", "command=", "-p", str(pid)], capture_output=True, text=True,
-                              timeout=10).stdout.strip()
-    except (OSError, subprocess.SubprocessError):
-        return ""
+    return procs.command_of(pid)
 
 
 def _stop_launched(record: dict | None) -> None:
@@ -231,10 +221,7 @@ def _stop_launched(record: dict | None) -> None:
     pid, exe = (record or {}).get("pid"), (record or {}).get("exe")
     if not pid or not exe or exe not in _command_of(int(pid)):
         return
-    try:
-        os.killpg(int(pid), signal.SIGTERM)
-    except (OSError, ValueError):
-        pass
+    procs.stop(int(pid))
 
 
 def launch_app(build: str) -> tuple[int, int, str]:
@@ -246,7 +233,7 @@ def launch_app(build: str) -> tuple[int, int, str]:
     no_proxy = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     try:
         proc = subprocess.Popen([exe, f"--remote-debugging-port={port}"], stdout=subprocess.DEVNULL,
-                                stderr=subprocess.DEVNULL, start_new_session=True)
+                                stderr=subprocess.DEVNULL, **procs.detached())
     except OSError as exc:
         raise Invalid(f"could not start {build}: {exc.strerror or exc}", code="app_did_not_start") from None
     deadline = time.monotonic() + LAUNCH_TIMEOUT
@@ -259,9 +246,8 @@ def launch_app(build: str) -> tuple[int, int, str]:
         except OSError:
             time.sleep(0.3)
     if proc.poll() is None:
-        try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except OSError:
+        procs.stop(proc.pid, force=True)
+        if proc.poll() is None:
             proc.kill()
         proc.wait(timeout=5)
     raise Invalid(f"{build} did not open its debugging port within {LAUNCH_TIMEOUT} s; is it a Chromium-based app "
@@ -292,11 +278,7 @@ def open_desktop(session: str, app: str, machine_name: str, machine: dict | None
 
 
 def _alive(pid: int) -> bool:
-    try:
-        os.kill(int(pid), 0)
-        return True
-    except (OSError, ValueError):
-        return False
+    return procs.alive(pid)
 
 
 def _bundle_id(app_path: Path) -> str:
