@@ -6,12 +6,11 @@ errors. The agent's verdict is never decided here: the files only document the s
 """
 from __future__ import annotations
 
-import shutil
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
-from assay import paths
+from assay import paths, procs
 from assay.errors import Invalid
 
 DRIVER = "playwright-cli"
@@ -31,14 +30,14 @@ def step_dir(run_id) -> Path:
     return paths.tmp_dir() / str(run_id)
 
 
-def _run(exe: str, session: str, args: list[str], stdout_file: Path | None = None) -> bool:
+def _run(cmd: list[str], session: str, args: list[str], stdout_file: Path | None = None) -> bool:
     try:
         if stdout_file is not None:
             with open(stdout_file, "w", encoding="utf-8") as out:
-                proc = subprocess.run([exe, f"-s={session}", *args], stdout=out, stderr=subprocess.DEVNULL,
+                proc = subprocess.run([*cmd, f"-s={session}", *args], stdout=out, stderr=subprocess.DEVNULL,
                                       timeout=TIMEOUT, check=False)
         else:
-            proc = subprocess.run([exe, f"-s={session}", *args], stdout=subprocess.DEVNULL,
+            proc = subprocess.run([*cmd, f"-s={session}", *args], stdout=subprocess.DEVNULL,
                                   stderr=subprocess.DEVNULL, timeout=TIMEOUT, check=False)
     except (OSError, subprocess.TimeoutExpired):
         return False
@@ -50,7 +49,7 @@ def capture_step(run_id, session: str, step: int, status: str, label: str, setti
     its screenshot is refused (Invalid); a failing step keeps whatever could be captured."""
     if status in NOT_PERFORMED:
         return [], []
-    exe = shutil.which(DRIVER)
+    exe = procs.cli(DRIVER)
     if not exe:
         raise Invalid(f"{DRIVER} is not on PATH; --capture needs the Playwright CLI driver "
                       "(npm install -g @playwright/cli@latest)")

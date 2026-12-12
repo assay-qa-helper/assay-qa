@@ -164,10 +164,11 @@ def build(folder: Path, total_steps: int | None = None) -> dict:
 
 def fetch_with_cli(folder: Path, session: str) -> int:
     """Write each listed request's details and bodies with playwright-cli, so no agent handles them."""
-    import shutil
     import subprocess
 
-    exe = shutil.which("playwright-cli")
+    from assay import procs
+
+    exe = procs.cli("playwright-cli")
     if not exe:
         raise Invalid("playwright-cli is not on PATH; install it (npm install -g @playwright/cli@latest)")
     lists = sorted(Path(folder).glob("step-*.txt"))
@@ -176,7 +177,7 @@ def fetch_with_cli(folder: Path, session: str) -> int:
     indexes = sorted({row[0] for f in lists for row in parse_list(f.read_text(encoding="utf-8", errors="replace"))})
     for i in indexes:
         for command, suffix in (("request", "txt"), ("request-body", "request"), ("response-body", "response")):
-            subprocess.run([exe, f"-s={session}", command, str(i), "--filename", str(Path(folder) / f"{i}.{suffix}")],
+            subprocess.run([*exe, f"-s={session}", command, str(i), "--filename", str(Path(folder) / f"{i}.{suffix}")],
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60, check=False)
     return len(indexes)
 

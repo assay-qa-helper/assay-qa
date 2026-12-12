@@ -218,3 +218,37 @@ def test_bad_totp_secret_names_alias_never_value(svc, capsys):
     err = json.loads(out)["error"]
     assert err["code"] == "bad_totp_secret" and "editor.totp" in err["message"]
     assert "not!base32!secret" not in out
+
+
+def test_fill_windows_bypasses_cmd_shim(tmp_path, monkeypatch):
+    """cmd.exe re-parses a .cmd shim's arguments (% ^ & | < > "): a secret goes to node and the CLI's js directly."""
+    import subprocess as sp
+
+    from assay import procs, secret_inject
+    from tests.test_procs import _shim_dir
+
+    d = _shim_dir(tmp_path)
+    monkeypatch.setattr(procs, "IS_WINDOWS", True)
+    monkeypatch.setenv("PATH", str(d))
+    value = '%PATH% & echo ^"x'
+    monkeypatch.setattr(secret_inject, "value_for", lambda alias, field: value)
+    seen = []
+    monkeypatch.setattr(sp, "run", lambda argv, **k: seen.append(argv) or sp.CompletedProcess(argv, 0, b"", b""))
+    secret_inject.fill("acme", "password", "e5", "s1", ["password"])
+    argv = seen[0]
+    assert argv[:2] == [str(d / "node.exe"), str(d / "node_modules" / "@playwright" / "cli" / "cli.js")]
+    assert argv[-1] == value and not any(a.endswith(".cmd") for a in argv)
+
+
+def test_fill_windows_unresolvable_cli_refused(tmp_path, monkeypatch):
+    from assay import procs, secret_inject
+    from assay.errors import Invalid
+
+    from tests.test_procs import _shim_dir
+
+    monkeypatch.setattr(procs, "IS_WINDOWS", True)
+    monkeypatch.setenv("PATH", str(_shim_dir(tmp_path, text="@ECHO off\r\nunknown layout %*\r\n")))
+    monkeypatch.setattr(secret_inject, "value_for", lambda alias, field: "x")
+    with pytest.raises(Invalid) as exc:
+        secret_inject.fill("acme", "password", "e5", "s1", ["password"])
+    assert "cannot call safely on Windows" in exc.value.message

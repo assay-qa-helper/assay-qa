@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 import subprocess
 
-from assay import secrets
+from assay import procs, secrets
 from assay.errors import Invalid
 
 DRIVER = "playwright-cli"
@@ -48,8 +49,14 @@ def fill(alias: str, field: str | None, target: str, session: str, fields: list[
     """`fields` are the fields registered for `alias` in the project's credentials; other stored secrets are refused."""
     field = pick_field(alias, field, fields)
     value = value_for(alias, field)
+    cmd = procs.cli(DRIVER)
+    if cmd is None:
+        if procs.IS_WINDOWS and shutil.which(DRIVER + ".cmd"):
+            raise Invalid(f"{DRIVER} is installed in a way Assay cannot call safely on Windows (reinstall it with npm "
+                          "install -g @playwright/cli@latest)")
+        raise Invalid(f"{DRIVER} is not installed or not on PATH")
     try:  # `--` so that a value starting with `-` is a positional argument, not an option
-        proc = subprocess.run([DRIVER, f"-s={session}", "fill", target, "--", value],
+        proc = subprocess.run([*cmd, f"-s={session}", "fill", target, "--", value],
                               capture_output=True, timeout=TIMEOUT)
     except FileNotFoundError:
         raise Invalid(f"{DRIVER} is not installed or not on PATH") from None
