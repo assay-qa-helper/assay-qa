@@ -23,6 +23,7 @@ import tempfile  # noqa: E402
 import threading  # noqa: E402
 import time  # noqa: E402
 from pathlib import Path  # noqa: E402
+from urllib.parse import quote, unquote  # noqa: E402
 
 CLAUDE_CODE_VERSION = "2.1.341"
 HOST_LABELS = {"github": "GitHub", "azure": "Azure Repos"}
@@ -41,6 +42,15 @@ WARN_NOT_COMPLETED = "Assay PR check could not complete"
 WARN_VERDICT_SKIPPED = "Assay verdict status skipped: add `statuses: write` to the workflow permissions"
 PREPARE_FAILURE = "Prepare step failure"
 CLAUDE_FAILURE = "Claude step failure"
+
+
+def host_repo(host: str, repo: str) -> str:
+    """The repository as the host's pull request references write it: on a host other than GitHub each path part is
+    percent-encoded (`My Project/Web App` is `My%20Project/Web%20App`), idempotently, like code_hosts.pr_ref_part
+    (the runner cannot import Assay). GitHub repositories are unchanged."""
+    if host == "github":
+        return repo
+    return "/".join(quote(unquote(part.strip()), safe="-._~") for part in repo.split("/"))
 
 
 def render_prompt(template: str, repo: str, pr, discussion: Path | None, host: str = "github") -> str:
@@ -367,6 +377,8 @@ def _parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
+    if getattr(args, "repo", None) is not None:
+        args.repo = host_repo(args.host, args.repo)  # one encoded form for prepare, the prompt and the discussion
     if args.command == "review":
         template = Path(args.prompt_file).read_text(encoding="utf-8")
         return _review(template, args.repo, args.pr, args.plugin_dir, args.max_turns,

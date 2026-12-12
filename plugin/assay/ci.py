@@ -15,6 +15,7 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Mapping
+from urllib.parse import unquote
 
 from assay import config, paths, plugin_config
 from assay.errors import Invalid, SchemaMismatch, Unavailable
@@ -108,7 +109,9 @@ def host_api(host: str, host_url: str | None) -> str | None:
 
 def prepare(env: Mapping[str, str], workspace: Path, repo: str, pr: int, head_sha: str,
             host: str = "github", host_url: str | None = None) -> dict:
-    """Write a 'failed' state first so `publish` can always report; the full state replaces it on success."""
+    """Write a 'failed' state first so `publish` can always report; the full state replaces it on success. A repo on
+    a host other than GitHub is kept in its reference form (`My%20Project/Web%20App`, R18)."""
+    repo = host_repo(host, repo)
     started = datetime.now(timezone.utc).isoformat()
     failed = {"mode": "failed", "reason": None, "repo": repo, "pr": pr, "head_sha": head_sha, "started_at": started}
     if host != "github":
@@ -122,6 +125,16 @@ def prepare(env: Mapping[str, str], workspace: Path, repo: str, pr: int, head_sh
     except Exception as exc:
         _write_state({**failed, "reason": redact(getattr(exc, "message", None) or str(exc))[:300]})
         raise
+
+
+def host_repo(host: str, repo: str) -> str:
+    """The repo as the host's pull request references write it: each path part percent-encoded (pr_ref_part,
+    idempotent) on a host other than GitHub; a GitHub repo unchanged."""
+    if host == "github":
+        return repo
+    from assay.code_hosts import pr_ref_part
+
+    return "/".join(pr_ref_part(part.strip()) for part in repo.split("/"))
 
 
 # The pipeline's own token per code host: an OAuth token, sent with Bearer. The host's other token variables hold a
@@ -244,7 +257,7 @@ def _prepare(env: Mapping[str, str], workspace: Path, repo: str, pr: int, head_s
         entry = {"path": str(workspace), "remote": repo}
         if host != "github":
             entry["host"] = host
-        repos[repo.split("/")[-1]] = entry
+        repos[unquote(repo.split("/")[-1]) if host != "github" else repo.split("/")[-1]] = entry
         settings["code"] = {**code, "repos": repos}
         svc.update_project_settings(key, project.settings_version, settings)
 
@@ -472,17 +485,36 @@ def apply_tally(body: str, findings) -> str:
     return "\n".join(lines)
 
 
+def _check_title(title: str | None, host: str) -> str:
+    """A pr_check title as find_pr_check compares it: casefolded; on a host other than GitHub, a `PR check <ref>`
+    title has its reference rewritten in the encoded form."""
+    text = (title or "").strip()
+    prefix = "PR check "
+    if host != "github" and text.casefold().startswith(prefix.casefold()):
+        from assay.code_hosts import format_pr_ref, parse_pr_ref
+
+        try:
+            ref = parse_pr_ref(text[len(prefix):], default_host=host)
+        except Exception:  # noqa: BLE001  (not a reference: compared as written)
+            return text.casefold()
+        if ref.host == host:
+            text = f"{prefix}{format_pr_ref(host, ref.repo, ref.number)}"
+    return text.casefold()
+
+
 def find_pr_check(svc, state: dict):
     """The newest pr_check artifact version for this PR that this run saved, else None. The title is matched without
     regard to case; in throwaway mode, where the database holds only this run, any pr_check saved since the run
-    started is taken when none has the expected title."""
+    started is taken when none has the expected title. On a host other than GitHub the reference in a title is
+    compared in its encoded form, so `My Project/Web App!12` and `My%20Project/Web%20App!12` are the same PR."""
     from assay.code_hosts import format_pr_ref
 
-    title = f"PR check {format_pr_ref(state.get('host', 'github'), state['repo'], state['pr'])}".casefold()
+    host = state.get("host", "github")
+    title = f"PR check {format_pr_ref(host, host_repo(host, state['repo']), state['pr'])}".casefold()
     started = datetime.fromisoformat(state["started_at"])
     recent = [a.latest for a in svc.list_artifacts(state["project"], kind="pr_check")
               if a.latest.created_at >= started]
-    found = [v for v in recent if (v.title or "").strip().casefold() == title]
+    found = [v for v in recent if _check_title(v.title, host) == title]
     if not found and state.get("mode") == "throwaway":
         found = recent
     return max(found, key=lambda v: v.created_at, default=None)
@@ -520,7 +552,7 @@ def publish(svc, state: dict, token: str, out_dir: Path, failure: str | None = N
         return post_review(client, svc, version, state, out_dir, failure)
     except Unavailable as exc:
         if name == "azure" and _REFUSED.match(getattr(exc, "message", None) or str(exc)):
-            raise Unavailable(AZURE_POST_REFUSED) from None
+            raise Unavailable(AZURE_POST_REFUSED.replace("<Project>", unquote(state["repo"].split("/")[0]))) from None
         raise
 
 

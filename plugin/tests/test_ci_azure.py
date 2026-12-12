@@ -1,5 +1,6 @@
 """The PR check on Azure Repos: the host URL in the CI state, the same-vendor tracker token, readable permission
 errors on publish, and the org URL for `pr view` and branch search."""
+import base64
 import dataclasses
 import functools
 import json
@@ -268,10 +269,24 @@ def test_publish_403_names_the_permission(qa_home, tmp_path):
         ci.publish(None, azure_state(), TOKEN, tmp_path / "out", transport=httpx.MockTransport(handler), bearer=True)
     message = caught.value.message
     assert message == ("could not post: the pipeline identity needs \"Contribute to pull requests\" on the "
-                       "repository (Project Settings › Repositories › Security › <Project> Build Service)")
+                       "repository (Project Settings › Repositories › Security › Fabrikam Build Service)")
     assert TOKEN not in message
     assert all(str(r.url).startswith(f"{ORG}/") for r in seen)
     assert seen[0].headers["Authorization"] == f"Bearer {TOKEN}"
+
+
+def test_publish_403_names_a_project_with_spaces_decoded(qa_home, tmp_path):
+    def handler(request):
+        if request.url.path.endswith("/_apis/connectionData"):
+            return httpx.Response(200, json={"authenticatedUser": {"id": "me"}})
+        if request.method == "GET":
+            return httpx.Response(200, json={"value": []})
+        return httpx.Response(403, json={"message": "denied"})
+
+    with pytest.raises(Unavailable) as caught:
+        ci.publish(None, {**azure_state(), "repo": "My%20Project/Web%20App"}, TOKEN, tmp_path / "out",
+                   transport=httpx.MockTransport(handler), bearer=True)
+    assert caught.value.message.endswith("› Security › My Project Build Service)")
 
 
 def test_publish_other_azure_errors_pass_through(qa_home, tmp_path):
@@ -323,7 +338,8 @@ def test_publish_host_url_option_fills_a_state_without_one(run_cli, qa_home, mon
 
 @pytest.mark.parametrize("env,bearer", [({"SYSTEM_ACCESSTOKEN": TOKEN}, True),
                                         ({"ASSAY_AZURE_TOKEN": "pat-xyz"}, False),
-                                        ({"SYSTEM_ACCESSTOKEN": TOKEN, "ASSAY_AZURE_TOKEN": "pat-xyz"}, True)])
+                                        ({"SYSTEM_ACCESSTOKEN": TOKEN, "ASSAY_AZURE_TOKEN": "pat-xyz"}, True),
+                                        ({"SYSTEM_ACCESSTOKEN": "  ", "ASSAY_AZURE_TOKEN": "pat-xyz"}, False)])
 def test_publish_uses_bearer_only_for_the_pipeline_token(run_cli, qa_home, monkeypatch, tmp_path, env, bearer):
     seen = []
 
@@ -347,6 +363,7 @@ def test_publish_uses_bearer_only_for_the_pipeline_token(run_cli, qa_home, monke
         assert header == f"Bearer {TOKEN}"
     else:
         assert header.startswith("Basic ") and "pat-xyz" not in header
+        assert base64.b64decode(header[len("Basic "):]).decode().endswith(":pat-xyz")  # the PAT, not a blank
 
 
 # ---------- runner ----------
@@ -371,6 +388,59 @@ def test_runner_all_forwards_host_url(tmp_path, monkeypatch):
     assert prepare_cmd[prepare_cmd.index("--host-url") + 1] == ORG
     assert publish_cmd[publish_cmd.index("--host-url") + 1] == ORG
     assert prepare_cmd[0] == sys.executable
+
+
+def test_runner_encodes_an_azure_repo_for_every_step(tmp_path, monkeypatch):
+    calls, prompts = [], []
+
+    def fake_run(cmd, env=None, cwd=None, timeout_s=None, capture=False, input_text=None):
+        calls.append(list(cmd))
+        return subprocess.CompletedProcess(cmd, 0, "")
+
+    monkeypatch.setattr(ci_runner, "_run", fake_run)
+    monkeypatch.setattr(ci_runner, "install_claude", lambda dest: tmp_path)
+    monkeypatch.setattr(ci_runner, "_review", lambda template, repo, *a, **kw: prompts.append(
+        ci_runner.render_prompt(template, repo, 12, None, kw.get("host", "github"))) or 0)
+    monkeypatch.setenv("ASSAY_HOME", str(tmp_path / "home"))
+    (tmp_path / "p.md").write_text("Review {ref} on {host}.")
+    ci_runner.main(["all", "--assay-src", str(tmp_path), "--workspace", str(tmp_path / "ws"), "--host", "azure",
+                    "--host-url", ORG, "--repo", "My Project/Web App", "--pr", "12", "--head-sha", "abc123",
+                    "--prompt-file", str(tmp_path / "p.md"), "--out", str(tmp_path / "out")])
+    for step in ("prepare", "discussion"):
+        cmd = next(c for c in calls if step in c)
+        assert cmd[cmd.index("--repo") + 1] == "My%20Project/Web%20App", step
+    assert prompts == ["Review My%20Project/Web%20App!12 on Azure Repos."]
+    assert ci_runner.host_repo("azure", "My%20Project/Web App") == "My%20Project/Web%20App"
+    assert ci_runner.host_repo("github", "o/My App") == "o/My App"  # GitHub is untouched
+
+
+def test_prepare_encodes_an_azure_repo_and_finds_the_check_saved_under_it(local, tmp_path):
+    env = {**AZ_OPTS, "SYSTEM_ACCESSTOKEN": TOKEN}
+    state = ci.prepare(env, tmp_path / "ws", "My Project/Web App", 12, "abc123", host="azure", host_url=ORG)
+    encoded = "My%20Project/Web%20App"
+    assert state["repo"] == encoded and json.loads(ci.state_file().read_text())["repo"] == encoded
+    entry = local.get_project("ACME").settings["code"]["repos"]["Web App"]
+    assert entry["remote"] == encoded and entry["host"] == "azure"
+    strict = {**state, "mode": "knowledge"}  # no throwaway fallback: the title must match
+    session = local.open_session("ACME", f"{encoded}!12", "pr", "pr", subject_kind="pr")
+    art, _ = local.save_artifact("ACME", session=session.key, kind="pr_check", title=f"PR check {encoded}!12",
+                                 body_md="Verdict: **Ready**\n")
+    assert ci.find_pr_check(local, strict).artifact_key == art.key
+    # a state written before the repo was encoded finds it too
+    assert ci.find_pr_check(local, {**strict, "repo": "My Project/Web App"}).artifact_key == art.key
+
+
+def test_find_pr_check_reads_a_title_written_with_the_raw_name(local, tmp_path):
+    state = ci.prepare({**AZ_OPTS, "SYSTEM_ACCESSTOKEN": TOKEN}, tmp_path / "ws", "My Project/Web App", 12, "abc123",
+                       host="azure", host_url=ORG)
+    strict = {**state, "mode": "knowledge"}
+    session = local.open_session("ACME", "My%20Project/Web%20App!12", "pr", "pr", subject_kind="pr")
+    art, _ = local.save_artifact("ACME", session=session.key, kind="pr_check", title="PR check My Project/Web App!12",
+                                 body_md="Verdict: **Ready**\n")
+    assert ci.find_pr_check(local, strict).artifact_key == art.key
+    local.save_artifact("ACME", session=session.key, kind="pr_check", title="PR check My Project/Other!12",
+                        body_md="x")
+    assert ci.find_pr_check(local, strict).artifact_key == art.key
 
 
 # ---------- the trackers' `_azure` and the other host callers ----------

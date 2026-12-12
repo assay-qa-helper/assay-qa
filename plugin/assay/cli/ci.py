@@ -96,7 +96,10 @@ def publish(args):
     host = state.get("host", "github")
     if host != "github" and not state.get("host_url") and ci.host_api(host, args.host_url):
         state["host_url"] = ci.host_api(host, args.host_url)
-    token = code_hosts.token_from_env(host, os.environ)
+    if host == "github":
+        token, bearer = code_hosts.token_from_env(host, os.environ), False
+    else:  # one lookup for the token and its Bearer flag: a blank variable is skipped for both
+        token, bearer = ci.host_token(host, os.environ)
     if not token:
         raise Invalid(f"{' or '.join(code_hosts.get(host).token_env)} is not set" if host != "github"
                       else "GITHUB_TOKEN is not set")
@@ -105,8 +108,7 @@ def publish(args):
     if host == "github":
         return ci.publish(svc, state, token, Path(args.out).expanduser(), args.failure)
     # Bearer only for the pipeline's own token (Azure: SYSTEM_ACCESSTOKEN); a PAT goes with Basic.
-    return ci.publish(svc, state, token, Path(args.out).expanduser(), args.failure,
-                      bearer=ci.host_token(host, os.environ)[1])
+    return ci.publish(svc, state, token, Path(args.out).expanduser(), args.failure, bearer=bearer)
 
 
 
