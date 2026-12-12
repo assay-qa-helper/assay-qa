@@ -81,7 +81,7 @@ class HostType:
 _REGISTRY: dict[str, HostType] = {}
 
 _SHORT_REF = re.compile(r"^(?P<repo>[^\s#!]+/[^\s#!]+)(?P<sep>[#!])(?P<n>\d+)$")
-_BANG_REF = re.compile(r"^(?P<repo>[^\s#]+/[^\s#]+)!(?P<n>\d+)$")
+_BANG_REF = re.compile(r"^(?P<repo>[^\s#/][^#/\n]*(?:/[^#/\n]+)+)!(?P<n>\d+)$")  # a part may hold spaces (raw names)
 
 
 def pr_ref_part(name: str) -> str:
