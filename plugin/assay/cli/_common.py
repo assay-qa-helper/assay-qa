@@ -42,7 +42,7 @@ def read_text(path: str) -> str:
     p = Path(path)
     if not p.is_file():
         raise Invalid(f"file not found: {path}")
-    return p.read_text(encoding="utf-8")
+    return p.read_bytes().decode("utf-8")  # byte-exact: no newline translation, so a hash of the file matches the body
 
 
 def coerce(value: str):

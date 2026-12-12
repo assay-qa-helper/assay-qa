@@ -2,7 +2,7 @@
 # Run the assay CLI with Assay's venv. Hooks fall back to python3 so a missing venv
 # still produces a "run setup" answer instead of a crash; with no Python at all, gated
 # tool calls are blocked (exit 2) rather than silently allowed.
-case "$0" in */*) BIN_DIR="${0%/*}" ;; *) BIN_DIR="." ;; esac
+case "$0" in */*|*\\*) BIN_DIR="${0%[/\\]*}" ;; *) BIN_DIR="." ;; esac  # Git Bash may pass a backslash path
 PLUGIN_ROOT="$(cd "$BIN_DIR/.." && pwd)"
 QA_HOME="${ASSAY_HOME:-$HOME/.assay}"
 PY="$QA_HOME/venv/bin/python"

@@ -60,6 +60,7 @@ jobs:
       run:
         shell: bash
     env:
+      PYTHONUTF8: "1"  # Linux CI has a UTF-8 locale; Windows reads text with cp1252 unless told otherwise
       WINDOWS_TESTS: >-
         plugin/tests/test_ci_runner.py
         plugin/tests/test_ci_action.py

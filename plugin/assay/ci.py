@@ -767,6 +767,8 @@ def stop_local_database(wait_s: float = 30.0) -> dict:
     info = PostmasterInfo.read_from_pgdata(paths.pg_dir())
     if info is None or not info.is_running():
         return {"stopped": False, "reason": "no local database is running"}
+    if sys.platform == "win32":  # no SIGINT and no os.kill liveness probe on Windows: let pg_ctl stop it
+        return _stop_local_database_windows(info.pid, wait_s)
     try:
         os.kill(info.pid, signal.SIGINT)
     except ProcessLookupError:
@@ -780,3 +782,16 @@ def stop_local_database(wait_s: float = 30.0) -> dict:
         time.sleep(0.2)
     return {"stopped": False, "pid": info.pid, "reason": f"still running after {wait_s:.0f}s"}
 
+
+def _stop_local_database_windows(pid: int, wait_s: float) -> dict:
+    import subprocess
+
+    from pgserver._commands import pg_ctl
+
+    try:
+        pg_ctl(["-w", "-m", "fast", "stop"], pgdata=paths.pg_dir(), timeout=wait_s)
+    except subprocess.TimeoutExpired:
+        return {"stopped": False, "pid": pid, "reason": f"still running after {wait_s:.0f}s"}
+    except subprocess.CalledProcessError:
+        return {"stopped": False, "pid": pid, "reason": "pg_ctl could not stop the local database"}
+    return {"stopped": True, "pid": pid}

@@ -364,7 +364,7 @@ class ArtifactsMixin(ServiceBase):
             try:
                 art, _ = self.save_artifact(
                     project, session=session, kind="pr_check", title=f"PR check {ref}",
-                    body_md=path.read_text(encoding="utf-8", errors="replace"),
+                    body_md=path.read_bytes().decode("utf-8", errors="replace"),
                     data={"posting": "not_recorded", "imported_from": name, "sha256": digest})
             except Invalid as exc:
                 out["unidentified"].append({"file": name, "reason": str(exc)})
