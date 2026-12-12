@@ -644,6 +644,213 @@ def is_read_tool(tool_name: str, matched: list[tuple[str, list[str]]]) -> bool:
     return bool(matched) and all(bare in reads for _id, reads in matched)
 
 
+# --- the tracker gate's rule (the PreToolUse hook, 3.9 syntax) --------------------------------------------------------
+# A tracker MCP call is a read, a create, a scope write (not a tracker write) or a key write, by the catalog's tracker
+# map. Only trackers whose catalog entry has a map are classified (azure); Jira and YouTrack keep the glob rules.
+
+_TRACKER_RANK = {"read": 0, "scope": 1, "create": 2, "write": 3}
+_MAP_FIELDS = ("read_tools", "read_actions", "key_args", "create_tools", "scope_tools")
+# argument names the key walk reads a bare number under (the hook's issue_key walk reads only key-shaped strings)
+_ID_ARGS = ("issueid", "issueidorkey", "issuekey", "issue", "key", "id")
+
+
+def mapped_tracker_types() -> list[str]:
+    """The tracker types whose catalog entry has a map on some server (azure today), in catalog order."""
+    return [kind for kind, spec in tools("trackers").items()
+            if any(s.get(f) for s in spec["servers"] for f in _MAP_FIELDS)]
+
+
+def _tracker_keys(tracker_type: str):
+    try:
+        from assay import trackers
+
+        return trackers.get(tracker_type).keys
+    except Exception:  # noqa: BLE001
+        from assay.trackers import DEFAULT_KEYS
+
+        return DEFAULT_KEYS
+
+
+def _parse_key(fmt, value) -> str | None:
+    if isinstance(value, bool) or not isinstance(value, (str, int)):
+        return None
+    try:
+        return fmt.parse(str(value))
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _walk_keys(value, fmt, out: list, under_id: bool = False) -> None:
+    """Every key in a tool input: key-shaped text anywhere (the format's find, as the hook's issue_key walk reads it),
+    and a bare id under an id-like argument name (id, workItemId, ids, ...)."""
+    if isinstance(value, dict):
+        for k, v in value.items():
+            low = str(k).lower()
+            _walk_keys(v, fmt, out, low in _ID_ARGS or low.endswith(("id", "ids")))
+    elif isinstance(value, list):
+        for v in value:
+            _walk_keys(v, fmt, out, under_id)
+    elif isinstance(value, str):
+        try:
+            out.extend(m.key for m in fmt.find(value))
+        except Exception:  # noqa: BLE001
+            pass
+        if under_id:
+            key = _parse_key(fmt, value)
+            if key:
+                out.append(key)
+    elif under_id:
+        key = _parse_key(fmt, value)
+        if key:
+            out.append(key)
+
+
+def _path_values(tool_input: dict, path: str) -> list:
+    """The values a key_args path names: `name`, `name[]`, `name[].field`, `name~` (space- or comma-separated)."""
+    name = re.match(r"[A-Za-z_][A-Za-z0-9_]*", path).group()
+    rest = path[len(name):]
+    value = tool_input.get(name)
+    items = value if isinstance(value, list) else [] if value is None else [value]
+    if rest == "~":
+        out = []
+        for item in items:
+            out.extend(re.split(r"[\s,;]+", item) if isinstance(item, str) else [item])
+        return out
+    if rest.startswith("[]."):
+        field = rest[3:]
+        return [item.get(field) for item in items if isinstance(item, dict)]
+    return items
+
+
+def _entry_keys(entry: dict, bare: str, tool_input: dict, fmt) -> list[str]:
+    paths = (entry.get("key_args") or {}).get(bare)
+    out: list[str] = []
+    if paths is None:
+        _walk_keys(tool_input, fmt, out)
+        return out
+    for path in paths:
+        for value in _path_values(tool_input, path):
+            key = _parse_key(fmt, value)
+            if key:
+                out.append(key)
+    return out
+
+
+def _entry_kind(entry: dict, bare: str, action) -> str:
+    if bare in entry.get("read_tools", ()):
+        return "read"
+    if isinstance(action, str) and action in (entry.get("read_actions") or {}).get(bare, ()):
+        return "read"
+    creates = entry.get("create_tools") or {}
+    if bare in creates and (not creates[bare] or (isinstance(action, str) and action in creates[bare])):
+        return "create"
+    if bare in entry.get("scope_tools", ()):
+        return "scope"
+    return "write"
+
+
+_EMPTY_MAP = {"read_tools": [], "read_actions": {}, "key_args": {}, "create_tools": {}, "scope_tools": []}
+
+
+def _custom_tracker_map(name: str, entry) -> dict:
+    """A custom tracker entry's map, validated as save-custom validates it; reads keep only plainly-read names and
+    actions. Raises when the value is malformed."""
+    if not isinstance(entry, dict):
+        raise ValueError("the entry is not a mapping")
+    where = f"custom trackers server '{name}'"
+    listed = _names(entry.get("read_tools"), where, "read_tools")
+    reads = [_bare(r) for r in listed if _is_read_name(r, prefixed=True)]
+    tmap = _tracker_map(where, {k: entry.get(k) for k in _MAP_FIELDS if k != "read_tools"}, reads)
+    tmap["read_actions"] = {t: [a for a in acts if _is_read_action(a)] for t, acts in tmap["read_actions"].items()}
+    return {**tmap, "read_tools": reads}
+
+
+def _tracker_entries(server: str, tracker_type: str) -> list[tuple[str, dict]]:
+    """The tracker map entries the server part of `mcp__<server>__<tool>` is, for this tracker type, as (id, map).
+
+    Recognised as gate_servers recognises test-management servers: catalog servers by recognise hint; configured
+    servers detected under another name; custom entries for this tracker by name (exact, or ending with `_<name>`). A
+    malformed custom entry counts as matched with an empty map (every tool a write). An exact custom entry replaces
+    `known` catalog matches, never a `recommended` one. With nothing matched, a server part containing the tracker's
+    name gives one match with an empty map. Raises when the catalog cannot be read."""
+    snorm = _gate_norm(server)
+    spec = tools("trackers").get(tracker_type)
+    if spec is None:
+        return []
+    matched: list[tuple[str, dict]] = []
+    known_ids = {s["id"] for s in spec["servers"] if s["level"] == "known"}
+    for s in spec["servers"]:
+        if any(h and h in snorm for h in (_gate_norm(r) for r in s["recognise"])):
+            matched.append((s["id"], s))
+    try:
+        for found in detect("trackers"):  # a configured server named something else
+            if found["tool"] == tracker_type and _gate_norm(found["server"]) == snorm:
+                matched.extend((s["id"], s) for s in spec["servers"] if s["id"] == found["server_id"])
+    except Exception:  # noqa: BLE001
+        pass  # name matching above still applies
+    catalog_matches = len(matched)
+    exact_custom = False
+    try:
+        entries = list(custom("trackers").items())
+    except Exception:  # noqa: BLE001
+        entries = []
+    for name, entry in entries:
+        n = _gate_norm(str(name))
+        if not (snorm == n or snorm.endswith("_" + n)):
+            continue
+        if isinstance(entry, dict) and entry.get("tool") != tracker_type:
+            continue  # an entry for another tracker
+        try:
+            tmap = _custom_tracker_map(str(name), entry)
+        except Exception:  # noqa: BLE001  (matched by name, unreadable value: nothing is known to be a read)
+            matched.append((str(name), dict(_EMPTY_MAP)))
+            continue
+        exact_custom = exact_custom or snorm == n
+        matched.append((str(name), tmap))
+    if exact_custom:
+        matched = [m for i, m in enumerate(matched) if i >= catalog_matches or m[0] not in known_ids]
+    if not matched and len(tracker_type) >= 4 and _gate_norm(tracker_type) in snorm:
+        matched = [(spec["servers"][0]["id"] if spec["servers"] else tracker_type, dict(_EMPTY_MAP))]
+    return matched
+
+
+def tracker_classify(tool_name: str, tool_input: dict, tracker_type: str) -> dict:
+    """{kind: read | create | scope | write | unrecognised, keys: [key, ...], server: id or None} for an MCP call.
+
+    The kind comes from the map of every tracker server the call's server part matches (_tracker_entries), checked in
+    order read (read_tools, or read_actions listing the call's `action`), create, scope, else write; when several
+    servers match, the strictest wins. Keys are the values at the key_args paths of every matched server, each read
+    with the tracker's key format (what does not parse is dropped); a server with no key_args for the tool gives the
+    keys of a walk over the whole input. When the catalog cannot be read, a server part containing the tracker's name
+    is a write."""
+    if not tool_name.startswith("mcp__") or "__" not in tool_name[5:]:
+        return {"kind": "unrecognised", "keys": [], "server": None}
+    server = tool_name[5:].rsplit("__", 1)[0]
+    bare = _bare(tool_name)
+    tool_input = tool_input if isinstance(tool_input, dict) else {}
+    fmt = _tracker_keys(tracker_type)
+    try:
+        matched = _tracker_entries(server, tracker_type)
+    except Exception:  # noqa: BLE001  (the catalog cannot be read)
+        if _gate_norm(tracker_type) in _gate_norm(server):
+            keys: list[str] = []
+            _walk_keys(tool_input, fmt, keys)
+            return {"kind": "write", "keys": list(dict.fromkeys(keys)), "server": None}
+        return {"kind": "unrecognised", "keys": [], "server": None}
+    if not matched:
+        return {"kind": "unrecognised", "keys": [], "server": None}
+    action = tool_input.get("action")
+    kind, winner, keys = "read", matched[0][0], []
+    for server_id, entry in matched:
+        found = _entry_kind(entry, bare, action)
+        if _TRACKER_RANK[found] > _TRACKER_RANK[kind]:
+            kind, winner = found, server_id
+        keys.extend(_entry_keys(entry, bare, tool_input, fmt))
+    if kind == "read":
+        keys = []
+    return {"kind": kind, "keys": list(dict.fromkeys(keys)), "server": winner}
+
+
 def status_line(setting: dict, category: str = "test_management") -> str:
     """The `assay setup check` line for a project's test_management setting, or (category trackers) for its tracker
     setting ({type, server?}): 'Azure Boards via azure-devops-mcp: read ✓ comment ✓ tag ✓ create ✓'."""

@@ -200,6 +200,20 @@ def test_unknown_bash_pattern_name_is_an_error(tmp_path):
             hooks.load_policy(path)
 
 
-def test_shipped_policy_has_no_bash_rules_yet():
-    for block in hooks.load_policy()["profiles"].values():
-        assert all(not r["bash"] for r in block["require"])
+def test_shipped_bash_rules_are_scoped_to_azure():
+    """The shipped vendor-CLI rules (the Azure CLI's) never apply to a Jira or YouTrack project: each names its
+    tracker, and none names tools, so the glob rules are unchanged."""
+    rules = [r for block in hooks.load_policy()["profiles"].values() for r in block["require"] if r["bash"]]
+    assert len(rules) == 2
+    assert all(r.get("trackers") == ["azure"] and not r["tools"] for r in rules)
+
+
+def test_shipped_az_write_pattern():
+    pattern = hooks.load_policy()["patterns"]["az_write"]
+    for command in ("az repos pr create --title x", "az boards work-item update --id 1", "az pipelines run --id 2",
+                    "az devops configure --defaults x", "az boards work-item delete --id 1"):
+        assert re.search(pattern, command), command
+    for command in ("az boards work-item show --id 1", "az boards query --wiql x", "az repos pr show --id 1",
+                    "az repos pr list", "az pipelines runs show --id 1", "az pipelines runs list",
+                    "az account show", "echo baz qux"):
+        assert not re.search(pattern, command), command

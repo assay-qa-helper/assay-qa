@@ -1,0 +1,301 @@
+"""The tracker MCP gate: an Azure Boards MCP call is classified from the catalog's tracker map (read, create, scope or
+a key write); key writes need the story's tracker_write gate, and subagents never write to the tracker."""
+import pytest
+
+from assay import agent_bindings, config, hooks, integrations, plugin_config
+from assay.errors import Unavailable
+from assay.trackers import active
+
+POLICY = hooks.load_policy()
+SUB = {"agent_id": "a1", "agent_type": "general-purpose"}
+SERVER = "mcp__azure-devops__"
+LABEL_DENY = "writing to Azure Boards is reserved for the main session: return the request to it"
+
+
+def mcp(tool, **tool_input):
+    return {"tool_name": SERVER + tool, "tool_input": tool_input}
+
+
+def decide(payload, svc=None, unavailable=False):
+    def factory():
+        if unavailable:
+            raise Unavailable("local database could not start")
+        if svc is None:
+            raise AssertionError("this call needs no database")
+        return svc
+    return hooks.pre_tool_use(payload, POLICY, factory)
+
+
+@pytest.fixture
+def azure(qa_home):
+    config.set_value("active_project", "ACME")
+    active.remember("ACME", "azure")
+
+
+def test_azure_mcp_update_needs_gate(azure, svc, project):
+    svc.open_session("ACME", "4521", "A", "analysis")
+    call = mcp("wit_work_item_write", action="update", id=4521, updates=[{"path": "/fields/System.State"}])
+    d = decide(call, svc)
+    assert not d.allow and "assay gate approve 4521 tracker_write" in d.message
+    svc.approve_gate("4521", "tracker_write")
+    assert decide(call, svc).allow
+
+
+def test_azure_mcp_update_without_a_session_passes_in_main(azure, svc, project):
+    assert decide(mcp("wit_work_item_write", action="update", id=99), svc).allow
+    assert decide(mcp("wit_work_item_write", action="update"), svc).allow  # no key at all
+
+
+def test_azure_mcp_create_main_ok_subagent_denied(azure, svc, project):
+    call = mcp("wit_work_item_write", action="create", project="P", workItemType="Bug", fields=[])
+    assert decide(call).allow  # a create needs no database
+    d = decide({**call, **SUB})
+    assert not d.allow and LABEL_DENY in d.message
+
+
+def test_every_key_in_a_call_is_gated(azure, svc, project):
+    svc.open_session("ACME", "4521", "A", "analysis")
+    d = decide(mcp("wit_work_item_link_write", updates=[{"id": 1, "linkToId": 4521, "type": "related"}]), svc)
+    assert not d.allow and "assay gate approve 4521 tracker_write" in d.message
+    d = decide(mcp("wit_work_item_write", action="update", batchUpdates=[{"id": "#1"}, {"id": "4521"}]), svc)
+    assert not d.allow and "4521" in d.message
+
+
+def test_reads_pass_including_read_actions(azure, svc, project):
+    svc.open_session("ACME", "4521", "A", "analysis")
+    assert decide(mcp("wit_work_item", id=4521)).allow
+    assert decide(mcp("wit_backlog", action="list", team="T")).allow
+    assert decide({**mcp("wit_work_item", id=4521), **SUB}).allow
+    d = decide(mcp("wit_backlog", action="reorder", ids=[4521]), svc)
+    assert not d.allow and "assay gate approve 4521 tracker_write" in d.message
+    d = decide({**mcp("wit_backlog", action="reorder", ids=[4521]), **SUB})
+    assert not d.allow and LABEL_DENY in d.message
+
+
+def test_scope_tools_main_pass_subagent_denied(azure):
+    call = mcp("repo_pull_request_thread_write", action="create", pullRequestId=7, content="hi")
+    assert decide(call).allow
+    d = decide({**call, **SUB})
+    assert not d.allow and LABEL_DENY in d.message
+
+
+def test_pr_create_with_work_items_is_gated(azure, svc, project):
+    svc.open_session("ACME", "4521", "A", "analysis")
+    call = mcp("repo_pull_request_write", action="create", repositoryId="r", workItems="4521 77")
+    d = decide(call, svc)
+    assert not d.allow and "assay gate approve 4521 tracker_write" in d.message
+    svc.approve_gate("4521", "tracker_write")
+    assert decide(call, svc).allow
+
+
+def test_old_server_names_are_writes(azure):
+    """Before 2.9.0 the server had other tool names: none is on the map, so every one is a write. This is why setup
+    compares the connected server's tool list with the catalog entry before trusting the map."""
+    found = integrations.tracker_classify(SERVER + "wit_get_work_item", {"id": 4521}, "azure")
+    assert found["kind"] == "write" and found["server"] == "azure-devops-mcp"
+
+
+def test_classify_shapes_and_keys(azure):
+    def c(tool, **ti):
+        return integrations.tracker_classify(SERVER + tool, ti, "azure")
+
+    assert c("wit_work_item", id=1) == {"kind": "read", "keys": [], "server": "azure-devops-mcp"}
+    assert c("wit_work_item_write", action="add_child", parentId=4521)["kind"] == "create"
+    assert c("wiki_upsert_page", path="/x")["kind"] == "scope"
+    assert c("wit_work_item_write", action="update", id="#4521", parentId="nope")["keys"] == ["4521"]
+    assert c("repo_pull_request_write", action="update", workItems="4521, 77 x")["keys"] == ["4521", "77"]
+    assert c("repo_pull_request_write", action="update")["kind"] == "write"
+    assert c("wit_work_item_write", id=True)["keys"] == []  # a value that does not parse is dropped
+    assert integrations.tracker_classify("mcp__playwright__browser_click", {}, "azure") == {
+        "kind": "unrecognised", "keys": [], "server": None}
+    assert integrations.tracker_classify("Bash", {}, "azure")["kind"] == "unrecognised"
+
+
+def test_a_tool_without_key_args_falls_back_to_the_walk(azure):
+    found = integrations.tracker_classify(SERVER + "wit_some_new_tool", {"workItemId": 4521, "text": "see #77"},
+                                          "azure")
+    assert found["kind"] == "write" and set(found["keys"]) == {"4521", "77"}
+
+
+def test_unreadable_catalog_makes_a_tracker_named_server_a_write(azure, monkeypatch):
+    def boom(category):
+        raise ValueError("catalog unreadable")
+    monkeypatch.setattr(integrations, "tools", boom)
+    found = integrations.tracker_classify("mcp__my-azure__anything", {"id": "#4521"}, "azure")
+    assert found == {"kind": "write", "keys": ["4521"], "server": None}
+    assert integrations.tracker_classify("mcp__playwright__x", {}, "azure")["kind"] == "unrecognised"
+
+
+def test_database_down_blocks_azure_writes(azure):
+    d = decide(mcp("wit_work_item_write", action="update", id=4521), unavailable=True)
+    assert not d.allow and "Run /assay:setup" in d.message
+    assert decide(mcp("wit_work_item", id=4521), unavailable=True).allow
+    assert decide(mcp("wit_work_item_write", action="create"), unavailable=True).allow
+    assert decide({"tool_name": "mcp__playwright__browser_click", "tool_input": {}}, unavailable=True).allow
+
+
+def test_without_a_cache_a_database_down_refuses_azure_servers_only(azure):
+    active._cache_file().unlink()
+    d = decide(mcp("wit_work_item", id=4521), unavailable=True)
+    assert not d.allow and "Run /assay:setup" in d.message
+    assert decide({"tool_name": "mcp__playwright__browser_click", "tool_input": {}}, unavailable=True).allow
+    assert decide({"tool_name": "mcp__atlassian__getJiraIssue", "tool_input": {}}, unavailable=True).allow
+
+
+def test_without_a_cache_the_tracker_is_read_from_the_database(qa_home, svc, project):
+    config.set_value("active_project", "ACME")
+    svc.update_project_settings("ACME", project.settings_version, {"tracker": {"type": "azure"}})
+    active._cache_file().unlink(missing_ok=True)
+    assert active.entry("ACME") is None
+    svc.open_session("ACME", "4521", "A", "analysis")
+    d = decide(mcp("wit_work_item_write", action="update", id=4521), svc)
+    assert not d.allow and "assay gate approve 4521 tracker_write" in d.message
+    assert active.tracker_type("ACME") == "azure"
+
+
+def test_subagent_bound_to_an_azure_project_is_denied_while_jira_is_active(qa_home):
+    config.set_value("active_project", "JIRAPROJ")
+    active.remember("JIRAPROJ", "jira")
+    active.remember("AZPROJ", "azure")
+    agent_bindings.write("agent-1", {"agent_run_id": "r1", "agent": "explorer", "item": "4521", "mode": "story",
+                                     "project": "AZPROJ"})
+    d = decide({**mcp("wit_work_item_write", action="update", id=4521), "agent_id": "agent-1"})
+    assert not d.allow and LABEL_DENY in d.message
+
+
+JIRA_CALLS = [
+    {"tool_name": "mcp__atlassian__createJiraIssue", "tool_input": {"projectKey": "ACME", "summary": "x"}},
+    {"tool_name": "mcp__atlassian__editJiraIssue", "tool_input": {"issueIdOrKey": "ACME-12", "fields": {}}},
+    {"tool_name": "mcp__atlassian__getJiraIssue", "tool_input": {"issueIdOrKey": "ACME-12"}},
+    {"tool_name": "mcp__youtrack__update_issue", "tool_input": {"issueId": "ACME-12"}},
+    {"tool_name": SERVER + "wit_work_item_write", "tool_input": {"action": "update", "id": 4521}},
+    {"tool_name": SERVER + "update_work_item", "tool_input": {"id": "ACME-12"}},
+]
+
+
+@pytest.mark.parametrize("tracker", ["jira", "youtrack"])
+def test_jira_project_unchanged(qa_home, svc, project, monkeypatch, tracker):
+    """In a Jira or YouTrack project the new path never decides: every call is decided as with no tracker map."""
+    config.set_value("active_project", "ACME")
+    active.remember("ACME", tracker)
+    svc.open_session("ACME", "ACME-12", "A", "analysis")
+    payloads = JIRA_CALLS + [{**p, **SUB} for p in JIRA_CALLS]
+    with_gate = [decide(p, svc) for p in payloads]
+    monkeypatch.setattr(integrations, "tracker_classify", lambda *a: pytest.fail("the tracker map was consulted"))
+    monkeypatch.setattr(integrations, "mapped_tracker_types", lambda: [])
+    without = [decide(p, svc) for p in payloads]
+    assert with_gate == without
+    assert not with_gate[1].allow and "assay gate approve ACME-12 tracker_write" in with_gate[1].message
+
+
+def test_mapped_tracker_types_are_those_with_a_map():
+    assert integrations.mapped_tracker_types() == ["azure"]
+
+
+# --- custom entries: recognised like the publish gate, never widening a recommended server ------------------------
+
+def test_custom_entry_never_widens_a_recommended_server(azure):
+    """Saved under the recommended server's exact name, a custom mapping that calls a key write a scope tool or a
+    read action does not open it: the strictest classification wins and the recommended entry always stays."""
+    integrations.save_custom("trackers", "azure", "azure-devops", {"fetch_issue": "wit_work_item"},
+                             read_tools=["wit_get_work_item"], scope_tools=["wit_work_item_write"],
+                             read_actions={"wit_work_item_link_write": ["list"]})
+    found = integrations.tracker_classify(SERVER + "wit_work_item_write", {"action": "update", "id": 4521}, "azure")
+    assert found["kind"] == "write" and found["keys"] == ["4521"] and found["server"] == "azure-devops-mcp"
+    found = integrations.tracker_classify(SERVER + "wit_work_item_link_write", {"action": "list", "id": 4521},
+                                          "azure")
+    assert found["kind"] == "write"
+    # reads are never pooled: a tool is a read only when every matched server reads it
+    assert integrations.tracker_classify(SERVER + "wit_work_item", {"id": 1}, "azure")["kind"] == "write"
+    assert integrations.tracker_classify(SERVER + "core_list_projects", {}, "azure")["kind"] == "write"
+    # a read the custom entry adds is not a read of the recommended server: it stays a write
+    assert integrations.tracker_classify(SERVER + "wit_get_work_item", {"id": 1}, "azure")["kind"] == "write"
+
+
+def test_custom_entry_replaces_a_known_server(azure, monkeypatch):
+    monkeypatch.setattr(plugin_config, "_mcp_servers", lambda: [("ado", "https://mcp.dev.azure.com/acme")])
+    assert integrations.tracker_classify("mcp__ado__wit_get_work_item", {"id": 1}, "azure")["kind"] == "write"
+    integrations.save_custom("trackers", "azure", "ado", {"fetch_issue": "wit_get_work_item"},
+                             read_tools=["wit_get_work_item"], key_args={"wit_work_item_write": ["id"]})
+    assert integrations.tracker_classify("mcp__ado__wit_get_work_item", {"id": 1}, "azure") == {
+        "kind": "read", "keys": [], "server": "ado"}
+    found = integrations.tracker_classify("mcp__ado__wit_work_item_write", {"id": 4521}, "azure")
+    assert found == {"kind": "write", "keys": ["4521"], "server": "ado"}
+
+
+def test_custom_entry_matched_by_name_or_suffix(azure, monkeypatch):
+    integrations.save_custom("trackers", "azure", "acme-boards", {"fetch_issue": "get_item"},
+                             read_tools=["get_item"], create_tools={"new_item": []}, key_args={"edit_item": ["id"]})
+    c = integrations.tracker_classify
+    assert c("mcp__acme-boards__get_item", {}, "azure")["kind"] == "read"
+    assert c("mcp__plugin_acme_acme-boards__new_item", {}, "azure")["kind"] == "create"
+    assert c("mcp__acme-boards__edit_item", {"id": 9}, "azure")["keys"] == ["9"]
+    assert c("mcp__acme-boards__drop_item", {}, "azure")["kind"] == "write"
+    assert c("mcp__acme-boards-two__get_item", {}, "azure")["kind"] == "unrecognised"
+    assert c("mcp__acme-boards__get_item", {}, "jira")["kind"] == "unrecognised"  # an entry for another tracker
+
+
+def test_malformed_custom_entry_matching_the_server_is_all_writes(azure, monkeypatch):
+    monkeypatch.setattr(integrations, "custom", lambda cat: {"acme-boards": {"tool": "azure", "read_tools": "get_x",
+                                                                              "scope_tools": ["drop"]}})
+    c = integrations.tracker_classify
+    assert c("mcp__acme-boards__get_x", {"id": "#4"}, "azure") == {"kind": "write", "keys": ["4"],
+                                                                 "server": "acme-boards"}
+    assert c("mcp__acme-boards__drop", {}, "azure")["kind"] == "write"
+
+
+def test_custom_read_names_must_plainly_read(azure, monkeypatch):
+    monkeypatch.setattr(integrations, "custom", lambda cat: {"acme-boards": {
+        "tool": "azure", "read_tools": ["get_item", "delete_item"], "read_actions": {"items": ["list", "purge"]}}})
+    c = integrations.tracker_classify
+    assert c("mcp__acme-boards__get_item", {}, "azure")["kind"] == "read"
+    assert c("mcp__acme-boards__delete_item", {}, "azure")["kind"] == "write"
+    assert c("mcp__acme-boards__items", {"action": "list"}, "azure")["kind"] == "read"
+    assert c("mcp__acme-boards__items", {"action": "purge"}, "azure")["kind"] == "write"
+
+
+# --- the Azure CLI rules -----------------------------------------------------------------------------------------
+
+def bash(command, **extra):
+    return {"tool_name": "Bash", "tool_input": {"command": command}, **extra}
+
+
+def test_az_cli_rules(azure, svc, project):
+    svc.open_session("ACME", "4521", "A", "analysis")
+    update = bash("az boards work-item update --id 4521 --state Active")
+    create = bash("az boards work-item create --title x --type Bug")
+    d = decide(update, svc)
+    assert not d.allow and "assay gate approve 4521 tracker_write" in d.message
+    d = decide(create, unavailable=True)
+    assert not d.allow and "Create work items through bug triage" in d.message
+    assert decide(bash("az boards work-item show --id 4521"), svc).allow
+
+    active.remember("ACME", "jira")  # the same commands in a Jira project are untouched
+    assert decide(update, svc).allow
+    assert decide(create, svc).allow
+
+    active.remember("ACME", "azure")
+    svc.approve_gate("4521", "tracker_write")
+    assert decide(update, svc).allow
+
+
+def test_az_cli_subagent_and_tech_analyst(azure):
+    for command in ("az boards work-item update --id 1", "az boards work-item create --title x",
+                    "az boards work-item delete --id 1 --yes"):
+        d = decide(bash(command, **SUB))
+        assert not d.allow and "reserved for the main session" in d.message, command
+    agent_bindings.write("agent-t", {"agent_run_id": "r1", "agent": "tech-analyst", "item": "4521", "mode": "query",
+                                     "project": "ACME"})
+    tech = {"agent_id": "agent-t"}
+    d = decide(bash("az repos pr create --title x", **tech))
+    assert not d.allow and "reserved for the main session" in d.message
+    for command in ("az repos pr show --id 3", "az repos pr list", "az boards work-item show --id 4521",
+                    "az boards query --wiql x", "az pipelines runs list", "az account show"):
+        assert decide(bash(command, **tech)).allow, command
+
+
+def test_az_write_denied_in_ci(azure, monkeypatch):
+    monkeypatch.setenv("ASSAY_CI", "1")
+    d = decide(bash("az repos pr update --id 3 --status completed"))
+    assert not d.allow and "reserved for the main session" in d.message
+    assert decide(bash("az repos pr show --id 3")).allow
