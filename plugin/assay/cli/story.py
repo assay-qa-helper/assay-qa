@@ -97,7 +97,10 @@ def changes(args):
     if args.no_search:
         pass
     elif repos:
-        found += branches.search_repos(args.key, repos, keys=connectors.key_format(project))
+        from assay.vendors.github import api_base, configured_web_host
+
+        found += branches.search_repos(args.key, repos, keys=connectors.key_format(project),
+                                       github_api=api_base(configured_web_host(settings)))
     else:
         notes.append("no code repos configured, so no branch search (code.repos.<name>.path)")
     result = {"changes": found, "note": "; ".join(notes) or None,

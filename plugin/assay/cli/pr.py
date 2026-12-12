@@ -12,11 +12,10 @@ _REF_ARGS = [arg("ref", nargs="?", help="a pull request URL or owner/name#n (omi
 def _configured_web_host():
     """The web host of the active project's `code_hosts.github.base_url` (`https://api.github.com`, or
     `https://<host>[/api/v3]` for GitHub Enterprise), else None."""
-    from urllib.parse import urlparse
-
     from assay import config
     from assay.cli._common import backend
     from assay.errors import NotFound
+    from assay.vendors.github import configured_web_host
 
     key = config.load().get("active_project")
     if not key:
@@ -25,11 +24,7 @@ def _configured_web_host():
         settings = backend().get_project(key).settings or {}
     except NotFound:
         return None
-    base_url = (((settings.get("code_hosts") or {}).get("github")) or {}).get("base_url")
-    if not base_url:
-        return None
-    host = urlparse(base_url if "//" in base_url else f"https://{base_url}").netloc.lower()
-    return "github.com" if host == "api.github.com" else (host or None)
+    return configured_web_host(settings)
 
 
 def _host_and_target(args):

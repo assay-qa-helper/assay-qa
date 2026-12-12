@@ -161,15 +161,18 @@ def fetch_times(repos: dict) -> dict[str, str | None]:
     return times
 
 
-def _pull_requests(repo: str, remote: str, host: str, key: str, pattern: re.Pattern, gh: str | None) -> list[dict]:
+def _pull_requests(repo: str, remote: str, host: str, key: str, pattern: re.Pattern, gh: str | None,
+                   github_api: str | None = None) -> list[dict]:
     """Pull requests whose head branch or title names the story, found through the repo's code host.
-    The default API base is used: the remote comes from trusted settings, never from untrusted text."""
+    The API base is the project's (github_api for GitHub) or the host's default: the remote comes from trusted
+    settings, never from untrusted text."""
     try:
         host_type = code_hosts.get(host)
         token = code_hosts.token_from_env(host, os.environ)
         if gh is None and not token:
             return []
-        rows = host_type.make(token=token, gh=gh).search_pull_requests(remote, key)
+        extra = {"api": github_api} if host == "github" and github_api else {}
+        rows = host_type.make(token=token, gh=gh, **extra).search_pull_requests(remote, key)
     except (Unavailable, Invalid) as exc:
         return [{"kind": "search_failed", "repo": repo, "found_by": "pull_request_search", "reason": str(exc)}]
     return [{"kind": "pull_request", "repo": repo, "number": r.get("number"), "title": r.get("title"),
@@ -178,7 +181,9 @@ def _pull_requests(repo: str, remote: str, host: str, key: str, pattern: re.Patt
             for r in rows if pattern.search(r.get("head_branch") or "") or pattern.search(r.get("title") or "")]
 
 
-def search_repos(key: str, repos: dict, use_gh: bool = True, keys: KeyFormat = DEFAULT_KEYS) -> list[dict]:
+def search_repos(key: str, repos: dict, use_gh: bool = True, keys: KeyFormat = DEFAULT_KEYS, *,
+                 github_api: str | None = None) -> list[dict]:
+    """github_api: the project's GitHub REST API base (GitHub Enterprise); default https://api.github.com."""
     pattern = keys.branch_pattern(key)
     gh = _gh() if use_gh else None
     found = []
@@ -190,5 +195,6 @@ def search_repos(key: str, repos: dict, use_gh: bool = True, keys: KeyFormat = D
             found += _commits(name, path, keys.commit_pattern(key, repo.get("host"), repo.get("remote")),
                               keys.commit_needle(key))
         if use_gh and repo.get("remote"):
-            found += _pull_requests(name, repo["remote"], repo.get("host") or "github", key, pattern, gh)
+            found += _pull_requests(name, repo["remote"], repo.get("host") or "github", key, pattern, gh,
+                                    github_api=github_api)
     return found

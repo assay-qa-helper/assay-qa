@@ -61,3 +61,36 @@ def test_unknown_host_is_a_search_failed_entry(monkeypatch):
     out = branches.search_repos("ACME-12", {"web": {"remote": "acme/web", "host": "gitlab"}})
     assert len(out) == 1 and out[0]["kind"] == "search_failed"
     assert out[0]["found_by"] == "pull_request_search" and "gitlab" in out[0]["reason"]
+
+
+def _graphql_recorder(monkeypatch):
+    monkeypatch.setattr(branches, "_gh", lambda: None)
+    monkeypatch.setenv("GITHUB_TOKEN", "t")
+    seen = []
+
+    def handler(request):
+        seen.append(str(request.url))
+        return httpx.Response(200, json={"data": {"search": {"nodes": [node(42, "Share", "feature/ACME-12")]}}})
+
+    use_transport(monkeypatch, handler)
+    return seen
+
+
+def test_search_repos_uses_the_given_github_api(monkeypatch):
+    seen = _graphql_recorder(monkeypatch)
+    out = branches.search_repos("ACME-12", REPOS, github_api="https://ghe.acme.io/api/v3")
+    assert [c["number"] for c in out] == [42]
+    assert seen == ["https://ghe.acme.io/api/graphql"]
+    seen.clear()
+    branches.search_repos("ACME-12", REPOS)  # no API given: github.com, as before
+    assert seen == ["https://api.github.com/graphql"]
+
+
+def test_story_changes_searches_the_projects_github_enterprise(svc, project, run_cli, monkeypatch):
+    seen = _graphql_recorder(monkeypatch)
+    svc.update_project_settings("ACME", 1, {
+        "tracker": {"type": "jira", "access": "mcp"}, "code": {"repos": {"web": {"remote": "acme/web"}}},
+        "code_hosts": {"github": {"base_url": "https://ghe.acme.io/api/v3"}}})
+    out = run_cli("story", "changes", "ACME-12", "--project", "ACME")
+    assert [c["number"] for c in out["changes"] if c["kind"] == "pull_request"] == [42]
+    assert seen == ["https://ghe.acme.io/api/graphql"]
