@@ -672,10 +672,18 @@ def _tracker_keys(tracker_type: str):
 
 
 def _parse_key(fmt, value) -> str | None:
-    if isinstance(value, bool) or not isinstance(value, (str, int)):
+    """A key from an argument value: text the format parses ("#4521", " 4521 "), an int, or a whole-number float
+    (4521.0). Anything else (bool, a fraction, a list, a mapping, junk text) is None."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, float):
+        if not value.is_integer():
+            return None
+        value = int(value)
+    if not isinstance(value, (str, int)):
         return None
     try:
-        return fmt.parse(str(value))
+        return fmt.parse(str(value).strip())
     except Exception:  # noqa: BLE001
         return None
 
@@ -705,35 +713,46 @@ def _walk_keys(value, fmt, out: list, under_id: bool = False) -> None:
             out.append(key)
 
 
+_UNREADABLE = object()  # a value at a key path whose shape is wrong (not an object where `name[].field` needs one)
+
+
 def _path_values(tool_input: dict, path: str) -> list:
-    """The values a key_args path names: `name`, `name[]`, `name[].field`, `name~` (space- or comma-separated)."""
+    """The values a key_args path names: `name`, `name[]`, `name[].field`, `name~` (space- or comma-separated).
+    Absent values (missing, None, empty text) are left out; a wrongly shaped one is _UNREADABLE."""
     name = re.match(r"[A-Za-z_][A-Za-z0-9_]*", path).group()
     rest = path[len(name):]
     value = tool_input.get(name)
     items = value if isinstance(value, list) else [] if value is None else [value]
-    if rest == "~":
-        out = []
-        for item in items:
-            out.extend(re.split(r"[\s,;]+", item) if isinstance(item, str) else [item])
-        return out
-    if rest.startswith("[]."):
-        field = rest[3:]
-        return [item.get(field) for item in items if isinstance(item, dict)]
-    return items
+    out: list = []
+    for item in items:
+        if rest.startswith("[]."):
+            if item is None:
+                continue
+            out.append(item.get(rest[3:]) if isinstance(item, dict) else _UNREADABLE)
+        elif rest == "~" and isinstance(item, str):
+            out.extend(re.split(r"[\s,;]+", item))
+        else:
+            out.append(item)
+    return [v for v in out if v is not None and not (isinstance(v, str) and not v.strip())]
 
 
-def _entry_keys(entry: dict, bare: str, tool_input: dict, fmt) -> list[str]:
+def _entry_keys(entry: dict, bare: str, tool_input: dict, fmt) -> tuple[list[str], bool]:
+    """The keys a server's key_args paths name in the input, and whether a value there could not be read as a key
+    (its call then names work items no one can check: the gate refuses it). Without key_args for the tool: the walk."""
     paths = (entry.get("key_args") or {}).get(bare)
     out: list[str] = []
     if paths is None:
         _walk_keys(tool_input, fmt, out)
-        return out
+        return out, False
+    unreadable = False
     for path in paths:
         for value in _path_values(tool_input, path):
-            key = _parse_key(fmt, value)
+            key = None if value is _UNREADABLE else _parse_key(fmt, value)
             if key:
                 out.append(key)
-    return out
+            else:
+                unreadable = True
+    return out, unreadable
 
 
 def _entry_kind(entry: dict, bare: str, action) -> str:
@@ -820,9 +839,10 @@ def tracker_classify(tool_name: str, tool_input: dict, tracker_type: str) -> dic
     The kind comes from the map of every tracker server the call's server part matches (_tracker_entries), checked in
     order read (read_tools, or read_actions listing the call's `action`), create, scope, else write; when several
     servers match, the strictest wins. Keys are the values at the key_args paths of every matched server, each read
-    with the tracker's key format (what does not parse is dropped); a server with no key_args for the tool gives the
-    keys of a walk over the whole input. When the catalog cannot be read, a server part containing the tracker's name
-    is a write."""
+    with the tracker's key format; a value there that is not a key (a fraction, a bool, a list, junk text) adds
+    `unreadable: True` (the hook refuses such a write). A server with no key_args for the tool gives the keys of a
+    walk over the whole input. When the catalog cannot be read, a server part containing the tracker's name is a
+    write."""
     if not tool_name.startswith("mcp__") or "__" not in tool_name[5:]:
         return {"kind": "unrecognised", "keys": [], "server": None}
     server = tool_name[5:].rsplit("__", 1)[0]
@@ -840,15 +860,20 @@ def tracker_classify(tool_name: str, tool_input: dict, tracker_type: str) -> dic
     if not matched:
         return {"kind": "unrecognised", "keys": [], "server": None}
     action = tool_input.get("action")
-    kind, winner, keys = "read", matched[0][0], []
+    kind, winner, keys, unreadable = "read", matched[0][0], [], False
     for server_id, entry in matched:
         found = _entry_kind(entry, bare, action)
         if _TRACKER_RANK[found] > _TRACKER_RANK[kind]:
             kind, winner = found, server_id
-        keys.extend(_entry_keys(entry, bare, tool_input, fmt))
+        entry_keys, bad = _entry_keys(entry, bare, tool_input, fmt)
+        keys.extend(entry_keys)
+        unreadable = unreadable or bad
     if kind == "read":
-        keys = []
-    return {"kind": kind, "keys": list(dict.fromkeys(keys)), "server": winner}
+        return {"kind": kind, "keys": [], "server": winner}
+    out = {"kind": kind, "keys": list(dict.fromkeys(keys)), "server": winner}
+    if unreadable:
+        out["unreadable"] = True
+    return out
 
 
 def status_line(setting: dict, category: str = "test_management") -> str:

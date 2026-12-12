@@ -88,6 +88,33 @@ def test_pr_create_with_work_items_is_gated(azure, svc, project):
     assert decide(call, svc).allow
 
 
+def test_a_float_id_is_gated_like_an_int(azure, svc, project):
+    svc.open_session("ACME", "4521", "A", "analysis")
+    for call in (mcp("wit_work_item_write", action="update", id=4521.0),
+                 mcp("wit_backlog", action="reorder", ids=[4521.0])):
+        d = decide(call, svc)
+        assert not d.allow and "assay gate approve 4521 tracker_write" in d.message, call
+
+
+@pytest.mark.parametrize("value", [4521.5, "abc", {"x": 1}, True, [[4521]]])
+def test_an_unreadable_id_is_denied_in_main(azure, value):
+    d = decide(mcp("wit_work_item_write", action="update", id=value), unavailable=True)
+    assert not d.allow
+    assert ("could not read the work item id in mcp__azure-devops__wit_work_item_write; ask the user to approve "
+            "with assay gate approve <KEY> tracker_write after naming the work item") in d.message
+
+
+def test_add_child_is_a_gated_write_on_the_parent(azure, svc, project):
+    svc.open_session("ACME", "4521", "A", "analysis")
+    call = mcp("wit_work_item_write", action="add_child", parentId=4521, title="child")
+    d = decide(call, svc)
+    assert not d.allow and "assay gate approve 4521 tracker_write" in d.message
+    d = decide({**call, **SUB})
+    assert not d.allow and LABEL_DENY in d.message
+    svc.approve_gate("4521", "tracker_write")
+    assert decide(call, svc).allow
+
+
 def test_old_server_names_are_writes(azure):
     """Before 2.9.0 the server had other tool names: none is on the map, so every one is a write. This is why setup
     compares the connected server's tool list with the catalog entry before trusting the map."""
@@ -100,12 +127,25 @@ def test_classify_shapes_and_keys(azure):
         return integrations.tracker_classify(SERVER + tool, ti, "azure")
 
     assert c("wit_work_item", id=1) == {"kind": "read", "keys": [], "server": "azure-devops-mcp"}
-    assert c("wit_work_item_write", action="add_child", parentId=4521)["kind"] == "create"
+    # add_child writes the parent's relations: a key write on parentId, not a create
+    assert c("wit_work_item_write", action="add_child", parentId=4521) == {
+        "kind": "write", "keys": ["4521"], "server": "azure-devops-mcp"}
+    assert c("wit_work_item_write", action="create", project="P")["kind"] == "create"
     assert c("wiki_upsert_page", path="/x")["kind"] == "scope"
-    assert c("wit_work_item_write", action="update", id="#4521", parentId="nope")["keys"] == ["4521"]
-    assert c("repo_pull_request_write", action="update", workItems="4521, 77 x")["keys"] == ["4521", "77"]
+    assert c("wit_work_item_write", action="update", id=" #4521 ") == {
+        "kind": "write", "keys": ["4521"], "server": "azure-devops-mcp"}
+    assert c("wit_work_item_write", action="update", id=4521.0)["keys"] == ["4521"]
+    assert c("wit_backlog", action="reorder", ids=[4521.0, "77"])["keys"] == ["4521", "77"]
+    assert c("repo_pull_request_write", action="update", workItems="4521, 77")["keys"] == ["4521", "77"]
+    assert c("repo_pull_request_write", action="update", workItems="")["keys"] == []  # names no work item
     assert c("repo_pull_request_write", action="update")["kind"] == "write"
-    assert c("wit_work_item_write", id=True)["keys"] == []  # a value that does not parse is dropped
+    assert "unreadable" not in c("wit_work_item_write", action="update", id=4521)
+    # a value at a key path that is not a key: the call names work items no one can check
+    for bad in ({"id": True}, {"id": 4521.5}, {"id": "abc"}, {"id": {"x": 1}}, {"id": [[4521]]},
+                {"parentId": "nope", "id": 4521}, {"batchUpdates": [4521]}, {"workItems": "4521 x"}):
+        tool = "repo_pull_request_write" if "workItems" in bad else "wit_work_item_write"
+        found = c(tool, action="update", **bad)
+        assert found["kind"] == "write" and found.get("unreadable") is True, bad
     assert integrations.tracker_classify("mcp__playwright__browser_click", {}, "azure") == {
         "kind": "unrecognised", "keys": [], "server": None}
     assert integrations.tracker_classify("Bash", {}, "azure")["kind"] == "unrecognised"
@@ -281,7 +321,10 @@ def test_az_cli_rules(azure, svc, project):
 
 def test_az_cli_subagent_and_tech_analyst(azure):
     for command in ("az boards work-item update --id 1", "az boards work-item create --title x",
-                    "az boards work-item delete --id 1 --yes"):
+                    "az boards work-item delete --id 1 --yes",
+                    "az boards work-item relation add --id 4521 --relation-type parent --target-id 1",
+                    "az devops invoke --area wit --resource workitems --http-method PATCH",
+                    "az rest --method patch --url https://dev.azure.com/o/_apis/wit/workitems/4521"):
         d = decide(bash(command, **SUB))
         assert not d.allow and "reserved for the main session" in d.message, command
     agent_bindings.write("agent-t", {"agent_run_id": "r1", "agent": "tech-analyst", "item": "4521", "mode": "query",

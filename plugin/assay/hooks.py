@@ -589,7 +589,12 @@ def _tracker_mcp_gate(tool: str, tool_input: dict, profile: str, rules: dict, tt
         return None
     if profile != "main":
         return f"writing to {label} is reserved for the main session: return the request to it"
-    if c["kind"] != "write" or not c["keys"]:
+    if c["kind"] != "write":
+        return None
+    if c.get("unreadable"):  # it names work items no one can check: fail closed
+        return (f"could not read the work item id in {tool}; ask the user to approve with assay gate approve <KEY> "
+                "tracker_write after naming the work item")
+    if not c["keys"]:
         return None
     try:
         svc = svc_box[0] if svc_box else backend_factory()

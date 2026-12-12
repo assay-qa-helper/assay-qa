@@ -64,7 +64,7 @@ def test_azure_entry_matches_the_frozen_fixture():
         assert set(paths) == set(by_name[tool]["id_args"]), tool
     assert s["key_args"]["wit_backlog"] == ["ids[]", "previousId", "nextId", "parentId"]
     assert s["key_args"]["repo_pull_request_write"] == ["workItems~"]
-    assert s["create_tools"] == {"wit_work_item_write": ["create", "add_child"]}
+    assert s["create_tools"] == {"wit_work_item_write": ["create"]}  # add_child writes the parent: a key write
     # a write tool carrying ids is a key write or a scope tool (test cases are never Assay stories)
     for name, t in by_name.items():
         if t["id_args"] and name not in s["read_tools"]:
