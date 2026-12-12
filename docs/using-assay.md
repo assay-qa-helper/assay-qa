@@ -54,8 +54,13 @@ Native macOS apps are driven through [Peekaboo](https://github.com/openclaw/Peek
 launches the app (or uses it as you left it, and then never quits it), the agent works on its elements by ID with a
 fresh look after every action, passwords and authenticator codes are typed by Assay into the focused field, and every
 call is pinned to that app's windows. Install Peekaboo, add its MCP server to Claude Code (`claude mcp add peekaboo --
-peekaboo mcp`) and grant Accessibility and Screen Recording; `assay setup check` tells you what is missing. Native
-Windows apps come later.
+peekaboo mcp`) and grant Accessibility and Screen Recording; `assay setup check` tells you what is missing.
+
+Native Windows apps are driven through [FlaUI-MCP](https://github.com/shanselman/FlaUI-MCP) (`--driver flaui`;
+WinPilot.Mcp works the same way), with Assay running on that Windows computer: Assay starts the app (or uses it as
+you left it, and then never closes it), the agent works in the app's own window by element refs and checks every
+typed value by reading it back, and passwords are set by Assay into the focused field (refused when focus is in any
+other app). Add the server to Claude Code with `claude mcp add flaui -- <path>\FlaUI.Mcp.exe`.
 
 ## Environment rules
 

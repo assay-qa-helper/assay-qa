@@ -38,7 +38,9 @@ Then log the phase: `assay session phase KEY execution --step "running <N> tests
    CLI driver, open one session per app (`assay browser open --session $S-<app> --env <environment> --app
    <app>`) and do each step in its app's session; the default app keeps `$S`. A desktop app (driver `cdp`) is
    never navigated with `goto`: work in its windows. A native macOS app (driver `peekaboo`) is worked with
-   Peekaboo's tools as `references/driver-peekaboo.md` says, always with its `app_target`. Never open one app's address in another app's session.
+   Peekaboo's tools as `references/driver-peekaboo.md` says, always with its `app_target`. A native Windows app
+   (driver `flaui`) is worked with the `windows_*` tools as `references/driver-flaui.md` says, always with its
+   window handle. Never open one app's address in another app's session.
    A step whose app has no driver, or whose driver is not available here (the MCP driver for anything but the
    default app on this computer), is recorded `blocked` with the reason "Assay cannot drive <app> here"
    (trial: `not_runnable`).
