@@ -267,6 +267,33 @@ def test_sigterm_to_the_runner_kills_the_process_tree(tmp_path):
     assert signal.getsignal(signal.SIGTERM) == before       # the runner's handler is gone again
 
 
+@pytest.mark.skipif(WINDOWS, reason="SIGTERM to the own process ends it outright on Windows; no handler exists there")
+def test_a_second_sigterm_cannot_interrupt_the_tree_kill(monkeypatch):
+    import signal
+
+    before = signal.getsignal(signal.SIGTERM)
+    real_popen, real_kill_tree = subprocess.Popen, ci_runner._kill_tree
+    during = []
+
+    class Interrupted(real_popen):
+        def communicate(self, *args, **kwargs):
+            raise KeyboardInterrupt
+
+    def kill_tree(proc):
+        during.append(signal.getsignal(signal.SIGTERM))
+        os.kill(os.getpid(), signal.SIGTERM)                # a second cancel while the tree is being killed
+        time.sleep(0.2)
+        real_kill_tree(proc)
+        during.append(proc.returncode)
+
+    monkeypatch.setattr(ci_runner.subprocess, "Popen", Interrupted)
+    monkeypatch.setattr(ci_runner, "_kill_tree", kill_tree)
+    with pytest.raises(KeyboardInterrupt):                  # not SystemExit(143) from inside the kill
+        run_with_timeout([sys.executable, "-c", "import time; time.sleep(30)"], 30)
+    assert during[0] == signal.SIG_IGN and during[1] is not None  # the kill ran to the end
+    assert signal.getsignal(signal.SIGTERM) == before
+
+
 @pytest.mark.skipif(WINDOWS, reason="Windows has no signals that end a process with a negative exit code")
 def test_a_signal_killed_child_exits_128_plus_the_signal():
     kill_self = "import os, signal; os.kill(os.getpid(), signal.SIGKILL)"

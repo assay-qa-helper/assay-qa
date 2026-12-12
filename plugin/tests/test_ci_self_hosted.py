@@ -58,3 +58,42 @@ def test_cleanup_cli_envelope(qa_home, capsys):
     assert cli.main(["ci", "cleanup"]) == 0
     out = json.loads(capsys.readouterr().out)
     assert out["ok"] is True and out["stopped"] is False
+
+
+def _fake_pg_ctl(monkeypatch, effect=None):
+    """pgserver's pg_ctl replaced: records its arguments, then raises effect (or succeeds)."""
+    from pgserver import _commands
+
+    calls = []
+
+    def pg_ctl(args, pgdata=None, **kwargs):
+        calls.append({"args": args, "pgdata": pgdata, **kwargs})
+        if effect is not None:
+            raise effect
+        return ""
+
+    monkeypatch.setattr(_commands, "pg_ctl", pg_ctl)
+    return calls
+
+
+def test_windows_stop_passes_the_wait_to_pg_ctl(qa_home, monkeypatch):
+    calls = _fake_pg_ctl(monkeypatch)
+    assert ci._stop_local_database_windows(4321, 30.0) == {"stopped": True, "pid": 4321}
+    assert calls == [{"args": ["-w", "-t", "30", "-m", "fast", "stop"], "pgdata": paths.pg_dir(), "timeout": 40}]
+    calls = _fake_pg_ctl(monkeypatch)
+    ci._stop_local_database_windows(4321, 0.2)
+    assert calls[0]["args"][1:3] == ["-t", "1"]
+
+
+def test_windows_stop_reports_pg_ctl_failures(qa_home, monkeypatch):
+    import subprocess
+
+    _fake_pg_ctl(monkeypatch, FileNotFoundError(2, "No such file or directory"))
+    assert ci._stop_local_database_windows(4321, 30.0) == {
+        "stopped": False, "pid": 4321, "reason": "pg_ctl could not be started: No such file or directory"}
+    _fake_pg_ctl(monkeypatch, subprocess.CalledProcessError(1, ["pg_ctl"]))
+    assert ci._stop_local_database_windows(4321, 30.0) == {
+        "stopped": False, "pid": 4321, "reason": "pg_ctl could not stop the local database"}
+    _fake_pg_ctl(monkeypatch, subprocess.TimeoutExpired(["pg_ctl"], 40))
+    assert ci._stop_local_database_windows(4321, 30.0) == {
+        "stopped": False, "pid": 4321, "reason": "still running after 30s"}

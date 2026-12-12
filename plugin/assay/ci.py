@@ -784,14 +784,18 @@ def stop_local_database(wait_s: float = 30.0) -> dict:
 
 
 def _stop_local_database_windows(pid: int, wait_s: float) -> dict:
+    import math
     import subprocess
 
     from pgserver._commands import pg_ctl
 
-    try:
-        pg_ctl(["-w", "-m", "fast", "stop"], pgdata=paths.pg_dir(), timeout=wait_s)
+    wait = max(1, math.ceil(wait_s))
+    try:  # pg_ctl's own -t ends its wait; the process timeout is only a backstop a little later
+        pg_ctl(["-w", "-t", str(wait), "-m", "fast", "stop"], pgdata=paths.pg_dir(), timeout=wait + 10)
     except subprocess.TimeoutExpired:
         return {"stopped": False, "pid": pid, "reason": f"still running after {wait_s:.0f}s"}
     except subprocess.CalledProcessError:
         return {"stopped": False, "pid": pid, "reason": "pg_ctl could not stop the local database"}
+    except OSError as exc:
+        return {"stopped": False, "pid": pid, "reason": f"pg_ctl could not be started: {exc.strerror or exc}"}
     return {"stopped": True, "pid": pid}

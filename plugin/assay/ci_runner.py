@@ -66,10 +66,10 @@ def run_with_timeout(cmd: list[str], timeout_s: float, cwd: str | None = None, e
     try:
         proc.communicate(input=None if input_text is None else input_text.encode("utf-8"), timeout=timeout_s)
     except subprocess.TimeoutExpired:
-        _kill_tree(proc)
+        _kill_tree_ignoring_sigterm(proc, previous)
         return TIMEOUT_EXIT
     except BaseException:
-        _kill_tree(proc)
+        _kill_tree_ignoring_sigterm(proc, previous)
         raise
     finally:
         if previous is not None:
@@ -91,6 +91,14 @@ def _raise_on_sigterm():
         raise SystemExit(128 + signum)
 
     return signal.signal(signal.SIGTERM, handler)
+
+
+def _kill_tree_ignoring_sigterm(proc: subprocess.Popen, previous) -> None:
+    """Kill the tree with SIGTERM ignored when the runner installed its handler (previous is not None): a second
+    SIGTERM would otherwise raise inside _kill_tree and skip the SIGKILL escalation. The caller restores previous."""
+    if previous is not None:
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    _kill_tree(proc)
 
 
 def _kill_tree(proc: subprocess.Popen) -> None:
