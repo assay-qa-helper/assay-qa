@@ -221,6 +221,7 @@ def uia(monkeypatch):
     """The focused element, the foreground window's process, and keystrokes sent."""
     state = {"element": FakeElement(4321), "foreground": 4321, "keys": []}
     monkeypatch.setattr(winui, "IS_WINDOWS", True)
+    monkeypatch.setattr(winui, "_parent_pid", lambda pid: None)  # no PowerShell in tests
     monkeypatch.setattr(winui, "_focused", lambda: state["element"])
     monkeypatch.setattr(winui, "_foreground_pid", lambda: state["foreground"])
     monkeypatch.setattr(winui, "_send_unicode", lambda text: state["keys"].append(text))
@@ -311,3 +312,68 @@ def test_fill_value_never_in_output(run_cli, world, client, cred, uia, monkeypat
     refused = run_cli("secret", "fill", "editor", "--field", "password", "--session", "s-client", "--app", "client",
                       ok=False)
     assert refused["error"]["code"] == "focus_elsewhere" and SECRET not in json.dumps(refused)
+
+
+# --- review fixes ---------------------------------------------------------------------------------------------------
+
+def test_open_timeout_ends_the_app_it_launched(run_cli, world, client, monkeypatch):
+    """A launched app that never shows a window is not left running (the next open would take it as the user's)."""
+    from assay import procs
+
+    stopped = []
+    monkeypatch.setattr(procs, "stop", lambda pid, **k: stopped.append((pid, k)))
+    world.on_launch = (4321, client, None)  # runs, no window
+    world.titles[4321] = None
+    assert _open(run_cli, ok=False)["error"]["code"] == "app_did_not_start"
+    assert stopped == [(4321, {"tree": True, "force": True})]
+
+
+def test_open_timeout_never_ends_an_app_already_running(run_cli, world, client, monkeypatch):
+    from assay import procs
+
+    stopped = []
+    monkeypatch.setattr(procs, "stop", lambda pid, **k: stopped.append(pid))
+    world.run(77, client, None)  # the user's, windowless (in the tray)
+    world.titles[77] = None
+    assert _open(run_cli, ok=False)["error"]["code"] == "app_did_not_start"
+    assert stopped == []
+
+
+def test_open_records_real_path_of_build(run_cli, svc, world, client, tmp_path):
+    """A build reached through a link is matched by the program's real path."""
+    link = tmp_path / "link"
+    link.symlink_to(tmp_path / "Acme")
+    run_cli("env", "app-set", "dev1", "client", "--build", str(link / "Acme.exe"), "--base-version",
+            svc.get_project("ACME").settings_version)
+    world.run(77, client)
+    assert _open(run_cli)["pid"] == 77
+    assert browser_sessions._read()["s-client"]["exe"] == client
+
+
+def test_fill_accepts_focus_in_a_child_process_of_the_app(uia, monkeypatch):
+    """WebView2 and helper UI processes are children of the app: focus there is in the app."""
+    monkeypatch.setattr(winui, "_parent_pid", lambda pid: {555: 4321, 4321: 1}.get(pid))
+    uia["element"] = FakeElement(555)
+    assert winui.fill_focused(4321, "x", app="client")["method"] == "setvalue"
+
+
+def test_fill_still_refuses_unrelated_process(uia, monkeypatch):
+    from assay.errors import Invalid
+
+    monkeypatch.setattr(winui, "_parent_pid", lambda pid: {999: 600, 600: 1}.get(pid))
+    uia["element"] = FakeElement(999)
+    with pytest.raises(Invalid) as exc:
+        winui.fill_focused(4321, "x", app="client")
+    assert exc.value.code == "focus_elsewhere"
+
+
+def test_fill_uia_error_is_a_clear_refusal(uia, monkeypatch):
+    from assay.errors import Invalid
+
+    def boom():
+        raise OSError("COMError -2147024891 access denied, value s3cr")
+
+    monkeypatch.setattr(winui, "_focused", boom)
+    with pytest.raises(Invalid) as exc:
+        winui.fill_focused(4321, SECRET, app="client")
+    assert exc.value.code == "uia_failed" and "elevated" in exc.value.message and SECRET not in exc.value.message

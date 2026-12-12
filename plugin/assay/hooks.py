@@ -25,6 +25,8 @@ ISSUE_KEY = re.compile(r"\b[A-Z][A-Z0-9]{1,15}-\d+\b")
 POLICY_FILE = Path(__file__).resolve().parent / "policy" / "gates.yml"
 SETUP_MSG = "Assay's database is unavailable ({reason}). Run /assay:setup, then retry."
 # A subagent's first command binds it to its own agent run; the hook does the binding before the command runs.
+# Claude Code runs commands with Bash, or on Windows also with a PowerShell tool: both get the same command rules.
+SHELL_TOOLS = ("Bash", "PowerShell")
 BIND_RE = re.compile(r'\bassay["\']?\s+dispatch\s+bind\s+([0-9a-f-]{36})\b')
 BINDABLE = set(REGISTERED_AGENTS) | {"test-executor"}  # registered agent types: each binds only its own agent's runs
 UNBOUND_MSG = "run `assay dispatch bind <agent run id>` from your prompt first; every other tool is held until then."
@@ -209,7 +211,7 @@ def _qa_home_access(tool: str, ti: dict, profile: str = "") -> str | None:
 
     home = paths.home().expanduser().resolve()
     protected = _protected(paths)
-    if tool == "Bash":
+    if tool in SHELL_TOOLS:
         command = str(ti.get("command") or "")
         if "/net/" in command and RAW_READERS.search(command):
             return "raw network captures hold secrets until `assay run network` redacts them; agents never read them."
@@ -352,7 +354,7 @@ def _log_implicit_phase(payload: dict, context: dict | None, get_svc: Callable[[
     """The phase rail: log the phase a mapped assay command implies, for skills that forget to. Never changes the
     decision and never raises; connects to the database only when the command maps."""
     try:
-        if str(payload.get("tool_name") or "") != "Bash":
+        if str(payload.get("tool_name") or "") not in SHELL_TOOLS:
             return
         phase = implicit_phase(str(_tool_input(payload).get("command") or ""))
         if not phase:
@@ -371,7 +373,7 @@ def pre_tool_use(payload: dict, policy: dict, backend_factory: Callable[[], Any]
                  rail_factory: Callable[[], Any] | None = None) -> Decision:
     tool = str(payload.get("tool_name") or "")
     profile, context = _subagent(payload)
-    if profile != "main" and tool == "Bash":
+    if profile != "main" and tool in SHELL_TOOLS:
         bind = BIND_RE.search(str(_tool_input(payload).get("command") or ""))
         if bind:
             refused = _bind(payload, bind.group(1), backend_factory)
@@ -394,7 +396,7 @@ def pre_tool_use(payload: dict, policy: dict, backend_factory: Callable[[], Any]
             return deny(denied)
     if _matches(names, rules["deny_tools"]):
         return deny(f"this tool is not available to the {profile} agent; return the request to the main session.")
-    if tool == "Bash":
+    if tool in SHELL_TOOLS:
         command = str(_tool_input(payload).get("command") or "")
         run_id = (context or {}).get("agent_run_id") if profile != "main" else None
         if run_id and PHASE_CMD.search(command) and "--agent-run" not in command:

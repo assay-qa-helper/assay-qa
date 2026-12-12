@@ -197,6 +197,31 @@ def _send_unicode(text: str) -> None:
             raise OSError("SendInput was blocked")
 
 
+def _parent_pid(pid: int) -> int | None:
+    import json
+    import subprocess
+
+    try:
+        out = subprocess.run(["powershell", "-NoProfile", "-Command",
+                              f"(Get-CimInstance Win32_Process -Filter 'ProcessId={int(pid)}').ParentProcessId"],
+                             capture_output=True, text=True, errors="replace", timeout=15).stdout.strip()
+        return int(json.loads(out)) if out else None
+    except (OSError, subprocess.SubprocessError, ValueError, TypeError):
+        return None
+
+
+def _in_app(pid: int, app_pid: int) -> bool:
+    """The process is the app's, or one it started (WebView2, a separate UI process), a few levels down."""
+    for _ in range(6):
+        if pid == app_pid:
+            return True
+        parent = _parent_pid(pid) if pid else None
+        if not parent or parent == pid:
+            return False
+        pid = parent
+    return False
+
+
 def fill_focused(pid: int, value: str, *, app: str) -> dict:
     """Put `value` into the focused field of the app's process: set it directly through UI Automation (no keystrokes),
     or, for a field without a settable value, type it as Unicode characters while the app owns the foreground window.
@@ -207,15 +232,22 @@ def fill_focused(pid: int, value: str, *, app: str) -> dict:
         raise Invalid("the flaui driver fills fields of Windows apps only")
     elsewhere = Invalid(f"focus is not in {app}: click the field in its window first; nothing was typed",
                         code="focus_elsewhere")
-    el = _focused()
-    if el.CurrentProcessId != int(pid):
-        raise elsewhere
-    password = bool(el.CurrentIsPassword)
-    if el.value_pattern and not el.read_only:
-        el.set_value(value)
-        return {"method": "setvalue", "password": password,
-                "confirmed": (not password) and el.CurrentValue == value}
-    if _foreground_pid() != int(pid):
+    try:
+        el = _focused()
+        if not _in_app(el.CurrentProcessId, int(pid)):
+            raise elsewhere
+        password = bool(el.CurrentIsPassword)
+        if el.value_pattern and not el.read_only:
+            el.set_value(value)
+            return {"method": "setvalue", "password": password,
+                    "confirmed": (not password) and el.CurrentValue == value}
+        in_front = _in_app(_foreground_pid(), int(pid))
+    except Invalid:
+        raise
+    except Exception:  # noqa: BLE001 - COM errors carry no secret, but their text is not passed on either
+        raise Invalid(f"Windows UI Automation could not reach the field in {app} (is the app running elevated, as "
+                      "administrator? then run Claude Code elevated too); nothing was typed", code="uia_failed") from None
+    if not in_front:
         raise elsewhere
     try:
         _send_unicode(value)

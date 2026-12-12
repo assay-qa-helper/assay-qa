@@ -363,7 +363,7 @@ def open_flaui(session: str, app: str, machine_name: str, build: str | None) -> 
     if not (p.is_absolute() and p.suffix.lower() == ".exe" and p.is_file()):
         raise Invalid(f"build '{build}' is not an absolute path to an installed .exe on this computer; set it with "
                       "assay env app-set … --build C:\\full\\path\\App.exe", code="bad_build")
-    exe = str(p)
+    exe = os.path.realpath(p)  # the program's own path (links, junctions, short names resolved), as Windows reports it
     other = winui.same_name_elsewhere(exe)
     if other:
         raise Invalid(f"{p.name} already runs from another place ({other['path']}); close that copy first, so the build "
@@ -387,6 +387,9 @@ def open_flaui(session: str, app: str, machine_name: str, build: str | None) -> 
             break
         time.sleep(0.3)
     if not found:
+        if launched:  # nothing ran before: whatever runs now is what Assay started; never leave it behind
+            for proc in winui.processes(exe):
+                procs.stop(proc["pid"], tree=True, force=True)
         raise Invalid(f"{exe} showed no window within {FLAUI_START_TIMEOUT:.0f} s", code="app_did_not_start")
     pid = int(found["pid"])
     other_session = next((name for name, r in _read().items() if r.get("mode") == "flaui" and r.get("pid") == pid),

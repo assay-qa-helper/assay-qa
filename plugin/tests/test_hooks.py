@@ -1176,3 +1176,18 @@ def test_powershell_uia_denied_for_subagents():
         assert not decide(bash(cmd, **who)).allow, cmd
         assert decide(bash(cmd)).allow, cmd
     assert decide(bash("powershell -Command Get-Date", **who)).allow
+
+
+def test_powershell_tool_is_gated_like_bash():
+    """Claude Code on Windows can offer a PowerShell tool: subagents meet the same command rules there."""
+    who = {"agent_id": "ps1", "agent_type": "assay:test-executor"}
+    _bound(who["agent_id"], "test-executor")
+
+    def ps(cmd, **extra):
+        return {"tool_name": "PowerShell", "tool_input": {"command": cmd}, **extra}
+
+    for cmd in ["assay gate approve ACME-12 analysis", "Get-Content $HOME/.assay/secrets.yml",
+                "C:/tools/FlaUI.Mcp.exe", "assay secret env acme -- env"]:
+        assert not decide(ps(cmd, **who)).allow, cmd
+    assert decide(ps("assay browser open --session s --env dev1 --app client", **who)).allow
+    assert decide(ps("assay gate approve ACME-12 analysis")).allow  # the user's own session
