@@ -208,6 +208,53 @@ def test_setup_skill_azure_block():
     assert "only when compare reports a mismatch" in step4
 
 
+def test_setup_skill_sets_the_top_level_bugs_type_for_api_and_mcp():
+    text = _skill("setup")
+    step4 = text[text.index("4. **Tracker.**"):text.index("5. **Browser driver.**")]
+    assert "tracker.bugs.type" not in step4
+    assert step4.count("assay project set KEY bugs.type Issue") >= 2  # the API step and the MCP step
+    mcp = step4[step4.index("- **Azure DevOps MCP**"):step4.index("Otherwise (access `api`)")]
+    assert "`wit_work_item`" in mcp and "`get_type`" in mcp and "`workItemType`" in mcp and "`Bug`" in mcp
+    assert "assay project set KEY bugs.type Issue" in mcp
+
+
+def test_setup_skill_names_azure_in_the_mcp_opener_and_the_token_aliases():
+    text = _skill("setup")
+    step4 = text[text.index("4. **Tracker.**"):text.index("5. **Browser driver.**")]
+    opener = step4[:step4.index("- **Azure DevOps MCP**")]
+    assert "Azure DevOps MCP server" in opener.split("Assay uses it")[0]
+    assert "(`youtrack`, `jira` or `azure`)" in step4
+
+
+def _connector_with(settings: dict):
+    from types import SimpleNamespace
+
+    from assay import connectors, secrets
+
+    secrets.provider().set("azure", "t0ken")
+    tracker = {"type": "azure", "base_url": "https://dev.azure.com/acme", "project": "Acme", "token_alias": "azure"}
+    return connectors.for_project(SimpleNamespace(key="ACME", settings={"tracker": tracker, **settings}))
+
+
+def test_connector_reads_the_top_level_bugs_type():
+    assert _connector_with({"bugs": {"type": "Issue"}}).bugs == {"type": "Issue"}
+    assert _connector_with({}).bugs == {}
+
+
+def test_connector_keeps_a_tracker_bugs_type_when_there_is_no_top_level_one():
+    from types import SimpleNamespace
+
+    from assay import connectors, secrets
+
+    secrets.provider().set("azure", "t0ken")
+    tracker = {"type": "azure", "base_url": "https://dev.azure.com/acme", "project": "Acme", "token_alias": "azure",
+               "bugs": {"type": "Issue"}}
+    conn = connectors.for_project(SimpleNamespace(key="ACME", settings={"tracker": tracker}))
+    assert conn.bugs == {"type": "Issue"}
+    conn = connectors.for_project(SimpleNamespace(key="ACME", settings={"tracker": tracker, "bugs": {"type": "Task"}}))
+    assert conn.bugs == {"type": "Task"}
+
+
 def test_skills_do_not_name_jira_and_youtrack_as_the_only_trackers():
     for name in ("orchestrator", "feature-analyst"):
         assert "(YouTrack or Jira)" not in _skill(name) and "; YouTrack or Jira)" not in _skill(name), name
