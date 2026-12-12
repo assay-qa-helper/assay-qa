@@ -1,0 +1,12 @@
+{
+  "totalCount": 2,
+  "count": 2,
+  "comments": [
+    {"workItemId": 4521, "id": 1, "version": 1, "text": "<div>Reproduced on staging.</div>",
+     "createdBy": {"displayName": "Sam Tester", "uniqueName": "sam@example.test"},
+     "createdDate": "2026-12-02T10:00:00Z"},
+    {"workItemId": 4521, "id": 2, "version": 1, "text": "Fix is in review.",
+     "createdBy": {"displayName": "Dana Dev", "uniqueName": "dana@example.test"},
+     "createdDate": "2026-12-03T11:30:00Z"}
+  ]
+}

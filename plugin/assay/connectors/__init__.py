@@ -9,7 +9,9 @@ from assay.models import Project, Source
 
 
 def for_project(project: Project) -> TrackerConnector:
-    tracker = (project.settings or {}).get("tracker") or {}
+    from assay.trackers import active
+
+    tracker = active.with_local(project.key, project.settings).get("tracker") or {}
     kind = tracker.get("type")
     if not kind:
         raise Invalid(f"project {project.key} has no tracker; set tracker.type, tracker.base_url and tracker.token_alias")
@@ -19,13 +21,18 @@ def for_project(project: Project) -> TrackerConnector:
                       "--title T --url U --content-file F`, and write comments with the MCP tools after the "
                       "user approves (gate tracker_write)")
     ttype = trackers.get(kind)
+    if not ttype.api:
+        raise Invalid(f"{ttype.label} has no API connector in Assay; set tracker.access to mcp")
     if not tracker.get("base_url"):
         raise Invalid(f"project {project.key}: set tracker.base_url")
     alias = tracker.get("token_alias") or ttype.default_token_alias
     token = secrets.provider().get(alias)
     if not token:
         raise Invalid(f"no {ttype.label} token stored; set the token with: assay secret set {alias}")
-    return ttype.make_connector({**tracker, "token_alias": alias}, token)
+    # bugs.type lives at the top level (settings.bugs); an older tracker.bugs is kept when there is none (R19)
+    bugs = (project.settings or {}).get("bugs") or tracker.get("bugs")
+    extra = {"project_key": project.key, "bugs": bugs} if kind == "azure" else {}
+    return ttype.make_connector({**tracker, "token_alias": alias, **extra}, token)
 
 
 def key_format(project: Project) -> KeyFormat:
@@ -51,11 +58,16 @@ def normalise_key(project: Project, raw: str, ctx: KeyContext | None = None) -> 
     if ttype is None:
         return raw.strip()
     raw = raw.strip()
-    key = ttype.keys.parse(raw, ctx if ctx is not None else key_context(project))
+    example = "#1234" if ttype.name == "azure" else "PROJ-123"
+    try:
+        key = ttype.keys.parse(raw, ctx if ctx is not None else key_context(project))
+    except Exception:  # a format that raises on user input: say what a key looks like
+        raise Invalid(f"'{raw}' is not a {ttype.label} key (expected {example})") from None
     if key is None and getattr(ttype.keys, "passthrough_unparsed", False):
         return raw
     if key is None:
-        raise Invalid(f"{raw!r} is not a {ttype.label} issue key")
+        hint = f" (expected {example})" if ttype.name == "azure" else ""  # other trackers keep main's wording
+        raise Invalid(f"{raw!r} is not a {ttype.label} issue key{hint}")
     return key
 
 

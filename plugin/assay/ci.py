@@ -15,9 +15,10 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Mapping
+from urllib.parse import unquote
 
 from assay import config, paths, plugin_config
-from assay.errors import Invalid, SchemaMismatch
+from assay.errors import Invalid, SchemaMismatch, Unavailable
 
 CONNECT_TIMEOUT_S = "10"
 _URL_PASSWORD = re.compile(r"(postgres(?:ql)?://[^:/@\s]*:)[^@\s]*@", re.IGNORECASE)
@@ -95,27 +96,98 @@ def _write_state(state: dict) -> None:
     f.write_text(json.dumps(state, indent=2), encoding="utf-8")
 
 
+def host_api(host: str, host_url: str | None) -> str | None:
+    """The API base a non-GitHub host is called at: the organization or collection URL for Azure."""
+    if not host_url or not host_url.strip():
+        return None
+    if host == "azure":
+        from assay.vendors.azure import org_url
+
+        return org_url(host_url.strip())
+    return host_url.strip().rstrip("/")
+
+
 def prepare(env: Mapping[str, str], workspace: Path, repo: str, pr: int, head_sha: str,
-            host: str = "github") -> dict:
-    """Write a 'failed' state first so `publish` can always report; the full state replaces it on success."""
+            host: str = "github", host_url: str | None = None) -> dict:
+    """Write a 'failed' state first so `publish` can always report; the full state replaces it on success. A repo on
+    a host other than GitHub is kept in its reference form (`My%20Project/Web%20App`, R18)."""
+    repo = host_repo(host, repo)
     started = datetime.now(timezone.utc).isoformat()
     failed = {"mode": "failed", "reason": None, "repo": repo, "pr": pr, "head_sha": head_sha, "started_at": started}
     if host != "github":
         failed["host"] = host
+        if host_api(host, host_url):
+            failed["host_url"] = host_api(host, host_url)
     _write_state(failed)
     paths.tmp_dir().mkdir(parents=True, exist_ok=True)
     try:
-        return _prepare(env, workspace, repo, pr, head_sha, started, host)
+        return _prepare(env, workspace, repo, pr, head_sha, started, host, failed.get("host_url"))
     except Exception as exc:
         _write_state({**failed, "reason": redact(getattr(exc, "message", None) or str(exc))[:300]})
         raise
 
 
+def host_repo(host: str, repo: str) -> str:
+    """The repo as the host's pull request references write it: each path part percent-encoded (pr_ref_part,
+    idempotent) on a host other than GitHub; a GitHub repo unchanged."""
+    if host == "github":
+        return repo
+    from assay.code_hosts import pr_ref_part
+
+    return "/".join(pr_ref_part(part.strip()) for part in repo.split("/"))
+
+
+# The pipeline's own token per code host: an OAuth token, sent with Bearer. The host's other token variables hold a
+# PAT, sent with Basic. With no tracker token, a tracker of the same vendor uses the host's token.
+PIPELINE_TOKENS = {"azure": "SYSTEM_ACCESSTOKEN"}
+
+
+def host_token(host: str, env: Mapping[str, str]) -> tuple[str | None, bool]:
+    """(the host's token from `env`, whether it is the pipeline's own token and so goes with Bearer)."""
+    from assay import code_hosts
+
+    for var in code_hosts.get(host).token_env:
+        value = (env.get(var) or "").strip()
+        if value:
+            return value, var == PIPELINE_TOKENS.get(host)
+    return None, False
+
+
+def with_run_host(name: str, conn: dict | None, env: Mapping[str, str] | None = None) -> dict:
+    """A non-GitHub host's `make()` arguments with this CI run's fallbacks: the state's `host_url` when the settings
+    give no URL (the run's host is `name`), and the host token from the environment (SYSTEM_ACCESSTOKEN with Bearer,
+    ASSAY_AZURE_TOKEN with Basic) when no alias secret was found. What the settings give is kept. Only inside CI
+    (ASSAY_CI=1, set by the runner): on a laptop a leftover state file is never used."""
+    env = os.environ if env is None else env
+    conn = dict(conn or {})
+    if env.get("ASSAY_CI") != "1":
+        return conn
+    if not conn.get("api"):
+        try:
+            state = json.loads(state_file().read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            state = {}
+        if isinstance(state, dict) and state.get("host") == name and state.get("host_url"):
+            conn["api"] = state["host_url"]
+    if conn.get("api") and not conn.get("token"):
+        token, bearer = host_token(name, env)
+        if token:
+            conn.update(token=token, bearer=bearer)
+    return conn
+
+
 def _prepare(env: Mapping[str, str], workspace: Path, repo: str, pr: int, head_sha: str, started: str,
-             host: str = "github") -> dict:
+             host: str = "github", host_url: str | None = None) -> dict:
     from assay import trackers
 
     opts = plugin_config.read_options(env)
+    pipeline_token, bearer = None, False  # the host token the tracker uses, and whether it goes with Bearer
+    same_vendor = host != "github" and (opts.get("tracker") or "").lower() == host
+    if same_vendor:
+        if host_url and not opts.get("tracker_url"):
+            opts["tracker_url"] = host_url
+        if not opts.get("tracker_token"):
+            pipeline_token, bearer = host_token(host, env)
     try:
         has_default_url = trackers.get((opts.get("tracker") or "youtrack").lower()).default_base_url is not None
     except Invalid:  # an unknown tracker type is reported later, where it is used
@@ -134,19 +206,31 @@ def _prepare(env: Mapping[str, str], workspace: Path, repo: str, pr: int, head_s
     reason = _probe(url, key) if url else "no ASSAY_DATABASE_URL"
     opts.pop("database_url", None)
     notes = []
+    from assay.trackers import active
+
+    active.forget_local(key, "bearer")  # a reused ASSAY_HOME must not send this run's token with an old flag
     if reason is None:
         # The shared project is never written: only this machine's token, driver, active project and checkout.
         config.set_value("database_url", url)
         if opts.get("browser_driver"):
             config.set_value("browser_driver", opts["browser_driver"].lower())
+        tracker = ((_backend().get_project(key).settings or {}).get("tracker")) or {}
         if opts.get("tracker_token"):
             from assay import secrets
 
-            tracker = ((_backend().get_project(key).settings or {}).get("tracker")) or {}
             if tracker.get("token_alias"):
                 secrets.provider().set(tracker["token_alias"], opts["tracker_token"])
             else:
                 notes.append("shared project has no tracker token alias")
+        elif host != "github" and tracker.get("type") == host:  # the shared tracker is the host's vendor
+            from assay import secrets
+
+            shared_token, shared_bearer = host_token(host, env)
+            if shared_token:
+                secrets.provider().set(tracker.get("token_alias") or host, shared_token)
+                if shared_bearer:
+                    # The shared project is never written: the Bearer flag holds on this machine only.
+                    active.remember_local(key, bearer=True)
         config.set_value("active_project", key)
         try:
             from assay.trackers import active
@@ -159,17 +243,21 @@ def _prepare(env: Mapping[str, str], workspace: Path, repo: str, pr: int, head_s
         config.save(cfg)
     else:
         config.set_value("database_url", None)  # a reused ASSAY_HOME must not keep a stale shared url
-        plugin_config.apply(opts, _backend, replace=False)
+        plugin_config.apply({**opts, "tracker_token": pipeline_token} if pipeline_token else opts, _backend,
+                            replace=False)
         config.set_value("active_project", key)
         svc = _backend()
         project = svc.get_project(key)
         settings = dict(project.settings or {})
+        if same_vendor and isinstance(settings.get("tracker"), dict):
+            tracker = {k: v for k, v in settings["tracker"].items() if k != "bearer"}
+            settings["tracker"] = {**tracker, "bearer": True} if pipeline_token and bearer else tracker
         code = dict(settings.get("code") or {})
         repos = dict(code.get("repos") or {})
         entry = {"path": str(workspace), "remote": repo}
         if host != "github":
             entry["host"] = host
-        repos[repo.split("/")[-1]] = entry
+        repos[unquote(repo.split("/")[-1]) if host != "github" else repo.split("/")[-1]] = entry
         settings["code"] = {**code, "repos": repos}
         svc.update_project_settings(key, project.settings_version, settings)
 
@@ -177,6 +265,8 @@ def _prepare(env: Mapping[str, str], workspace: Path, repo: str, pr: int, head_s
              "pr": pr, "head_sha": head_sha, "started_at": started}
     if host != "github":
         state["host"] = host
+        if host_url:
+            state["host_url"] = host_url
     if notes:
         state["notes"] = notes
     _write_state(state)
@@ -395,17 +485,36 @@ def apply_tally(body: str, findings) -> str:
     return "\n".join(lines)
 
 
+def _check_title(title: str | None, host: str) -> str:
+    """A pr_check title as find_pr_check compares it: casefolded; on a host other than GitHub, a `PR check <ref>`
+    title has its reference rewritten in the encoded form."""
+    text = (title or "").strip()
+    prefix = "PR check "
+    if host != "github" and text.casefold().startswith(prefix.casefold()):
+        from assay.code_hosts import format_pr_ref, parse_pr_ref
+
+        try:
+            ref = parse_pr_ref(text[len(prefix):], default_host=host)
+        except Exception:  # noqa: BLE001  (not a reference: compared as written)
+            return text.casefold()
+        if ref.host == host:
+            text = f"{prefix}{format_pr_ref(host, ref.repo, ref.number)}"
+    return text.casefold()
+
+
 def find_pr_check(svc, state: dict):
     """The newest pr_check artifact version for this PR that this run saved, else None. The title is matched without
     regard to case; in throwaway mode, where the database holds only this run, any pr_check saved since the run
-    started is taken when none has the expected title."""
+    started is taken when none has the expected title. On a host other than GitHub the reference in a title is
+    compared in its encoded form, so `My Project/Web App!12` and `My%20Project/Web%20App!12` are the same PR."""
     from assay.code_hosts import format_pr_ref
 
-    title = f"PR check {format_pr_ref(state.get('host', 'github'), state['repo'], state['pr'])}".casefold()
+    host = state.get("host", "github")
+    title = f"PR check {format_pr_ref(host, host_repo(host, state['repo']), state['pr'])}".casefold()
     started = datetime.fromisoformat(state["started_at"])
     recent = [a.latest for a in svc.list_artifacts(state["project"], kind="pr_check")
               if a.latest.created_at >= started]
-    found = [v for v in recent if (v.title or "").strip().casefold() == title]
+    found = [v for v in recent if _check_title(v.title, host) == title]
     if not found and state.get("mode") == "throwaway":
         found = recent
     return max(found, key=lambda v: v.created_at, default=None)
@@ -420,8 +529,10 @@ def render_comment(body: str | None, state: dict, failure: str | None = None) ->
     return "\n\n".join(parts) + f"\n\n{COMMENT_MARKER}\n<sub>Assay reviewed {state['head_sha'][:7]}</sub>"
 
 
-def publish(svc, state: dict, token: str, out_dir: Path, failure: str | None = None, transport=None) -> dict:
-    """Post (or edit) the PR's one Assay comment and write what was posted into `out_dir`."""
+def publish(svc, state: dict, token: str, out_dir: Path, failure: str | None = None, transport=None,
+            bearer: bool = False) -> dict:
+    """Post (or edit) the PR's one Assay comment and write what was posted into `out_dir`. `bearer`: the token is the
+    pipeline's own (Azure: SYSTEM_ACCESSTOKEN), sent with Bearer; else a PAT, sent with Basic."""
     from assay import code_hosts
 
     if state.get("mode") == "failed":
@@ -429,9 +540,25 @@ def publish(svc, state: dict, token: str, out_dir: Path, failure: str | None = N
         version = None
     else:
         version = find_pr_check(svc, state)
-    host = code_hosts.get(state.get("host", "github"))
-    client = host.make(token=token, transport=transport).comment_client(state["repo"])
-    return post_review(client, svc, version, state, out_dir, failure)
+    name = state.get("host", "github")
+    host = code_hosts.get(name)
+    if name == "github":
+        client = host.make(token=token, transport=transport).comment_client(state["repo"])
+        return post_review(client, svc, version, state, out_dir, failure)
+    extra = {"bearer": bearer} if name == "azure" else {}
+    made = host.make(token=token, api=state.get("host_url"), transport=transport, **extra)
+    client = made.comment_client(state["repo"])
+    try:
+        return post_review(client, svc, version, state, out_dir, failure)
+    except Unavailable as exc:
+        if name == "azure" and _REFUSED.match(getattr(exc, "message", None) or str(exc)):
+            raise Unavailable(AZURE_POST_REFUSED.replace("<Project>", unquote(state["repo"].split("/")[0]))) from None
+        raise
+
+
+_REFUSED = re.compile(r"Azure DevOps refused the request \((401|403)\)")
+AZURE_POST_REFUSED = ("could not post: the pipeline identity needs \"Contribute to pull requests\" on the repository "
+                      "(Project Settings › Repositories › Security › <Project> Build Service)")
 
 
 PREVIOUS_REVIEW_OPEN = "<details><summary>Previous review</summary>"

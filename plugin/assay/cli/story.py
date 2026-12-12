@@ -1,6 +1,7 @@
 from assay import config, connectors, repo_paths
 from assay.cli import arg, command
 from assay.cli._common import PROJECT_ARG, backend, project_key, read_text
+from assay.errors import Invalid
 
 
 def _ctx(args):
@@ -36,6 +37,17 @@ def fetch(args):
     return {"issue": data, "source_id": str(src.id)}
 
 
+@command("story", "process",
+         help="Azure Boards: the project's process and whether it has the Bug type (bugs.type Issue when not)",
+         args=[PROJECT_ARG])
+def process(args):
+    _, _, conn = _ctx(args)
+    if not (hasattr(conn, "process_name") and hasattr(conn, "has_type")):
+        raise Invalid("only Azure Boards trackers have a process (Basic, Agile, Scrum, CMMI)")
+    has_bug = conn.has_type("Bug")  # by the type, not the name: a process inherited from Basic has no Bug either
+    return {"process": conn.process_name(), "has_bug_type": has_bug, "bugs_type": "Bug" if has_bug else "Issue"}
+
+
 @command("story", "search", help="Search the tracker", args=[arg("query"), PROJECT_ARG, arg("--limit", type=int, default=20)])
 def search(args):
     _, _, conn = _ctx(args)
@@ -66,6 +78,21 @@ def snapshot(args):
     src = svc.add_source(key, "issue_snapshot", args.title, read_text(args.content_file), args.url,
                          {"key": story_key, "via": "mcp"})
     return {"source_id": str(src.id)}
+
+
+def _other_hosts(key: str, settings: dict, repos: dict) -> dict:
+    """`make()` arguments for each non-GitHub code host the repos use, from the tracker (same vendor) or the
+    `code_hosts.<host>` block, else this CI run's host URL and token."""
+    from assay import ci, code_hosts
+    from assay.trackers import active
+
+    names = {(r or {}).get("host") for r in (repos or {}).values()} - {None, "github"}
+    if not names:
+        return {}
+    local = active.with_local(key, settings)
+    conns = {n: ci.with_run_host(n, code_hosts.host_connection(n, local)) for n in sorted(names)
+             if n in code_hosts.names()}
+    return {n: c for n, c in conns.items() if c.get("api")}
 
 
 @command("story", "changes", help="Branches and pull requests of a story: tracker links, the story's branch/PR fields, "
@@ -100,7 +127,8 @@ def changes(args):
         from assay.vendors.github import api_base, configured_web_host
 
         found += branches.search_repos(args.key, repos, keys=connectors.key_format(project),
-                                       github_api=api_base(configured_web_host(settings)))
+                                       github_api=api_base(configured_web_host(settings)),
+                                       hosts=_other_hosts(project.key, settings, repos))
     else:
         notes.append("no code repos configured, so no branch search (code.repos.<name>.path)")
     result = {"changes": found, "note": "; ".join(notes) or None,

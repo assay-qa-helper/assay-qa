@@ -152,6 +152,41 @@ def test_database_down_blocks_the_gated_command_only(policy, faketr):
     assert decide(policy, "echo hi", unavailable=True).allow
 
 
+SUBAGENT_RULES = r"""
+profiles:
+  _subagent:
+    require:
+      - bash: ['\bfaketr-cli\s+create\b']
+        trackers: [faketr]
+        predicate: deny
+        message: "create through faketr-cli is not allowed"
+"""
+
+
+def test_tracker_rule_uses_subagent_bound_project(tmp_path, faketr):
+    from assay import agent_bindings
+
+    path = tmp_path / "sub.yml"
+    path.write_text(SUBAGENT_RULES, encoding="utf-8")
+    sub_policy = hooks.load_policy(path)
+    config.set_value("active_project", "JIRAPROJ")
+    active.remember("JIRAPROJ", "jira")
+    active.remember("AZPROJ", "faketr")
+    agent_bindings.write("agent-1", {"agent_run_id": "r1", "agent": "explorer", "item": "4521",
+                                     "mode": "story", "project": "AZPROJ"})
+    agent_bindings.write("agent-2", {"agent_run_id": "r2", "agent": "explorer", "item": "ACME-1",
+                                     "mode": "story", "project": "JIRAPROJ"})
+
+    def call(agent_id):
+        return hooks.pre_tool_use({"tool_name": "Bash", "agent_id": agent_id,
+                                   "tool_input": {"command": "faketr-cli create --title x"}}, sub_policy,
+                                  lambda: None)
+
+    d = call("agent-1")  # bound to the faketr project while the active one is jira
+    assert not d.allow and "create through faketr-cli is not allowed" in d.message
+    assert call("agent-2").allow  # bound to the jira project: the rule does not apply
+
+
 def test_shipped_policy_loads():
     policy = hooks.load_policy()
     assert policy["profiles"]["main"]["require"]
@@ -165,6 +200,26 @@ def test_unknown_bash_pattern_name_is_an_error(tmp_path):
             hooks.load_policy(path)
 
 
+@pytest.mark.skip(reason="superseded by test_shipped_bash_rules_are_scoped_to_azure (Azure DevOps plan)")
 def test_shipped_policy_has_no_bash_rules_yet():
     for block in hooks.load_policy()["profiles"].values():
         assert all(not r["bash"] for r in block["require"])
+
+
+def test_shipped_bash_rules_are_scoped_to_azure():
+    """The shipped vendor-CLI rules (the Azure CLI's) never apply to a Jira or YouTrack project: each names its
+    tracker, and none names tools, so the glob rules are unchanged."""
+    rules = [r for block in hooks.load_policy()["profiles"].values() for r in block["require"] if r["bash"]]
+    assert len(rules) == 2
+    assert all(r.get("trackers") == ["azure"] and not r["tools"] for r in rules)
+
+
+def test_shipped_az_write_pattern():
+    pattern = hooks.load_policy()["patterns"]["az_write"]
+    for command in ("az repos pr create --title x", "az boards work-item update --id 1", "az pipelines run --id 2",
+                    "az devops configure --defaults x", "az boards work-item delete --id 1"):
+        assert re.search(pattern, command), command
+    for command in ("az boards work-item show --id 1", "az boards query --wiql x", "az repos pr show --id 1",
+                    "az repos pr list", "az pipelines runs show --id 1", "az pipelines runs list",
+                    "az account show", "echo baz qux"):
+        assert not re.search(pattern, command), command

@@ -61,6 +61,58 @@ def remember_settings(project_key: str, settings: dict | None) -> None:
         pass
 
 
+def _local_file():
+    return paths.home() / "state" / "tracker-local.json"
+
+
+def remember_local(project_key: str, **values) -> None:
+    """Record tracker settings that hold on this machine only (a CI run's `bearer` flag in knowledge mode, where the
+    shared project is never written). Never raises."""
+    try:
+        try:
+            data = json.loads(_local_file().read_text())
+        except (OSError, ValueError):
+            data = {}
+        data = data if isinstance(data, dict) else {}
+        data[project_key] = {**(data.get(project_key) or {}), **values}
+        path = _local_file()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_text(json.dumps(data))
+        tmp.replace(path)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def forget_local(project_key: str, name: str) -> None:
+    """Remove one local tracker setting of a project; the file is not touched when it holds none. Never raises."""
+    try:
+        data = json.loads(_local_file().read_text())
+        local = data.get(project_key) if isinstance(data, dict) else None
+        if not isinstance(local, dict) or name not in local:
+            return
+        del local[name]
+        if not local:
+            del data[project_key]
+        tmp = _local_file().with_name(_local_file().name + ".tmp")
+        tmp.write_text(json.dumps(data))
+        tmp.replace(_local_file())
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def with_local(project_key: str | None, settings: dict | None) -> dict:
+    """`settings` with this machine's local tracker settings for the project laid over its tracker."""
+    settings = dict(settings or {})
+    try:
+        local = json.loads(_local_file().read_text()).get(project_key) if project_key else None
+    except (OSError, ValueError, AttributeError):
+        local = None
+    if isinstance(local, dict) and local and isinstance(settings.get("tracker"), dict):
+        settings["tracker"] = {**settings["tracker"], **local}
+    return settings
+
+
 def entry(project_key: str | None = None) -> dict | None:
     """The remembered entry of a project (default: the active project), or None when nothing is remembered."""
     try:

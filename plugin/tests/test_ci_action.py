@@ -24,7 +24,7 @@ def test_action_inputs():
     assert set(inputs) == {
         "anthropic-api-key", "github-token", "database-url", "tracker", "tracker-access",
         "tracker-url", "tracker-email", "tracker-token", "project", "max-turns", "assay-ref",
-        "on-reply", "accept-from", "discussion-token", "discussion-authors",
+        "on-reply", "accept-from", "discussion-token", "discussion-authors", "tracker-project",
     }
     assert inputs["anthropic-api-key"]["required"] is True
     assert inputs["github-token"]["default"] == "${{ github.token }}"
@@ -120,6 +120,12 @@ def test_prepare_step_maps_options():
     assert env["CLAUDE_PLUGIN_OPTION_TRACKER_TOKEN"] == "${{ inputs.tracker-token }}"
     assert env["CLAUDE_PLUGIN_OPTION_PROJECT_KEY"] == "${{ inputs.project }}"
     assert env["ASSAY_DATABASE_URL"] == "${{ inputs.database-url }}"
+
+
+def test_tracker_project_input_maps_to_the_plugin_option():
+    assert load()["inputs"]["tracker-project"]["default"] == ""
+    env = step_by_id("prepare")["env"]
+    assert env["CLAUDE_PLUGIN_OPTION_TRACKER_PROJECT"] == "${{ inputs.tracker-project }}"
 
 
 def test_no_secret_in_run_scripts():

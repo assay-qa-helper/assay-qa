@@ -5,6 +5,7 @@ import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Callable, Protocol
+from urllib.parse import quote, unquote
 
 from assay.errors import Invalid
 
@@ -80,6 +81,12 @@ class HostType:
 _REGISTRY: dict[str, HostType] = {}
 
 _SHORT_REF = re.compile(r"^(?P<repo>[^\s#!]+/[^\s#!]+)(?P<sep>[#!])(?P<n>\d+)$")
+_BANG_REF = re.compile(r"^(?P<repo>[^\s#/][^#/\n]*(?:/[^#/\n]+)+)!(?P<n>\d+)$")  # a part may hold spaces (raw names)
+
+
+def pr_ref_part(name: str) -> str:
+    """One path part of a repo in a `!` reference: percent-encoded, and idempotent (an encoded part is unchanged)."""
+    return quote(unquote(name), safe="-._~")
 
 
 def register(t: HostType) -> None:
@@ -116,14 +123,17 @@ def parse_pr_ref(text: str, default_host: str = "github") -> PrRef:
             _web_host, repo, number = parsed
             return PrRef(t.name, repo, number)
     m = _SHORT_REF.match(text)
-    if m:
-        if m["sep"] == "#":
-            if m["repo"].count("/") == 1:  # GitHub repos are owner/name, never deeper
-                return PrRef("github", m["repo"], int(m["n"]))
-            raise Invalid("not a pull request reference: expected a PR URL or owner/name#n")
+    if m and m["sep"] == "#":
+        if m["repo"].count("/") == 1:  # GitHub repos are owner/name, never deeper
+            return PrRef("github", m["repo"], int(m["n"]))
+        raise Invalid("not a pull request reference: expected a PR URL or owner/name#n")
+    bang = _BANG_REF.match(text)
+    if bang:
         default = _REGISTRY.get(default_host)
         if default is not None and default.ref_sep == "!":
-            return PrRef(default.name, m["repo"], int(m["n"]))
+            # Split on the LAST `!`; a `!` inside a name travels as %21.
+            repo = "/".join(pr_ref_part(p.strip()) for p in bang["repo"].split("/"))
+            return PrRef(default.name, repo, int(bang["n"]))
     raise Invalid("not a pull request reference: expected a PR URL or owner/name#n")
 
 
@@ -135,4 +145,28 @@ def token_from_env(host: str, env: Mapping[str, str]) -> str | None:
     return None
 
 
+def host_connection(name: str, settings: dict | None) -> dict:
+    """`make()` keyword arguments (api, token, bearer) for a non-GitHub host from a project's settings: the tracker's
+    base URL, token alias and bearer flag when the tracker is the same vendor, else the `code_hosts.<name>` block.
+    The token is the secret stored under that alias. {} when neither names a base URL."""
+    from assay import secrets
+
+    settings = settings or {}
+    tracker = settings.get("tracker") if isinstance(settings.get("tracker"), dict) else {}
+    same = tracker.get("type") == name
+    block = tracker if same else ((settings.get("code_hosts") or {}).get(name) or {})
+    if not isinstance(block, dict) or not block.get("base_url"):
+        return {}
+    api = str(block["base_url"]).rstrip("/")
+    if name == "azure":
+        from assay.vendors.azure import org_url
+
+        api = org_url(api)
+    alias = block.get("token_alias") or (name if same else None)
+    return {"api": api, "token": secrets.provider().get(alias) if alias else None,
+            "bearer": bool(block.get("bearer"))}
+
+
+# Azure first, so its URLs are tried before GitHub's.
+from assay.code_hosts import azure  # noqa: E402,F401  (registers the Azure Repos host)
 from assay.code_hosts import github  # noqa: E402,F401  (registers the GitHub host)

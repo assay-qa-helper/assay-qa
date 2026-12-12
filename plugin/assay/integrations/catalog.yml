@@ -255,3 +255,65 @@ trackers:
         tools: {}
         write_tools: []
         limits: {upload_bytes: null}
+  azure:
+    label: Azure Boards
+    servers:
+      # Verified against the server's tool list at 2.11.1 (plugin/tests/fixtures/mcp/azure-devops-mcp-2.11.1.json);
+      # the consolidated tool names hold from 2.9.0. Every tool is classified once: read, read by action, key write
+      # (work item ids at these argument paths), create, or scope (a write that is not a tracker write).
+      - id: azure-devops-mcp
+        label: Azure DevOps MCP server (Microsoft, local)
+        level: recommended
+        official: true
+        install: >-
+          Add Microsoft's Azure DevOps MCP server:
+          claude mcp add --transport stdio azure-devops -- npx -y @azure-devops/mcp <org>
+          (optionally limit it to domains with -d core work work-items repositories).
+          Sign-in: interactive (the default), azcli (--authentication azcli), or pat
+          (--authentication pat with PERSONAL_ACCESS_TOKEN set to the base64 of <any>:<pat>).
+          Azure DevOps Services only (not Azure DevOps Server).
+        recognise: [azure-devops, azure_devops, azuredevops, "@azure-devops/mcp"]
+        verified_version: "2.11.1"
+        verified_min: "2.9.0"
+        tools:
+          fetch_issue: wit_work_item
+          search: wit_query
+          add_comment: wit_work_item_comment_write
+          add_tag: wit_work_item_write
+          create_issue: wit_work_item_write
+          list_projects: core_list_projects
+        write_tools: []
+        read_tools: [core_list_projects, core_list_project_teams, core_get_identity_ids, work, wit_work_item, wit_query,
+                     wit_work_item_attachment, repo_repository, repo_pull_request, repo_pull_request_org,
+                     repo_pull_request_thread, repo_branch, repo_file, repo_search_commits, pipelines_build,
+                     pipelines_build_log, pipelines_definition, pipelines_run, wiki, search_code, search_wiki,
+                     search_workitem, testplan, testplan_show_test_results_from_build_id, advsec_get_alerts,
+                     advsec_get_alert_details]
+        read_actions:
+          wit_backlog: [list, list_work_items]
+          pipelines_artifact: [list]   # download writes a local file
+        key_args:
+          wit_work_item_write: [id, "batchUpdates[].id", parentId]
+          wit_work_item_comment_write: [workItemId]
+          wit_work_item_link_write: [id, workItemId, "updates[].id", "updates[].linkToId"]
+          wit_work_item_attachment_link: [workItemId]
+          wit_backlog: ["ids[]", previousId, nextId, parentId]
+          repo_pull_request_write: ["workItems~"]   # a tracker write only through workItems
+        create_tools:
+          wit_work_item_write: [create]   # add_child changes the parent (parentId): a key write
+        scope_tools: [repo_file_write, repo_pull_request_thread_write, repo_create_branch, pipelines_write,
+                      wiki_upsert_page, testplan_test_plan_write, testplan_test_suite_write, testplan_test_case_write,
+                      work_iteration_write, work_capacity_write, wit_work_item_attachment_upload]
+        limits: {upload_bytes: null}
+      - id: azure-devops-remote
+        label: Remote Azure DevOps MCP server (Microsoft, mcp.dev.azure.com)
+        level: known
+        official: true
+        install: >-
+          Microsoft's "Remote Azure DevOps MCP Server" (Entra ID sign-in only; it needs an Entra app registration for
+          Claude Code, see the Learn page "Remote Azure DevOps MCP Server"):
+          claude mcp add --transport http ado https://mcp.dev.azure.com/<org> --client-id <id> --callback-port 3118
+        recognise: ["mcp.dev.azure.com"]
+        tools: {}
+        write_tools: []
+        limits: {upload_bytes: null}

@@ -26,6 +26,9 @@ inputs:
   tracker-token:
     description: Tracker API token.
     default: ""
+  tracker-project:
+    description: The tracker's project, where the tracker needs one (the Azure DevOps team project for Azure Boards).
+    default: ""
   project:
     description: Assay project key.
     default: ""
@@ -208,6 +211,7 @@ runs:
         CLAUDE_PLUGIN_OPTION_TRACKER_URL: ${{ inputs.tracker-url }}
         CLAUDE_PLUGIN_OPTION_TRACKER_EMAIL: ${{ inputs.tracker-email }}
         CLAUDE_PLUGIN_OPTION_TRACKER_TOKEN: ${{ inputs.tracker-token }}
+        CLAUDE_PLUGIN_OPTION_TRACKER_PROJECT: ${{ inputs.tracker-project }}
         CLAUDE_PLUGIN_OPTION_PROJECT_KEY: ${{ inputs.project }}
         PR_REPO: ${{ github.repository }}
         PR_NUMBER: ${{ steps.resolve.outputs.pr }}

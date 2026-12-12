@@ -1,0 +1,9 @@
+{
+  "id": "11111111-1111-4111-8111-111111111111",
+  "count": 3,
+  "value": [
+    {"name": "System.CurrentProcessTemplateId", "value": "6fc4352f-8074-483f-811b-18eb52c9ee9a"},
+    {"name": "System.Process Template", "value": "Scrum"},
+    {"name": "System.ProcessTemplateType", "value": "adcc42ab-9882-485e-a3ed-7678f01f66bc"}
+  ]
+}

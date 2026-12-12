@@ -1,0 +1,11 @@
+{
+  "count": 6,
+  "value": [
+    {"referenceName": "System.IterationId", "name": "Iteration ID", "alwaysRequired": true, "defaultValue": null, "allowedValues": [], "dependentFields": [], "helpText": ""},
+    {"referenceName": "System.AreaId", "name": "Area ID", "alwaysRequired": true, "defaultValue": null, "allowedValues": [], "dependentFields": [], "helpText": ""},
+    {"referenceName": "System.Title", "name": "Title", "alwaysRequired": true, "allowedValues": [], "dependentFields": [], "helpText": "Describe the bug"},
+    {"referenceName": "System.State", "name": "State", "alwaysRequired": true, "defaultValue": "New", "allowedValues": [], "dependentFields": [], "helpText": ""},
+    {"referenceName": "Microsoft.VSTS.Common.ValueArea", "name": "Value Area", "alwaysRequired": true, "defaultValue": "Business", "allowedValues": ["Architectural", "Business"], "dependentFields": [], "helpText": ""},
+    {"referenceName": "Microsoft.VSTS.Common.Severity", "name": "Severity", "alwaysRequired": false, "defaultValue": "3 - Medium", "allowedValues": ["1 - Critical", "2 - High", "3 - Medium", "4 - Low"], "dependentFields": [], "helpText": ""}
+  ]
+}

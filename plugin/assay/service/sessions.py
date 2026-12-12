@@ -210,9 +210,9 @@ class SessionsMixin(ServiceBase):
                             where id=%s""", (Jsonb(deep_merge(row["state"], changes)), self.actor.id, row["id"]))
             return _session(conn.execute(S_SELECT + " where s.id = %s", (row["id"],)).fetchone())
 
-    def get_session(self, ref: str, project: str | None = None) -> Session:
+    def get_session(self, ref: str, project: str | None = None, kind: str | None = None) -> Session:
         with self.db.connect() as conn:
-            return _session(self._session_row(conn, ref, project))
+            return _session(self._session_row(conn, ref, project, kind=kind))
 
     def close_session(self, ref: str, project: str | None = None, cancel: bool = False,
                       aborted: list | None = None) -> Session:

@@ -189,15 +189,17 @@ def _active_format():
         return _SHIM
 
 
-def _rule_tracker_type(backend_factory: Callable[[], Any], svc_box: list) -> tuple[str | None, str | None]:
-    """The active project's tracker type for rules scoped to trackers, and why the call must be refused (or None).
+def _rule_tracker_type(backend_factory: Callable[[], Any], svc_box: list,
+                       bound_project: str | None = None) -> tuple[str | None, str | None]:
+    """The tracker type, for rules scoped to trackers, of the project a subagent is bound to (`bound_project`) or else
+    of the active project, and why the call must be refused (or None).
     The remembered type is used when there is one; otherwise the project is read from the database (the backend is
     kept in svc_box for the gate check) and remembered. A database that cannot answer refuses: a tracker-scoped rule
     never fails open. Without an active project there is nothing to gate."""
     try:
         from assay import config
 
-        project = config.load().get("active_project")
+        project = bound_project or config.load().get("active_project")
     except Exception as exc:  # noqa: BLE001
         return None, SETUP_MSG.format(reason=getattr(exc, "message", None) or str(exc) or type(exc).__name__)
     if not project:
@@ -527,6 +529,121 @@ def _tm_gate(tool: str, profile: str) -> str | None:
             "said yes.")
 
 
+TRACKER_WRITE_MSG = "Writing to {key} in the tracker needs the user's approval first: assay gate approve {key} tracker_write"
+
+
+def _tracker_write_message(rules: dict) -> str:
+    """Today's tracker_write message: the policy's tools rule for the tracker_write gate."""
+    for rule in rules.get("require") or []:
+        if rule.get("gate") == "tracker_write" and rule.get("tools") and rule.get("message"):
+            return str(rule["message"])
+    return TRACKER_WRITE_MSG
+
+
+def _tracker_mcp_gate(tool: str, tool_input: dict, profile: str, rules: dict, ttype: Callable[[], str | None],
+                      ttype_cache: list, svc_box: list, backend_factory: Callable[[], Any]) -> str | None:
+    """The tracker MCP gate, for trackers whose catalog entry has a map (azure; Jira and YouTrack have none and keep
+    the glob rules). The call is classified by integrations.tracker_classify: a subagent never writes to a recognised
+    tracker server (create, scope or key write), whatever its project's tracker type (M1); in the main session a key write needs the tracker_write gate of every key's story
+    (a key without a QA session passes), creates and scope writes pass. Reads and unrecognised tools pass here, so the
+    glob rules still apply after. The project's tracker type is read only for a tool a mapped tracker recognises; a
+    failure to decide refuses the call."""
+    try:
+        from assay import integrations
+
+        mapped = integrations.mapped_tracker_types()
+    except Exception:  # noqa: BLE001  (the catalog cannot be read: classify for every registered tracker)
+        try:
+            from assay import trackers
+
+            mapped = list(trackers.names())
+        except Exception:  # noqa: BLE001
+            mapped = []
+    if not mapped:
+        return None
+    found: dict = {}
+    for kind in mapped:
+        try:
+            c = integrations.tracker_classify(tool, tool_input, kind)
+        except Exception as exc:  # noqa: BLE001
+            c = {"kind": "error", "why": str(exc) or type(exc).__name__}
+        if c.get("kind") != "unrecognised":
+            found[kind] = c
+    if not found:
+        return None  # not a tracker server: nothing to decide, and no database call
+    current = ttype()
+    if ttype_cache and ttype_cache[0][1]:
+        return ttype_cache[0][1]
+    if profile != "main":
+        # every write of a recognised tracker server is denied to subagents, whatever the project's tracker type.
+        # For a type other than the project's, only real recognition counts (recognise hints, a detected server, a
+        # custom entry), never "the server name contains the tracker type": a general server named `azure` is not one.
+        writes = []
+        for kind, c in found.items():
+            if kind != current:
+                try:
+                    c = integrations.tracker_classify(tool, tool_input, kind, by_name=False)
+                except Exception as exc:  # noqa: BLE001
+                    c = {"kind": "error", "why": str(exc) or type(exc).__name__}
+            if c.get("kind") not in ("read", "unrecognised"):
+                writes.append(kind)
+        if not writes:
+            return None
+        try:
+            from assay import trackers
+
+            label = trackers.get(writes[0]).label
+        except Exception:  # noqa: BLE001
+            label = writes[0]
+        return f"writing to {label} is reserved for the main session: return the request to it"
+    c = found.get(current) if current else None
+    if c is None:
+        return None  # the project's tracker is not one with a map, or does not know this server
+    try:
+        from assay import trackers
+
+        label = trackers.get(str(current)).label
+    except Exception:  # noqa: BLE001
+        label = str(current)
+    if c["kind"] == "error":
+        return f"writing to {label} needs your approval first (the tracker gate could not be checked: {c['why']})."
+    if c["kind"] in ("read", "unrecognised"):
+        return None
+    if profile != "main":
+        return f"writing to {label} is reserved for the main session: return the request to it"
+    if c["kind"] != "write":
+        return None
+    if c.get("unreadable"):  # it names work items no one can check: fail closed
+        return (f"could not read the work item id in {tool}; ask the user to approve with assay gate approve <KEY> "
+                "tracker_write after naming the work item")
+    if not c["keys"]:
+        return None
+    try:
+        svc = svc_box[0] if svc_box else backend_factory()
+        svc_box[:] = [svc]
+    except Exception as exc:  # noqa: BLE001
+        return SETUP_MSG.format(reason=getattr(exc, "message", None) or str(exc) or type(exc).__name__)
+    template = _tracker_write_message(rules)
+    for key in c["keys"]:
+        try:
+            gates = svc.gate_status(key, None, kind="story")
+        except Exception as exc:  # noqa: BLE001
+            reason = str(getattr(exc, "message", None) or exc)
+            if getattr(exc, "code", None) == "invalid" and "several projects" in reason:
+                gates = _gates_in_active_project(svc, key)
+                if gates is None:
+                    names = reason.split("several projects: ", 1)[-1].split(";", 1)[0]
+                    return (f"{key} has QA sessions in several projects ({names}); set the active project "
+                            "(assay project use KEY) so the gate can be checked")
+            elif getattr(exc, "code", None) == "not_found":
+                continue  # no QA session for this work item: unrelated tracker work is not gated
+            else:
+                return SETUP_MSG.format(reason=reason)
+        if "tracker_write" not in gates:
+            return template.replace("{key}", key)
+    return None
+
+
 def pre_tool_use(payload: dict, policy: dict, backend_factory: Callable[[], Any],
                  rail_factory: Callable[[], Any] | None = None) -> Decision:
     tool = str(payload.get("tool_name") or "")
@@ -554,8 +671,21 @@ def pre_tool_use(payload: dict, policy: dict, backend_factory: Callable[[], Any]
             return deny(denied)
     if _matches(names, rules["deny_tools"]):
         return deny(f"this tool is not available to the {profile} agent; return the request to the main session.")
+    ttype_cache: list = []  # [(tracker type, refusal)], resolved once and only when a tracker-scoped rule matches
+    svc_box: list = []  # the backend, when resolving the tracker type already built it
+
+    def ttype() -> str | None:
+        if not ttype_cache:
+            bound = (context or {}).get("project") if profile != "main" else None
+            ttype_cache.append(_rule_tracker_type(backend_factory, svc_box, str(bound) if bound else None))
+        return ttype_cache[0][0]
+
     if tool.startswith("mcp__"):
         refused = _tm_gate(tool, profile)
+        if refused:
+            return deny(refused)
+        refused = _tracker_mcp_gate(tool, _tool_input(payload), profile, rules, ttype, ttype_cache, svc_box,
+                                    backend_factory)
         if refused:
             return deny(refused)
     if tool == "Bash":
@@ -569,14 +699,6 @@ def pre_tool_use(payload: dict, policy: dict, backend_factory: Callable[[], Any]
                 return deny(f"this command is reserved for the main session (pattern {pat}).")
 
     command = str(_tool_input(payload).get("command") or "") if tool == "Bash" else ""
-    ttype_cache: list = []  # [(tracker type, refusal)], resolved once and only when a tracker-scoped rule matches
-    svc_box: list = []  # the backend, when resolving the tracker type already built it
-
-    def ttype() -> str | None:
-        if not ttype_cache:
-            ttype_cache.append(_rule_tracker_type(backend_factory, svc_box))
-        return ttype_cache[0][0]
-
     applicable = []
     for r in rules["require"]:
         via = _rule_applies(r, names, tool, command, ttype)

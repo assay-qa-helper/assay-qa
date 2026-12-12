@@ -57,6 +57,26 @@ In Claude Code:
 Answer the install questions (your tracker, browser driver, test environments), start a new session, then say
 "analyse <a story key>". Details: [Install](docs/install.md).
 
+## Azure Boards
+
+Choose tracker `azure` at install. Two ways in:
+
+- **API:** the tracker URL is the organization URL (`https://dev.azure.com/<org>`; on Azure DevOps Server the
+  collection URL, for example `https://tfs.corp/tfs/DefaultCollection`), the tracker project is the team project
+  (`tracker.project`), and the token is a personal access token (User settings › Personal access tokens) with scopes
+  **Work Items (Read & write)** and **Code (Read & write)**, stored with `assay secret set azure`. On the Basic
+  process `/assay:setup` files bugs as Issues (`assay story process` shows the process).
+- **MCP:** Microsoft's Azure DevOps MCP server, for Azure DevOps Services only:
+  `claude mcp add --transport stdio azure-devops -- npx -y @azure-devops/mcp <org>`. `/assay:setup` checks its tools
+  against the verified map.
+
+Repositories on Azure Repos go in `code.repos` with `host: azure` and `remote` set to `project/repo`.
+
+## Azure Pipelines PR check
+
+On Azure Repos, copy [`ci-templates/azure-pipelines/assay-pr-check.yml`](ci-templates/azure-pipelines/assay-pr-check.yml)
+and create a pipeline from it. Setup, variables and permissions: [PR check in CI](docs/pr-check.md#azure-pipelines-pr-check).
+
 ## Read more
 
 - [How knowledge grows](docs/how-knowledge-grows.md) — where Assay's knowledge comes from and how it stays current

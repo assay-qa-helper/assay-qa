@@ -1,0 +1,113 @@
+# Assay PR check for Azure Repos.
+#
+# Use 1 (copy this file): put it in your repository, create a pipeline from it, then add a Build validation branch
+# policy on the target branch (Repos > Branches > Branch policies). Azure Repos ignores `pr:` triggers; the policy
+# is what starts the run, and it must be set by a project admin. Draft pull requests do not trigger it.
+# Variables, permissions and the rest: README.md, "Azure Pipelines PR check".
+#
+# Use 2 (keep your own pipeline, pull in the steps): declare this repository as a resource and add the steps.
+# `type: github` needs a GitHub service connection in your project.
+#
+#   resources:
+#     repositories:
+#       - repository: assay
+#         type: github
+#         name: assay-qa-helper/assay-qa
+#         endpoint: <your GitHub service connection>
+#         ref: main
+#   steps:
+#     - template: ci-templates/azure-pipelines/steps.yml@assay
+#       parameters:
+#         assayRef: main
+trigger: none
+
+parameters:
+  - name: vmImage
+    type: string
+    default: ubuntu-latest   # windows-latest works too
+
+variables:
+  - name: ASSAY_REF
+    value: main              # the Assay branch or tag to run
+
+jobs:
+  - job: assay_pr_check
+    displayName: Assay PR check
+    pool:
+      vmImage: ${{ parameters.vmImage }}
+    steps:
+      - checkout: self
+        fetchDepth: 0        # the review needs the full history of the merge commit
+
+      - pwsh: |
+          $why = ''
+          if ([string]::IsNullOrWhiteSpace($env:ANTHROPIC_API_KEY) -or $env:ANTHROPIC_API_KEY.StartsWith('$' + '(')) {
+            $why = 'ANTHROPIC_API_KEY is not set'
+          } elseif ('$(Build.Reason)' -ne 'PullRequest') {
+            $why = 'this is not a pull request run'
+          } elseif ('$(System.PullRequest.IsFork)' -eq 'True') {
+            $why = 'the pull request comes from a fork'
+          }
+          if ($why) {
+            Write-Host "##vso[task.logissue type=warning]Assay PR check skipped: $why."
+            Write-Host "##vso[task.setvariable variable=ASSAY_SKIP]true"
+          }
+        displayName: Assay guard
+        continueOnError: true
+        env:
+          ANTHROPIC_API_KEY: $(ANTHROPIC_API_KEY)
+
+      - task: UsePythonVersion@0
+        condition: ne(variables['ASSAY_SKIP'], 'true')
+        continueOnError: true
+        inputs:
+          versionSpec: '3.12'
+
+      - task: UseNode@1
+        condition: ne(variables['ASSAY_SKIP'], 'true')
+        continueOnError: true
+        inputs:
+          version: '20.x'
+
+      - pwsh: |
+          # A variable you did not define stays as literal $(NAME); treat it as unset.
+          foreach ($e in Get-ChildItem env: | Where-Object { $_.Value -like ('$' + '(*)') }) {
+            Remove-Item "env:$($e.Name)"
+          }
+          New-Item -ItemType Directory -Force -Path $(Build.ArtifactStagingDirectory)/assay | Out-Null
+          Write-Host "##vso[task.setvariable variable=ASSAY_OUT_READY]true"
+          git clone --depth 1 --branch $(ASSAY_REF) https://github.com/assay-qa-helper/assay-qa $(Agent.TempDirectory)/assay
+          python -P $(Agent.TempDirectory)/assay/plugin/assay/ci_runner.py all `
+            --assay-src $(Agent.TempDirectory)/assay/plugin `
+            --workspace $(Build.SourcesDirectory) `
+            --host azure `
+            --host-url $(System.CollectionUri) `
+            --repo "$(System.TeamProject)/$(Build.Repository.Name)" `
+            --pr $(System.PullRequest.PullRequestId) `
+            --head-sha $(System.PullRequest.SourceCommitId) `
+            --prompt-file $(Agent.TempDirectory)/assay/.github/actions/pr-check/prompt.md `
+            --out $(Build.ArtifactStagingDirectory)/assay
+        displayName: Run Assay PR check
+        condition: ne(variables['ASSAY_SKIP'], 'true')
+        continueOnError: true
+        env:
+          SYSTEM_ACCESSTOKEN: $(System.AccessToken)
+          ANTHROPIC_API_KEY: $(ANTHROPIC_API_KEY)
+          ASSAY_DATABASE_URL: $(ASSAY_DATABASE_URL)
+          CLAUDE_PLUGIN_OPTION_TRACKER: $(ASSAY_TRACKER)
+          CLAUDE_PLUGIN_OPTION_TRACKER_ACCESS: $(ASSAY_TRACKER_ACCESS)
+          CLAUDE_PLUGIN_OPTION_TRACKER_URL: $(ASSAY_TRACKER_URL)
+          CLAUDE_PLUGIN_OPTION_TRACKER_TOKEN: $(ASSAY_TRACKER_TOKEN)
+          CLAUDE_PLUGIN_OPTION_TRACKER_PROJECT: $(ASSAY_TRACKER_PROJECT)
+          CLAUDE_PLUGIN_OPTION_PROJECT_KEY: $(ASSAY_PROJECT_KEY)
+          ASSAY_ON_REPLY: $(ASSAY_ON_REPLY)
+          ASSAY_ACCEPT_FROM: $(ASSAY_ACCEPT_FROM)
+          ASSAY_DISCUSSION_AUTHORS: $(ASSAY_DISCUSSION_AUTHORS)
+
+      - task: PublishPipelineArtifact@1
+        displayName: Publish Assay output
+        condition: and(always(), eq(variables['ASSAY_OUT_READY'], 'true'))
+        continueOnError: true
+        inputs:
+          targetPath: $(Build.ArtifactStagingDirectory)/assay
+          artifact: assay-pr-check

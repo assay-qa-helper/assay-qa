@@ -24,11 +24,14 @@ def parse_bug_link(text: str, keys: KeyFormat = DEFAULT_KEYS) -> tuple[str, str]
     s = text.strip() if isinstance(text, str) else ""
     if _ASSAY_KEY.fullmatch(s):
         return "assay", s
-    if (key := keys.parse(s)):
-        return "tracker", key
-    if re.match(r"https?://", s):
-        if (key := keys.from_url(urlparse(s).path)):
+    try:
+        if (key := keys.parse(s)):
             return "tracker", key
+        if re.match(r"https?://", s):
+            if (key := keys.from_url(urlparse(s).path)):
+                return "tracker", key
+    except Exception:  # a format that raises on pasted text reads it as unparsed
+        pass
     raise Invalid(f"not a tracker link or key: {text!r}")
 
 

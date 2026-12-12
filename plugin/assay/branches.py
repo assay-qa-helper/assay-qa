@@ -162,12 +162,18 @@ def fetch_times(repos: dict) -> dict[str, str | None]:
 
 
 def _pull_requests(repo: str, remote: str, host: str, key: str, pattern: re.Pattern, gh: str | None,
-                   github_api: str | None = None) -> list[dict]:
+                   github_api: str | None = None, conn: dict | None = None) -> list[dict]:
     """Pull requests whose head branch or title names the story, found through the repo's code host.
-    The API base is the project's (github_api for GitHub) or the host's default: the remote comes from trusted
-    settings, never from untrusted text."""
+    The API base is the project's (github_api for GitHub, `conn` for other hosts: api, token, bearer) or the host's
+    default: the remote comes from trusted settings, never from untrusted text."""
     try:
         host_type = code_hosts.get(host)
+        if host != "github" and conn:
+            conn = {**conn, "token": conn.get("token") or code_hosts.token_from_env(host, os.environ)}
+            if not conn["token"]:
+                return []
+            rows = host_type.make(gh=gh, **conn).search_pull_requests(remote, key)
+            return _matching(repo, rows, pattern)
         token = code_hosts.token_from_env(host, os.environ)
         if gh is None and not token:
             return []
@@ -175,6 +181,10 @@ def _pull_requests(repo: str, remote: str, host: str, key: str, pattern: re.Patt
         rows = host_type.make(token=token, gh=gh, **extra).search_pull_requests(remote, key)
     except (Unavailable, Invalid) as exc:
         return [{"kind": "search_failed", "repo": repo, "found_by": "pull_request_search", "reason": str(exc)}]
+    return _matching(repo, rows, pattern)
+
+
+def _matching(repo: str, rows: list[dict], pattern: re.Pattern) -> list[dict]:
     return [{"kind": "pull_request", "repo": repo, "number": r.get("number"), "title": r.get("title"),
              "head_branch": r.get("head_branch"), "base_branch": r.get("base_branch"), "state": r.get("state"),
              "url": r.get("url"), "found_by": "pull_request_search"}
@@ -182,8 +192,9 @@ def _pull_requests(repo: str, remote: str, host: str, key: str, pattern: re.Patt
 
 
 def search_repos(key: str, repos: dict, use_gh: bool = True, keys: KeyFormat = DEFAULT_KEYS, *,
-                 github_api: str | None = None) -> list[dict]:
-    """github_api: the project's GitHub REST API base (GitHub Enterprise); default https://api.github.com."""
+                 github_api: str | None = None, hosts: dict | None = None) -> list[dict]:
+    """github_api: the project's GitHub REST API base (GitHub Enterprise); default https://api.github.com.
+    hosts: other code hosts' `make()` arguments by host name (code_hosts.host_connection)."""
     pattern = keys.branch_pattern(key)
     gh = _gh() if use_gh else None
     found = []
@@ -195,6 +206,7 @@ def search_repos(key: str, repos: dict, use_gh: bool = True, keys: KeyFormat = D
             found += _commits(name, path, keys.commit_pattern(key, repo.get("host"), repo.get("remote")),
                               keys.commit_needle(key))
         if use_gh and repo.get("remote"):
-            found += _pull_requests(name, repo["remote"], repo.get("host") or "github", key, pattern, gh,
-                                    github_api=github_api)
+            host = repo.get("host") or "github"
+            found += _pull_requests(name, repo["remote"], host, key, pattern, gh, github_api=github_api,
+                                    conn=(hosts or {}).get(host))
     return found

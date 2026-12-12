@@ -15,12 +15,14 @@ from assay.errors import Invalid
                arg("--repo", required=True, help="OWNER/NAME of the repository"),
                arg("--pr", required=True, type=int, help="pull request number"),
                arg("--head-sha", required=True, help="the pull request's head commit"),
-               arg("--host", choices=code_hosts.names(), default="github", help="the code host of the repository")])
+               arg("--host", choices=code_hosts.names(), default="github", help="the code host of the repository"),
+               arg("--host-url", help="the code host's organization or collection URL (Azure: "
+                                      "$(System.CollectionUri)); not used for GitHub")])
 def prepare(args):
     from assay import ci
 
     state = ci.prepare(os.environ, Path(args.workspace).expanduser().resolve(), args.repo, args.pr, args.head_sha,
-                       args.host)
+                       args.host, host_url=args.host_url)
     return {"state": state}
 
 
@@ -83,20 +85,30 @@ def react(args):
               "GITHUB_TOKEN, else GH_TOKEN). Never fails because of Assay or Claude: "
               "without an artifact from this run it posts a 'could not complete' comment.",
          args=[arg("--out", required=True, help="folder for pr-check.md and pr-check-artifact.md"),
-               arg("--failure", help="why the run did not produce a PR check, for the 'could not complete' comment")])
+               arg("--failure", help="why the run did not produce a PR check, for the 'could not complete' comment"),
+               arg("--host-url", help="the code host's organization or collection URL, when the CI state has none "
+                                      "(Azure: $(System.CollectionUri))")])
 def publish(args):
     from assay import ci, code_hosts
     from assay.cli._common import backend
 
     state = json.loads(ci.state_file().read_text(encoding="utf-8"))
     host = state.get("host", "github")
-    token = code_hosts.token_from_env(host, os.environ)
+    if host != "github" and not state.get("host_url") and ci.host_api(host, args.host_url):
+        state["host_url"] = ci.host_api(host, args.host_url)
+    if host == "github":
+        token, bearer = code_hosts.token_from_env(host, os.environ), False
+    else:  # one lookup for the token and its Bearer flag: a blank variable is skipped for both
+        token, bearer = ci.host_token(host, os.environ)
     if not token:
         raise Invalid(f"{' or '.join(code_hosts.get(host).token_env)} is not set" if host != "github"
                       else "GITHUB_TOKEN is not set")
     # A failed prepare may have left no usable database: the 'could not complete' comment needs none.
     svc = None if state.get("mode") == "failed" else backend()
-    return ci.publish(svc, state, token, Path(args.out).expanduser(), args.failure)
+    if host == "github":
+        return ci.publish(svc, state, token, Path(args.out).expanduser(), args.failure)
+    # Bearer only for the pipeline's own token (Azure: SYSTEM_ACCESSTOKEN); a PAT goes with Basic.
+    return ci.publish(svc, state, token, Path(args.out).expanduser(), args.failure, bearer=bearer)
 
 
 

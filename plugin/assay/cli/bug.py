@@ -14,14 +14,16 @@ def _bug_project(project) -> str:
 
 @command("bug", "fields", help="Fields of the tracker's bug type (required ones and allowed values) to fill before "
                                "creating a bug",
-         args=[arg("--type", default="Bug", help="issue type name (default Bug)"), PROJECT_ARG])
+         args=[arg("--type", default=None, help="issue type name (default: the tracker's bug type, Bug)"), PROJECT_ARG])
 def fields(args):
     svc = backend()
     project = svc.get_project(project_key(args))
     conn = connectors.for_project(project)
     if not hasattr(conn, "bug_fields"):
         raise Invalid("listing bug fields is not supported for this tracker; ask the user which fields to set")
-    return {"fields": conn.bug_fields(_bug_project(project), args.type)}
+    if args.type:
+        return {"fields": conn.bug_fields(_bug_project(project), args.type)}
+    return {"fields": conn.bug_fields(_bug_project(project))}
 
 
 TRACKER_KEYS = ("project", "fields", "links", "attachments")

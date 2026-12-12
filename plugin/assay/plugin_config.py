@@ -81,32 +81,69 @@ def current_options(env) -> dict:
 
 # --- the tracker's MCP server ------------------------------------------------------------------
 
+def _server_where(spec: dict) -> str:
+    """Where a server runs: its url, else its command with its arguments (`npx -y @azure-devops/mcp acme`), so a
+    package named only in the arguments recognises the server whatever it is called."""
+    if spec.get("url"):
+        return str(spec["url"])
+    args = spec.get("args")
+    parts = [spec.get("command") or ""] + (list(args) if isinstance(args, list) else [])
+    return " ".join(str(p) for p in parts if p is not None and str(p)).strip()
+
+
+# path -> ((mtime_ns, size), parsed JSON or None): ~/.claude.json is often megabytes and the hooks read the server list
+# on every MCP call, so each source file is parsed at most once per change.
+_JSON_CACHE: dict = {}
+
+
+def _parse_json_file(f: Path):
+    """The file's JSON, or None when it cannot be read or parsed."""
+    try:
+        return json.loads(f.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def _cached_json(f: Path):
+    """The file's JSON (None when missing or unreadable), parsed again only when its (path, mtime_ns, size) changed."""
+    try:
+        st = f.stat()
+    except OSError:
+        _JSON_CACHE.pop(str(f), None)
+        return None
+    key = (st.st_mtime_ns, st.st_size)
+    hit = _JSON_CACHE.get(str(f))
+    if hit is not None and hit[0] == key:
+        return hit[1]
+    data = _parse_json_file(f)
+    _JSON_CACHE[str(f)] = (key, data)
+    return data
+
+
 def _mcp_servers() -> list[tuple[str, str]]:
-    """(name, url or command) of every MCP server Claude Code knows: user and project scope in ~/.claude.json, the
-    current folder's .mcp.json, and installed plugins (by name)."""
+    """(name, url, or command and arguments) of every MCP server Claude Code knows: user and project scope in
+    ~/.claude.json, the current folder's .mcp.json, and installed plugins (by name)."""
     out = []
 
     def collect(servers):
         if isinstance(servers, dict):
             for name, spec in servers.items():
                 spec = spec if isinstance(spec, dict) else {}
-                out.append((str(name), str(spec.get("url") or spec.get("command") or "")))
+                out.append((str(name), _server_where(spec)))
 
     for f in (Path.home() / ".claude.json", Path.cwd() / ".mcp.json"):
-        try:
-            data = json.loads(f.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+        data = _cached_json(f)
+        if not isinstance(data, dict):
             continue
         collect(data.get("mcpServers"))
         for proj in (data.get("projects") or {}).values() if isinstance(data.get("projects"), dict) else []:
             if isinstance(proj, dict):
                 collect(proj.get("mcpServers"))
-    try:
-        installed = json.loads((Path.home() / ".claude" / "plugins" / "installed_plugins.json").read_text())
-        plugins = installed.get("plugins", installed) if isinstance(installed, dict) else {}
-        out.extend((str(name), "plugin") for name in plugins)
-    except (OSError, ValueError, AttributeError):
-        pass
+    installed = _cached_json(Path.home() / ".claude" / "plugins" / "installed_plugins.json")
+    if isinstance(installed, dict):
+        plugins = installed.get("plugins", installed)
+        if isinstance(plugins, (dict, list)):
+            out.extend((str(name), "plugin") for name in plugins)
     return out
 
 
@@ -299,6 +336,8 @@ def apply(opts: dict, backend_factory, replace: bool = False) -> dict:
         tracker_settings["token_alias"] = alias
     if opts.get("tracker_email"):
         tracker_settings["email"] = opts["tracker_email"]
+    if opts.get("tracker_project"):
+        tracker_settings["project"] = opts["tracker_project"]  # the Azure DevOps team project
     svc = backend_factory()
     from assay.errors import NotFound
 
@@ -315,7 +354,8 @@ def apply(opts: dict, backend_factory, replace: bool = False) -> dict:
         saved_tracker = settings.get("tracker") or {}
         merged = dict(saved_tracker)
         type_differs = False
-        for name, field in (("type", "tracker"), ("base_url", "tracker_url"), ("email", "tracker_email")):
+        for name, field in (("type", "tracker"), ("base_url", "tracker_url"), ("email", "tracker_email"),
+                            ("project", "tracker_project")):
             if name in tracker_settings:
                 if conflict(field, saved_tracker.get(name), tracker_settings[name], project=key):
                     type_differs = type_differs or name == "type"
