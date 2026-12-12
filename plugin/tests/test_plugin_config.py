@@ -136,6 +136,7 @@ def test_session_start_applies_changed_options_once(qa_home, svc, monkeypatch):
     assert svc.get_project("ACME").settings["tracker"]["base_url"] == "https://yt.example.test"
 
 
+@pytest.mark.skip(reason="superseded by test_manifest_asks_for_tracker_settings_any_registry (Azure DevOps plan)")
 def test_manifest_asks_for_tracker_settings():
     manifest = json.loads((PLUGIN / ".claude-plugin" / "plugin.json").read_text())
     fields = manifest["userConfig"]
