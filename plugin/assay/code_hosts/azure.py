@@ -189,6 +189,20 @@ class AzureThreads:
             raise Unavailable("could not read the pipeline identity; not posting to avoid a duplicate comment")
         return self._me
 
+    def threads(self, pr: int) -> list[dict]:
+        """The pull request's threads, as Azure returns them."""
+        return list(self.http.paged(f"{self._path(pr)}/threads", need=NEED))
+
+    def identity(self) -> str | None:
+        """The token's identity id, or None when it cannot be read."""
+        try:
+            return self._identity()
+        except Unavailable:
+            return None
+
+    def url(self, pr: int, thread_id=None) -> str:
+        return self._url(pr, thread_id)
+
     def find(self, pr: int, marker: str) -> dict | None:
         """Our first thread whose first comment carries `marker`; a thread by another identity is ignored."""
         self._pr = pr

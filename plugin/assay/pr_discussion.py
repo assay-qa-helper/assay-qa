@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 import secrets
 from datetime import datetime, timezone
+from typing import Protocol
 
 from assay import ci
 from assay.connectors.github_pr import GHOST, GitHubPR
@@ -40,19 +41,156 @@ def _normalize(raw: dict, kind: str) -> dict:
             "association": str(raw.get("author_association") or "").upper()}
 
 
-def _trust_rules(gh: GitHubPR, on_reply: str, accept_from: list[str], warnings: list[str]):
+class DiscussionSource(Protocol):
+    """Where a pull request's discussion comes from. `comments` returns comments already passed through
+    `_normalize`; `permission` is None and `team_members` None when the host cannot say (nobody is trusted by
+    them). `label`, `permissions_supported` and `teams_supported` say what the host can answer at all."""
+
+    label: str
+    permissions_supported: bool
+    teams_supported: bool
+
+    def comments(self, pr: int) -> list[dict]: ...
+    def permission(self, login: str) -> str | None: ...
+    def team_members(self, spec: str) -> list[str] | None: ...
+    def me(self) -> str | None: ...
+    def editors(self, node_ids: list[str]) -> dict[str, str | None]: ...
+    def pull(self, pr: int) -> dict: ...
+    def commits_since(self, base_sha: str, head_sha: str) -> list[dict]: ...
+
+
+class GitHubDiscussion:
+    """A GitHubPR as a DiscussionSource: the same calls collect made on it directly."""
+
+    label = "GitHub"
+    permissions_supported = True
+    teams_supported = True
+
+    def __init__(self, gh: GitHubPR):
+        self.gh = gh
+
+    def comments(self, pr: int) -> list[dict]:
+        gh = self.gh
+        return ([_normalize(c, "conversation") for c in gh.issue_comments(pr)]
+                + [_normalize(c, "inline") for c in gh.review_comments(pr)]
+                + [_normalize(c, "review") for c in gh.reviews(pr) if c.get("submitted_at") and c.get("body")])
+
+    def permission(self, login: str) -> str | None:
+        return self.gh.permission(login)
+
+    def team_members(self, spec: str):
+        org, _, slug = spec.partition("/")
+        return self.gh.team_members(org, slug) if org and slug else None
+
+    def me(self) -> str | None:
+        return self.gh.me()
+
+    def editors(self, node_ids: list[str]) -> dict[str, str | None]:
+        return self.gh.editors(node_ids)
+
+    def pull(self, pr: int) -> dict:
+        return self.gh.pull(pr)
+
+    def commits_since(self, base_sha: str, head_sha: str) -> list[dict]:
+        return self.gh.commits_since(base_sha, head_sha)
+
+
+# An Azure DevOps Build Service identity ("Project Collection Build Service (acme)", "<project> Build Service (acme)").
+_AZURE_BUILD_SERVICE = re.compile(r"Build Service \([^()]*\)$")
+
+
+class AzureDiscussion:
+    """Azure Repos pull request threads as a DiscussionSource. Authors are identities' uniqueName; a Build Service
+    identity or a `[bot]` name is a bot. Azure lets only a comment's author edit it, so the editor is the author.
+    There is no permission or team lookup: on-reply accept trusts only accept-from entries, team: entries nobody."""
+
+    label = "Azure Repos"
+    permissions_supported = False
+    teams_supported = False
+
+    def __init__(self, threads_client):
+        self.client = threads_client
+        self._authors: dict[str, str] = {}
+        self._names: dict[str, str] = {}  # identity id -> uniqueName, as seen on the comments
+
+    @staticmethod
+    def _bot(unique: str) -> bool:
+        return bool(_AZURE_BUILD_SERVICE.search(unique)) or "[bot]" in unique.lower()
+
+    def comments(self, pr: int) -> list[dict]:
+        out = []
+        for thread in self.client.threads(pr):
+            if thread.get("isDeleted"):
+                continue
+            tid = thread.get("id")
+            context = thread.get("threadContext") or {}
+            path = (context.get("filePath") or "").lstrip("/") or None
+            line = ((context.get("rightFileStart") or context.get("leftFileStart") or {}).get("line")) if path else None
+            for c in thread.get("comments") or []:
+                if c.get("isDeleted") or (c.get("commentType") or "text") != "text" or not c.get("content"):
+                    continue
+                author = c.get("author") or {}
+                unique = str(author.get("uniqueName") or "")
+                if author.get("id") and unique:
+                    self._names[str(author["id"])] = unique
+                cid = f"{tid}.{c.get('id')}"
+                parent = c.get("parentCommentId")
+                user = {"login": unique or None, "type": "Bot" if self._bot(unique) else "User"}
+                raw = {"id": cid, "node_id": f"azure:{cid}", "user": user, "created_at": c.get("publishedDate"),
+                       "updated_at": c.get("lastUpdatedDate") or c.get("publishedDate"),
+                       "html_url": self.client.url(pr, tid), "path": path, "line": line,
+                       "in_reply_to_id": f"{tid}.{parent}" if parent else None, "body": c.get("content"),
+                       # commenting on an Azure Repos pull request needs project access
+                       "author_association": "MEMBER"}
+                self._authors[raw["node_id"]] = unique or GHOST
+                out.append(_normalize(raw, "inline" if path else "conversation"))
+        return out
+
+    def permission(self, login: str) -> str | None:
+        return None
+
+    def team_members(self, spec: str):
+        return None
+
+    def me(self) -> str | None:
+        identity = self.client.identity()
+        return self._names.get(identity) if identity else None
+
+    def editors(self, node_ids: list[str]) -> dict[str, str | None]:
+        return {n: self._authors[n] for n in node_ids if n in self._authors}
+
+    def pull(self, pr: int) -> dict:
+        return {}  # no head commit: the commits since the previous review are not listed on Azure
+
+    def commits_since(self, base_sha: str, head_sha: str) -> list[dict]:
+        return []
+
+
+def _source(source) -> DiscussionSource:
+    return source if hasattr(source, "comments") else GitHubDiscussion(source)
+
+
+def _trust_rules(source: DiscussionSource, on_reply: str, accept_from: list[str], warnings: list[str]):
     """(accepts(login, permission) -> bool) for the chosen policy."""
     if on_reply == "keep":
         return lambda login, permission: False
+    label = getattr(source, "label", "This host")
     if on_reply == "accept":
-        return lambda login, permission: permission in TRUSTED_PERMISSIONS
+        if getattr(source, "permissions_supported", True):
+            return lambda login, permission: permission in TRUSTED_PERMISSIONS
+        warnings.append(f"{label}: on-reply accept trusts only accept-from entries")
     logins, members = set(), set()
+    teams_supported = getattr(source, "teams_supported", True)
     for entry in (e.strip() for e in accept_from):
         if not entry:
             continue
         if entry.lower().startswith("team:"):
-            org, _, slug = entry[5:].partition("/")
-            found = gh.team_members(org, slug) if org and slug else None
+            if not teams_supported:
+                note = f"{label}: team: entries are not supported; nobody from them is trusted"
+                if note not in warnings:
+                    warnings.append(note)
+                continue
+            found = source.team_members(entry[5:])
             if found is None:
                 warnings.append(f"Could not read team {entry[5:]}: nobody from it is trusted.")
             else:
@@ -75,18 +213,18 @@ def _fit_budget(comments: list[dict], budget_bytes: int) -> None:
         excess -= len(raw) - len(c["body"].encode("utf-8"))
 
 
-def collect(gh: GitHubPR, pr: int, on_reply: str = "keep", accept_from: list[str] = (),
+def collect(source: DiscussionSource | GitHubPR, pr: int, on_reply: str = "keep", accept_from: list[str] = (),
             budget_bytes: int = 60_000, authors: str = "collaborators") -> dict:
-    """`authors`: whose comment text is shown - collaborators (OWNER, MEMBER, COLLABORATOR by GitHub's
-    author_association; anyone else keeps the header, untrusted, with the body withheld) or all."""
+    """`source`: a DiscussionSource, or a GitHubPR (read through GitHubDiscussion). `authors`: whose comment text
+    is shown - collaborators (OWNER, MEMBER, COLLABORATOR by GitHub's author_association; anyone else keeps the
+    header, untrusted, with the body withheld) or all."""
     if on_reply not in ON_REPLY:
         raise Invalid(f"--on-reply must be one of {', '.join(ON_REPLY)}")
     if authors not in AUTHORS:
         raise Invalid(f"--authors must be one of {', '.join(AUTHORS)}")
+    gh = _source(source)
     warnings: list[str] = []
-    raw = ([_normalize(c, "conversation") for c in gh.issue_comments(pr)]
-           + [_normalize(c, "inline") for c in gh.review_comments(pr)]
-           + [_normalize(c, "review") for c in gh.reviews(pr) if c.get("submitted_at") and c.get("body")])
+    raw = gh.comments(pr)
     login = (gh.me() or "").lower()
 
     # The previous review: the newest marker comment written by a bot or by this token's own user.

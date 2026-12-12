@@ -143,6 +143,7 @@ them the prepare step fails and the comment says the check could not complete. T
 | `tracker-url` | empty | tracker base URL; **required for the check to run** |
 | `tracker-email` | empty | tracker account email (Jira Cloud) |
 | `tracker-token` | empty | tracker API token; needed for API access |
+| `tracker-project` | empty | the tracker's project where the tracker needs one (the Azure DevOps team project for Azure Boards) |
 | `project` | empty | Assay project key; **required for the check to run** |
 | `max-turns` | `80` | maximum Claude Code turns |
 | `assay-ref` | empty | git ref of assay-qa to install instead of the action's own checkout |

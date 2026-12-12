@@ -527,6 +527,118 @@ def test_all_survives_a_failing_install(tmp_path, monkeypatch):
     assert fake.calls[-1]["cmd"][-1] == "cleanup"
 
 
+# ---------- host-formatted ref and the Azure discussion ----------
+
+# main's rendered GitHub prompt for ("o/r", 3, no discussion), copied as a literal
+MAIN_GITHUB_PROMPT = (
+    "Run Assay's PR check on o/r#3. The pull request's code is checked out in the current folder. This is an "
+    "autonomous CI run: Assay is already set up by `assay ci prepare` (database, project, tracker, code repo) — do not "
+    "create or change projects or settings. Do not ask questions and do not post anything to GitHub or the tracker; "
+    "the workflow posts the comment itself. If an `assay` command reports a setup, database or tracker problem, do not "
+    "work around it: continue the check with what you have where the skill allows it, otherwise stop and print the "
+    "problem. Stop after the pr_check artifact is saved and print its key and version.")
+AZ_ORG = "https://dev.azure.com/acme"
+
+
+def test_github_prompt_byte_identical():
+    tpl = (ACTION_DIR / "prompt.md").read_text(encoding="utf-8")
+    assert render_prompt(tpl, "o/r", 3, None) == MAIN_GITHUB_PROMPT
+
+
+def test_azure_prompt_uses_bang_ref():
+    assert render_prompt("Check {ref} on {host}.\n", "P/r", 12, None, host="azure") == "Check P/r!12 on Azure Repos."
+    assert render_prompt("Check {ref}.", "o/r", 3, None) == "Check o/r#3."
+    assert render_prompt("Check {ref}.", "g/r", 5, None, host="gitlab") == "Check g/r!5."    # default separator
+    tpl = (ACTION_DIR / "prompt.md").read_text(encoding="utf-8")
+    out = render_prompt(tpl, "P/r", 12, None, host="azure")
+    assert out.startswith("Run Assay's PR check on P/r!12. ") and "P/r#12" not in out
+    assert "do not post anything to Azure Repos or the tracker" in out
+
+
+class DiscussionRun(FakeRun):
+    """FakeRun that also answers `assay pr discussion`, writing its --out file."""
+
+    def __init__(self, discussion=0, **kw):
+        super().__init__(**kw)
+        self.discussion = discussion
+
+    def __call__(self, cmd, env=None, cwd=None, timeout_s=None, capture=False, input_text=None):
+        if cmd[1:5] == ["-m", "assay", "pr", "discussion"]:
+            self.calls.append({"cmd": list(cmd), "env": dict(env or {}), "cwd": cwd, "timeout_s": timeout_s,
+                               "input_text": input_text})
+            if self.discussion == 0:
+                Path(cmd[cmd.index("--out") + 1]).write_text("# PR discussion\n", encoding="utf-8")
+            return subprocess.CompletedProcess(cmd, self.discussion, None)
+        return super().__call__(cmd, env=env, cwd=cwd, timeout_s=timeout_s, capture=capture, input_text=input_text)
+
+
+def run_azure(tmp_path, monkeypatch, fake, host_url=AZ_ORG):
+    fake_tool(tmp_path / "bin", "claude", "")
+    fake_tool(tmp_path / "bin", "npm", "")
+    on_path(monkeypatch, tmp_path / "bin")
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / "tmp"))
+    (tmp_path / "tmp").mkdir(exist_ok=True)
+    monkeypatch.delenv("ASSAY_HOME", raising=False)
+    monkeypatch.setattr(ci_runner, "_run", fake)
+    prompt = tmp_path / "prompt.md"
+    prompt.write_text("Review {ref} on {host}.\nRead the PR discussion in {discussion}.\n", encoding="utf-8")
+    return ci_runner.main(["all", "--assay-src", str(tmp_path / "src"), "--workspace", str(tmp_path / "ws"),
+                           "--host", "azure", *(["--host-url", host_url] if host_url else []), "--repo", "P/r",
+                           "--pr", "12", "--head-sha", "abc123", "--prompt-file", str(prompt),
+                           "--out", str(tmp_path / "out")])
+
+
+def review_prompt(fake):
+    call = next(c for c in fake.calls if "-p" in c["cmd"])
+    return call["input_text"] or call["cmd"][call["cmd"].index("-p") + 1]
+
+
+def test_runner_collects_discussion_for_azure(tmp_path, monkeypatch):
+    monkeypatch.setenv("ASSAY_ON_REPLY", "accept")
+    monkeypatch.setenv("ASSAY_ACCEPT_FROM", "dev@acme.com")
+    monkeypatch.setenv("ASSAY_DISCUSSION_AUTHORS", "all")
+    fake = DiscussionRun()
+    assert run_azure(tmp_path, monkeypatch, fake) == 0
+    names = [c["cmd"][4] if c["cmd"][1:3] == ["-m", "assay"] else "?" for c in fake.calls]
+    assert names.index("prepare") < names.index("discussion") < [i for i, c in enumerate(fake.calls)
+                                                                 if "-p" in c["cmd"]][0]
+    cmd = fake.step("discussion")["cmd"]
+    out = cmd[cmd.index("--out") + 1]
+    assert Path(out).name == "discussion.md" and Path(out).parent.parent == tmp_path / "tmp"
+    assert cmd == [sys.executable, "-m", "assay", "pr", "discussion", "--host", "azure", "--host-url", AZ_ORG,
+                   "--repo", "P/r", "--pr", "12", "--out", out, "--on-reply", "accept",
+                   "--accept-from", "dev@acme.com", "--authors", "all"]
+    assert fake.step("discussion")["env"]["ASSAY_CI"] == "1"
+    assert review_prompt(fake) == f"Review P/r!12 on Azure Repos.\nRead the PR discussion in {out}."
+
+
+def test_runner_discussion_defaults_and_no_host_url(tmp_path, monkeypatch):
+    for name in ("ASSAY_ON_REPLY", "ASSAY_ACCEPT_FROM", "ASSAY_DISCUSSION_AUTHORS"):
+        monkeypatch.delenv(name, raising=False)
+    fake = DiscussionRun()
+    assert run_azure(tmp_path, monkeypatch, fake, host_url=None) == 0
+    cmd = fake.step("discussion")["cmd"]
+    assert "--host-url" not in cmd
+    assert cmd[cmd.index("--on-reply"):] == ["--on-reply", "keep", "--accept-from", "", "--authors", "collaborators"]
+
+
+@pytest.mark.parametrize("how", ["exit", "raise"])
+def test_runner_discussion_failure_is_a_notice(tmp_path, monkeypatch, capsys, how):
+    fake = DiscussionRun(discussion=1) if how == "exit" else FakeRun(raises={"discussion": OSError("boom")})
+    assert run_azure(tmp_path, monkeypatch, fake) == 0
+    printed = capsys.readouterr().out
+    assert "WARNING: " in printed and "discussion" in printed.lower()
+    assert review_prompt(fake) == "Review P/r!12 on Azure Repos."         # the review runs without the discussion
+    publish = fake.step("publish")["cmd"]
+    assert "--failure" not in publish
+
+
+def test_runner_collects_no_discussion_after_a_failed_prepare(tmp_path, monkeypatch):
+    fake = DiscussionRun(prepare=1)
+    assert run_azure(tmp_path, monkeypatch, fake) == 0
+    assert not [c for c in fake.calls if "discussion" in c["cmd"]]
+
+
 # ---------- misc ----------
 
 def test_notice_formats(capsys):

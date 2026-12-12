@@ -55,6 +55,19 @@ def _azure_host(host_type, url_host):
     return host_type.make(**conn)
 
 
+def _azure_discussion_host(host_url):
+    """The Azure Repos client for `pr discussion`: --host-url (with the CI run's token) when given, else the
+    project's settings or this CI run's host, as for `pr view`."""
+    from assay import ci, code_hosts
+
+    host_type = code_hosts.get("azure")
+    if not host_url:
+        return _azure_host(host_type, None)
+    from assay.vendors.azure import org_url
+
+    return host_type.make(**ci.with_run_host("azure", {"api": org_url(host_url.rstrip("/"))}))
+
+
 def _host_and_target(args):
     """The code host client and (repo, number) a `pr view|diff` call names. The GitHub token comes from
     GITHUB_TOKEN, GH_TOKEN, else `gh auth token`, and goes only to github.com or the project's configured host."""
@@ -133,15 +146,24 @@ def post(args):
                arg("--accept-from", default="", help="comma-separated logins and team:ORG/SLUG entries"),
                arg("--authors", default="collaborators", choices=["collaborators", "all"],
                    help="whose comment text is shown: collaborators (OWNER, MEMBER, COLLABORATOR; anyone else's "
-                        "body is withheld, the header kept) or all")])
+                        "body is withheld, the header kept) or all"),
+               arg("--host", default="github", choices=["github", "azure"],
+                   help="the code host (default: github). Azure Repos: --repo is PROJECT/REPO; the organization "
+                        "URL is --host-url, else the project's settings or this CI run's; the token is "
+                        "SYSTEM_ACCESSTOKEN or ASSAY_AZURE_TOKEN in CI, else the configured alias"),
+               arg("--host-url", help="the Azure DevOps organization or collection URL")])
 def discussion(args):
     from assay import ci, pr_discussion
-    from assay.connectors.github_pr import GitHubPR
 
-    token = ci.github_token()
     accept_from = [s.strip() for s in args.accept_from.split(",") if s.strip()]
-    collected = pr_discussion.collect(GitHubPR(token, args.repo), args.pr, args.on_reply, accept_from,
-                                      authors=args.authors)
+    if getattr(args, "host", "github") == "azure":
+        source = pr_discussion.AzureDiscussion(_azure_discussion_host(getattr(args, "host_url", None))
+                                               .comment_client(args.repo))
+    else:
+        from assay.connectors.github_pr import GitHubPR
+
+        source = GitHubPR(ci.github_token(), args.repo)
+    collected = pr_discussion.collect(source, args.pr, args.on_reply, accept_from, authors=args.authors)
     out = Path(args.out).expanduser()
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(pr_discussion.render(collected), encoding="utf-8")

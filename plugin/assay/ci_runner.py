@@ -26,6 +26,9 @@ from pathlib import Path  # noqa: E402
 
 CLAUDE_CODE_VERSION = "2.1.341"
 HOST_LABELS = {"github": "GitHub", "azure": "Azure Repos"}
+# A pull request reference's separator per host, like code_hosts' format_pr_ref (the runner cannot import Assay).
+REF_SEP = {"github": "#", "azure": "!"}
+DEFAULT_REF_SEP = "!"
 ALLOWED_TOOLS = "Bash,Read,Grep,Glob,Agent,Task,Skill,Write,Edit"
 DEFAULT_TIMEOUT_S = 1200
 TIMEOUT_EXIT = 124
@@ -41,11 +44,16 @@ CLAUDE_FAILURE = "Claude step failure"
 
 
 def render_prompt(template: str, repo: str, pr, discussion: Path | None, host: str = "github") -> str:
-    """The prompt exactly as the action's bash step built it, plus the code host's label."""
+    """The prompt exactly as the action's bash step built it, plus the code host's label and its pull request
+    reference: `{ref}` is `repo#n` on GitHub and `repo!n` elsewhere. On a host the runner knows, the template's
+    `{repo}#{pr}` is that reference too, so a GitHub prompt renders unchanged."""
     if discussion is not None and Path(discussion).is_file() and Path(discussion).stat().st_size > 0:
         prompt = template.replace("{discussion}", str(discussion))
     else:
         prompt = "\n".join(line for line in template.split("\n") if "{discussion}" not in line)
+    if host in REF_SEP:
+        prompt = prompt.replace("{repo}#{pr}", "{ref}")
+    prompt = prompt.replace("{ref}", f"{repo}{REF_SEP.get(host, DEFAULT_REF_SEP)}{pr}")
     prompt = prompt.replace("{repo}", repo).replace("{pr}", str(pr)).replace("{host}", HOST_LABELS.get(host, host))
     return prompt.rstrip("\n")
 
@@ -241,6 +249,29 @@ def _claude_env(env: dict) -> dict:
             if not k.upper().startswith("CLAUDE_PLUGIN_OPTION_") and k.upper() != "ASSAY_DATABASE_URL"}
 
 
+def _discussion(args, temp: Path, env: dict) -> Path | None:
+    """The PR discussion for the review, as the action's discussion step collects it, with the same policy inputs
+    (ASSAY_ON_REPLY, ASSAY_ACCEPT_FROM, ASSAY_DISCUSSION_AUTHORS; the action's defaults). It is context, not a
+    requirement: a failure is a notice and the review runs without it."""
+    out = temp / "discussion.md"
+    cmd = _assay("pr", "discussion", "--host", args.host,
+                 *(["--host-url", args.host_url] if args.host_url else []),
+                 "--repo", args.repo, "--pr", str(args.pr), "--out", str(out),
+                 "--on-reply", env.get("ASSAY_ON_REPLY") or "keep",
+                 "--accept-from", env.get("ASSAY_ACCEPT_FROM") or "",
+                 "--authors", env.get("ASSAY_DISCUSSION_AUTHORS") or "collaborators")
+    try:
+        code = _run(cmd, env=env).returncode
+    except Exception as exc:
+        notice("warning", f"The PR discussion could not be collected ({type(exc).__name__}); the review runs "
+                          "without it", args.ci)
+        return None
+    if code != 0:
+        notice("warning", "The PR discussion could not be collected; the review runs without it", args.ci)
+        return None
+    return out
+
+
 def _pipeline(args, temp: Path, env: dict) -> None:
     # Every step is guarded: a failure becomes a notice or the comment's failure text, never an exit.
     def failed(step: str, exc: Exception) -> None:
@@ -270,10 +301,11 @@ def _pipeline(args, temp: Path, env: dict) -> None:
     if prepared != 0:
         failure = PREPARE_FAILURE
     else:
+        discussion = _discussion(args, temp, env) if args.host != "github" else None
         try:
             template = Path(args.prompt_file).read_text(encoding="utf-8")
-            reviewed = _review(template, args.repo, args.pr, args.assay_src, args.max_turns, host=args.host,
-                               cwd=args.workspace, env=_claude_env(env))
+            reviewed = _review(template, args.repo, args.pr, args.assay_src, args.max_turns, discussion=discussion,
+                               host=args.host, cwd=args.workspace, env=_claude_env(env))
         except Exception as exc:
             failed("Claude", exc)
             reviewed = 1
