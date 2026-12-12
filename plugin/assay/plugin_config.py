@@ -81,16 +81,26 @@ def current_options(env) -> dict:
 
 # --- the tracker's MCP server ------------------------------------------------------------------
 
+def _server_where(spec: dict) -> str:
+    """Where a server runs: its url, else its command with its arguments (`npx -y @azure-devops/mcp acme`), so a
+    package named only in the arguments recognises the server whatever it is called."""
+    if spec.get("url"):
+        return str(spec["url"])
+    args = spec.get("args")
+    parts = [spec.get("command") or ""] + (list(args) if isinstance(args, list) else [])
+    return " ".join(str(p) for p in parts if p is not None and str(p)).strip()
+
+
 def _mcp_servers() -> list[tuple[str, str]]:
-    """(name, url or command) of every MCP server Claude Code knows: user and project scope in ~/.claude.json, the
-    current folder's .mcp.json, and installed plugins (by name)."""
+    """(name, url, or command and arguments) of every MCP server Claude Code knows: user and project scope in
+    ~/.claude.json, the current folder's .mcp.json, and installed plugins (by name)."""
     out = []
 
     def collect(servers):
         if isinstance(servers, dict):
             for name, spec in servers.items():
                 spec = spec if isinstance(spec, dict) else {}
-                out.append((str(name), str(spec.get("url") or spec.get("command") or "")))
+                out.append((str(name), _server_where(spec)))
 
     for f in (Path.home() / ".claude.json", Path.cwd() / ".mcp.json"):
         try:

@@ -279,7 +279,11 @@ def test_compare_tools_reports_old_server():
     assert same == {"missing": [], "extra": [], "matches": True}
     newer = integrations.compare_tools("trackers", "azure-devops-mcp",
                                        [t["name"] for t in _fixture()["tools"]] + ["mcp__ado__wit_new_tool"])
-    assert newer == {"missing": [], "extra": ["wit_new_tool"], "matches": False}
+    # a newer server with extra tools matches: nothing the map names is missing, and the extra tools (reported) stay
+    # unclassified, so the gate calls them writes
+    assert newer == {"missing": [], "extra": ["wit_new_tool"], "matches": True}
+    found = integrations.tracker_classify("mcp__azure-devops__wit_new_tool", {"id": 4521}, "azure")
+    assert found["kind"] == "write" and found["keys"] == ["4521"]
     with pytest.raises(Invalid):
         integrations.compare_tools("trackers", "nope", [])
 

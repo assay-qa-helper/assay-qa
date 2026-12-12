@@ -530,8 +530,9 @@ def save_custom(category: str, tool: str, server_name: str, mapping: dict, read_
 
 def compare_tools(category: str, server_id: str, tool_names: list[str]) -> dict:
     """The connected server's tool names against every tool a catalog entry names (its map and its contract tools):
-    {missing: named but not offered, extra: offered but not named, matches}. A difference means the map was not
-    verified for this server version: setup maps it the "Other" way for the user to approve."""
+    {missing: named but not offered, extra: offered but not named, matches}. It matches when nothing is missing: a
+    newer server's extra tools are reported and stay unclassified, so the gate calls them writes. A missing tool means
+    the map was not verified for this server version: setup maps it the "Other" way for the user to approve."""
     entry = next((s for spec in _category(category).values() for s in spec["servers"] if s["id"] == server_id), None)
     if entry is None:
         raise Invalid(f"unknown {category} server '{server_id}'")
@@ -542,7 +543,7 @@ def compare_tools(category: str, server_id: str, tool_names: list[str]) -> dict:
     named |= set(entry.get("scope_tools") or ())
     offered = {_bare(str(n)) for n in tool_names if str(n).strip()}
     missing, extra = sorted(named - offered), sorted(offered - named)
-    return {"missing": missing, "extra": extra, "matches": not missing and not extra}
+    return {"missing": missing, "extra": extra, "matches": not missing}
 
 
 def detect(category: str) -> list[dict]:
@@ -665,6 +666,19 @@ _TRACKER_RANK = {"read": 0, "scope": 1, "create": 2, "write": 3}
 _MAP_FIELDS = ("read_tools", "read_actions", "key_args", "create_tools", "scope_tools")
 # argument names the key walk reads a bare number under (the hook's issue_key walk reads only key-shaped strings)
 _ID_ARGS = ("issueid", "issueidorkey", "issuekey", "issue", "key", "id")
+_ID_SUFFIXES = ("id", "ids", "identifier", "identifiers")
+# the backstop for a mapped tool whose key_args found nothing (a renamed argument): bare ids under these names only
+_LINK_PREFIXES = ("workitem", "parent", "linkto", "target", "previous", "next")
+
+
+def _id_like(low: str) -> bool:
+    return low in _ID_ARGS or low.endswith(_ID_SUFFIXES)
+
+
+def _work_item_id_like(low: str) -> bool:
+    """An argument name that holds a work item id under a schema the map did not verify: `id`, `issueId`, ...,
+    `workItemIdentifier`, `parentId`, `linkToId`; not `pullRequestId`, `repositoryId` or `projectId`."""
+    return low in _ID_ARGS or (low.endswith(_ID_SUFFIXES) and ("workitem" in low or low.startswith(_LINK_PREFIXES)))
 
 
 def mapped_tracker_types() -> list[str]:
@@ -701,21 +715,21 @@ def _parse_key(fmt, value) -> str | None:
         return None
 
 
-def _walk_keys(value, fmt, out: list, under_id: bool = False) -> None:
-    """Every key in a tool input: key-shaped text anywhere (the format's find, as the hook's issue_key walk reads it),
-    and a bare id under an id-like argument name (id, workItemId, ids, ...)."""
+def _walk_keys(value, fmt, out: list, under_id: bool = False, text: bool = True, id_name=_id_like) -> None:
+    """Every key in a tool input: key-shaped text anywhere (the format's find, as the hook's issue_key walk reads it;
+    not with text=False), and a bare id under an id-like argument name (`id_name`: id, workItemId, ids, ...)."""
     if isinstance(value, dict):
         for k, v in value.items():
-            low = str(k).lower()
-            _walk_keys(v, fmt, out, low in _ID_ARGS or low.endswith(("id", "ids")))
+            _walk_keys(v, fmt, out, id_name(str(k).lower()), text, id_name)
     elif isinstance(value, list):
         for v in value:
-            _walk_keys(v, fmt, out, under_id)
+            _walk_keys(v, fmt, out, under_id, text, id_name)
     elif isinstance(value, str):
-        try:
-            out.extend(m.key for m in fmt.find(value))
-        except Exception:  # noqa: BLE001
-            pass
+        if text:
+            try:
+                out.extend(m.key for m in fmt.find(value))
+            except Exception:  # noqa: BLE001
+                pass
         if under_id:
             key = _parse_key(fmt, value)
             if key:
@@ -749,23 +763,28 @@ def _path_values(tool_input: dict, path: str) -> list:
     return [v for v in out if v is not None and not (isinstance(v, str) and not v.strip())]
 
 
-def _entry_keys(entry: dict, bare: str, tool_input: dict, fmt) -> tuple[list[str], bool]:
-    """The keys a server's key_args paths name in the input, and whether a value there could not be read as a key
-    (its call then names work items no one can check: the gate refuses it). Without key_args for the tool: the walk."""
+def _entry_keys(entry: dict, bare: str, tool_input: dict, fmt) -> tuple[list[str], bool, bool]:
+    """The keys a server's key_args paths name in the input; whether a value there could not be read as a key (its
+    call then names work items no one can check: the gate refuses it); and whether the keys came from key_args.
+    Without key_args for the tool: the walk. When the key_args paths find no value at all (an argument renamed in a
+    server version the map was not verified for): the bare ids under work-item id-like argument names, not text."""
     paths = (entry.get("key_args") or {}).get(bare)
     out: list[str] = []
     if paths is None:
         _walk_keys(tool_input, fmt, out)
-        return out, False
-    unreadable = False
+        return out, False, False
+    unreadable, seen = False, False
     for path in paths:
         for value in _path_values(tool_input, path):
+            seen = True
             key = None if value is _UNREADABLE else _parse_key(fmt, value)
             if key:
                 out.append(key)
             else:
                 unreadable = True
-    return out, unreadable
+    if not seen:
+        _walk_keys(tool_input, fmt, out, text=False, id_name=_work_item_id_like)
+    return out, unreadable, True
 
 
 def _entry_kind(entry: dict, bare: str, action) -> str:
@@ -779,6 +798,15 @@ def _entry_kind(entry: dict, bare: str, action) -> str:
     if bare in entry.get("scope_tools", ()):
         return "scope"
     return "write"
+
+
+def _entry_names(entry: dict, bare: str) -> bool:
+    """Whether a map names the tool: its reads, read actions, key arguments, creates, scope tools or contract tools."""
+    for field in _MAP_FIELDS + ("write_tools",):
+        if bare in (entry.get(field) or ()):
+            return True
+    tools_map = entry.get("tools")
+    return isinstance(tools_map, dict) and bare in tools_map.values()
 
 
 _EMPTY_MAP = {"read_tools": [], "read_actions": {}, "key_args": {}, "create_tools": {}, "scope_tools": []}
@@ -849,13 +877,15 @@ def _tracker_entries(server: str, tracker_type: str) -> list[tuple[str, dict]]:
 def tracker_classify(tool_name: str, tool_input: dict, tracker_type: str) -> dict:
     """{kind: read | create | scope | write | unrecognised, keys: [key, ...], server: id or None} for an MCP call.
 
-    The kind comes from the map of every tracker server the call's server part matches (_tracker_entries), checked in
-    order read (read_tools, or read_actions listing the call's `action`), create, scope, else write; when several
-    servers match, the strictest wins. Keys are the values at the key_args paths of every matched server, each read
-    with the tracker's key format; a value there that is not a key (a fraction, a bool, a list, junk text) adds
-    `unreadable: True` (the hook refuses such a write). A server with no key_args for the tool gives the keys of a
-    walk over the whole input. When the catalog cannot be read, a server part containing the tracker's name is a
-    write."""
+    The kind comes from the maps of the tracker servers the call's server part matches (_tracker_entries), checked in
+    order read (read_tools, or read_actions listing the call's `action`), create, scope, else write. A recommended
+    entry decides only the tools it names (with any other match naming them too); other tools are decided by the
+    other matches; when several decide, the strictest wins. Keys are the values at the key_args paths of every
+    matched server, each read with the tracker's key format; a value there that is not a key (a fraction, a bool, a
+    list, junk text) adds `unreadable: True` (the hook refuses such a write). Paths that find no value fall back to
+    bare ids under work-item id-like argument names; a server with no key_args for the tool gives the keys of a walk
+    over the whole input. A create that names a work item at a key path is a write. When the catalog cannot be read,
+    a server part containing the tracker's name is a write."""
     if not tool_name.startswith("mcp__") or "__" not in tool_name[5:]:
         return {"kind": "unrecognised", "keys": [], "server": None}
     server = tool_name[5:].rsplit("__", 1)[0]
@@ -873,14 +903,31 @@ def tracker_classify(tool_name: str, tool_input: dict, tracker_type: str) -> dic
     if not matched:
         return {"kind": "unrecognised", "keys": [], "server": None}
     action = tool_input.get("action")
-    kind, winner, keys, unreadable = "read", matched[0][0], [], False
-    for server_id, entry in matched:
-        found = _entry_kind(entry, bare, action)
-        if _TRACKER_RANK[found] > _TRACKER_RANK[kind]:
-            kind, winner = found, server_id
-        entry_keys, bad = _entry_keys(entry, bare, tool_input, fmt)
+    # R17: a recommended (verified) entry decides only the tools it names, together with any other entry naming them
+    # (the strictest wins, so a custom entry never widens a verified tool). A tool no recommended entry names is
+    # decided by the other matches (custom, known, malformed: a tool they do not name is a write); none: a write.
+    named = [m for m in matched if m[1].get("level") == "recommended" and _entry_names(m[1], bare)]
+    if named:
+        voters = named + [m for m in matched if m[1].get("level") != "recommended" and _entry_names(m[1], bare)]
+    else:
+        voters = [m for m in matched if m[1].get("level") != "recommended"]
+    if voters:
+        kind, winner = "read", voters[0][0]
+        for server_id, entry in voters:
+            found = _entry_kind(entry, bare, action)
+            if _TRACKER_RANK[found] > _TRACKER_RANK[kind]:
+                kind, winner = found, server_id
+    else:
+        kind, winner = "write", matched[0][0]
+    keys: list[str] = []
+    unreadable, path_named = False, False
+    for _server_id, entry in matched:
+        entry_keys, bad, from_paths = _entry_keys(entry, bare, tool_input, fmt)
         keys.extend(entry_keys)
         unreadable = unreadable or bad
+        path_named = path_named or (from_paths and (bool(entry_keys) or bad))
+    if kind == "create" and path_named:
+        kind = "write"  # a create that also names a work item at a key path (parentId) writes that work item
     if kind == "read":
         return {"kind": kind, "keys": [], "server": winner}
     out = {"kind": kind, "keys": list(dict.fromkeys(keys)), "server": winner}

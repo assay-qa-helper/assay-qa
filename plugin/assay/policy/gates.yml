@@ -84,7 +84,7 @@ profiles:
         predicate: gate_present
         gate: tracker_write
         message: "Writing to {key} in the tracker needs the user's approval first: assay gate approve {key} tracker_write"
-      - bash: ['\baz\s+boards\s+work-item\s+update\b']
+      - bash: ['\baz\s+boards\s+work-item\s+(update|delete|relation\s+(add|remove))\b']
         trackers: [azure]
         predicate: gate_present
         gate: tracker_write
