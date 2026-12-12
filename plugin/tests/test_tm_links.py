@@ -170,6 +170,111 @@ def test_old_key_resolves_through_its_alias(svc, svc_b, tmp_path):  # noqa: F811
     assert [l["assay_key"] for l in svc.tm_links("WEB", assay_key="SHOP-T1")] == ["WEB-T2"]
 
 
+def _linked_on_both_sides(svc, svc_b, tmp_path):
+    """The reviewer's scenario up to the second export: B creates SHOP-T1 and exports it, A imports it as new (the
+    test keeps its id). The caller links it on both sides, then calls the returned export."""
+    svc_b.create_project("SHOP", "Shop", {})
+    svc_b.draft_test("SHOP", "Published", "", [Step("Open", "Opened")], story_ref="SHOP-1")
+    first = tmp_path / "first.assay"
+    backup(svc_b, first, ["SHOP"], False)
+    importer.import_bundle(svc, first, {"SHOP": "new"}, dry_run=False, decisions_path=None)
+    assert svc.get_test("SHOP-T1").id == svc_b.get_test("SHOP-T1").id
+
+    def export():
+        second = tmp_path / "second.assay"
+        backup(svc_b, second, ["SHOP"], False)
+        return second
+    return export
+
+
+def _versions(s, project="SHOP"):
+    return {v["version"]: v["published_at"] for l in s.tm_links(project) for v in l["versions"]}
+
+
+def test_same_link_made_on_both_sides_merges(svc, svc_b, tmp_path):  # noqa: F811
+    """Both sides linked SHOP-T1 to the same Xray key: the import keeps the one link (the target's row), unites the
+    published versions and keeps the later published_at of a version both published."""
+    export = _linked_on_both_sides(svc, svc_b, tmp_path)
+    svc_b.tm_link("SHOP", "xray-cloud", "test", "SHOP-T1", "QA-1", version=1)
+    local = svc.tm_link("SHOP", "xray-cloud", "test", "SHOP-T1", "QA-1", version=1)  # later here
+    svc.tm_link("SHOP", "xray-cloud", "test", "SHOP-T1", "QA-1", version=2)
+    svc_b.tm_link("SHOP", "xray-cloud", "test", "SHOP-T1", "QA-1", version=2)  # later there
+    svc_b.tm_link("SHOP", "xray-cloud", "test", "SHOP-T1", "QA-1", version=3)  # only there
+    here, there = _versions(svc), _versions(svc_b)
+
+    result = importer.import_bundle(svc, export(), {"SHOP": "SHOP"}, dry_run=False, decisions_path=None)
+    assert [p["status"] for p in result["projects"]] == ["applied"]
+    [link] = svc.tm_links("SHOP")
+    assert link["id"] == local["id"] and link["tool_key"] == "QA-1" and link["assay_key"] == "SHOP-T1"
+    assert _versions(svc) == {1: here[1], 2: there[2], 3: there[3]}
+    with svc.db.connect() as conn:
+        assert conn.execute("select count(*) n from tm_links").fetchone()["n"] == 1
+
+
+def test_different_tool_keys_keep_the_local_link(svc, svc_b, tmp_path):  # noqa: F811
+    """Both sides linked SHOP-T1, to different Xray keys: the target's link and its history stay, the incoming link
+    and its versions are skipped, and the plan (dry run and real import) names both keys."""
+    export = _linked_on_both_sides(svc, svc_b, tmp_path)
+    svc.tm_link("SHOP", "xray-cloud", "test", "SHOP-T1", "QA-1", version=1)
+    svc_b.tm_link("SHOP", "xray-cloud", "test", "SHOP-T1", "QA-9", version=1)
+    svc_b.tm_link("SHOP", "xray-cloud", "test", "SHOP-T1", "QA-9", version=2)
+    before = _shape(svc, "SHOP")
+    file = export()
+
+    def skipped(project):
+        return [o for o in project["omitted"] if o["table"] == "tm_links"]
+
+    preview = importer.import_bundle(svc, file, {"SHOP": "SHOP"}, dry_run=True, decisions_path=None)
+    [row] = skipped(preview["projects"][0])
+    assert row["reason"] == "tm_link_kept_local"
+    for word in ("SHOP-T1", "xray-cloud", "kept local link QA-1", "incoming QA-9 skipped"):
+        assert word in row["summary"], word
+    assert [o["reason"] for o in preview["projects"][0]["omitted"] if o["table"] == "tm_link_versions"] == \
+        ["tm_link_kept_local"] * 2
+    assert _shape(svc, "SHOP") == before
+
+    result = importer.import_bundle(svc, file, {"SHOP": "SHOP"}, dry_run=False, decisions_path=None)
+    [p] = result["projects"]
+    assert p["status"] == "applied" and len(skipped(p)) == 1
+    assert _shape(svc, "SHOP") == before == [("xray-cloud", "test", "SHOP-T1", "QA-1", [1])]
+    with svc.db.connect() as conn:  # the skipped link's versions did not come in (they would dangle)
+        assert conn.execute("select count(*) n from tm_link_versions").fetchone()["n"] == 1
+
+
+def test_unlink(svc, items):
+    svc.tm_link("ACME", "xray-cloud", "test", "ACME-T1", "QA-1", version=1)
+    svc.tm_link("ACME", "testrail", "test", "ACME-T1", "C1")
+    gone = svc.tm_unlink("ACME", "xray-cloud", "test", "ACME-T1")
+    assert gone["tool_key"] == "QA-1" and [v["version"] for v in gone["versions"]] == [1]
+    assert [l["tool"] for l in svc.tm_links("ACME")] == ["testrail"]
+    with svc.db.connect() as conn:
+        assert conn.execute("select count(*) n from tm_link_versions").fetchone()["n"] == 0
+    with pytest.raises(NotFound, match="no xray-cloud link"):  # no link (any more)
+        svc.tm_unlink("ACME", "xray-cloud", "test", "ACME-T1")
+    with pytest.raises(NotFound):  # an unknown key
+        svc.tm_unlink("ACME", "testrail", "test", "ACME-T9")
+    with pytest.raises(Invalid):
+        svc.tm_unlink("ACME", "testrail", "story", "ACME-T1")
+    # the link can be made again
+    assert svc.tm_link("ACME", "xray-cloud", "test", "ACME-T1", "QA-2")["tool_key"] == "QA-2"
+
+
+def test_unlink_refused_in_an_archived_project(svc, items):
+    svc.tm_link("ACME", "xray-cloud", "test", "ACME-T1", "QA-1", version=1)
+    svc.archive_project("ACME", "done")
+    with pytest.raises(Invalid, match="is archived"):
+        svc.tm_unlink("ACME", "xray-cloud", "test", "ACME-T1")
+    assert [l["tool_key"] for l in svc.tm_links("ACME")] == ["QA-1"]
+
+
+def test_unlink_cli(run_cli, svc, items):
+    svc.tm_link("ACME", "xray-cloud", "test", "ACME-T1", "QA-1")
+    out = run_cli("tm", "unlink", "--project", "ACME", "--tool", "xray-cloud", "--kind", "test", "--assay", "ACME-T1")
+    assert out["unlinked"]["tool_key"] == "QA-1" and svc.tm_links("ACME") == []
+    run_cli("tm", "unlink", "--project", "ACME", "--tool", "xray-cloud", "--kind", "test", "--assay", "ACME-T1",
+            ok=False)
+
+
 def test_tm_cli(run_cli, svc, items):
     out = run_cli("tm", "link", "--project", "ACME", "--tool", "xray-cloud", "--kind", "test", "--assay", "ACME-T1",
                   "--tool-key", "QA-101", "--version", "2")

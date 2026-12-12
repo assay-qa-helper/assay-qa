@@ -62,6 +62,7 @@ Follow the server's reference for tool names and arguments.
    stop, show the user the candidate key(s), and ask them to choose one of three: link to it and update it, create
    anyway, or skip this test. Run `assay tm link` only after that answer; never link to, update or replace the steps
    of a candidate on your own.
+   A link that names the wrong tool item: with the user's yes, `assay tm unlink --tool <tool> --kind <kind> --assay <KEY>`.
    The test description says where it came from by plain key (`Assay test ACME-T12 v3`); no links to Assay.
 2. **Story link** (a test-management write, inside the operation; `link_requirement` is the capability):
    - Xray: the test (and, after steps 3 and 4, the plan and execution) is linked to the story's Jira issue when the

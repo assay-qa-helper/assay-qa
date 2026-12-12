@@ -14,7 +14,8 @@ flags must go in as they are), then staged the bundle and built the plan again. 
 - the evidence bytes created evidence rows need and the target lacks, from the bundle (re-opened and verified).
 - the `imports` row (before the rows that name it), a `key_aliases` row per `renumber` row and a pair mark per `mark`
   row (`origin='import'`, `import_id`), then the `import_applied` artifact.
-- nothing for `already_present`, `omitted` or `map` rows.
+- nothing for `already_present`, `omitted` or `map` rows, except one thing: a `tm_link_versions` row the planner
+  merged into the target's link with `detail.published_at` refreshes that version's published_at (the later one).
 
 A conflict without a decision refuses. "Equal" is decided by the planner only (SQL, column by column).
 """
@@ -474,6 +475,13 @@ def apply_plan(svc, conn, staging: Staging, plan: Plan, decisions: dict[str, str
             overwritten.append(_take_incoming(conn, staging, r))
         else:
             kept.append(r.conflict_id)
+
+    # 2b. a tm link made on both sides (merged by the planner): a version both published keeps the later published_at
+    for r in mine:
+        if r.table == "tm_link_versions" and r.action == "already_present" and "published_at" in r.detail:
+            link_id, version = r.target_id.split(":")
+            conn.execute("update tm_link_versions set published_at = greatest(published_at, %s::timestamptz) "
+                         "where link_id = %s and version = %s", (r.detail["published_at"], link_id, int(version)))
 
     # 3. evidence bytes
     evidence = _store_blobs(conn, staging, bundle_file, [r.target_id for r in planned.get("evidence", [])])

@@ -229,6 +229,7 @@ def test_subagent_cannot_link_close_or_save_custom_servers():
     """Like `config set` / `project set`: a subagent cannot record links, close the operation or change which
     servers and read tools the gate trusts."""
     for cmd in ("assay tm link --project ACME --tool xray-cloud --kind test --assay ACME-T1 --tool-key QA-1",
+                "assay tm unlink --project ACME --tool xray-cloud --kind test --assay ACME-T1",
                 '"${CLAUDE_PLUGIN_ROOT}/bin/assay" tm done', "assay tm done",
                 "assay integrations save-custom --category test_management --tool testrail --server s --mapping '{}'",
                 "python -m assay integrations save-custom --tool testrail --server s"):

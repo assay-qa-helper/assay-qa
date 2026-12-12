@@ -14,6 +14,13 @@ def link(args):
     return {"link": backend().tm_link(project_key(args), args.tool, args.kind, args.assay, args.tool_key, args.version)}
 
 
+@command("tm", "unlink", help="Remove a wrong test-management link and its published versions (main session only)",
+         args=[PROJECT_ARG, arg("--tool", required=True, help="the catalog tool: xray-cloud, testrail or allure-testops"),
+               arg("--kind", required=True, choices=_KINDS), arg("--assay", required=True, help="the Assay key")])
+def unlink(args):
+    return {"unlinked": backend().tm_unlink(project_key(args), args.tool, args.kind, args.assay)}
+
+
 _FORMATS = {  # format -> (integration tool name of the links, default limit in MB, writer name)
     "xray-json": ("xray-cloud", 25, "write_xray_json"),  # the plugin's import tool takes up to 25 MB
     "testrail": ("testrail", 25, "write_testrail"),

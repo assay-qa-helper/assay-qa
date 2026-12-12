@@ -57,6 +57,30 @@ class TmLinksMixin(ServiceBase):
                              (row["id"], version))
             return self._tm_link_dicts(conn, self._tm_link_rows(conn, "l.id = %s", (row["id"],)))[0]
 
+    def tm_unlink(self, project: str, tool: str, kind: str, assay_key: str) -> dict:
+        """Delete the link of `assay_key` to `tool` and its published versions (a wrong link, made by mistake or kept
+        by a merge). The key is resolved like tm_link's (an unknown key is refused); no such link is NotFound; an
+        archived project refuses (the archive guard). Returns the deleted link."""
+        tool, assay_key = (str(v or "").strip() for v in (tool, assay_key))
+        if kind not in TM_KINDS:
+            raise Invalid(f"a test-management link is for one of {list(TM_KINDS)}, not '{kind}'")
+        if not tool or not assay_key:
+            raise Invalid("removing a test-management link needs a tool and an Assay key")
+        with self.db.connect() as conn:
+            pid = self._project_row(conn, project)["id"]
+            what = _KEY_KIND[kind].replace("_", " ")
+            item = self._resolve_in_project(conn, _KEY_KIND[kind], assay_key, pid,
+                                            f"{what} '{assay_key}' not found in project {project}",
+                                            f"{what} {assay_key} belongs to another project, not {project}")
+            rows = self._tm_link_rows(conn, "l.project_id = %s and l.tool = %s and l.kind = %s and l.item_id = %s",
+                                      (pid, tool, kind, item["id"]))
+            if not rows:
+                raise NotFound(f"{what} {assay_key} has no {tool} link in project {project}")
+            gone = self._tm_link_dicts(conn, rows)[0]
+            conn.execute("delete from tm_link_versions where link_id = %s", (rows[0]["id"],))
+            conn.execute("delete from tm_links where id = %s", (rows[0]["id"],))
+            return gone
+
     def tm_links(self, project: str, tool: str | None = None, kind: str | None = None,
                  assay_key: str | None = None) -> list[dict]:
         """The project's links, oldest first, each with its published `versions`; filtered by what is given. An

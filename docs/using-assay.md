@@ -63,7 +63,8 @@ MCP server. Which servers are recommended or known: [Integrations](integrations.
   `none`), `test_management.evidence.failed` (`full`, `screenshots`, `none`) and `test_management.evidence.video`
   (`failed`, `never`). If your team renamed the result statuses, map them with
   `test_management.statuses.<pass|fail|blocked|data_issue|not_run>`.
-- `assay tm links` lists what was published, with the tool key and the test version.
+- `assay tm links` lists what was published, with the tool key and the test version. `assay tm unlink --tool T
+  --kind K --assay KEY` removes a wrong link and its versions (main session only).
 
 ## Teaching Assay the product
 
