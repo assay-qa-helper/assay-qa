@@ -1,8 +1,12 @@
 name: ci
 
+# Pushes run CI on main only: a pull request's branch is checked once, by its pull_request run, instead of twice. A
+# branch without a pull request can be run by hand (Actions → ci → Run workflow).
 on:
   push:
+    branches: [main]
   pull_request:
+  workflow_dispatch:
 
 jobs:
   test:
