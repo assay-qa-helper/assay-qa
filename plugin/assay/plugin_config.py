@@ -299,6 +299,8 @@ def apply(opts: dict, backend_factory, replace: bool = False) -> dict:
         tracker_settings["token_alias"] = alias
     if opts.get("tracker_email"):
         tracker_settings["email"] = opts["tracker_email"]
+    if opts.get("tracker_project"):
+        tracker_settings["project"] = opts["tracker_project"]  # the Azure DevOps team project
     svc = backend_factory()
     from assay.errors import NotFound
 
@@ -315,7 +317,8 @@ def apply(opts: dict, backend_factory, replace: bool = False) -> dict:
         saved_tracker = settings.get("tracker") or {}
         merged = dict(saved_tracker)
         type_differs = False
-        for name, field in (("type", "tracker"), ("base_url", "tracker_url"), ("email", "tracker_email")):
+        for name, field in (("type", "tracker"), ("base_url", "tracker_url"), ("email", "tracker_email"),
+                            ("project", "tracker_project")):
             if name in tracker_settings:
                 if conflict(field, saved_tracker.get(name), tracker_settings[name], project=key):
                     type_differs = type_differs or name == "type"

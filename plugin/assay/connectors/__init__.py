@@ -9,7 +9,9 @@ from assay.models import Project, Source
 
 
 def for_project(project: Project) -> TrackerConnector:
-    tracker = (project.settings or {}).get("tracker") or {}
+    from assay.trackers import active
+
+    tracker = active.with_local(project.key, project.settings).get("tracker") or {}
     kind = tracker.get("type")
     if not kind:
         raise Invalid(f"project {project.key} has no tracker; set tracker.type, tracker.base_url and tracker.token_alias")

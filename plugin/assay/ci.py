@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Mapping
 
 from assay import config, paths, plugin_config
-from assay.errors import Invalid, SchemaMismatch
+from assay.errors import Invalid, SchemaMismatch, Unavailable
 
 CONNECT_TIMEOUT_S = "10"
 _URL_PASSWORD = re.compile(r"(postgres(?:ql)?://[^:/@\s]*:)[^@\s]*@", re.IGNORECASE)
@@ -95,27 +95,51 @@ def _write_state(state: dict) -> None:
     f.write_text(json.dumps(state, indent=2), encoding="utf-8")
 
 
+def host_api(host: str, host_url: str | None) -> str | None:
+    """The API base a non-GitHub host is called at: the organization or collection URL for Azure."""
+    if not host_url or not host_url.strip():
+        return None
+    if host == "azure":
+        from assay.vendors.azure import org_url
+
+        return org_url(host_url.strip())
+    return host_url.strip().rstrip("/")
+
+
 def prepare(env: Mapping[str, str], workspace: Path, repo: str, pr: int, head_sha: str,
-            host: str = "github") -> dict:
+            host: str = "github", host_url: str | None = None) -> dict:
     """Write a 'failed' state first so `publish` can always report; the full state replaces it on success."""
     started = datetime.now(timezone.utc).isoformat()
     failed = {"mode": "failed", "reason": None, "repo": repo, "pr": pr, "head_sha": head_sha, "started_at": started}
     if host != "github":
         failed["host"] = host
+        if host_api(host, host_url):
+            failed["host_url"] = host_api(host, host_url)
     _write_state(failed)
     paths.tmp_dir().mkdir(parents=True, exist_ok=True)
     try:
-        return _prepare(env, workspace, repo, pr, head_sha, started, host)
+        return _prepare(env, workspace, repo, pr, head_sha, started, host, failed.get("host_url"))
     except Exception as exc:
         _write_state({**failed, "reason": redact(getattr(exc, "message", None) or str(exc))[:300]})
         raise
 
 
+# The pipeline's own token per code host. With no tracker token, a tracker of the same vendor uses it, with Bearer.
+PIPELINE_TOKENS = {"azure": "SYSTEM_ACCESSTOKEN"}
+
+
 def _prepare(env: Mapping[str, str], workspace: Path, repo: str, pr: int, head_sha: str, started: str,
-             host: str = "github") -> dict:
+             host: str = "github", host_url: str | None = None) -> dict:
     from assay import trackers
 
     opts = plugin_config.read_options(env)
+    pipeline_token = None
+    same_vendor = host != "github" and (opts.get("tracker") or "").lower() == host
+    if same_vendor:
+        if host_url and not opts.get("tracker_url"):
+            opts["tracker_url"] = host_url
+        if not opts.get("tracker_token") and host in PIPELINE_TOKENS:
+            pipeline_token = (env.get(PIPELINE_TOKENS[host]) or "").strip() or None
     try:
         has_default_url = trackers.get((opts.get("tracker") or "youtrack").lower()).default_base_url is not None
     except Invalid:  # an unknown tracker type is reported later, where it is used
@@ -147,6 +171,19 @@ def _prepare(env: Mapping[str, str], workspace: Path, repo: str, pr: int, head_s
                 secrets.provider().set(tracker["token_alias"], opts["tracker_token"])
             else:
                 notes.append("shared project has no tracker token alias")
+        elif pipeline_token:
+            from assay import secrets
+
+            tracker = ((_backend().get_project(key).settings or {}).get("tracker")) or {}
+            if tracker.get("type") == host:
+                secrets.provider().set(tracker.get("token_alias") or host, pipeline_token)
+            else:
+                pipeline_token = None
+        if same_vendor:
+            from assay.trackers import active
+
+            # The shared project is never written: the Bearer flag holds on this machine only.
+            active.remember_local(key, bearer=pipeline_token is not None)
         config.set_value("active_project", key)
         try:
             from assay.trackers import active
@@ -159,11 +196,15 @@ def _prepare(env: Mapping[str, str], workspace: Path, repo: str, pr: int, head_s
         config.save(cfg)
     else:
         config.set_value("database_url", None)  # a reused ASSAY_HOME must not keep a stale shared url
-        plugin_config.apply(opts, _backend, replace=False)
+        plugin_config.apply({**opts, "tracker_token": pipeline_token} if pipeline_token else opts, _backend,
+                            replace=False)
         config.set_value("active_project", key)
         svc = _backend()
         project = svc.get_project(key)
         settings = dict(project.settings or {})
+        if same_vendor and isinstance(settings.get("tracker"), dict):
+            tracker = {k: v for k, v in settings["tracker"].items() if k != "bearer"}
+            settings["tracker"] = {**tracker, "bearer": True} if pipeline_token else tracker
         code = dict(settings.get("code") or {})
         repos = dict(code.get("repos") or {})
         entry = {"path": str(workspace), "remote": repo}
@@ -177,6 +218,8 @@ def _prepare(env: Mapping[str, str], workspace: Path, repo: str, pr: int, head_s
              "pr": pr, "head_sha": head_sha, "started_at": started}
     if host != "github":
         state["host"] = host
+        if host_url:
+            state["host_url"] = host_url
     if notes:
         state["notes"] = notes
     _write_state(state)
@@ -429,9 +472,25 @@ def publish(svc, state: dict, token: str, out_dir: Path, failure: str | None = N
         version = None
     else:
         version = find_pr_check(svc, state)
-    host = code_hosts.get(state.get("host", "github"))
-    client = host.make(token=token, transport=transport).comment_client(state["repo"])
-    return post_review(client, svc, version, state, out_dir, failure)
+    name = state.get("host", "github")
+    host = code_hosts.get(name)
+    if name == "github":
+        client = host.make(token=token, transport=transport).comment_client(state["repo"])
+        return post_review(client, svc, version, state, out_dir, failure)
+    extra = {"bearer": True} if name == "azure" else {}
+    made = host.make(token=token, api=state.get("host_url"), transport=transport, **extra)
+    client = made.comment_client(state["repo"])
+    try:
+        return post_review(client, svc, version, state, out_dir, failure)
+    except Unavailable as exc:
+        if name == "azure" and _REFUSED.match(getattr(exc, "message", None) or str(exc)):
+            raise Unavailable(AZURE_POST_REFUSED) from None
+        raise
+
+
+_REFUSED = re.compile(r"Azure DevOps refused the request \((401|403)\)")
+AZURE_POST_REFUSED = ("could not post: the pipeline identity needs \"Contribute to pull requests\" on the repository "
+                      "(Project Settings › Repositories › Security › <Project> Build Service)")
 
 
 PREVIOUS_REVIEW_OPEN = "<details><summary>Previous review</summary>"

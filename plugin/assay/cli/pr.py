@@ -27,6 +27,36 @@ def _configured_web_host():
     return configured_web_host(settings)
 
 
+def _azure_host(host_type, url_host):
+    """The Azure Repos client for the active project: the organization URL and token alias come from the tracker
+    when it is Azure Boards, else from `code_hosts.azure`; the token is the secret stored under that alias (a PAT),
+    else SYSTEM_ACCESSTOKEN or ASSAY_AZURE_TOKEN. A PR URL must be on that organization's host."""
+    import os
+    from urllib.parse import urlparse
+
+    from assay import code_hosts, config
+    from assay.cli._common import backend
+    from assay.errors import Invalid, NotFound
+    from assay.trackers import active
+
+    key = config.load().get("active_project")
+    settings = {}
+    if key:
+        try:
+            settings = active.with_local(key, backend().get_project(key).settings)
+        except NotFound:
+            pass
+    conn = code_hosts.host_connection("azure", settings)
+    if not conn:
+        raise Invalid("set the Azure DevOps organization URL: tracker.base_url (Azure Boards tracker) or "
+                      "code_hosts.azure.base_url, with its token_alias")
+    if url_host is not None and url_host != urlparse(conn["api"]).netloc.lower():
+        raise Invalid(f"{url_host} is not the project's Azure DevOps host; set code_hosts.azure.base_url")
+    if not conn.get("token"):
+        conn["token"] = code_hosts.token_from_env("azure", os.environ)
+    return host_type.make(**conn)
+
+
 def _host_and_target(args):
     """The code host client and (repo, number) a `pr view|diff` call names. The GitHub token comes from
     GITHUB_TOKEN, GH_TOKEN, else `gh auth token`, and goes only to github.com or the project's configured host."""
@@ -45,6 +75,8 @@ def _host_and_target(args):
     else:
         raise Invalid("give a pull request URL or owner/name#n, or both --repo and --number")
     host_type = code_hosts.get(host_name)
+    if host_name == "azure":
+        return _azure_host(host_type, url_host), repo, number
     if host_name != "github":
         raise Invalid(f"{host_type.label} pull requests cannot be read yet")
     configured = _configured_web_host()

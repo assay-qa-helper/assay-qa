@@ -145,6 +145,28 @@ def token_from_env(host: str, env: Mapping[str, str]) -> str | None:
     return None
 
 
+def host_connection(name: str, settings: dict | None) -> dict:
+    """`make()` keyword arguments (api, token, bearer) for a non-GitHub host from a project's settings: the tracker's
+    base URL, token alias and bearer flag when the tracker is the same vendor, else the `code_hosts.<name>` block.
+    The token is the secret stored under that alias. {} when neither names a base URL."""
+    from assay import secrets
+
+    settings = settings or {}
+    tracker = settings.get("tracker") if isinstance(settings.get("tracker"), dict) else {}
+    same = tracker.get("type") == name
+    block = tracker if same else ((settings.get("code_hosts") or {}).get(name) or {})
+    if not isinstance(block, dict) or not block.get("base_url"):
+        return {}
+    api = str(block["base_url"]).rstrip("/")
+    if name == "azure":
+        from assay.vendors.azure import org_url
+
+        api = org_url(api)
+    alias = block.get("token_alias") or (name if same else None)
+    return {"api": api, "token": secrets.provider().get(alias) if alias else None,
+            "bearer": bool(block.get("bearer"))}
+
+
 # Azure first, so its URLs are tried before GitHub's.
 from assay.code_hosts import azure  # noqa: E402,F401  (registers the Azure Repos host)
 from assay.code_hosts import github  # noqa: E402,F401  (registers the GitHub host)

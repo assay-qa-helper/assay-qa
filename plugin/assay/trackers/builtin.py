@@ -28,7 +28,8 @@ def _azure(tracker: dict, token: str):
         raise Invalid(f"project {tracker.get('project_key') or '<KEY>'}: set tracker.project "
                       "(the Azure DevOps team project)")
     return AzureBoardsConnector(tracker["base_url"], token, tracker["project"], fields=tracker.get("fields"),
-                                bugs=tracker.get("bugs"), token_alias=tracker.get("token_alias") or "azure")
+                                bugs=tracker.get("bugs"), token_alias=tracker.get("token_alias") or "azure",
+                                bearer=bool(tracker.get("bearer")))
 
 
 def _hints(tracker: str, own: tuple[str, ...]) -> tuple[str, ...]:

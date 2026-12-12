@@ -1,0 +1,322 @@
+"""The PR check on Azure Repos: the host URL in the CI state, the same-vendor tracker token, readable permission
+errors on publish, and the org URL for `pr view` and branch search."""
+import dataclasses
+import functools
+import json
+import subprocess
+import sys
+import uuid
+
+import httpx
+import psycopg
+import pytest
+from psycopg.conninfo import make_conninfo
+
+from assay import branches, ci, ci_runner, code_hosts, config, connectors, secrets
+from assay.code_hosts import azure as azure_host
+from assay.errors import Unavailable
+from assay.service import Service
+from assay.storage.db import Database
+
+REPO = "Fabrikam/web"
+ORG = "https://dev.azure.com/acme"
+GH_OPTS = {"CLAUDE_PLUGIN_OPTION_PROJECT_KEY": "ACME", "CLAUDE_PLUGIN_OPTION_TRACKER_URL": "https://yt.example.test",
+           "CLAUDE_PLUGIN_OPTION_TRACKER_TOKEN": "perm:abc"}
+AZ_OPTS = {"CLAUDE_PLUGIN_OPTION_PROJECT_KEY": "ACME", "CLAUDE_PLUGIN_OPTION_TRACKER": "azure",
+           "CLAUDE_PLUGIN_OPTION_TRACKER_PROJECT": "Fabrikam"}
+TOKEN = "sys-access-token-123"
+
+
+@pytest.fixture
+def local(qa_home, db, monkeypatch):
+    svc = Service.for_local_user(db, "tester")
+    monkeypatch.setattr(ci, "_backend", lambda: svc)
+    return svc
+
+
+def prepare(env, tmp_path, **kw):
+    return ci.prepare(env, tmp_path / "ws", REPO, 7, "abc123", **kw)
+
+
+def auth(conn) -> str:
+    """How a connector's Azure client authenticates: its Bearer header, else "Basic"."""
+    client = conn.api._client
+    return client.headers.get("Authorization") or ("Basic" if isinstance(client.auth, httpx.BasicAuth) else "")
+
+
+# ---------- prepare ----------
+
+def test_prepare_azure_writes_host_url_only_for_azure(local, tmp_path):
+    github = prepare(dict(GH_OPTS), tmp_path)
+    assert "host_url" not in github and "host" not in github
+    state = prepare(dict(GH_OPTS), tmp_path, host="azure", host_url=f"{ORG}/")
+    assert state["host"] == "azure" and state["host_url"] == ORG
+    assert json.loads(ci.state_file().read_text())["host_url"] == ORG
+    entry = local.get_project("ACME").settings["code"]["repos"]["web"]
+    assert entry == {"path": str(tmp_path / "ws"), "remote": REPO, "host": "azure"}
+
+
+def test_failed_azure_state_keeps_the_host_url(local, tmp_path):
+    with pytest.raises(Exception):
+        prepare({}, tmp_path, host="azure", host_url=f"{ORG}/Fabrikam")
+    failed = json.loads(ci.state_file().read_text())
+    assert failed["mode"] == "failed" and failed["host_url"] == ORG
+
+
+def test_same_vendor_token_becomes_tracker_token(local, tmp_path):
+    env = {**AZ_OPTS, "SYSTEM_ACCESSTOKEN": TOKEN}
+    state = prepare(env, tmp_path, host="azure", host_url=f"{ORG}/")
+    assert state["mode"] == "throwaway"
+    assert secrets.provider().get("azure") == TOKEN
+    project = local.get_project("ACME")
+    tracker = project.settings["tracker"]
+    assert tracker["base_url"] == ORG and tracker["bearer"] is True and tracker["token_alias"] == "azure"
+    assert auth(connectors.for_project(project)) == f"Bearer {TOKEN}"
+    assert TOKEN not in ci.state_file().read_text()
+    assert TOKEN not in json.dumps(project.settings)
+
+
+def test_an_explicit_tracker_token_is_kept_and_not_bearer(local, tmp_path):
+    env = {**AZ_OPTS, "SYSTEM_ACCESSTOKEN": TOKEN, "CLAUDE_PLUGIN_OPTION_TRACKER_TOKEN": "pat-xyz",
+           "CLAUDE_PLUGIN_OPTION_TRACKER_URL": ORG}
+    prepare(env, tmp_path, host="azure", host_url=ORG)
+    assert secrets.provider().get("azure") == "pat-xyz"
+    assert "bearer" not in local.get_project("ACME").settings["tracker"]
+
+
+def test_tracker_project_option_sets_tracker_project(local, tmp_path):
+    env = {**AZ_OPTS, "CLAUDE_PLUGIN_OPTION_TRACKER_URL": ORG, "CLAUDE_PLUGIN_OPTION_TRACKER_TOKEN": "pat-xyz"}
+    prepare(env, tmp_path)
+    assert local.get_project("ACME").settings["tracker"]["project"] == "Fabrikam"
+
+
+def test_azure_tracker_url_is_still_required_on_github(local, tmp_path):
+    env = {**AZ_OPTS, "CLAUDE_PLUGIN_OPTION_TRACKER_TOKEN": "pat-xyz"}
+    with pytest.raises(Exception, match="tracker-url is not set"):
+        prepare(env, tmp_path)
+
+
+@pytest.fixture
+def remote(pg_uri_b):
+    name = f"ciazure_{uuid.uuid4().hex[:12]}"
+    with psycopg.connect(pg_uri_b, autocommit=True) as conn:
+        conn.execute(f"create database {name}")
+    uri = make_conninfo(pg_uri_b, dbname=name)
+    Database.open({"database_url": uri})
+    yield uri
+    with psycopg.connect(pg_uri_b, autocommit=True) as conn:
+        conn.execute(f"drop database if exists {name} with (force)")
+
+
+def test_knowledge_mode_bearer_stays_local(qa_home, remote, tmp_path):
+    shared = Service.for_local_user(Database.open({"database_url": remote}), "t")
+    shared.create_project("ACME", "Acme", {"tracker": {"type": "azure", "access": "api", "token_alias": "team-az",
+                                                       "base_url": ORG, "project": "Fabrikam"}})
+    before = shared.get_project("ACME")
+    env = {**AZ_OPTS, "SYSTEM_ACCESSTOKEN": TOKEN, "ASSAY_DATABASE_URL": remote}
+    state = prepare(env, tmp_path, host="azure", host_url=ORG)
+    assert state["mode"] == "knowledge"
+    after = shared.get_project("ACME")
+    assert after.settings == before.settings and after.settings_version == before.settings_version
+    assert secrets.provider().get("team-az") == TOKEN
+    assert auth(connectors.for_project(after)) == f"Bearer {TOKEN}"
+
+
+# ---------- publish ----------
+
+def azure_state(**extra):
+    return {"mode": "failed", "reason": "boom", "repo": REPO, "pr": 7, "head_sha": "abc1234",
+            "started_at": "2026-01-01T00:00:00+00:00", "host": "azure", "host_url": ORG, **extra}
+
+
+def test_publish_403_names_the_permission(qa_home, tmp_path):
+    seen = []
+
+    def handler(request):
+        seen.append(request)
+        if request.url.path.endswith("/_apis/connectionData"):
+            return httpx.Response(200, json={"authenticatedUser": {"id": "me"}})
+        if request.method == "GET":
+            return httpx.Response(200, json={"value": []})
+        return httpx.Response(403, json={"message": "denied"})
+
+    with pytest.raises(Unavailable) as caught:
+        ci.publish(None, azure_state(), TOKEN, tmp_path / "out", transport=httpx.MockTransport(handler))
+    message = caught.value.message
+    assert message == ("could not post: the pipeline identity needs \"Contribute to pull requests\" on the "
+                       "repository (Project Settings › Repositories › Security › <Project> Build Service)")
+    assert TOKEN not in message
+    assert all(str(r.url).startswith(f"{ORG}/") for r in seen)
+    assert seen[0].headers["Authorization"] == f"Bearer {TOKEN}"
+
+
+def test_publish_other_azure_errors_pass_through(qa_home, tmp_path):
+    handler = lambda request: httpx.Response(500)  # noqa: E731
+    with pytest.raises(Unavailable) as caught:
+        ci.publish(None, azure_state(), TOKEN, tmp_path / "out", transport=httpx.MockTransport(handler))
+    assert "Contribute to pull requests" not in caught.value.message
+
+
+def test_publish_403_through_the_cli_is_a_readable_result(run_cli, qa_home, monkeypatch, tmp_path):
+    def handler(request):
+        if request.url.path.endswith("/_apis/connectionData"):
+            return httpx.Response(200, json={"authenticatedUser": {"id": "me"}})
+        if request.method == "GET":
+            return httpx.Response(200, json={"value": []})
+        return httpx.Response(403)
+
+    transport = httpx.MockTransport(handler)
+    patched = dataclasses.replace(code_hosts.get("azure"),
+                                  make=lambda **kw: azure_host.AzureReposHost(**{**kw, "transport": transport}))
+    monkeypatch.setitem(code_hosts._REGISTRY, "azure", patched)
+    monkeypatch.setenv("SYSTEM_ACCESSTOKEN", TOKEN)
+    ci.state_file().parent.mkdir(parents=True, exist_ok=True)
+    ci.state_file().write_text(json.dumps(azure_state()))
+    out = run_cli("ci", "publish", "--out", str(tmp_path / "out"), ok=False)
+    assert "Contribute to pull requests" in out["error"]["message"]
+    assert TOKEN not in json.dumps(out)
+
+
+def test_publish_host_url_option_fills_a_state_without_one(run_cli, qa_home, monkeypatch, tmp_path):
+    made = {}
+
+    class Host:
+        def __init__(self, **kw):
+            made.update(kw)
+
+        def comment_client(self, repo):
+            raise Unavailable("stop here")
+
+    monkeypatch.setitem(code_hosts._REGISTRY, "azure", dataclasses.replace(code_hosts.get("azure"), make=Host))
+    monkeypatch.setenv("SYSTEM_ACCESSTOKEN", TOKEN)
+    ci.state_file().parent.mkdir(parents=True, exist_ok=True)
+    state = azure_state()
+    del state["host_url"]
+    ci.state_file().write_text(json.dumps(state))
+    run_cli("ci", "publish", "--out", str(tmp_path / "out"), "--host-url", f"{ORG}/Fabrikam", ok=False)
+    assert made["api"] == ORG and made["bearer"] is True
+
+
+# ---------- runner ----------
+
+def test_runner_all_forwards_host_url(tmp_path, monkeypatch):
+    calls = []
+
+    def fake_run(cmd, env=None, cwd=None, timeout_s=None, capture=False, input_text=None):
+        calls.append(list(cmd))
+        return subprocess.CompletedProcess(cmd, 1 if "prepare" in cmd else 0, "")
+
+    monkeypatch.setattr(ci_runner, "_run", fake_run)
+    monkeypatch.setattr(ci_runner, "install_claude", lambda dest: tmp_path)
+    monkeypatch.setenv("ASSAY_HOME", str(tmp_path / "home"))
+    code = ci_runner.main(["all", "--assay-src", str(tmp_path), "--workspace", str(tmp_path / "ws"),
+                           "--host", "azure", "--host-url", ORG, "--repo", REPO, "--pr", "7",
+                           "--head-sha", "abc123", "--prompt-file", str(tmp_path / "p.md"),
+                           "--out", str(tmp_path / "out")])
+    assert code == 0
+    prepare_cmd = next(c for c in calls if c[1:5] == ["-m", "assay", "ci", "prepare"])
+    publish_cmd = next(c for c in calls if c[1:5] == ["-m", "assay", "ci", "publish"])
+    assert prepare_cmd[prepare_cmd.index("--host-url") + 1] == ORG
+    assert publish_cmd[publish_cmd.index("--host-url") + 1] == ORG
+    assert prepare_cmd[0] == sys.executable
+
+
+# ---------- the trackers' `_azure` and the other host callers ----------
+
+def test_azure_connector_uses_bearer_when_the_tracker_says_so():
+    from assay import trackers
+
+    tracker = {"type": "azure", "base_url": ORG, "project": "Fabrikam", "token_alias": "azure"}
+    basic = trackers.get("azure").make_connector(tracker, TOKEN)
+    bearer = trackers.get("azure").make_connector({**tracker, "bearer": True}, TOKEN)
+    assert auth(basic) == "Basic"
+    assert auth(bearer) == f"Bearer {TOKEN}"
+
+
+def test_host_connection_same_vendor_uses_the_tracker(qa_home):
+    secrets.provider().set("az-pat", "pat-1")
+    settings = {"tracker": {"type": "azure", "base_url": f"{ORG}/Fabrikam", "token_alias": "az-pat"}}
+    assert code_hosts.host_connection("azure", settings) == {"api": ORG, "token": "pat-1", "bearer": False}
+
+
+def test_host_connection_other_vendor_uses_the_code_hosts_block(qa_home):
+    secrets.provider().set("ado", "pat-2")
+    settings = {"tracker": {"type": "jira", "base_url": "https://acme.atlassian.net", "token_alias": "jira"},
+                "code_hosts": {"azure": {"base_url": ORG, "token_alias": "ado"}}}
+    assert code_hosts.host_connection("azure", settings) == {"api": ORG, "token": "pat-2", "bearer": False}
+    assert code_hosts.host_connection("azure", {"tracker": {"type": "jira"}}) == {}
+
+
+def pr_handler(seen):
+    def handler(request):
+        seen.append(request)
+        path = request.url.path
+        if path.endswith("/pullrequests/5"):
+            return httpx.Response(200, json={"pullRequestId": 5, "title": "T", "status": "active",
+                                             "sourceRefName": "refs/heads/f", "targetRefName": "refs/heads/main",
+                                             "repository": {"webUrl": f"{ORG}/Fabrikam/_git/web"}})
+        if path.endswith("/pullrequests"):
+            return httpx.Response(200, json={"value": [
+                {"pullRequestId": 9, "title": "ACME-1 share", "status": "active",
+                 "sourceRefName": "refs/heads/feature/ACME-1", "targetRefName": "refs/heads/main",
+                 "repository": {"webUrl": f"{ORG}/Fabrikam/_git/web"}}]})
+        return httpx.Response(200, json={"value": []})
+    return handler
+
+
+def use_azure_transport(monkeypatch, handler):
+    real = code_hosts.get("azure")
+    patched = dataclasses.replace(real, make=functools.partial(azure_host.AzureReposHost,
+                                                                transport=httpx.MockTransport(handler)))
+    monkeypatch.setitem(code_hosts._REGISTRY, "azure", patched)
+
+
+def test_pr_view_reads_an_azure_pull_request_from_the_tracker_org(run_cli, local, monkeypatch):
+    secrets.provider().set("az-pat", "pat-1")
+    local.create_project("ACME", "Acme", {"tracker": {"type": "azure", "base_url": ORG, "token_alias": "az-pat",
+                                                      "project": "Fabrikam"}})
+    config.set_value("active_project", "ACME")
+    monkeypatch.setattr("assay.cli._common.backend", lambda: local)
+    seen = []
+    use_azure_transport(monkeypatch, pr_handler(seen))
+    out = run_cli("pr", "view", "--host", "azure", "--repo", REPO, "--number", 5)
+    assert out["number"] == 5
+    assert seen and all(str(r.url).startswith(f"{ORG}/") for r in seen)
+    assert seen[0].headers["Authorization"].startswith("Basic ")
+
+
+def test_pr_view_refuses_an_azure_url_on_another_host(run_cli, local, monkeypatch):
+    secrets.provider().set("az-pat", "pat-1")
+    local.create_project("ACME", "Acme", {"tracker": {"type": "azure", "base_url": ORG, "token_alias": "az-pat",
+                                                      "project": "Fabrikam"}})
+    config.set_value("active_project", "ACME")
+    monkeypatch.setattr("assay.cli._common.backend", lambda: local)
+    seen = []
+    use_azure_transport(monkeypatch, pr_handler(seen))
+    out = run_cli("pr", "view", "https://evil.example.test/tfs/Coll/Fabrikam/_git/web/pullrequest/5", ok=False)
+    assert out["error"]["code"] == "invalid" and not seen
+
+
+def test_story_changes_passes_the_azure_connection_from_the_tracker(qa_home):
+    from assay.cli import story
+    from assay.trackers import active
+
+    secrets.provider().set("azure", TOKEN)
+    active.remember_local("ACME", bearer=True)
+    settings = {"tracker": {"type": "azure", "base_url": ORG}}
+    repos = {"web": {"remote": REPO, "host": "azure"}, "gh": {"remote": "o/n"}}
+    assert story._other_hosts("ACME", settings, repos) == {"azure": {"api": ORG, "token": TOKEN, "bearer": True}}
+    assert story._other_hosts("ACME", settings, {"gh": {"remote": "o/n"}}) == {}
+
+
+def test_branch_search_uses_the_azure_connection(monkeypatch, qa_home):
+    monkeypatch.setattr(branches, "_gh", lambda: None)
+    monkeypatch.delenv("SYSTEM_ACCESSTOKEN", raising=False)
+    monkeypatch.delenv("ASSAY_AZURE_TOKEN", raising=False)
+    seen = []
+    use_azure_transport(monkeypatch, pr_handler(seen))
+    repos = {"web": {"remote": REPO, "host": "azure"}}
+    out = branches.search_repos("ACME-1", repos, hosts={"azure": {"api": ORG, "token": "pat-1", "bearer": False}})
+    prs = [c for c in out if c["kind"] == "pull_request"]
+    assert [p["number"] for p in prs] == [9]
+    assert all(str(r.url).startswith(f"{ORG}/") for r in seen)

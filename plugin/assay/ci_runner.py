@@ -261,7 +261,8 @@ def _pipeline(args, temp: Path, env: dict) -> None:
     failure = None
     try:
         prepared = _run(_assay("ci", "prepare", "--workspace", args.workspace, "--repo", args.repo,
-                               "--pr", str(args.pr), "--head-sha", args.head_sha, "--host", args.host),
+                               "--pr", str(args.pr), "--head-sha", args.head_sha, "--host", args.host,
+                               *(["--host-url", args.host_url] if args.host_url else [])),
                         env=env).returncode
     except Exception as exc:
         failed("Prepare", exc)
@@ -280,6 +281,8 @@ def _pipeline(args, temp: Path, env: dict) -> None:
             failure = CLAUDE_FAILURE
 
     publish = _assay("ci", "publish", "--out", args.out)
+    if args.host_url:
+        publish += ["--host-url", args.host_url]
     if failure:
         publish += ["--failure", failure]
     try:
@@ -319,6 +322,7 @@ def _parser() -> argparse.ArgumentParser:
     full.add_argument("--assay-src", required=True, help="Assay's plugin folder")
     full.add_argument("--workspace", required=True)
     full.add_argument("--host", required=True)
+    full.add_argument("--host-url", help="the code host's organization or collection URL (Azure)")
     full.add_argument("--repo", required=True)
     full.add_argument("--pr", required=True)
     full.add_argument("--head-sha", required=True)

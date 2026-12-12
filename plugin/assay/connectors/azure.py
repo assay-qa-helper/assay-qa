@@ -56,7 +56,7 @@ def _tail_id(url: str) -> str:
 class AzureBoardsConnector:
     def __init__(self, base_url: str, token: str, project: str | None, fields: dict | None = None,
                  bugs: dict | None = None, token_alias: str | None = "azure",
-                 transport: httpx.BaseTransport | None = None):
+                 transport: httpx.BaseTransport | None = None, bearer: bool = False):
         if not project:
             raise Invalid("set tracker.project (the Azure DevOps team project)")
         self.project = project
@@ -64,7 +64,7 @@ class AzureBoardsConnector:
         self.fields = {k: v for k, v in (fields or {}).items() if v}
         self.bugs = {k: v for k, v in (bugs or {}).items() if v}
         self.token_alias = token_alias
-        self.api = AzureAPI(self.org, token, transport=transport)
+        self.api = AzureAPI(self.org, token, bearer=bearer, transport=transport)
         self._need = (f"check the token's scopes (Work Items: Read & write) and tracker.base_url"
                       f"{f' (alias {token_alias})' if token_alias else ''}")
 

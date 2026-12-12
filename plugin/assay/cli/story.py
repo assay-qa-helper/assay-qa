@@ -68,6 +68,19 @@ def snapshot(args):
     return {"source_id": str(src.id)}
 
 
+def _other_hosts(key: str, settings: dict, repos: dict) -> dict:
+    """`make()` arguments for each non-GitHub code host the repos use, from the tracker (same vendor) or the
+    `code_hosts.<host>` block."""
+    from assay import code_hosts
+    from assay.trackers import active
+
+    names = {(r or {}).get("host") for r in (repos or {}).values()} - {None, "github"}
+    if not names:
+        return {}
+    local = active.with_local(key, settings)
+    return {n: c for n in sorted(names) if n in code_hosts.names() and (c := code_hosts.host_connection(n, local))}
+
+
 @command("story", "changes", help="Branches and pull requests of a story: tracker links, the story's branch/PR fields, "
                                     "and a search of the project's repos for the story key",
          args=[arg("key"), PROJECT_ARG, arg("--no-search", action="store_true", help="skip the repo search")])
@@ -100,7 +113,8 @@ def changes(args):
         from assay.vendors.github import api_base, configured_web_host
 
         found += branches.search_repos(args.key, repos, keys=connectors.key_format(project),
-                                       github_api=api_base(configured_web_host(settings)))
+                                       github_api=api_base(configured_web_host(settings)),
+                                       hosts=_other_hosts(project.key, settings, repos))
     else:
         notes.append("no code repos configured, so no branch search (code.repos.<name>.path)")
     result = {"changes": found, "note": "; ".join(notes) or None,
