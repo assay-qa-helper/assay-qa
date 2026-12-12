@@ -177,3 +177,25 @@ def test_map_other_proposes_a_usable_mapping_for_a_testrail_style_server():
     assert {"query_project", "get_statuses", "get_case"} <= set(out["read_tools"])
     assert not {"mutate_run", "add_case", "update_case", "add_attachment"} & set(out["read_tools"])
     assert out["report"] == "tests ✓ sets ✗ plans ✗ executions ✓ evidence ✓"
+
+
+def test_detect_prefers_the_approved_mapping_over_a_known_catalog_entry(monkeypatch):
+    """lucius-mcp is a `known` catalog server with a thin map. Once the user approved a mapping saved under the
+    configured name, detect (and so setup check and the publisher) reports that mapping only, as the gate does."""
+    _configured(monkeypatch, [("lucius-mcp", "uvx --from lucius-mcp start")])
+    assert [f["level"] for f in integrations.detect("test_management")] == ["known"]
+    integrations.save_custom("test_management", "allure-testops", "lucius-mcp",
+                             {"create_test": "create_test_case", "create_execution": "create_launch",
+                              "report_results": "upload_test_results"}, read_tools=["get_project"])
+    found = integrations.detect("test_management")
+    assert [(f["server_id"], f["level"]) for f in found] == [("lucius-mcp", "custom")]
+    assert found[0]["report"].startswith("tests ✓ sets ✗ plans ✗ executions ✓")
+    line = integrations.status_line({"tool": "allure-testops", "server": "lucius-mcp"})
+    assert line.startswith("allure-testops via lucius-mcp (tests ✓")
+
+
+def test_detect_keeps_a_recommended_entry_next_to_a_custom_one(monkeypatch):
+    _configured(monkeypatch, [("testrail-mcp-server", "npx -y @uarlouski/testrail-mcp-server")])
+    integrations.save_custom("test_management", "testrail", "testrail-mcp-server", {"create_test": "add_case"})
+    levels = sorted(f["level"] for f in integrations.detect("test_management"))
+    assert levels == ["custom", "recommended"]
