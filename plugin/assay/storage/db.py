@@ -8,12 +8,8 @@ from typing import Iterator
 import psycopg
 from psycopg.rows import dict_row
 
-from assay import paths
+from assay import filelock, paths
 
-try:
-    import fcntl
-except ImportError:  # Windows: no flock; concurrent first start is not serialised there
-    fcntl = None
 from assay.errors import Invalid, SchemaMismatch, Unavailable
 
 _SETUP_HINT = "run /assay:setup"
@@ -157,9 +153,7 @@ class Database:
                 # cleanup_mode=None keeps the server running so later commands attach to it.
                 # pgserver's initdb/start is not safe when two processes race on a fresh
                 # directory, so starting is serialised with a lock file next to it.
-                with open(pg.parent / "pg.lock", "w") as lock:
-                    if fcntl:
-                        fcntl.flock(lock, fcntl.LOCK_EX)
+                with filelock.locked(pg.parent / "pg.lock"):
                     srv = pgserver.get_server(pg, cleanup_mode=None)
                 db = cls(srv.get_uri(), None, budget_ms)
             except Exception as exc:  # pgserver raises assorted errors on startup
