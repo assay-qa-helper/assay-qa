@@ -34,12 +34,26 @@ def _text(value) -> str:
     if not value:
         return ""
     text, _ = html_to_text(str(value))
-    return text.strip()
+    # each <p>, <div>, <br> is one line break (the converter separates blocks by a blank line)
+    return re.sub(r"\n{2,}", "\n", text).strip()
 
 
 def _to_html(text: str) -> str:
     """Plain text for an HTML field: the text is escaped and its line breaks kept."""
     return html.escape(text or "", quote=False).replace("\r\n", "\n").replace("\n", "<br>")
+
+
+SYSTEM_FILLED = {"System.AreaId", "System.IterationId", "System.AreaPath", "System.IterationPath", "System.State",
+                 "System.Reason", "System.TeamProject", "System.WorkItemType", "System.CreatedBy",
+                 "System.CreatedDate", "System.ChangedBy", "System.ChangedDate", "System.Id", "System.Rev"}
+PROCESS_TYPES = {"adcc42ab-9882-485e-a3ed-7678f01f66bc": "Agile", "6b724908-ef14-45cf-84f8-768b5384da45": "Scrum",
+                 "27450541-8e31-4150-9947-dc59f998fc01": "CMMI", "b8a3a935-7e91-48b8-a94c-606d37c3e9f2": "Basic"}
+
+
+def _must_fill(field: dict) -> bool:
+    """Required of the person creating the item: always required, with no default, and not set by Azure itself."""
+    return (bool(field.get("alwaysRequired")) and field.get("defaultValue") in (None, "")
+            and field.get("referenceName") not in SYSTEM_FILLED)
 
 
 def _id(key: str) -> str:
@@ -246,7 +260,7 @@ class AzureBoardsConnector:
         """The fields of the work item type: {id, name, required, type, allowed}. The Azure project is
         tracker.project (the `project` argument is the Assay-side key and is not used)."""
         issue_type = issue_type or self.bugs.get("type") or "Bug"
-        return [{"id": f.get("referenceName"), "name": f.get("name"), "required": bool(f.get("alwaysRequired")),
+        return [{"id": f.get("referenceName"), "name": f.get("name"), "required": _must_fill(f),
                  "type": f.get("type"), "allowed": f.get("allowedValues") or None}
                 for f in self._type_fields(issue_type)]
 
@@ -339,8 +353,17 @@ class AzureBoardsConnector:
         # the properties endpoint takes a project id; the projects endpoint accepts a name
         project_id = self.api.get(f"_apis/projects/{self._proj}", need=self._need).get("id") or self._proj
         body = self.api.get(f"_apis/projects/{quote(str(project_id), safe='')}/properties", api="properties",
-                            need=self._need, keys="System.Process Template")
-        for prop in body.get("value") or []:
-            if prop.get("name") == "System.Process Template":
-                return str(prop.get("value") or "")
-        return ""
+                            need=self._need,
+                            keys="System.CurrentProcessTemplateId,System.ProcessTemplateType,System.Process Template")
+        props = {p.get("name"): str(p.get("value") or "") for p in body.get("value") or []}
+        # "System.Process Template" can be stale; the process itself knows its name (also when inherited)
+        process_id = props.get("System.CurrentProcessTemplateId")
+        if process_id:
+            try:
+                name = self.api.get(f"_apis/process/processes/{quote(process_id, safe='')}", need=self._need).get("name")
+                if name:
+                    return str(name)
+            except QAError:
+                pass
+        return PROCESS_TYPES.get(props.get("System.ProcessTemplateType", "").lower()) or props.get(
+            "System.Process Template", "")

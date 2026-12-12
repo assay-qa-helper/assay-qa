@@ -42,7 +42,11 @@ def board(calls=None, **kw):
         if method == "POST" and path == "/acme/Acme/_apis/wit/workItems/4521/comments":
             return httpx.Response(200, json={"id": 3, "text": json.loads(request.content)["text"]})
         if method == "GET" and path == "/acme/Acme/_apis/wit/workitemtypes/Bug/fields":
-            return httpx.Response(200, json=fx("type-fields-bug.json"))
+            return httpx.Response(200, json=fx(state.get("bug_fields", "type-fields-bug.json")))
+        if method == "GET" and path.startswith("/acme/_apis/process/processes/"):
+            if state.get("process"):
+                return httpx.Response(200, json=fx(state["process"]))
+            return httpx.Response(404, json={"message": "no such process"})
         if method == "GET" and path == "/acme/Acme/_apis/wit/workitemtypes/Issue/fields":
             return httpx.Response(200, json=fx("type-fields-issue.json"))
         if method == "POST" and path.startswith("/acme/Acme/_apis/wit/workitems/$"):
@@ -60,7 +64,7 @@ def board(calls=None, **kw):
         if method == "GET" and path == "/acme/_apis/projects/Acme":
             return httpx.Response(200, json={"id": "11111111-1111-4111-8111-111111111111", "name": "Acme"})
         if method == "GET" and path == "/acme/_apis/projects/11111111-1111-4111-8111-111111111111/properties":
-            return httpx.Response(200, json=fx("project-properties.json"))
+            return httpx.Response(200, json=fx(state.get("props", "project-properties.json")))
         if method == "GET" and path == "/acme/Acme/_apis/wit/workitemtypes/Bug":
             return httpx.Response(200, json={"name": "Bug"})
         if method == "GET" and path.startswith("/acme/Acme/_apis/wit/workitemtypes/"):
@@ -89,6 +93,12 @@ def test_fetch_issue_flattens_html_and_appends_acceptance_criteria():
     first = calls[0]
     assert first.url.params["$expand"] == "relations" and first.url.params["api-version"] == "7.0"
     assert any(c.url.params.get("api-version") == "7.0-preview.3" for c in calls)
+
+
+def test_paragraphs_are_single_line_breaks():
+    from assay.connectors.azure import _text
+    assert _text("<div>Given a user</div><p>When they sign in</p><p>Then<br>it works</p>") == \
+        "Given a user\nWhen they sign in\nThen\nit works"
 
 
 def test_fetch_issue_without_acceptance_criteria_has_no_section():
@@ -273,8 +283,30 @@ def test_process_name():
     conn, calls = board()
     assert conn.process_name() == "Basic"
     assert calls[0].url.path == "/acme/_apis/projects/Acme"  # the id is resolved from the name first
-    assert calls[1].url.params["keys"] == "System.Process Template"
+    assert "System.CurrentProcessTemplateId" in calls[1].url.params["keys"]
     assert calls[1].url.params["api-version"] == "7.0-preview.1"
+
+
+def test_process_name_comes_from_the_process_not_the_stale_property():
+    conn, calls = board()
+    conn._state.update(props="project-properties-agile.json", process="process-agile.json")
+    assert conn.process_name() == "Agile"  # the property says Scrum
+    assert calls[-1].url.path == "/acme/_apis/process/processes/6fc4352f-8074-483f-811b-18eb52c9ee9a"
+    assert calls[-1].url.params["api-version"] == "7.0"
+
+
+def test_process_name_falls_back_to_the_template_type_guid():
+    conn, _ = board()
+    conn._state.update(props="project-properties-agile.json")  # the process call 404s
+    assert conn.process_name() == "Agile"
+
+
+def test_bug_fields_required_means_the_person_must_fill_it():
+    conn, _ = board()
+    conn._state["bug_fields"] = "type-fields-bug-live.json"
+    rows = {r["id"]: r for r in conn.bug_fields("Acme", "Bug")}
+    assert [i for i, r in rows.items() if r["required"]] == ["System.Title"]
+    assert len(rows) == 6 and rows["Microsoft.VSTS.Common.ValueArea"]["allowed"] == ["Architectural", "Business"]
 
 
 def test_has_type():
