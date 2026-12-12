@@ -211,8 +211,8 @@ def test_map_other_creates_are_issue_creation_only():
     out = integrations.map_other("trackers", "acme", names, schemas)
     assert out["create_tools"] == {
         "create_issue": [], "jira_create_issue": [], "create_work_item": [], "gh_create_bug": [], "new_issue": [],
-        "wit_work_item_write": ["create", "add_child"],
-        "create_bug": ["create", "add_child"],  # an issue create with an action enum: only its create actions
+        "wit_work_item_write": ["create"],  # add_child writes the parent: a key write
+        "create_bug": ["create"],  # an issue create with an action enum: only its create actions
     }
     # action-enum tools never get [] while other actions exist
     assert all(v for k, v in out["create_tools"].items() if k in schemas)
@@ -228,7 +228,7 @@ def test_map_other_proposes_creates_and_the_tracker_mapping():
              "add_comment", "search_issues"]
     out = integrations.map_other("trackers", "acme", names, schemas)
     assert out["create_tools"] == {"create_issue": [], "jira_create_issue": [],
-                                   "wit_work_item_write": ["create", "add_child"]}
+                                   "wit_work_item_write": ["create"]}
     assert out["key_args"]["wit_work_item_write"] == ["id", "parentId"]
     assert out["mapping"]["list_projects"] == "core_list_projects"
     assert out["mapping"]["fetch_issue"] == "get_issue" and out["mapping"]["create_issue"] == "create_issue"

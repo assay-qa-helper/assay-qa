@@ -368,7 +368,7 @@ def _key_paths(props: dict) -> list[str]:
 
 # issue creation only: these names (after at most one prefix token), or these action values on an issue tool
 _CREATE_NAMES = (["create", "issue"], ["create", "work", "item"], ["create", "bug"], ["new", "issue"])
-_CREATE_ACTIONS = ("create", "add_child")
+_CREATE_ACTIONS = ("create",)  # add_child changes the parent (parentId): a key write, not a create
 
 
 def _is_issue_create_name(name: str) -> bool:
@@ -389,7 +389,8 @@ def _propose_tracker_map(names: list[str], schemas: dict, notes: list[str]) -> d
     name; any other name lists its read actions instead), or a plainly read name. A readOnlyHint annotation never
     makes a read on its own: it is noted and the tool stays gated. Writes get their id arguments as key paths.
     Creates are issue creation only: an issue-create name (create_issue, create_work_item, create_bug, new_issue,
-    after at most one prefix), or the action values create / add_child on an issue tool (issue, work_item, wit).
+    after at most one prefix), or the action value create on an issue tool (issue, work_item, wit); add_child
+    writes the parent and stays a key write.
     With an action enum only the create actions are listed; [] (every action) only for an action-less tool."""
     reads: list[str] = []
     read_actions: dict[str, list[str]] = {}
