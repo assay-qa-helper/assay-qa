@@ -16,9 +16,13 @@ CONTRACTS: dict[str, tuple[str, ...]] = {
     "test_management": ("create_test", "update_test", "add_steps", "mark_obsolete", "create_set", "add_to_set",
                         "create_plan", "add_to_plan", "create_execution", "report_results", "upload_results_file",
                         "attach_evidence", "link_requirement", "list_projects"),
-    "trackers": (),
+    "trackers": ("fetch_issue", "search", "add_comment", "add_tag", "create_issue", "list_projects"),
 }
 _LEVELS = ("recommended", "known")
+# operations that only read: their tool may (and should) be a read tool
+_READ_OPS = ("list_projects", "fetch_issue", "search")
+# a key path: `name`, `name[]` (a list of ids), `name[].field`, or `name~` (a space-separated string of ids)
+_KEY_PATH = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(\[\](\.[A-Za-z_][A-Za-z0-9_]*)?|~)?$")
 
 
 def _names(value, where: str, field: str) -> list[str]:
@@ -48,13 +52,13 @@ def _server(category: str, tool: str, raw: dict) -> dict:
         raise Invalid(f"{where}: write_tools must be mapped tools")
     other_write = _names(raw.get("other_write_tools"), where, "other_write_tools")
     read_tools = _names(raw.get("read_tools"), where, "read_tools")
-    # list_projects is the contract's one read operation: its tool may (and should) be a read tool, as in save_custom.
-    mapped_writes = {t for op, t in tools.items() if op != "list_projects"}
+    # read operations (list_projects; a tracker's fetch_issue and search) may (and should) map to read tools
+    mapped_writes = {t for op, t in tools.items() if op not in _READ_OPS}
     overlap = set(read_tools) & (set(write_tools) | set(other_write) | mapped_writes)
     if overlap:
         raise Invalid(f"{where}: read_tools overlap write or mapped tools: {sorted(overlap)}")
     capabilities = {op: ({"unverified": True} if op in unverified else {}) for op in tools}
-    return {
+    out = {
         "id": raw["id"], "label": raw.get("label") or raw["id"], "level": raw["level"],
         "official": bool(raw.get("official")), "install": raw["install"],
         "recognise": [str(r) for r in raw["recognise"]], "capabilities": capabilities, "tools": tools,
@@ -62,6 +66,55 @@ def _server(category: str, tool: str, raw: dict) -> dict:
         "read_tools": read_tools, "upload": dict(raw.get("upload") or {}),
         "limits": {"upload_bytes": (raw.get("limits") or {}).get("upload_bytes")},
     }
+    if category == "trackers":
+        out.update(_tracker_map(where, raw, read_tools))
+        for key in ("verified_version", "verified_min"):
+            value = raw.get(key)
+            if value is not None and not isinstance(value, str):
+                raise Invalid(f"{where}: {key} must be a version string")
+            out[key] = value
+    return out
+
+
+def _actions(value, where: str, field: str) -> dict[str, list[str]]:
+    if value is None:
+        return {}
+    if not isinstance(value, dict) or not all(
+            isinstance(k, str) and k and isinstance(v, list) and all(isinstance(a, str) and a for a in v)
+            for k, v in value.items()):
+        raise Invalid(f"{where}: {field} must map tool names to lists of names")
+    return {k: list(v) for k, v in value.items()}
+
+
+def _tracker_map(where: str, raw: dict, read_tools: list[str]) -> dict:
+    """A tracker entry's map: read_actions, key_args, create_tools and scope_tools, validated.
+
+    A tool is a read (read_tools), or reads for some actions (read_actions), or a write: a key write (key_args), a
+    create (create_tools) or a scope tool. A read_actions tool may carry keys and creates for its other actions only.
+    `tool_list_fixture` (tests only) is the server's real tool list: every key and create tool must be in it."""
+    read_actions = _actions(raw.get("read_actions"), where, "read_actions")
+    key_args = _actions(raw.get("key_args"), where, "key_args")
+    create_tools = _actions(raw.get("create_tools"), where, "create_tools")
+    scope_tools = _names(raw.get("scope_tools"), where, "scope_tools")
+    bad_paths = sorted(p for paths in key_args.values() for p in paths if not _KEY_PATH.match(p))
+    if bad_paths:
+        raise Invalid(f"{where}: key_args paths must be name, name[], name[].field or name~: {bad_paths}")
+    overlap = set(read_tools) & (set(read_actions) | set(key_args) | set(create_tools) | set(scope_tools))
+    if overlap:
+        raise Invalid(f"{where}: read_tools overlap read_actions or write tools: {sorted(overlap)}")
+    overlap = set(scope_tools) & (set(key_args) | set(create_tools))
+    if overlap:
+        raise Invalid(f"{where}: scope_tools overlap key or create tools: {sorted(overlap)}")
+    for tool, actions in create_tools.items():
+        if tool in read_actions and (not actions or set(actions) & set(read_actions[tool])):
+            raise Invalid(f"{where}: {tool} creates with an action it lists as a read")
+    listed = raw.get("tool_list_fixture")
+    if listed is not None:
+        unknown = sorted((set(key_args) | set(create_tools)) - set(listed))
+        if unknown:
+            raise Invalid(f"{where}: key or create tools the server does not have: {unknown}")
+    return {"read_actions": read_actions, "key_args": key_args, "create_tools": create_tools,
+            "scope_tools": scope_tools}
 
 
 def catalog() -> dict:
@@ -135,6 +188,7 @@ _ANY_TEST = {"test", "tests", "case", "cases", "testcase", "testcases"}
 _OTHER_THINGS = {"step", "steps", "set", "sets", "plan", "plans", "execution", "executions", "run", "runs", "cycle",
                  "result", "results", "folder", "suite", "suites", "requirement", "requirements"}
 _DIRECTION = {"to", "into", "from", "in", "of"}
+_ISSUE = {"issue", "issues", "item", "items", "workitem", "workitems", "ticket", "tickets", "bug", "story"}
 _RESULTS = {"result", "results", "report", "reports", "file", "files", "junit", "xml", "testng", "cucumber",
             "execution", "executions", "run", "runs"}
 # operation -> (verbs, nouns, forbidden tokens, at least one of these tokens must be present)
@@ -160,6 +214,18 @@ _RULES: dict[str, tuple[set, set, set, set]] = {
                          set()),
     "list_projects": ({"list", "get", "search", "find", "query", "fetch"}, {"project", "projects"},
                       {"create", "update"}, set()),
+    # trackers
+    "fetch_issue": ({"get", "fetch", "read", "view", "show"}, _ISSUE,
+                    {"comment", "comments", "attachment", "attachments", "link", "links", "type", "types", "project",
+                     "projects", "revision", "revisions", "list", "search", "query", "batch", "create", "update",
+                     "delete"}, set()),
+    "search": ({"search", "query", "find", "wiql", "jql"}, set(),
+               {"project", "projects", "code", "wiki", "commit", "commits", "create", "update", "delete"}, set()),
+    "add_comment": ({"add", "create", "post", "write"}, {"comment", "comments"}, {"list", "get", "delete", "remove"},
+                    set()),
+    "add_tag": ({"add", "set", "update", "apply"}, {"tag", "tags", "label", "labels"},
+                {"list", "get", "remove", "delete"}, set()),
+    "create_issue": (_CREATE, _ISSUE, {"comment", "link", "attachment", "child", "list", "get", "type"}, set()),
 }
 # Assay's results files name tests by case/test id: among result tools, one keyed by case wins (add_results_for_cases
 # over add_results, which takes the run's own test ids).
@@ -197,8 +263,22 @@ def _takes_path(schema) -> bool | None:
     return False
 
 
-def _is_read_name(name: str) -> bool:
+def _is_read_name(name: str, prefixed: bool = True) -> bool:
+    """A plainly read name: the read verb first (get_issue), or (`prefixed`) second after exactly one prefix token
+    (core_list_projects); no other token names a change (get_or_create_test, core_create_project stay gated).
+
+    Test-management callers pass prefixed=False: their rule (the verb first) is unchanged, so `run_query` stays
+    gated there."""
     toks = _tokens(_bare(name))
+    if toks and toks[0] in _READ_VERBS:
+        return not set(toks[1:]) & _WRITE_WORDS
+    return (prefixed and len(toks) >= 2 and toks[1] in _READ_VERBS and toks[0] not in _WRITE_WORDS
+            and not set(toks[2:]) & _WRITE_WORDS)
+
+
+def _is_read_action(action: str) -> bool:
+    """An `action` argument value that only reads: the read verb first, no later token names a change."""
+    toks = _tokens(str(action))
     return bool(toks) and toks[0] in _READ_VERBS and not set(toks[1:]) & _WRITE_WORDS
 
 
@@ -238,10 +318,114 @@ def map_other(category: str, server_name: str, tool_names: list[str], schemas: d
     for op, tool in mapping.items():
         unverified = op in ("upload_results_file", "attach_evidence") and _takes_path(schemas.get(tool)) is None
         capabilities[op] = {"unverified": True} if unverified else {}
+    if category == "trackers":
+        proposal = _propose_tracker_map(names, schemas, notes)
+        return {"category": category, "server": server_name, "mapping": mapping, "capabilities": capabilities,
+                **proposal, "unmapped_tools": [n for n in names if n not in used], "notes": notes,
+                "report": tracker_report(capabilities)}
     return {"category": category, "server": server_name, "mapping": mapping, "capabilities": capabilities,
-            "read_tools": [n for n in names if _is_read_name(n)],
+            "read_tools": [n for n in names if _is_read_name(n, prefixed=False)],
             "unmapped_tools": [n for n in names if n not in used], "notes": notes,
             "report": capability_report(capabilities)}
+
+
+# argument names that carry a work item / issue id
+_KEY_NAMES = ("id", "ids", "workItemId", "issueId", "issue_id", "issue_number", "iid", "issueIdOrKey", "issueKey",
+              "parentId", "linkToId")
+
+
+def _schema_parts(entry) -> tuple[dict, dict]:
+    """(input schema properties, annotations) of a tool's schema entry: a tool object ({inputSchema, annotations})
+    or its input schema alone."""
+    if not isinstance(entry, dict):
+        return {}, {}
+    if any(k in entry for k in ("inputSchema", "input_schema", "annotations")):
+        schema = entry.get("inputSchema") or entry.get("input_schema") or {}
+        annotations = entry.get("annotations") if isinstance(entry.get("annotations"), dict) else {}
+    else:
+        schema, annotations = entry, {}
+    props = schema.get("properties") if isinstance(schema, dict) else None
+    return (props if isinstance(props, dict) else {}), annotations
+
+
+def _is_array(prop) -> bool:
+    kind = prop.get("type") if isinstance(prop, dict) else None
+    return kind == "array" or (isinstance(kind, list) and "array" in kind)
+
+
+def _key_paths(props: dict) -> list[str]:
+    paths = []
+    for name, prop in props.items():
+        if name in _KEY_NAMES:
+            paths.append(f"{name}[]" if _is_array(prop) else name)
+        elif _is_array(prop) and isinstance(prop.get("items"), dict):
+            inner = prop["items"].get("properties")
+            if isinstance(inner, dict):
+                paths.extend(f"{name}[].{k}" for k in inner if k in _KEY_NAMES)
+    return paths
+
+
+def _creates(name: str, prefixed: bool) -> bool:
+    toks = _tokens(name)
+    starts = [toks] + ([toks[1:]] if prefixed and len(toks) > 1 else [])
+    return any(t[:1] == ["create"] or t[:2] == ["add", "child"] for t in starts)
+
+
+def _propose_tracker_map(names: list[str], schemas: dict, notes: list[str]) -> dict:
+    """read_tools, read_actions, key_args, create_tools (and an empty scope_tools) proposed for a tracker server.
+
+    A tool is a read by its readOnlyHint annotation, by an `action` enum whose every value reads (on a plainly read
+    name; any other name lists its read actions instead), or by a plainly read name. Writes get their id arguments
+    as key paths, and creates by name or action value (create..., add_child)."""
+    reads: list[str] = []
+    read_actions: dict[str, list[str]] = {}
+    key_args: dict[str, list[str]] = {}
+    create_tools: dict[str, list[str]] = {}
+    for n in names:
+        props, annotations = _schema_parts(schemas.get(n))
+        enum = (props.get("action") or {}).get("enum") if isinstance(props.get("action"), dict) else None
+        enum = [str(a) for a in enum] if isinstance(enum, list) else []
+        read_values = [a for a in enum if _is_read_action(a)]
+        if annotations.get("readOnlyHint") is True:
+            reads.append(n)
+            if not _is_read_name(n):
+                notes.append(f"{n}: a read by its readOnlyHint annotation")
+            continue
+        if enum:
+            if len(read_values) == len(enum) and _is_read_name(n):
+                reads.append(n)
+                continue
+            if read_values:
+                read_actions[n] = read_values
+        elif _is_read_name(n):
+            reads.append(n)
+            continue
+        paths = _key_paths(props)
+        if paths:
+            key_args[n] = paths
+        write_values = [a for a in enum if a not in read_values]
+        if _creates(n, prefixed=True):
+            if n not in read_actions:
+                create_tools[n] = []
+            elif write_values:  # only its write actions: the read ones are reads
+                create_tools[n] = write_values
+        else:
+            made = [a for a in write_values if _creates(a, prefixed=False)]
+            if made:
+                create_tools[n] = made
+    return {"read_tools": reads, "read_actions": read_actions, "key_args": key_args, "create_tools": create_tools,
+            "scope_tools": []}
+
+
+def tracker_report(capabilities: dict) -> str:
+    """'read ✓ comment ✓ tag ✓ create ✓' for a tracker server; ✗ for what it lacks, ? for what is unverified."""
+    def mark(op: str) -> str:
+        if op not in capabilities:
+            return "✗"
+        return "?" if capabilities[op].get("unverified") else "✓"
+
+    return (f"read {mark('fetch_issue')} comment {mark('add_comment')} tag {mark('add_tag')} "
+            f"create {mark('create_issue')}")
 
 
 def capability_report(capabilities: dict) -> str:
@@ -266,14 +450,22 @@ def custom(category: str) -> dict:
 
 
 def save_custom(category: str, tool: str, server_name: str, mapping: dict, read_tools: list[str] | None = None,
-                unverified: list[str] | None = None, verified: list[str] | None = None) -> dict:
+                unverified: list[str] | None = None, verified: list[str] | None = None, *,
+                read_actions: dict | None = None, key_args: dict | None = None, create_tools: dict | None = None,
+                scope_tools: list[str] | None = None) -> dict:
     """Save an "Other" server's mapping in the local Assay config (integrations.custom), never in a project:
     project settings live in the database and may be shared by a team.
 
     Evidence operations (upload_results_file, attach_evidence) are saved unverified unless listed in `verified`
-    (the caller confirmed the tool's schema takes a path); `unverified` flags any other operation too."""
+    (the caller confirmed the tool's schema takes a path); `unverified` flags any other operation too.
+
+    A tracker server also saves its map (read_actions, key_args, create_tools, scope_tools), validated as a catalog
+    entry's; each read action must plainly read (`_is_read_action`). Test-management servers take no map."""
     from assay import config
 
+    tracker = category == "trackers"
+    if not tracker and (read_actions or key_args or create_tools or scope_tools):
+        raise Invalid(f"read_actions, key_args, create_tools and scope_tools are for trackers, not {category}")
     known = list(_category(category))
     if not tool or not server_name:
         raise Invalid("a custom integration needs a tool name and a server name")
@@ -286,20 +478,55 @@ def save_custom(category: str, tool: str, server_name: str, mapping: dict, read_
         raise Invalid("every mapped operation needs a tool name")
     mapped = {op: _bare(t) for op, t in mapping.items()}
     reads = sorted({_bare(r) for r in read_tools or ()})
-    bad = [r for r in reads if not _is_read_name(r)]
+    bad = [r for r in reads if not _is_read_name(r, prefixed=tracker)]
     if bad:
         raise Invalid(f"not plainly read tools (get_, list_, search_, find_, read_, query_, fetch_), they stay gated: "
                       f"{bad}")
-    clash = [r for r in reads if any(t == r and op != "list_projects" for op, t in mapped.items())]
+    clash = [r for r in reads if any(t == r and op not in _READ_OPS for op, t in mapped.items())]
     if clash:
         raise Invalid(f"read_tools overlap mapped operations: {clash}")
     evidence_unconfirmed = {op for op in _EVIDENCE_OPS if op in mapped} - set(verified or ())
     notverified = sorted((set(unverified or ()) | evidence_unconfirmed) & set(mapped))
+    entry = {"tool": tool, "tools": mapped, "read_tools": reads, "unverified": notverified}
+    if tracker:
+        where = f"custom trackers server '{server_name}'"
+
+        def bare_keys(value, field):
+            if value is not None and not isinstance(value, dict):
+                raise Invalid(f"{where}: {field} must map tool names to lists of names")
+            return {_bare(str(k)): v for k, v in (value or {}).items()}
+
+        raw = {"read_actions": bare_keys(read_actions, "read_actions"), "key_args": bare_keys(key_args, "key_args"),
+               "create_tools": bare_keys(create_tools, "create_tools"),
+               "scope_tools": sorted({_bare(str(s)) for s in scope_tools or ()})}
+        tmap = _tracker_map(where, raw, reads)
+        not_read = sorted(f"{t}:{a}" for t, acts in tmap["read_actions"].items() for a in acts
+                          if not _is_read_action(a))
+        if not_read:
+            raise Invalid(f"read actions that do not plainly read, they stay gated: {not_read}")
+        entry.update(tmap)
     cfg = config.load()
     node = cfg.setdefault("integrations", {}).setdefault("custom", {}).setdefault(category, {})
-    node[server_name] = {"tool": tool, "tools": mapped, "read_tools": reads, "unverified": notverified}
+    node[server_name] = entry
     config.save(cfg)
     return node[server_name]
+
+
+def compare_tools(category: str, server_id: str, tool_names: list[str]) -> dict:
+    """The connected server's tool names against every tool a catalog entry names (its map and its contract tools):
+    {missing: named but not offered, extra: offered but not named, matches}. A difference means the map was not
+    verified for this server version: setup maps it the "Other" way for the user to approve."""
+    entry = next((s for spec in _category(category).values() for s in spec["servers"] if s["id"] == server_id), None)
+    if entry is None:
+        raise Invalid(f"unknown {category} server '{server_id}'")
+    named = set(entry["tools"].values()) | set(entry["read_tools"]) | set(entry["write_tools"])
+    named |= set(entry["other_write_tools"])
+    for key in ("read_actions", "key_args", "create_tools"):
+        named |= set(entry.get(key) or {})
+    named |= set(entry.get("scope_tools") or ())
+    offered = {_bare(str(n)) for n in tool_names if str(n).strip()}
+    missing, extra = sorted(named - offered), sorted(offered - named)
+    return {"missing": missing, "extra": extra, "matches": not missing and not extra}
 
 
 def detect(category: str) -> list[dict]:
@@ -309,19 +536,20 @@ def detect(category: str) -> list[dict]:
     from assay import plugin_config
 
     configured = plugin_config._mcp_servers()
+    report = tracker_report if category == "trackers" else capability_report
     out = []
     for hit in match(category, configured):
         hints = [h.lower() for h in next(s for s in servers(category, hit["tool"])
                                          if s["id"] == hit["server_id"])["recognise"]]
         name = next(n for n, where in configured if any(h in f"{n} {where}".lower() for h in hints))
-        out.append({**hit, "server": name, "report": capability_report(hit["capabilities"])})
+        out.append({**hit, "server": name, "report": report(hit["capabilities"])})
     names = {n for n, _ in configured}
     for server_name, entry in custom(category).items():
         if server_name in names:
             caps = {op: ({"unverified": True} if op in entry.get("unverified", ()) else {})
                     for op in entry.get("tools", {})}
             out.append({"tool": entry.get("tool"), "server_id": server_name, "level": "custom", "server": server_name,
-                        "capabilities": caps, "report": capability_report(caps)})
+                        "capabilities": caps, "report": report(caps)})
     return out
 
 
@@ -386,7 +614,7 @@ def gate_servers(server: str) -> tuple[list[tuple[str, list[str]]], bool]:
             listed = entry.get("read_tools") or []
             if not isinstance(listed, list) or not all(isinstance(r, str) for r in listed):
                 raise ValueError("read_tools is not a list of names")
-            reads = [_bare(r) for r in listed if _is_read_name(r)]
+            reads = [_bare(r) for r in listed if _is_read_name(r, prefixed=False)]
         except Exception:  # matched by name, unreadable value: a test-management server with no known reads
             reads, custom_failed = [], True
             matched.append((str(name), reads))
@@ -408,8 +636,17 @@ def is_read_tool(tool_name: str, matched: list[tuple[str, list[str]]]) -> bool:
     return bool(matched) and all(bare in reads for _id, reads in matched)
 
 
-def status_line(setting: dict) -> str:
-    """The `assay setup check` line for a project's test_management setting."""
+def status_line(setting: dict, category: str = "test_management") -> str:
+    """The `assay setup check` line for a project's test_management setting, or (category trackers) for its tracker
+    setting ({type, server?}): 'Azure Boards via azure-devops-mcp: read ✓ comment ✓ tag ✓ create ✓'."""
+    if category == "trackers":
+        kind = setting.get("type") or "?"
+        label = (_category("trackers").get(kind) or {}).get("label") or kind
+        wanted = setting.get("server")
+        for found in detect("trackers"):
+            if found["tool"] == kind and wanted in (None, found["server_id"], found["server"]):
+                return f"{label} via {found['server_id']}: {found['report']}"
+        return f"{label} via {wanted or 'no server chosen'}: not detected in Claude Code"
     tool = setting.get("tool") or "?"
     wanted = setting.get("server")
     for found in detect("test_management"):

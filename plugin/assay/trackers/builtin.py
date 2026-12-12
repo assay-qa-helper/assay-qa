@@ -36,7 +36,7 @@ def _hints(tracker: str, own: tuple[str, ...]) -> tuple[str, ...]:
     """The tracker's own MCP hints plus the ones the integration catalog recognises for it."""
     try:
         recognised = integrations.recognise_hints("trackers", tracker)
-    except Invalid:  # a tracker the integration catalog does not list yet (azure, until its entry lands)
+    except Invalid:  # a tracker the integration catalog does not list
         recognised = ()
     return tuple(dict.fromkeys(own + recognised))
 
