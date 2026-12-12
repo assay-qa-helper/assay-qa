@@ -68,3 +68,59 @@ def test_setup_check_hints_missing_permission(run_cli, svc, project, pb):
     hint = " ".join(out["hints"])
     assert "Peekaboo needs Accessibility" in hint and "claude" in hint
     assert "Screen Recording" not in hint.split("Peekaboo needs", 1)[1].split(";")[0]
+
+
+@pytest.fixture
+def notes(run_cli, svc, project, pb, tmp_path):
+    run_cli("project", "use", "ACME")
+    svc.update_project_settings("ACME", 1, {"environments": {"dev1": "https://dev1.acme.test"}})
+    run_cli("app", "add", "notes", "--kind", "desktop", "--driver", "peekaboo", "--base-version", 2)
+    bundle = tmp_path / "Acme Notes.app"
+    (bundle / "Contents" / "MacOS").mkdir(parents=True)
+    _exe(bundle / "Contents" / "MacOS" / "Acme Notes", "#!/bin/sh\n")
+    run_cli("env", "app-set", "dev1", "notes", "--build", str(bundle), "--base-version", 3)
+    return bundle
+
+
+def _running(pb, *names):
+    apps = [{"name": n, "pid": 100 + i, "bundle_id": f"com.acme.{i}"} for i, n in enumerate(names)]
+    (pb["dir"] / "apps.json").write_text(json.dumps({"success": True, "data": {"count": len(apps), "apps": apps}}))
+
+
+def test_open_launches_app_not_running(run_cli, pb, notes):
+    out = run_cli("browser", "open", "--session", "s-notes", "--env", "dev1", "--app", "notes")
+    assert (out["driver"], out["app_target"], out["launched"]) == ("peekaboo", "Acme Notes", True)
+    assert ["app", "launch", str(notes), "--wait-ready", "--foreground"] in pb["calls"]()
+
+
+def test_open_does_not_relaunch_running_app(run_cli, pb, notes):
+    _running(pb, "Finder", "Acme Notes")
+    out = run_cli("browser", "open", "--session", "s-notes", "--env", "dev1", "--app", "notes")
+    assert out["launched"] is False
+    assert not any(c[:2] == ["app", "launch"] for c in pb["calls"]())
+
+
+def test_close_quits_only_what_assay_launched(run_cli, pb, notes):
+    run_cli("browser", "open", "--session", "s-notes", "--env", "dev1", "--app", "notes")
+    run_cli("browser", "close", "--session", "s-notes")
+    assert ["app", "quit", "Acme Notes"] in pb["calls"]()
+    _running(pb, "Acme Notes")
+    run_cli("browser", "open", "--session", "s-2", "--env", "dev1", "--app", "notes")
+    before = len([c for c in pb["calls"]() if c[:2] == ["app", "quit"]])
+    out = run_cli("browser", "close", "--session", "s-2")
+    assert len([c for c in pb["calls"]() if c[:2] == ["app", "quit"]]) == before and out["mode"] == "peekaboo"
+
+
+def test_build_must_be_an_app(run_cli, pb, notes, svc, tmp_path):
+    prog = tmp_path / "tool"
+    _exe(prog, "#!/bin/sh\n")
+    run_cli("env", "app-set", "dev1", "notes", "--build", str(prog), "--base-version",
+            svc.get_project("ACME").settings_version)
+    out = run_cli("browser", "open", "--session", "s-notes", "--env", "dev1", "--app", "notes", ok=False)
+    assert out["error"]["code"] == "bad_build"
+
+
+def test_remote_machine_refused(run_cli, pb, notes):
+    run_cli("machine", "add", "vm", "--kind", "cdp", "--endpoint", "http://10.0.0.5:9222")
+    run_cli("machine", "use", "vm", "--env", "dev1", "--app", "notes")
+    run_cli("browser", "open", "--session", "s-notes", "--env", "dev1", "--app", "notes", ok=False)

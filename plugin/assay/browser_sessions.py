@@ -291,6 +291,28 @@ def open_desktop(session: str, app: str, machine_name: str, machine: dict | None
     raise Invalid(f"machine {machine_name} is a {kind} machine; a desktop app runs on this computer or on a cdp machine")
 
 
+def open_peekaboo(session: str, app: str, machine_name: str, build: str | None) -> dict:
+    """A native macOS app through Peekaboo: launched unless it already runs (then left as it is on close). The agent
+    then works on it with Peekaboo's tools, always with `app_target`."""
+    from assay import peekaboo
+
+    _refuse_if_open(session)
+    if machine_name != "local":
+        raise Invalid(f"Peekaboo drives apps on this Mac only; {app} is set to run on {machine_name}")
+    p = Path(build or "")
+    if not (p.is_absolute() and p.suffix == ".app" and p.is_dir()):
+        raise Invalid(f"build '{build}' is not an absolute path to an installed .app on this Mac", code="bad_build")
+    target = p.stem
+    listing = json.loads(peekaboo.run("app", "list", "--json") or "{}")
+    running = {a.get("name") for a in ((listing.get("data") or {}).get("apps") or [])}
+    launched = target not in running
+    if launched:
+        peekaboo.run("app", "launch", str(p), "--wait-ready", "--foreground")
+    _remember(session, {"mode": "peekaboo", "app": app, "machine": machine_name, "app_target": target,
+                        "launched": launched})
+    return {"session": session, "app": app, "driver": "peekaboo", "app_target": target, "launched": launched}
+
+
 def open_session(session: str, app: str, machine_name: str, machine: dict | None, url: str | None,
                  headed: bool = False) -> dict:
     """Open `session` for a web app at `url` on the given machine (None: this computer)."""
@@ -321,6 +343,15 @@ def close_session(session: str) -> dict:
     A session Assay has no record of is only detached: closing could shut a remote browser Assay did not start."""
     record = _read().get(session)
     mode = (record or {}).get("mode", "unknown")
+    if mode == "peekaboo":
+        from assay import peekaboo
+
+        try:
+            if record.get("launched"):
+                peekaboo.run("app", "quit", record["app_target"])
+        finally:
+            _remember(session, None)
+        return {"closed": session, "mode": mode}
     try:
         _pw(f"-s={session}", "close" if mode == "open" else "detach")
     finally:

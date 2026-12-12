@@ -24,6 +24,8 @@ def open_(args):
         raise NotFound(f"machine {name} (set for {args.env}/{app}) is not in your machines; see assay machine list")
     info = svc.environment_info(key, args.env, app)
     if apps.apps_of(settings)[app]["kind"] == "desktop":
+        if apps.effective_driver(config.load(), settings, app) == "peekaboo":
+            return browser_sessions.open_peekaboo(args.session, app, name, info.get("build"))
         return browser_sessions.open_desktop(args.session, app, name, machine, info.get("build"))
     return browser_sessions.open_session(args.session, app, name, machine, info.get("url"), args.headed)
 
