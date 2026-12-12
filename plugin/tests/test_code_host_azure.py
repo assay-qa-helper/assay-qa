@@ -50,6 +50,32 @@ def test_parse_url_forms():
     assert parse_url("https://github.com/o/r/pull/3") is None
 
 
+def test_parse_url_decodes_each_segment_once():
+    # a project literally named "100%25" and a repo literally named "a%25b"
+    assert parse_url("https://dev.azure.com/acme/100%2525/_git/a%2525b/pullrequest/1") == \
+        ("dev.azure.com", "100%2525/a%2525b", 1)
+
+
+def test_parse_url_short_form_repo_is_the_project():
+    assert parse_url("https://dev.azure.com/org/_git/Proj/pullrequest/5") == ("dev.azure.com", "Proj/Proj", 5)
+    assert parse_url("https://org.visualstudio.com/_git/Proj/pullrequest/5") == \
+        ("org.visualstudio.com", "Proj/Proj", 5)
+
+
+@pytest.mark.parametrize("answer", [httpx.Response(200, json={"authenticatedUser": {}}), httpx.Response(401),
+                                    httpx.Response(404)])
+def test_unknown_identity_fails_closed_without_posting(answer):
+    posts = []
+    routes = threads_routes([], posts=posts)
+    routes[("GET", "/acme/_apis/connectionData")] = answer
+    client = host(routes).comment_client("P/r")
+    with pytest.raises(Unavailable, match="not posting to avoid a duplicate comment"):
+        client.upsert(12, "hello", "<!-- assay:m -->")
+    with pytest.raises(Unavailable, match="pipeline identity"):
+        client.find(12, "<!-- assay:m -->")
+    assert posts == []
+
+
 def test_github_urls_still_parse_as_github():
     assert parse_pr_ref("https://github.com/o/r/pull/3").host == "github"
 

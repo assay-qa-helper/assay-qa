@@ -7,7 +7,7 @@ from itertools import islice
 from urllib.parse import unquote
 
 from assay.code_hosts import HostType, PullRequest, pr_ref_part, register
-from assay.errors import Invalid, Unavailable
+from assay.errors import Invalid, NotFound, Unavailable
 from assay.vendors.azure import AzureAPI
 
 MAX_FILES = 3000
@@ -20,14 +20,18 @@ NEED = "the token needs the Code (read) scope; commenting needs Pull Request Thr
 
 # <host>/<path…>/<project>/_git/<repo>/pullrequest/<n>: the path before the project is the organization (Services)
 # or the virtual directory and collection (Server); the project is always the segment just before `_git`.
-_PR_URL = re.compile(r"^https?://(?P<host>[^/]+)/(?P<path>.+)/_git/(?P<repo>[^/?#]+)/pullrequest/(?P<n>\d+)(?:[/?#].*)?$")
+_PR_URL = re.compile(r"^https?://(?P<host>[^/]+)(?:/(?P<path>.+))?/_git/(?P<repo>[^/?#]+)/pullrequest/(?P<n>\d+)(?:[/?#].*)?$")
 
 
 def parse_url(text: str) -> tuple[str, str, int] | None:
     m = _PR_URL.match(text or "")
     if not m:
         return None
-    project = unquote(m["path"].rstrip("/").split("/")[-1])
+    segments = [s for s in (m["path"] or "").split("/") if s]
+    # Without a project segment (dev.azure.com/org/_git/Proj, org.visualstudio.com/_git/Proj) the project is the repo.
+    needed = 2 if m["host"].lower().split(":")[0] == "dev.azure.com" else 1
+    project = segments[-1] if len(segments) >= needed else m["repo"]
+    # pr_ref_part decodes its argument once, so each raw segment is decoded exactly once.
     return m["host"], f"{pr_ref_part(project)}/{pr_ref_part(m['repo'])}", int(m["n"])
 
 
@@ -175,17 +179,20 @@ class AzureThreads:
         return f"{url}?discussionId={thread_id}" if thread_id else url
 
     def _identity(self) -> str | None:
-        if self._me is None:
-            self._me = ((self.http.get("_apis/connectionData", need=NEED).get("authenticatedUser") or {})
-                        .get("id")) or ""
-        return self._me or None
+        if not self._me:
+            try:
+                body = self.http.get("_apis/connectionData", need=NEED)
+            except (Unavailable, NotFound):
+                body = {}
+            self._me = ((body.get("authenticatedUser") or {}).get("id")) or ""
+        if not self._me:
+            raise Unavailable("could not read the pipeline identity; not posting to avoid a duplicate comment")
+        return self._me
 
     def find(self, pr: int, marker: str) -> dict | None:
         """Our first thread whose first comment carries `marker`; a thread by another identity is ignored."""
         self._pr = pr
         me = self._identity()
-        if not me:
-            return None
         for t in self.http.paged(f"{self._path(pr)}/threads", need=NEED):
             comments = t.get("comments") or []
             first = comments[0] if comments else {}
