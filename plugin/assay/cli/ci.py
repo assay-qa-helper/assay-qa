@@ -102,7 +102,11 @@ def publish(args):
                       else "GITHUB_TOKEN is not set")
     # A failed prepare may have left no usable database: the 'could not complete' comment needs none.
     svc = None if state.get("mode") == "failed" else backend()
-    return ci.publish(svc, state, token, Path(args.out).expanduser(), args.failure)
+    if host == "github":
+        return ci.publish(svc, state, token, Path(args.out).expanduser(), args.failure)
+    # Bearer only for the pipeline's own token (Azure: SYSTEM_ACCESSTOKEN); a PAT goes with Basic.
+    return ci.publish(svc, state, token, Path(args.out).expanduser(), args.failure,
+                      bearer=ci.host_token(host, os.environ)[1])
 
 
 

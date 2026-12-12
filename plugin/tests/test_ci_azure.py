@@ -84,6 +84,15 @@ def test_an_explicit_tracker_token_is_kept_and_not_bearer(local, tmp_path):
     assert "bearer" not in local.get_project("ACME").settings["tracker"]
 
 
+def test_same_vendor_pat_becomes_tracker_token_with_basic(local, tmp_path):
+    env = {**AZ_OPTS, "ASSAY_AZURE_TOKEN": "pat-xyz"}
+    prepare(env, tmp_path, host="azure", host_url=ORG)
+    assert secrets.provider().get("azure") == "pat-xyz"
+    project = local.get_project("ACME")
+    assert "bearer" not in project.settings["tracker"]
+    assert auth(connectors.for_project(project)) == "Basic"
+
+
 def test_tracker_project_option_sets_tracker_project(local, tmp_path):
     env = {**AZ_OPTS, "CLAUDE_PLUGIN_OPTION_TRACKER_URL": ORG, "CLAUDE_PLUGIN_OPTION_TRACKER_TOKEN": "pat-xyz"}
     prepare(env, tmp_path)
@@ -141,7 +150,7 @@ def test_publish_403_names_the_permission(qa_home, tmp_path):
         return httpx.Response(403, json={"message": "denied"})
 
     with pytest.raises(Unavailable) as caught:
-        ci.publish(None, azure_state(), TOKEN, tmp_path / "out", transport=httpx.MockTransport(handler))
+        ci.publish(None, azure_state(), TOKEN, tmp_path / "out", transport=httpx.MockTransport(handler), bearer=True)
     message = caught.value.message
     assert message == ("could not post: the pipeline identity needs \"Contribute to pull requests\" on the "
                        "repository (Project Settings › Repositories › Security › <Project> Build Service)")
@@ -195,6 +204,34 @@ def test_publish_host_url_option_fills_a_state_without_one(run_cli, qa_home, mon
     ci.state_file().write_text(json.dumps(state))
     run_cli("ci", "publish", "--out", str(tmp_path / "out"), "--host-url", f"{ORG}/Fabrikam", ok=False)
     assert made["api"] == ORG and made["bearer"] is True
+
+
+@pytest.mark.parametrize("env,bearer", [({"SYSTEM_ACCESSTOKEN": TOKEN}, True),
+                                        ({"ASSAY_AZURE_TOKEN": "pat-xyz"}, False),
+                                        ({"SYSTEM_ACCESSTOKEN": TOKEN, "ASSAY_AZURE_TOKEN": "pat-xyz"}, True)])
+def test_publish_uses_bearer_only_for_the_pipeline_token(run_cli, qa_home, monkeypatch, tmp_path, env, bearer):
+    seen = []
+
+    def handler(request):
+        seen.append(request)
+        return httpx.Response(403)
+
+    transport = httpx.MockTransport(handler)
+    patched = dataclasses.replace(code_hosts.get("azure"),
+                                  make=lambda **kw: azure_host.AzureReposHost(**{**kw, "transport": transport}))
+    monkeypatch.setitem(code_hosts._REGISTRY, "azure", patched)
+    for var in ("SYSTEM_ACCESSTOKEN", "ASSAY_AZURE_TOKEN"):
+        monkeypatch.delenv(var, raising=False)
+    for var, value in env.items():
+        monkeypatch.setenv(var, value)
+    ci.state_file().parent.mkdir(parents=True, exist_ok=True)
+    ci.state_file().write_text(json.dumps(azure_state()))
+    run_cli("ci", "publish", "--out", str(tmp_path / "out"), ok=False)
+    header = seen[0].headers["Authorization"]
+    if bearer:
+        assert header == f"Bearer {TOKEN}"
+    else:
+        assert header.startswith("Basic ") and "pat-xyz" not in header
 
 
 # ---------- runner ----------

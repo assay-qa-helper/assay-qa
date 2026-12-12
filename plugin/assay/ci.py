@@ -124,8 +124,20 @@ def prepare(env: Mapping[str, str], workspace: Path, repo: str, pr: int, head_sh
         raise
 
 
-# The pipeline's own token per code host. With no tracker token, a tracker of the same vendor uses it, with Bearer.
+# The pipeline's own token per code host: an OAuth token, sent with Bearer. The host's other token variables hold a
+# PAT, sent with Basic. With no tracker token, a tracker of the same vendor uses the host's token.
 PIPELINE_TOKENS = {"azure": "SYSTEM_ACCESSTOKEN"}
+
+
+def host_token(host: str, env: Mapping[str, str]) -> tuple[str | None, bool]:
+    """(the host's token from `env`, whether it is the pipeline's own token and so goes with Bearer)."""
+    from assay import code_hosts
+
+    for var in code_hosts.get(host).token_env:
+        value = (env.get(var) or "").strip()
+        if value:
+            return value, var == PIPELINE_TOKENS.get(host)
+    return None, False
 
 
 def _prepare(env: Mapping[str, str], workspace: Path, repo: str, pr: int, head_sha: str, started: str,
@@ -133,13 +145,13 @@ def _prepare(env: Mapping[str, str], workspace: Path, repo: str, pr: int, head_s
     from assay import trackers
 
     opts = plugin_config.read_options(env)
-    pipeline_token = None
+    pipeline_token, bearer = None, False  # the host token the tracker uses, and whether it goes with Bearer
     same_vendor = host != "github" and (opts.get("tracker") or "").lower() == host
     if same_vendor:
         if host_url and not opts.get("tracker_url"):
             opts["tracker_url"] = host_url
-        if not opts.get("tracker_token") and host in PIPELINE_TOKENS:
-            pipeline_token = (env.get(PIPELINE_TOKENS[host]) or "").strip() or None
+        if not opts.get("tracker_token"):
+            pipeline_token, bearer = host_token(host, env)
     try:
         has_default_url = trackers.get((opts.get("tracker") or "youtrack").lower()).default_base_url is not None
     except Invalid:  # an unknown tracker type is reported later, where it is used
@@ -183,7 +195,7 @@ def _prepare(env: Mapping[str, str], workspace: Path, repo: str, pr: int, head_s
             from assay.trackers import active
 
             # The shared project is never written: the Bearer flag holds on this machine only.
-            active.remember_local(key, bearer=pipeline_token is not None)
+            active.remember_local(key, bearer=pipeline_token is not None and bearer)
         config.set_value("active_project", key)
         try:
             from assay.trackers import active
@@ -204,7 +216,7 @@ def _prepare(env: Mapping[str, str], workspace: Path, repo: str, pr: int, head_s
         settings = dict(project.settings or {})
         if same_vendor and isinstance(settings.get("tracker"), dict):
             tracker = {k: v for k, v in settings["tracker"].items() if k != "bearer"}
-            settings["tracker"] = {**tracker, "bearer": True} if pipeline_token else tracker
+            settings["tracker"] = {**tracker, "bearer": True} if pipeline_token and bearer else tracker
         code = dict(settings.get("code") or {})
         repos = dict(code.get("repos") or {})
         entry = {"path": str(workspace), "remote": repo}
@@ -463,8 +475,10 @@ def render_comment(body: str | None, state: dict, failure: str | None = None) ->
     return "\n\n".join(parts) + f"\n\n{COMMENT_MARKER}\n<sub>Assay reviewed {state['head_sha'][:7]}</sub>"
 
 
-def publish(svc, state: dict, token: str, out_dir: Path, failure: str | None = None, transport=None) -> dict:
-    """Post (or edit) the PR's one Assay comment and write what was posted into `out_dir`."""
+def publish(svc, state: dict, token: str, out_dir: Path, failure: str | None = None, transport=None,
+            bearer: bool = False) -> dict:
+    """Post (or edit) the PR's one Assay comment and write what was posted into `out_dir`. `bearer`: the token is the
+    pipeline's own (Azure: SYSTEM_ACCESSTOKEN), sent with Bearer; else a PAT, sent with Basic."""
     from assay import code_hosts
 
     if state.get("mode") == "failed":
@@ -477,7 +491,7 @@ def publish(svc, state: dict, token: str, out_dir: Path, failure: str | None = N
     if name == "github":
         client = host.make(token=token, transport=transport).comment_client(state["repo"])
         return post_review(client, svc, version, state, out_dir, failure)
-    extra = {"bearer": True} if name == "azure" else {}
+    extra = {"bearer": bearer} if name == "azure" else {}
     made = host.make(token=token, api=state.get("host_url"), transport=transport, **extra)
     client = made.comment_client(state["repo"])
     try:

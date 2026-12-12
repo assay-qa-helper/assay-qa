@@ -19,10 +19,30 @@ def test_org_url_forms():
     assert org_url("https://dev.azure.com/acme/") == "https://dev.azure.com/acme"
     assert org_url("https://acme.visualstudio.com/Proj/_git/r") == "https://acme.visualstudio.com"
     assert org_url("https://acme.visualstudio.com") == "https://acme.visualstudio.com"
-    assert org_url("https://tfs.corp/tfs/DefaultCollection/Proj") == "https://tfs.corp/tfs/DefaultCollection"
     assert org_url("https://tfs.corp/tfs/DefaultCollection/Proj/_git/r") == "https://tfs.corp/tfs/DefaultCollection"
-    assert org_url("https://tfs.corp/DefaultCollection/Proj") == "https://tfs.corp/DefaultCollection"
     assert org_url("https://tfs.corp/DefaultCollection") == "https://tfs.corp/DefaultCollection"
+
+
+ORG_URL_CASES = [
+    ("https://dev.azure.com/acme/Proj/_workitems/edit/1", "https://dev.azure.com/acme"),
+    ("https://dev.azure.com/acme/", "https://dev.azure.com/acme"),
+    ("https://acme.visualstudio.com/Proj/_git/r", "https://acme.visualstudio.com"),
+    ("https://acme.visualstudio.com", "https://acme.visualstudio.com"),
+    # Server: without a `_` segment the whole path is the collection URL (System.CollectionUri).
+    ("https://tfs.corp/tfs/DefaultCollection/", "https://tfs.corp/tfs/DefaultCollection"),
+    ("https://tfs.corp/tfs/DefaultCollection", "https://tfs.corp/tfs/DefaultCollection"),
+    ("https://tfs.corp/DefaultCollection", "https://tfs.corp/DefaultCollection"),
+    # With a `_` segment the area and the project before it are cut.
+    ("https://tfs.corp/tfs/DefaultCollection/Proj/_workitems/edit/1", "https://tfs.corp/tfs/DefaultCollection"),
+    ("https://tfs.corp/DefaultCollection/Proj/_git/r/pullrequest/3", "https://tfs.corp/DefaultCollection"),
+    ("https://tfs.corp/DefaultCollection/_git/r", "https://tfs.corp/DefaultCollection"),
+]
+
+
+@pytest.mark.parametrize("url,expected", ORG_URL_CASES)
+def test_org_url_cases_and_idempotent(url, expected):
+    assert org_url(url) == expected
+    assert org_url(org_url(url)) == org_url(url)
 
 
 def test_is_services():

@@ -32,14 +32,13 @@ def org_url(url: str) -> str:
         if parsed.netloc.lower().split(":")[0] == "dev.azure.com":
             return f"{root}/{parts[0]}" if parts else root
         return root
-    # Server: the path is [virtual dir/]collection[/project[/_area/...]]; the first `_` segment ends it.
-    head = []
-    for part in parts:
-        if part.startswith("_"):
-            break
-        head.append(part)
-    if len(head) >= 2:
-        head = head[:-1]  # the last segment before the `_` area (or end) is the project
+    # Server: the path is [virtual dir/]collection[/project/_area/...]. Without a `_` segment the whole path is the
+    # collection URL (System.CollectionUri, a pasted collection URL). With one, the `_` segment and what follows are
+    # cut, then the project before it when at least two segments remain.
+    area = next((i for i, part in enumerate(parts) if part.startswith("_")), None)
+    head = list(parts) if area is None else list(parts[:area])
+    if area is not None and len(head) >= 2:
+        head = head[:-1]
     return root + "".join(f"/{p}" for p in head)
 
 
