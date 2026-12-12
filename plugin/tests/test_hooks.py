@@ -1068,8 +1068,9 @@ def test_subagent_cannot_change_app_addresses():
     assert not decide(bash(cmd, **SUB)).allow
 
 
-PEEKABOO_CORE = ["see", "click", "type", "press", "menu", "inspect_ui", "verify_state", "image", "window", "dialog"]
-PEEKABOO_RISKY = ["agent", "browser", "analyze", "clipboard", "paste", "space"]
+PEEKABOO_CORE = ["see", "click", "type", "press", "menu", "inspect_ui", "verify_state", "image", "dialog", "set_value",
+                 "action", "scroll", "drag", "select_text", "capture", "sleep", "permissions"]
+PEEKABOO_RISKY = ["agent", "browser", "analyze", "clipboard", "paste", "space", "app", "window", "dock"]
 
 
 def _pk(name, **who):
@@ -1105,7 +1106,10 @@ def test_peekaboo_risky_tools_never_for_subagents():
 def test_subagents_cannot_run_the_peekaboo_cli():
     who = {"agent_id": "pc1", "agent_type": "assay:test-executor"}
     _bound(who["agent_id"], "test-executor")
-    for cmd in ["peekaboo agent 'delete my files'", "peekaboo clipboard --action get", "/opt/homebrew/bin/peekaboo see"]:
+    for cmd in ["peekaboo agent 'delete my files'", "peekaboo clipboard --action get", "/opt/homebrew/bin/peekaboo see",
+                'bash -c "peekaboo agent x"', "`Peekaboo see`", "npx -y @steipete/peekaboo see",
+                "osascript -e 'tell application \"System Events\" to keystroke \"x\"'", "sh -c 'echo hi'",
+                "zsh -c 'ls'", "eval \"$CMD\""]:
         assert not decide(bash(cmd, **who)).allow, cmd
         assert decide(bash(cmd)).allow, cmd
     assert decide(bash("assay browser open --session s-notes --env dev1 --app notes", **who)).allow

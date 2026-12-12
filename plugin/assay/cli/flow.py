@@ -262,6 +262,7 @@ def check(args):
 
         out["browser_driver"] = apps.effective_driver(cfg, settings, apps.default_app(settings))
         out["apps"] = []
+        peekaboo_checked = False
         for name, entry in apps.apps_of(settings).items():
             driver = apps.effective_driver(cfg, settings, name)
             out["apps"].append({"name": name, "kind": entry["kind"], "driver": driver,
@@ -271,12 +272,17 @@ def check(args):
             if entry["kind"] == "desktop" and not driver:
                 hints.append(f"app {name}: set its driver to drive it (assay app set {name} --driver cdp for an "
                              "Electron or WebView2 app)")
-            if driver == "peekaboo" and out["apps"][-1]["driver_available"]:
+            if driver == "peekaboo" and out["apps"][-1]["driver_available"] and not peekaboo_checked:
                 from assay import peekaboo
 
+                peekaboo_checked = True
                 hint = peekaboo.permission_hint(name)
                 if hint:
                     hints.append(hint)
+                for server in peekaboo.misnamed_servers():
+                    hints.append(f"the MCP server {server} runs Peekaboo: add it again named peekaboo (claude mcp "
+                                 f"remove {server}; claude mcp add peekaboo -- peekaboo mcp), so Assay's gates "
+                                 "recognise its tools")
             for env_name, machine in out["apps"][-1]["machines"].items():
                 if machine != "local" and driver == "mcp":
                     hints.append(f"app {name} on {env_name} runs on {machine}: that needs the Playwright CLI driver "

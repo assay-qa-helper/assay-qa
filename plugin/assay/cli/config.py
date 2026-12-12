@@ -73,11 +73,15 @@ def _registered_fields(args) -> list[str]:
 @command("secret", "fill", help="Fill a field with a registered credential's value (never printed): a browser "
          "field (--target, Playwright CLI) or the focused field of a native app (--app, Peekaboo)",
          args=[arg("alias"), arg("--target"), arg("--session", required=True), arg("--field"),
-               arg("--app", help="the app of a Peekaboo session: type into its focused field"), PROJECT_ARG])
+               arg("--app", help="the app of a Peekaboo session: type into its focused field"),
+               arg("--window", help="with --app: the window title from your latest see"), PROJECT_ARG])
 def secret_fill(args):
     from assay import secret_inject
+    if args.app and args.target:
+        raise Invalid("give --target (a browser field) or --app (a native app's focused field), not both")
     if args.app:
-        return secret_inject.fill_desktop(args.alias, args.field, args.session, _registered_fields(args), args.app)
+        return secret_inject.fill_desktop(args.alias, args.field, args.session, _registered_fields(args), args.app,
+                                          args.window)
     if not args.target:
         raise Invalid("give --target <ref> (a browser field) or --app <app> (the focused field of a native app)")
     return secret_inject.fill(args.alias, args.field, args.target, args.session, _registered_fields(args))

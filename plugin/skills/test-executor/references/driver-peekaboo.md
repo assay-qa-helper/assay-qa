@@ -2,15 +2,17 @@
 
 Use this reference for a desktop app whose driver is `peekaboo` (`assay app list`). The tools come from Peekaboo's MCP
 server; their names end in the operation shown (the server prefix varies). Only you, the test-executor or explorer,
-may use them, and never `agent`, `browser`, `analyze`, `clipboard`, `paste` or `space` (refused).
+may use them, and never `agent`, `browser`, `analyze`, `clipboard`, `paste`, `space`, `app`, `window` or `dock`
+(refused): Assay opens and closes the app itself.
 
 ## Contract
 
 The full list is in `driver-contract.md`.
 
 - **Session**: `assay browser open --session $S-<app> --env <environment> --app <app>` launches the app (or uses it
-  as the user left it, if it already runs) and returns its `app_target`. A role signs in at the start of the run:
-  `assay secret fill` types the password into the focused field, or the user signs in.
+  as the user left it, if it already runs) and returns its `app_target`: the exact process, `PID:<pid>`. A role
+  signs in at the start of the run: `assay secret fill` types the password into the focused field, or the user signs
+  in.
 - **Observe**: `see` with `app_target`: the app's front window, every element with an ID (`elem_2`), role, label,
   current value and whether it can be acted on, plus a screenshot and a snapshot ID.
 - **Act**: `click`, `type`, `press`, `set_value`, `action`, `menu`, `dialog` on element IDs from the latest snapshot.
@@ -24,7 +26,8 @@ The full list is in `driver-contract.md`.
 
 ## Open
 
-`assay browser open --session $S-<app> --env <environment> --app <app>` → `app_target` (for example `Acme Notes`).
+`assay browser open --session $S-<app> --env <environment> --app <app>` → `app_target` (for example `PID:4321`: the
+exact process, so a same-named app is never confused with it).
 Keep it: every Peekaboo call below passes it. `launched: false` means the user already had the app open: work in it
 as it is, and do not quit it.
 
@@ -43,9 +46,14 @@ that is not a pass. Take a fresh `see` (or `verify_state` with the condition you
 
 ## Login
 
-Focus the field first (`click` on it), then `assay secret fill <alias> --field username|password|totp --session
-$S-<app> --app <app>`. Assay types the value itself; you never see it, never type a secret with `type`, and never
-copy a value you read in a snapshot into a result.
+`see` first and focus the field (`click` on it); check in that snapshot that the focused element is the password
+(secure) field when you fill a password. Then `assay secret fill <alias> --field username|password|totp --session
+$S-<app> --app <app> --window "<the Window: title from that see>"`. Assay types the value itself, exactly as stored;
+you never see it, never type a secret with `type`, and never copy a value you read in a snapshot into a result.
+`confirmed: false` is normal (Peekaboo delivers keystrokes without confirming them): take a fresh `see` and check the
+field is filled (a password field shows dots) before you go on. A refusal means the window was not named or not
+the one in front: `see` again and pass its title. While Assay types, the value is briefly visible in this Mac's
+process list (the same as the browser driver's `secret fill`).
 
 ## Screenshot to evidence
 

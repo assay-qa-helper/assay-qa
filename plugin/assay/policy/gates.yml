@@ -50,7 +50,9 @@ tool_groups:
   desktop:
     - mcp__*peekaboo*__*
   # Never for helper agents: it plans on its own, drives a browser outside Assay, sends screenshots to an AI provider,
-  # reads or writes the clipboard, or moves windows between Spaces.
+  # reads or writes the clipboard, moves windows between Spaces, launches or quits any app (assay browser open/close
+  # does that for the app under test), moves or closes any window, or works the Dock. A deny list: a tool a later
+  # Peekaboo adds is allowed until listed here.
   desktop_risky:
     - mcp__*peekaboo*__agent
     - mcp__*peekaboo*__browser
@@ -58,6 +60,9 @@ tool_groups:
     - mcp__*peekaboo*__clipboard
     - mcp__*peekaboo*__paste
     - mcp__*peekaboo*__space
+    - mcp__*peekaboo*__app
+    - mcp__*peekaboo*__window
+    - mcp__*peekaboo*__dock
   real_browser:
     - mcp__claude-in-chrome__*
     - mcp__computer-use__*
@@ -117,8 +122,13 @@ profiles:
       - '\bassay["'']?\s+machine\s+(add|remove|use|start|stop)\b'
       # An app's address or build is shared project data, and a build is a program Assay starts.
       - '\bassay["'']?\s+env\s+app-set\b'
-      # Peekaboo's own command line (agent, clipboard, …): agents use its MCP tools and Assay's commands only.
-      - '(^|[\s/;&|(])peekaboo\b'
+      # Peekaboo's own command line (agent, clipboard, …), and ways around these checks or the desktop gates (a nested
+      # shell, eval, AppleScript UI scripting). Best effort, like python -c above: agents use Peekaboo's MCP tools and
+      # Assay's commands only; a reason or note that names Peekaboo is refused too (say "the desktop driver").
+      - '(?i)peekaboo'
+      - '\b(ba|z|k|da)?sh\s+-c\b'
+      - '(^|[\s;&|(`])eval\s'
+      - '\bosascript\b'
       - 'python[0-9.]*\s+(-c\b|-\s|-$|<<)'
       - '\bpsql\b'
       - 'active-agent\.json'

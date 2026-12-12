@@ -291,9 +291,45 @@ def open_desktop(session: str, app: str, machine_name: str, machine: dict | None
     raise Invalid(f"machine {machine_name} is a {kind} machine; a desktop app runs on this computer or on a cdp machine")
 
 
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(int(pid), 0)
+        return True
+    except (OSError, ValueError):
+        return False
+
+
+def _bundle_id(app_path: Path) -> str:
+    import plistlib
+
+    try:
+        with open(app_path / "Contents" / "Info.plist", "rb") as fh:
+            bundle = plistlib.load(fh).get("CFBundleIdentifier")
+    except (OSError, ValueError, plistlib.InvalidFileException):
+        bundle = None
+    if not bundle:
+        raise Invalid(f"{app_path} has no bundle identifier (Contents/Info.plist)", code="bad_build")
+    return bundle
+
+
+def _apps_running() -> list[dict]:
+    from assay import peekaboo
+
+    try:
+        listing = json.loads(peekaboo.run("app", "list", "--json"))
+        return list((listing.get("data") or {}).get("apps") or [])
+    except (ValueError, AttributeError, TypeError):
+        raise Invalid("peekaboo app list: unexpected output; check `peekaboo app list --json` by hand") from None
+
+
+def _running_copy(bundle: str) -> dict | None:
+    return next((a for a in _apps_running() if a.get("bundle_id") == bundle and a.get("pid")), None)
+
+
 def open_peekaboo(session: str, app: str, machine_name: str, build: str | None) -> dict:
-    """A native macOS app through Peekaboo: launched unless it already runs (then left as it is on close). The agent
-    then works on it with Peekaboo's tools, always with `app_target`."""
+    """A native macOS app through Peekaboo, identified by its bundle ID, pinned to its process (`PID:<pid>`). An app
+    the user already runs from the same place is used as it is (and never quit); a copy of the same app running
+    from elsewhere is refused (it is not the build under test)."""
     from assay import peekaboo
 
     _refuse_if_open(session)
@@ -302,13 +338,29 @@ def open_peekaboo(session: str, app: str, machine_name: str, build: str | None) 
     p = Path(build or "")
     if not (p.is_absolute() and p.suffix == ".app" and p.is_dir()):
         raise Invalid(f"build '{build}' is not an absolute path to an installed .app on this Mac", code="bad_build")
-    target = p.stem
-    listing = json.loads(peekaboo.run("app", "list", "--json") or "{}")
-    running = {a.get("name") for a in ((listing.get("data") or {}).get("apps") or [])}
-    launched = target not in running
+    bundle, inside = _bundle_id(p), str(p.resolve()) + "/"
+    found = _running_copy(bundle)
+    if found and not os.path.realpath(_command_of(int(found["pid"])).split(" -", 1)[0]).startswith(inside):
+        raise Invalid(f"{bundle} already runs from another place ({_command_of(int(found['pid']))[:200]}); quit that "
+                      f"copy first, so the build under test ({p}) is the one Assay drives", code="app_conflict")
+    launched = found is None
     if launched:
         peekaboo.run("app", "launch", str(p), "--wait-ready", "--foreground")
-    _remember(session, {"mode": "peekaboo", "app": app, "machine": machine_name, "app_target": target,
+        deadline = time.monotonic() + 15
+        while found is None and time.monotonic() < deadline:
+            found = _running_copy(bundle)
+            if found is None:
+                time.sleep(0.5)
+        if found is None:
+            raise Invalid(f"{p} did not show up as running after launch", code="app_did_not_start")
+    pid = int(found["pid"])
+    other = next((name for name, r in _read().items() if r.get("mode") == "peekaboo" and r.get("pid") == pid), None)
+    if other:
+        raise Invalid(f"session {other} already drives {app}; assay browser close --session {other} first",
+                      code="session_open")
+    target = f"PID:{pid}"
+    _remember(session, {"mode": "peekaboo", "app": app, "machine": machine_name, "app_target": target, "pid": pid,
+                        "identity": found.get("process_start_identity_decimal"), "bundle_id": bundle,
                         "launched": launched})
     return {"session": session, "app": app, "driver": "peekaboo", "app_target": target, "launched": launched}
 
@@ -347,8 +399,12 @@ def close_session(session: str) -> dict:
         from assay import peekaboo
 
         try:
-            if record.get("launched"):
-                peekaboo.run("app", "quit", record["app_target"])
+            pid = record.get("pid")
+            if record.get("launched") and pid and _alive(pid):
+                args = ["app", "quit", "--pid", str(pid)]
+                if record.get("identity"):  # Peekaboo refuses if the pid now belongs to another process
+                    args += ["--expected-process-start-identity", str(record["identity"])]
+                peekaboo.run(*args)
         finally:
             _remember(session, None)
         return {"closed": session, "mode": mode}
