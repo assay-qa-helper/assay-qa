@@ -25,6 +25,8 @@ _FORMATS = {  # format -> (integration tool name of the links, default limit in 
     "xray-json": ("xray-cloud", 25, "write_xray_json"),  # the plugin's import tool takes up to 25 MB
     "testrail": ("testrail", 25, "write_testrail"),
     "allure": ("allure-testops", 25, "write_allure"),
+    # a tool outside the catalog: the tool is the project's test_management.tool, its statuses are required
+    "generic": (None, 25, "write_generic"),
 }
 
 
@@ -46,6 +48,11 @@ def results_cmd(args):
     svc = backend()
     setting = tm_settings.resolve(svc.get_project(svc.get_execution(args.execution).project_key).settings)
     policy, statuses = results.EVIDENCE_DEFAULT, None
+    if tool is None:  # generic: whatever tool this project publishes to
+        tool = (setting or {}).get("tool")
+        if not tool:
+            raise Invalid("format generic writes results for the project's test-management tool: set "
+                          "test_management.tool first (assay project set KEY test_management.tool <name>)")
     if setting:
         if setting.get("tool") not in (None, tool):
             raise Invalid(f"format {args.format} writes {tool} results, but the project's test_management.tool is "
@@ -53,6 +60,8 @@ def results_cmd(args):
         policy, statuses = setting["evidence"], setting.get("statuses") or None
     items = results.collect(svc, args.execution, policy, tool=tool)
     limit = int((args.limit_mb if args.limit_mb is not None else default_mb) * 1024 * 1024)
+    if writer == "write_generic":
+        return results.write_generic(items, Path(args.out), limit, statuses or {}, tool=tool)
     return getattr(results, writer)(items, Path(args.out), limit, statuses=statuses)
 
 
