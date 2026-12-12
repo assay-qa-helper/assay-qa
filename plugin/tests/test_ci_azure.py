@@ -189,7 +189,6 @@ def jira_project(local, monkeypatch):
     local.create_project("ACME", "Acme", {"tracker": {"type": "jira", "access": "api", "token_alias": "jira",
                                                       "base_url": "https://acme.atlassian.net"}})
     config.set_value("active_project", "ACME")
-    monkeypatch.setattr("assay.cli._common.backend", lambda: local)
     monkeypatch.setitem(code_hosts._REGISTRY, "azure",
                         dataclasses.replace(code_hosts.get("azure"), make=CapturingHost))
     for var in ("SYSTEM_ACCESSTOKEN", "ASSAY_AZURE_TOKEN"):
@@ -429,7 +428,6 @@ def test_pr_view_reads_an_azure_pull_request_from_the_tracker_org(run_cli, local
     local.create_project("ACME", "Acme", {"tracker": {"type": "azure", "base_url": ORG, "token_alias": "az-pat",
                                                       "project": "Fabrikam"}})
     config.set_value("active_project", "ACME")
-    monkeypatch.setattr("assay.cli._common.backend", lambda: local)
     seen = []
     use_azure_transport(monkeypatch, pr_handler(seen))
     out = run_cli("pr", "view", "--host", "azure", "--repo", REPO, "--number", 5)
@@ -443,7 +441,6 @@ def test_pr_view_refuses_an_azure_url_on_another_host(run_cli, local, monkeypatc
     local.create_project("ACME", "Acme", {"tracker": {"type": "azure", "base_url": ORG, "token_alias": "az-pat",
                                                       "project": "Fabrikam"}})
     config.set_value("active_project", "ACME")
-    monkeypatch.setattr("assay.cli._common.backend", lambda: local)
     seen = []
     use_azure_transport(monkeypatch, pr_handler(seen))
     out = run_cli("pr", "view", "https://evil.example.test/tfs/Coll/Fabrikam/_git/web/pullrequest/5", ok=False)
