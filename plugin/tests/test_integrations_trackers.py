@@ -190,11 +190,35 @@ def test_map_other_finds_key_args_in_arrays():
 
 
 def test_map_other_uses_readonly_hint():
+    """R13: readOnlyHint never makes a read on its own; it is noted and the tool is classified like any other."""
     tool = {"inputSchema": {"properties": {"id": {"type": "number"}}}, "annotations": {"readOnlyHint": True}}
-    out = integrations.map_other("trackers", "acme", ["wit_thing", "wit_other"],
-                                 {"wit_thing": tool, "wit_other": {"properties": {"id": {"type": "number"}}}})
-    assert out["read_tools"] == ["wit_thing"]
-    assert out["key_args"] == {"wit_other": ["id"]}  # a read carries no gated keys
+    out = integrations.map_other("trackers", "acme", ["wit_thing", "wit_other", "get_issue"],
+                                 {"wit_thing": tool, "wit_other": {"properties": {"id": {"type": "number"}}},
+                                  "get_issue": {**tool}})
+    assert out["read_tools"] == ["get_issue"]  # a read by its name, not by the hint
+    assert out["key_args"] == {"wit_other": ["id"], "wit_thing": ["id"]}
+    assert "wit_thing: the server marks it read-only; kept gated" in out["notes"]
+    assert not any(n.startswith("get_issue") for n in out["notes"])
+
+
+def test_map_other_creates_are_issue_creation_only():
+    action = {"properties": {"action": {"enum": ["create", "update", "add_child"]}}}
+    schemas = {"wit_work_item_write": action, "repo_file_write": action, "pipelines_write": action,
+               "create_bug": action}
+    names = ["create_issue", "jira_create_issue", "create_work_item", "gh_create_bug", "new_issue",
+             "create_comment", "create_issue_link", "create_or_update_issue", "a_b_create_issue", "repo_create_branch",
+             "wit_work_item_write", "repo_file_write", "pipelines_write", "create_bug"]
+    out = integrations.map_other("trackers", "acme", names, schemas)
+    assert out["create_tools"] == {
+        "create_issue": [], "jira_create_issue": [], "create_work_item": [], "gh_create_bug": [], "new_issue": [],
+        "wit_work_item_write": ["create", "add_child"],
+        "create_bug": ["create", "add_child"],  # an issue create with an action enum: only its create actions
+    }
+    # action-enum tools never get [] while other actions exist
+    assert all(v for k, v in out["create_tools"].items() if k in schemas)
+    # nor does the contract mapping take a comment, link or create-or-update tool as create_issue
+    out = integrations.map_other("trackers", "acme", ["create_comment", "create_issue_link", "create_or_update_issue"])
+    assert "create_issue" not in out["mapping"] and out["create_tools"] == {}
 
 
 def test_map_other_proposes_creates_and_the_tracker_mapping():
@@ -277,12 +301,15 @@ def test_cli_trackers_map_other_and_save_custom(run_cli, tmp_path):
         {"name": "x_view", "inputSchema": {"properties": {"id": {"type": "number"}}},
          "annotations": {"readOnlyHint": True}}]}))
     out = run_cli("integrations", "map-other", "--category", "trackers", "--server", "acme", "--tools-file", str(f))
-    assert out["read_actions"] == {"x_backlog": ["list"]} and out["read_tools"] == ["x_view"]
+    assert out["read_actions"] == {"x_backlog": ["list"]} and out["read_tools"] == []
+    assert "x_view: the server marks it read-only; kept gated" in out["notes"]
     run_cli("integrations", "save-custom", "--category", "trackers", "--tool", "azure", "--server", "acme",
-            "--mapping", "{}", "--read-actions", json.dumps(out["read_actions"]),
+            "--mapping", "{}", "--read-tools", json.dumps(out["read_tools"]),
+            "--read-actions", json.dumps(out["read_actions"]),
             "--key-args", json.dumps(out["key_args"]), "--create-tools", "{}", "--scope-tools", '["x_wiki"]')
     stored = config.load()["integrations"]["custom"]["trackers"]["acme"]
-    assert stored["read_actions"] == {"x_backlog": ["list"]} and stored["key_args"] == {"x_backlog": ["ids[]"]}
+    assert stored["read_actions"] == {"x_backlog": ["list"]} and stored["read_tools"] == []
+    assert stored["key_args"] == {"x_backlog": ["ids[]"], "x_view": ["id"]}
     assert stored["scope_tools"] == ["x_wiki"]
 
 

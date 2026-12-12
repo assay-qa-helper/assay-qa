@@ -225,7 +225,8 @@ _RULES: dict[str, tuple[set, set, set, set]] = {
                     set()),
     "add_tag": ({"add", "set", "update", "apply"}, {"tag", "tags", "label", "labels"},
                 {"list", "get", "remove", "delete"}, set()),
-    "create_issue": (_CREATE, _ISSUE, {"comment", "link", "attachment", "child", "list", "get", "type"}, set()),
+    "create_issue": (_CREATE, _ISSUE, {"comment", "link", "attachment", "child", "list", "get", "type", "or", "and",
+                                       "update"}, set()),
 }
 # Assay's results files name tests by case/test id: among result tools, one keyed by case wins (add_results_for_cases
 # over add_results, which takes the run's own test ids).
@@ -365,18 +366,31 @@ def _key_paths(props: dict) -> list[str]:
     return paths
 
 
-def _creates(name: str, prefixed: bool) -> bool:
+# issue creation only: these names (after at most one prefix token), or these action values on an issue tool
+_CREATE_NAMES = (["create", "issue"], ["create", "work", "item"], ["create", "bug"], ["new", "issue"])
+_CREATE_ACTIONS = ("create", "add_child")
+
+
+def _is_issue_create_name(name: str) -> bool:
     toks = _tokens(name)
-    starts = [toks] + ([toks[1:]] if prefixed and len(toks) > 1 else [])
-    return any(t[:1] == ["create"] or t[:2] == ["add", "child"] for t in starts)
+    return any(toks == c or toks[1:] == c for c in _CREATE_NAMES)
+
+
+def _is_issue_tool(name: str) -> bool:
+    toks = _tokens(name)
+    pairs = set(zip(toks, toks[1:]))
+    return bool({"issue", "issues", "wit", "workitem", "workitems"} & set(toks)) or ("work", "item") in pairs
 
 
 def _propose_tracker_map(names: list[str], schemas: dict, notes: list[str]) -> dict:
     """read_tools, read_actions, key_args, create_tools (and an empty scope_tools) proposed for a tracker server.
 
-    A tool is a read by its readOnlyHint annotation, by an `action` enum whose every value reads (on a plainly read
-    name; any other name lists its read actions instead), or by a plainly read name. Writes get their id arguments
-    as key paths, and creates by name or action value (create..., add_child)."""
+    A tool is a read only by the name and action rules: an `action` enum whose every value reads (on a plainly read
+    name; any other name lists its read actions instead), or a plainly read name. A readOnlyHint annotation never
+    makes a read on its own: it is noted and the tool stays gated. Writes get their id arguments as key paths.
+    Creates are issue creation only: an issue-create name (create_issue, create_work_item, create_bug, new_issue,
+    after at most one prefix), or the action values create / add_child on an issue tool (issue, work_item, wit).
+    With an action enum only the create actions are listed; [] (every action) only for an action-less tool."""
     reads: list[str] = []
     read_actions: dict[str, list[str]] = {}
     key_args: dict[str, list[str]] = {}
@@ -386,11 +400,6 @@ def _propose_tracker_map(names: list[str], schemas: dict, notes: list[str]) -> d
         enum = (props.get("action") or {}).get("enum") if isinstance(props.get("action"), dict) else None
         enum = [str(a) for a in enum] if isinstance(enum, list) else []
         read_values = [a for a in enum if _is_read_action(a)]
-        if annotations.get("readOnlyHint") is True:
-            reads.append(n)
-            if not _is_read_name(n):
-                notes.append(f"{n}: a read by its readOnlyHint annotation")
-            continue
         if enum:
             if len(read_values) == len(enum) and _is_read_name(n):
                 reads.append(n)
@@ -400,19 +409,18 @@ def _propose_tracker_map(names: list[str], schemas: dict, notes: list[str]) -> d
         elif _is_read_name(n):
             reads.append(n)
             continue
+        if annotations.get("readOnlyHint") is True:
+            notes.append(f"{n}: the server marks it read-only; kept gated")
         paths = _key_paths(props)
         if paths:
             key_args[n] = paths
-        write_values = [a for a in enum if a not in read_values]
-        if _creates(n, prefixed=True):
-            if n not in read_actions:
-                create_tools[n] = []
-            elif write_values:  # only its write actions: the read ones are reads
-                create_tools[n] = write_values
-        else:
-            made = [a for a in write_values if _creates(a, prefixed=False)]
-            if made:
-                create_tools[n] = made
+        if enum:
+            if _is_issue_create_name(n) or _is_issue_tool(n):
+                made = [a for a in enum if a in _CREATE_ACTIONS]
+                if made:
+                    create_tools[n] = made
+        elif _is_issue_create_name(n):
+            create_tools[n] = []
     return {"read_tools": reads, "read_actions": read_actions, "key_args": key_args, "create_tools": create_tools,
             "scope_tools": []}
 
