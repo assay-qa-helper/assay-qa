@@ -251,7 +251,7 @@ runs:
         PROMPT_FILE: ${{ github.action_path }}/prompt.md
         DISCUSSION_FILE: ${{ runner.temp }}/assay-home/tmp/discussion.md
       run: |
-        python -m assay.ci_runner review --repo "$PR_REPO" --pr "$PR_NUMBER" --prompt-file "$PROMPT_FILE" \
+        python -P -m assay.ci_runner review --repo "$PR_REPO" --pr "$PR_NUMBER" --prompt-file "$PROMPT_FILE" \
           --discussion "$DISCUSSION_FILE" --plugin-dir "$ASSAY_PLUGIN_SRC" --permission-mode acceptEdits \
           --max-turns "$MAX_TURNS" --timeout-s 1200
 
