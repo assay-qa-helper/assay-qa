@@ -2,13 +2,18 @@
 # Run the assay CLI with Assay's venv. Hooks fall back to python3 so a missing venv
 # still produces a "run setup" answer instead of a crash; with no Python at all, gated
 # tool calls are blocked (exit 2) rather than silently allowed.
-case "$0" in */*) BIN_DIR="${0%/*}" ;; *) BIN_DIR="." ;; esac
+case "$0" in */*|*\\*) BIN_DIR="${0%[/\\]*}" ;; *) BIN_DIR="." ;; esac  # Git Bash may pass a backslash path
 PLUGIN_ROOT="$(cd "$BIN_DIR/.." && pwd)"
 QA_HOME="${ASSAY_HOME:-$HOME/.assay}"
 PY="$QA_HOME/venv/bin/python"
+if [ ! -x "$PY" ]; then PY="$QA_HOME/venv/Scripts/python.exe"; fi
 if [ ! -x "$PY" ]; then
-  PY="$(command -v python3 2>/dev/null)"
-  if [ -n "$PY" ] && ! "$PY" -c 'import sys' >/dev/null 2>&1; then PY=""; fi
+  PY=""
+  for CAND in python3 python; do
+    PY="$(command -v "$CAND" 2>/dev/null)"
+    if [ -n "$PY" ] && "$PY" -c 'import sys' >/dev/null 2>&1; then break; fi
+    PY=""
+  done
 fi
 if [ -z "$PY" ]; then
   if [ "$1" = "hook" ]; then
@@ -21,4 +26,5 @@ if [ -z "$PY" ]; then
   echo '{"ok": false, "error": {"code": "unavailable", "message": "no Python found; run /assay:setup"}}'
   exit 1
 fi
-PYTHONPATH="$PLUGIN_ROOT${PYTHONPATH:+:$PYTHONPATH}" exec "$PY" -m assay "$@"
+if [ "$OS" = "Windows_NT" ]; then SEP=";"; else SEP=":"; fi
+PYTHONPATH="$PLUGIN_ROOT${PYTHONPATH:+$SEP$PYTHONPATH}" exec "$PY" -m assay "$@"

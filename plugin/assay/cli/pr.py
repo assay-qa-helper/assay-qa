@@ -3,6 +3,79 @@ from pathlib import Path
 from assay.cli import arg, command
 
 
+_REF_ARGS = [arg("ref", nargs="?", help="a pull request URL or owner/name#n (omit it to give --repo and --number)"),
+             arg("--repo", help="the repository on its code host (OWNER/NAME on GitHub)"),
+             arg("--number", type=int, help="the pull request number"),
+             arg("--host", default="github", help="the code host type (default: github)")]
+
+
+def _configured_web_host():
+    """The web host of the active project's `code_hosts.github.base_url` (`https://api.github.com`, or
+    `https://<host>[/api/v3]` for GitHub Enterprise), else None."""
+    from assay import config
+    from assay.cli._common import backend
+    from assay.errors import NotFound
+    from assay.vendors.github import configured_web_host
+
+    key = config.load().get("active_project")
+    if not key:
+        return None
+    try:
+        settings = backend().get_project(key).settings or {}
+    except NotFound:
+        return None
+    return configured_web_host(settings)
+
+
+def _host_and_target(args):
+    """The code host client and (repo, number) a `pr view|diff` call names. The GitHub token comes from
+    GITHUB_TOKEN, GH_TOKEN, else `gh auth token`, and goes only to github.com or the project's configured host."""
+    from assay import ci, code_hosts
+    from assay.errors import Invalid
+    from assay.vendors.github import api_base
+
+    url_host = None
+    if args.ref:
+        ref = code_hosts.parse_pr_ref(args.ref, default_host=args.host)
+        host_name, repo, number = ref.host, ref.repo, ref.number
+        parsed = code_hosts.get(host_name).parse_url(args.ref.strip())
+        url_host = parsed[0].lower() if parsed else None
+    elif args.repo and args.number:
+        host_name, repo, number = args.host, args.repo, args.number
+    else:
+        raise Invalid("give a pull request URL or owner/name#n, or both --repo and --number")
+    host_type = code_hosts.get(host_name)
+    if host_name != "github":
+        raise Invalid(f"{host_type.label} pull requests cannot be read yet")
+    configured = _configured_web_host()
+    web_host = configured
+    if url_host is not None:
+        if url_host not in ("github.com", "www.github.com", configured):
+            raise Invalid(f"{url_host} is not a configured GitHub host; set code_hosts.github.base_url "
+                          "for GitHub Enterprise")
+        web_host = url_host
+    return host_type.make(token=ci.github_token(), api=api_base(web_host)), repo, number
+
+
+@command("pr", "view",
+         help="Show a pull request as JSON under `gh pr view --json` field names (number, title, body, url, state, "
+              "isDraft, baseRefName, headRefName, baseRefOid, headRefOid, files, commits). With a URL the API is "
+              "that URL's host; otherwise the project's code_hosts.github.base_url, else github.com. Token: "
+              "GITHUB_TOKEN, GH_TOKEN, else `gh auth token`.",
+         args=_REF_ARGS)
+def view(args):
+    host, repo, number = _host_and_target(args)
+    return host.pull_request(repo, number).to_dict()
+
+
+@command("pr", "diff",
+         help="Print a pull request's unified diff as plain text. Same reference and token rules as `pr view`.",
+         args=_REF_ARGS)
+def diff(args):
+    host, repo, number = _host_and_target(args)
+    return {"_plain": host.diff(repo, number)}
+
+
 @command("pr", "post",
          help="Post an artifact version as the pull request's one Assay comment (edited in place, with the findings "
               "block and the verdict check), the same path CI uses. Token: GITHUB_TOKEN, GH_TOKEN, else `gh auth token`.",

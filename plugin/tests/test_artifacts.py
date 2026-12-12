@@ -165,6 +165,15 @@ def test_posted_refuses_a_file_that_differs(svc, session, tmp_path):
         svc.record_post("ACME-D1", 7, f, "acme/web#4")
 
 
+def test_posted_accepts_a_crlf_file_matching_an_lf_body(svc, session, tmp_path):
+    svc.save_artifact("ACME", session="ACME-1", kind="pr_check", title="T", body_md="# Comment\n\nLine two\n")
+    f = tmp_path / "c.md"
+    f.write_bytes(b"# Comment\r\n\r\nLine two\r\n")
+    post = svc.record_post("ACME-D1", 1, f, "acme/web#4")
+    assert post["target"] == "acme/web#4"
+    assert [p["target"] for p in svc.get_artifact("ACME-D1")[1].posts] == ["acme/web#4"]
+
+
 def test_cli_posted(run_cli, svc, session, tmp_path):
     svc.save_artifact("ACME", session="ACME-1", kind="pr_check", title="T", body_md="hello")
     f = tmp_path / "c.md"

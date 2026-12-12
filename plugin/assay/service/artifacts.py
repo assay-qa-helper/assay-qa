@@ -21,7 +21,7 @@ KINDS = ("analysis", "grooming", "test_design", "review", "coverage", "pr_check"
 IMPORT_KINDS = ("import_preview", "import_applied")  # written by `assay import` only, never saved by hand
 MAX_BODY_BYTES = 1024 * 1024
 KEY_RE = re.compile(r"^(.+)-D(\d+)$")
-PR_REF_RE = re.compile(r"^[^/\s#]+/[^/\s#]+#\d+$")
+PR_REF_RE = re.compile(r"^(?:[^/\s#!]+/[^/\s#!]+#\d+|[^/\s#!]+(?:/[^/\s#!]+)+!\d+)$")
 ITEM_LINE_RE = re.compile(r"\*\*Item:\*\*\s*(\S+)")
 A_SELECT = """select a.*, p.key as project_key, s.key as session_key,
                      v.version, v.title, v.body_md, v.data, v.status, v.agent_run_id, v.created_at as v_created_at,
@@ -275,12 +275,13 @@ class ArtifactsMixin(ServiceBase):
             return _artifact(self._artifact_row(conn, key))
 
     def record_post(self, key: str, version: int, file: Path, target: str, url: str | None = None) -> dict:
-        """Record that a version's text was posted to `target`. The file must be that version's body, byte for byte."""
+        """Record that a version's text was posted to `target`. The file must be that version's body, with CRLF or
+        CR line endings read as LF (as saved bodies are); any other difference is refused."""
         file = Path(file)
         if not target or not target.strip():
             raise Invalid("a post needs a target (owner/name#n or a tracker key)")
         try:
-            digest = hashlib.sha256(file.read_bytes()).hexdigest()
+            digest = pr_drafts.sha256_of(file)
         except OSError as exc:
             raise Invalid(f"cannot read {file}: {exc.strerror or exc}") from exc
         with self.db.connect() as conn:

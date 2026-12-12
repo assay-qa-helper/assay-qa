@@ -612,7 +612,7 @@ def pre_tool_use(payload: dict, policy: dict, backend_factory: Callable[[], Any]
         if not key:
             return deny(message + " (no story key found in the tool input)")
         try:
-            gates = svc.gate_status(key, project)
+            gates = svc.gate_status(key, project, kind="story")
         except Exception as exc:
             reason = str(getattr(exc, "message", None) or exc)
             if profile == "main" and getattr(exc, "code", None) == "invalid" and "several projects" in reason:
@@ -639,7 +639,7 @@ def _gates_in_active_project(svc, key: str):
 
     try:
         active = config.load().get("active_project")
-        return svc.gate_status(key, active) if active else None
+        return svc.gate_status(key, active, kind="story") if active else None
     except Exception:
         return None
 

@@ -45,6 +45,14 @@ def test_tracker_write_needs_gate(svc, project):
     assert not decide(bash("assay story comment ACME-12 --body-file q.md", **SUB), svc).allow
 
 
+def test_tracker_write_gate_reads_only_story_sessions(svc, project):
+    """A key whose only session is a pull request review has no story session: in the main session that is
+    unrelated tracker work, so the write is not gated (the PR session's missing gate does not count)."""
+    call = {"tool_name": "mcp__youtrack__add_issue_comment", "tool_input": {"issueId": "ACME-12", "text": "hi"}}
+    svc.open_session("ACME", "ACME-12", "pr", "pr", subject_kind="pr")
+    assert decide(call, svc).allow
+
+
 def _bound(agent_id, agent, item="ACME-12", run_id="r-" + "0" * 34):
     """A binding file, as the hook writes it after `assay dispatch bind` (no database needed)."""
     agent_bindings.write(agent_id, {"agent_run_id": run_id, "agent": agent, "item": item, "mode": None,

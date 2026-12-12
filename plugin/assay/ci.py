@@ -95,22 +95,35 @@ def _write_state(state: dict) -> None:
     f.write_text(json.dumps(state, indent=2), encoding="utf-8")
 
 
-def prepare(env: Mapping[str, str], workspace: Path, repo: str, pr: int, head_sha: str) -> dict:
+def prepare(env: Mapping[str, str], workspace: Path, repo: str, pr: int, head_sha: str,
+            host: str = "github") -> dict:
     """Write a 'failed' state first so `publish` can always report; the full state replaces it on success."""
     started = datetime.now(timezone.utc).isoformat()
     failed = {"mode": "failed", "reason": None, "repo": repo, "pr": pr, "head_sha": head_sha, "started_at": started}
+    if host != "github":
+        failed["host"] = host
     _write_state(failed)
     paths.tmp_dir().mkdir(parents=True, exist_ok=True)
     try:
-        return _prepare(env, workspace, repo, pr, head_sha, started)
+        return _prepare(env, workspace, repo, pr, head_sha, started, host)
     except Exception as exc:
         _write_state({**failed, "reason": redact(getattr(exc, "message", None) or str(exc))[:300]})
         raise
 
 
-def _prepare(env: Mapping[str, str], workspace: Path, repo: str, pr: int, head_sha: str, started: str) -> dict:
+def _prepare(env: Mapping[str, str], workspace: Path, repo: str, pr: int, head_sha: str, started: str,
+             host: str = "github") -> dict:
+    from assay import trackers
+
     opts = plugin_config.read_options(env)
-    for option, action_input in (("project_key", "project"), ("tracker_url", "tracker-url")):
+    try:
+        has_default_url = trackers.get((opts.get("tracker") or "youtrack").lower()).default_base_url is not None
+    except Invalid:  # an unknown tracker type is reported later, where it is used
+        has_default_url = False
+    required = [("project_key", "project")]
+    if not has_default_url:
+        required.append(("tracker_url", "tracker-url"))
+    for option, action_input in required:
         if not opts.get(option):
             raise Invalid(f"{action_input} is not set (action input `{action_input}`, variable "
                           f"{plugin_config.PREFIX}{option.upper()}); the Assay PR check needs it")
@@ -153,12 +166,17 @@ def _prepare(env: Mapping[str, str], workspace: Path, repo: str, pr: int, head_s
         settings = dict(project.settings or {})
         code = dict(settings.get("code") or {})
         repos = dict(code.get("repos") or {})
-        repos[repo.split("/")[-1]] = {"path": str(workspace), "remote": repo}
+        entry = {"path": str(workspace), "remote": repo}
+        if host != "github":
+            entry["host"] = host
+        repos[repo.split("/")[-1]] = entry
         settings["code"] = {**code, "repos": repos}
         svc.update_project_settings(key, project.settings_version, settings)
 
     state = {"mode": "knowledge" if reason is None else "throwaway", "reason": reason, "project": key, "repo": repo,
              "pr": pr, "head_sha": head_sha, "started_at": started}
+    if host != "github":
+        state["host"] = host
     if notes:
         state["notes"] = notes
     _write_state(state)
@@ -381,7 +399,9 @@ def find_pr_check(svc, state: dict):
     """The newest pr_check artifact version for this PR that this run saved, else None. The title is matched without
     regard to case; in throwaway mode, where the database holds only this run, any pr_check saved since the run
     started is taken when none has the expected title."""
-    title = f"PR check {state['repo']}#{state['pr']}".casefold()
+    from assay.code_hosts import format_pr_ref
+
+    title = f"PR check {format_pr_ref(state.get('host', 'github'), state['repo'], state['pr'])}".casefold()
     started = datetime.fromisoformat(state["started_at"])
     recent = [a.latest for a in svc.list_artifacts(state["project"], kind="pr_check")
               if a.latest.created_at >= started]
@@ -402,14 +422,15 @@ def render_comment(body: str | None, state: dict, failure: str | None = None) ->
 
 def publish(svc, state: dict, token: str, out_dir: Path, failure: str | None = None, transport=None) -> dict:
     """Post (or edit) the PR's one Assay comment and write what was posted into `out_dir`."""
-    from assay.connectors.github_comments import GitHubComments
+    from assay import code_hosts
 
     if state.get("mode") == "failed":
         failure = state.get("reason") or failure
         version = None
     else:
         version = find_pr_check(svc, state)
-    client = GitHubComments(token, state["repo"], transport=transport)
+    host = code_hosts.get(state.get("host", "github"))
+    client = host.make(token=token, transport=transport).comment_client(state["repo"])
     return post_review(client, svc, version, state, out_dir, failure)
 
 
@@ -461,7 +482,10 @@ def post_review(client, svc, version, state: dict, out_dir: Path, failure: str |
         bare.write_bytes(version.body_md.encode("utf-8"))  # must hash-match the saved version for record_post
     url = client.edit(previous["id"], text) if previous else client.upsert(state["pr"], text, COMMENT_MARKER)
     if version and state.get("mode") == "knowledge":
-        svc.record_post(version.artifact_key, version.version, bare, f"{state['repo']}#{state['pr']}", url)
+        from assay.code_hosts import format_pr_ref
+
+        ref = format_pr_ref(state.get("host", "github"), state["repo"], state["pr"])
+        svc.record_post(version.artifact_key, version.version, bare, ref, url)
     verdict_check = _verdict_check(client, state, version, url, check_skipped)
     return {"url": url, "mode": state.get("mode"), "completed": version is not None,
             "artifact": version.artifact_key if version else None, "version": version.version if version else None,
@@ -743,6 +767,8 @@ def stop_local_database(wait_s: float = 30.0) -> dict:
     info = PostmasterInfo.read_from_pgdata(paths.pg_dir())
     if info is None or not info.is_running():
         return {"stopped": False, "reason": "no local database is running"}
+    if sys.platform == "win32":  # no SIGINT and no os.kill liveness probe on Windows: let pg_ctl stop it
+        return _stop_local_database_windows(info.pid, wait_s)
     try:
         os.kill(info.pid, signal.SIGINT)
     except ProcessLookupError:
@@ -756,3 +782,20 @@ def stop_local_database(wait_s: float = 30.0) -> dict:
         time.sleep(0.2)
     return {"stopped": False, "pid": info.pid, "reason": f"still running after {wait_s:.0f}s"}
 
+
+def _stop_local_database_windows(pid: int, wait_s: float) -> dict:
+    import math
+    import subprocess
+
+    from pgserver._commands import pg_ctl
+
+    wait = max(1, math.ceil(wait_s))
+    try:  # pg_ctl's own -t ends its wait; the process timeout is only a backstop a little later
+        pg_ctl(["-w", "-t", str(wait), "-m", "fast", "stop"], pgdata=paths.pg_dir(), timeout=wait + 10)
+    except subprocess.TimeoutExpired:
+        return {"stopped": False, "pid": pid, "reason": f"still running after {wait_s:.0f}s"}
+    except subprocess.CalledProcessError:
+        return {"stopped": False, "pid": pid, "reason": "pg_ctl could not stop the local database"}
+    except OSError as exc:
+        return {"stopped": False, "pid": pid, "reason": f"pg_ctl could not be started: {exc.strerror or exc}"}
+    return {"stopped": True, "pid": pid}

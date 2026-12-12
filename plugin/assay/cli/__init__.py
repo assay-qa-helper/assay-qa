@@ -50,6 +50,22 @@ def _load_groups() -> None:
         importlib.import_module(f"{__name__}.{mod.name}")
 
 
+def _utf8_stdio() -> None:
+    """Make stdin, stdout and stderr UTF-8 where Python chose another encoding (a Windows pipe without UTF-8 mode
+    encodes cp1252 and fails on ✅ or CJK text). A stream that is already UTF-8 is left exactly as it is; one that
+    cannot be reconfigured (replaced by a test harness, or already read from) is left too."""
+    import codecs
+
+    for name in ("stdin", "stdout", "stderr"):
+        stream = getattr(sys, name, None)
+        try:
+            if codecs.lookup(stream.encoding).name == "utf-8":
+                continue
+            stream.reconfigure(encoding="utf-8", errors=stream.errors)
+        except Exception:  # no encoding, no reconfigure, or data already read: keep the stream as it is
+            continue
+
+
 def _emit(obj: dict) -> None:
     sys.stdout.write(json.dumps(obj, ensure_ascii=False, default=str) + "\n")
 
@@ -77,6 +93,7 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    _utf8_stdio()
     _load_groups()
     argv = list(sys.argv[1:] if argv is None else argv)
     parser = _parser()
