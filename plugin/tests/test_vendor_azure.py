@@ -1,0 +1,116 @@
+import base64
+
+import httpx
+import pytest
+
+from assay.errors import NotFound, Unavailable
+from assay.vendors.azure import API_VERSIONS, AzureAPI, is_services, org_url
+
+TOKEN = "azpat_supersecret123"
+BASE = "https://dev.azure.com/acme"
+
+
+def api_with(handler, bearer=False):
+    return AzureAPI(BASE, TOKEN, bearer=bearer, transport=httpx.MockTransport(handler))
+
+
+def test_org_url_forms():
+    assert org_url("https://dev.azure.com/acme/Proj/_workitems/edit/1") == "https://dev.azure.com/acme"
+    assert org_url("https://dev.azure.com/acme/") == "https://dev.azure.com/acme"
+    assert org_url("https://acme.visualstudio.com/Proj/_git/r") == "https://acme.visualstudio.com"
+    assert org_url("https://acme.visualstudio.com") == "https://acme.visualstudio.com"
+    assert org_url("https://tfs.corp/tfs/DefaultCollection/Proj") == "https://tfs.corp/tfs/DefaultCollection"
+    assert org_url("https://tfs.corp/tfs/DefaultCollection/Proj/_git/r") == "https://tfs.corp/tfs/DefaultCollection"
+    assert org_url("https://tfs.corp/DefaultCollection/Proj") == "https://tfs.corp/DefaultCollection"
+    assert org_url("https://tfs.corp/DefaultCollection") == "https://tfs.corp/DefaultCollection"
+
+
+def test_is_services():
+    assert is_services("https://dev.azure.com/acme")
+    assert is_services("https://acme.visualstudio.com/Proj")
+    assert not is_services("https://tfs.corp/tfs/DefaultCollection")
+
+
+def test_api_versions_table():
+    assert API_VERSIONS == {"default": "7.0", "comments": "7.0-preview.3", "properties": "7.0-preview.1"}
+
+
+def test_pat_is_basic_with_empty_user_and_bearer_for_pipelines():
+    seen = []
+
+    def handler(request: httpx.Request):
+        seen.append(request.headers["Authorization"])
+        return httpx.Response(200, json={})
+
+    api_with(handler).get("_apis/projects")
+    api_with(handler, bearer=True).get("_apis/projects")
+    assert seen[0] == "Basic " + base64.b64encode(f":{TOKEN}".encode()).decode()
+    assert seen[1] == f"Bearer {TOKEN}"
+
+
+def test_api_version_default_and_preview_pin():
+    urls = []
+
+    def handler(request: httpx.Request):
+        urls.append(request.url)
+        return httpx.Response(200, json={"ok": 1})
+
+    api = api_with(handler)
+    assert api.get("_apis/x", top=5) == {"ok": 1}
+    api.get("_apis/x", api="comments")
+    assert urls[0].params["api-version"] == "7.0" and urls[0].params["top"] == "5"
+    assert urls[0].path == "/acme/_apis/x"
+    assert urls[1].params["api-version"] == "7.0-preview.3"
+
+
+def test_paged_follows_continuation_token():
+    calls = []
+
+    def handler(request: httpx.Request):
+        calls.append(request.url.params.get("continuationToken"))
+        if calls[-1] is None:
+            return httpx.Response(200, json={"value": [{"id": 1}, {"id": 2}]},
+                                  headers={"x-ms-continuationtoken": "tok2"})
+        return httpx.Response(200, json={"value": [{"id": 3}]})
+
+    assert [i["id"] for i in api_with(handler).paged("_apis/projects")] == [1, 2, 3]
+    assert calls == [None, "tok2"]
+
+
+def test_not_found():
+    api = api_with(lambda r: httpx.Response(404))
+    with pytest.raises(NotFound):
+        api.get("_apis/projects/zzz")
+
+
+def test_allow_returns_the_response():
+    api = api_with(lambda r: httpx.Response(404))
+    assert api._send("GET", "_apis/x", allow=(404,)).status_code == 404
+
+
+def test_refusal_names_the_permission_hint():
+    api = api_with(lambda r: httpx.Response(403))
+    with pytest.raises(Unavailable) as e:
+        api.get("_apis/x", need="Work Items (Read)")
+    assert "(403)" in str(e.value) and "Work Items (Read)" in str(e.value)
+    with pytest.raises(Unavailable) as e:
+        api.get("_apis/x")
+    assert "check the token's scopes" in str(e.value)
+
+
+def test_errors_never_echo_the_token():
+    for status in (401, 403, 500):
+        api = api_with(lambda r, s=status: httpx.Response(s))
+        with pytest.raises(Unavailable) as e:
+            api.get("_apis/projects")
+        assert TOKEN not in str(e.value) and "Authorization" not in str(e.value)
+        assert str(status) in str(e.value)
+
+
+def test_unreachable_never_echoes_the_token():
+    def handler(request):
+        raise httpx.ConnectError("boom", request=request)
+
+    with pytest.raises(Unavailable) as e:
+        api_with(handler).get("_apis/projects")
+    assert TOKEN not in str(e.value)

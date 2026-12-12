@@ -1,0 +1,93 @@
+"""Shared Azure DevOps REST plumbing: one authenticated client, error rules that never leak the token,
+continuation-token pagination, and the one table of API versions."""
+from __future__ import annotations
+
+from collections.abc import Iterator
+from urllib.parse import urlparse
+
+import httpx
+
+from assay.errors import NotFound, Unavailable
+
+# GA endpoints use "default"; preview endpoints carry their own pin.
+API_VERSIONS = {"default": "7.0", "comments": "7.0-preview.3", "properties": "7.0-preview.1"}
+
+
+def _parts(url: str):
+    parsed = urlparse(url if "//" in url else f"https://{url}")
+    return parsed, [p for p in parsed.path.split("/") if p]
+
+
+def is_services(url: str) -> bool:
+    """True for Azure DevOps Services (dev.azure.com and *.visualstudio.com), false for Server."""
+    host = _parts(url)[0].netloc.lower().split(":")[0]
+    return host == "dev.azure.com" or host.endswith(".visualstudio.com")
+
+
+def org_url(url: str) -> str:
+    """Normalise a URL under an organization (Services) or collection (Server) to the organization or collection URL."""
+    parsed, parts = _parts(url)
+    root = f"{parsed.scheme}://{parsed.netloc}"
+    if is_services(url):
+        if parsed.netloc.lower().split(":")[0] == "dev.azure.com":
+            return f"{root}/{parts[0]}" if parts else root
+        return root
+    # Server: the path is [virtual dir/]collection[/project[/_area/...]]; the first `_` segment ends it.
+    head = []
+    for part in parts:
+        if part.startswith("_"):
+            break
+        head.append(part)
+    if len(head) >= 2:
+        head = head[:-1]  # the last segment before the `_` area (or end) is the project
+    return root + "".join(f"/{p}" for p in head)
+
+
+class AzureAPI:
+    def __init__(self, base_url: str, token: str, bearer: bool = False,
+                 transport: httpx.BaseTransport | None = None):
+        self.base_url = base_url.rstrip("/")
+        if bearer:
+            auth = {"Authorization": f"Bearer {token}"}
+            self._client = httpx.Client(transport=transport, timeout=30, headers=auth)
+        else:
+            self._client = httpx.Client(transport=transport, timeout=30, auth=httpx.BasicAuth("", token))
+
+    def _url(self, path_or_url: str) -> str:
+        if path_or_url.startswith(("http://", "https://")):
+            return path_or_url
+        return f"{self.base_url}/{path_or_url.lstrip('/')}"
+
+    def _send(self, method: str, path_or_url: str, allow: tuple[int, ...] = (), api: str = "default",
+              need: str | None = None, **kwargs) -> httpx.Response:
+        # Errors name the method, path and HTTP status only: never the request headers (the token).
+        url = self._url(path_or_url)
+        params = {"api-version": API_VERSIONS[api], **(kwargs.pop("params", None) or {})}
+        try:
+            response = self._client.request(method, url, params=params, **kwargs)
+        except httpx.HTTPError as exc:
+            raise Unavailable(f"Azure DevOps is unreachable ({type(exc).__name__}) for {method} "
+                              f"{urlparse(url).path}") from None
+        status = response.status_code
+        if status < 400 or status in allow:
+            return response
+        path = response.request.url.path
+        if status in (401, 403):
+            hint = need or "check the token's scopes"
+            raise Unavailable(f"Azure DevOps refused the request ({status}): {hint}")
+        if status == 404:
+            raise NotFound(f"Azure DevOps has no {path}")
+        raise Unavailable(f"Azure DevOps returned HTTP {status} for {method} {path}")
+
+    def get(self, path: str, api: str = "default", need: str | None = None, **params) -> dict:
+        return self._send("GET", path, api=api, need=need, params=params).json()
+
+    def paged(self, path: str, api: str = "default", need: str | None = None, **params) -> Iterator[dict]:
+        params = dict(params)
+        while True:
+            response = self._send("GET", path, api=api, need=need, params=params)
+            yield from response.json().get("value") or []
+            token = response.headers.get("x-ms-continuationtoken")
+            if not token:
+                return
+            params["continuationToken"] = token
