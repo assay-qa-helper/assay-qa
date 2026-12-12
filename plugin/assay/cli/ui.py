@@ -153,7 +153,7 @@ def _stop_running(st: dict | None) -> None:
     ours = _instance(st) == st["instance"] or _is_ui_process(st["pid"])
     if not ours:
         return
-    procs.stop(st["pid"], tree=False)
+    procs.stop(st["pid"])  # the tree: in a Windows venv python.exe is a stub and the server its child
     deadline = time.monotonic() + 5
     while _alive(st["pid"]) and time.monotonic() < deadline:
         time.sleep(0.05)

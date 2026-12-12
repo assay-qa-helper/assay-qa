@@ -43,6 +43,7 @@ def test_alive_windows_uses_exit_code(windows):
 def test_stop_windows_runs_taskkill_tree(windows):
     calls = []
     windows.setattr(procs, "_run", lambda argv, **k: calls.append(argv) or "")
+    windows.setattr(procs, "_win_exit_code", lambda pid: 0)  # closes when asked
     procs.stop(42)
     procs.stop(42, force=True)
     procs.stop(42, tree=False)
@@ -94,7 +95,7 @@ def test_command_of_failure_is_empty(windows):
 
 
 def test_detached_windows_flags(windows):
-    assert procs.detached() == {"creationflags": 0x200 | 0x8}
+    assert procs.detached() == {"creationflags": 0x08000000 | 0x200}
 
 
 def test_detached_posix():

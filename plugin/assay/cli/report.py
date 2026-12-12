@@ -1,3 +1,4 @@
+import os
 import subprocess
 import sys
 
@@ -6,13 +7,20 @@ from assay.cli import arg, command
 from assay.cli._common import backend
 
 
+def _open(path) -> None:
+    """Open a file with the system's default program."""
+    if sys.platform == "win32":
+        os.startfile(str(path))  # noqa: S606 - Windows' own "open"
+        return
+    subprocess.run(["open" if sys.platform == "darwin" else "xdg-open", str(path)], check=False)
+
+
 def _cmd(scope):
     def handler(args):
         svc = backend()
         out = report.build(svc, scope, args.key)
         if args.open:
-            opener = "open" if sys.platform == "darwin" else "xdg-open"
-            subprocess.run([opener, str(out)], check=False)
+            _open(out)
         html = out.read_text(encoding="utf-8")
         return {"path": str(out), "tests": html.count('<details class="test"')}
     return handler

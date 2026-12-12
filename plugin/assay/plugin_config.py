@@ -449,11 +449,21 @@ def setup_log() -> Path:
     return paths.home() / "logs" / "setup.log"
 
 
+def _setup_shell() -> str:
+    """A POSIX shell for bin/assay-setup: on Windows Git's bash or sh, never System32\\bash.exe (that one starts WSL,
+    a different system)."""
+    for name in ("bash", "sh"):
+        found = shutil.which(name)
+        if found and "system32" not in found.lower().replace("/", "\\"):
+            return found
+    return "/bin/sh"
+
+
 def _spawn_setup(log: Path) -> None:
     with open(log, "ab") as out:
-        shell = shutil.which("bash") or shutil.which("sh") or "/bin/sh"  # Git Bash's on Windows
-        subprocess.Popen([shell, str(PLUGIN_ROOT / "bin" / "assay-setup")], stdout=out, stderr=out,
-                         stdin=subprocess.DEVNULL, env=dict(os.environ), **procs.detached())
+        subprocess.Popen([_setup_shell(), str(PLUGIN_ROOT / "bin" / "assay-setup")], stdout=out, stderr=out,
+                         stdin=subprocess.DEVNULL, env=dict(os.environ, CLAUDE_PLUGIN_ROOT=str(PLUGIN_ROOT)),
+                         **procs.detached())
 
 
 def start_bootstrap() -> str:

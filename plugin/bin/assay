@@ -31,4 +31,6 @@ if [ -z "$PY" ]; then
   echo '{"ok": false, "error": {"code": "unavailable", "message": "no Python found; run /assay:setup"}}'
   exit 1
 fi
-PYTHONPATH="$ROOT_FOR_PY${PYTHONPATH:+$SEP$PYTHONPATH}" exec "$PY" -m assay "$@"
+# UTF-8 for stdin/stdout everywhere (Windows pipes default to the ANSI code page; hook payloads and JSON output are
+# UTF-8).
+PYTHONUTF8=1 PYTHONPATH="$ROOT_FOR_PY${PYTHONPATH:+$SEP$PYTHONPATH}" exec "$PY" -m assay "$@"

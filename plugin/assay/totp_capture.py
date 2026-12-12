@@ -13,7 +13,7 @@ import subprocess
 import tempfile
 import urllib.parse
 
-from assay import paths, secrets, totp
+from assay import paths, procs, secrets, totp
 from assay.errors import Invalid
 
 DRIVER = "playwright-cli"
@@ -78,8 +78,11 @@ def _page_text(session: str) -> str:
     os.close(fd)
     os.chmod(name, 0o600)
     try:
+        cmd = procs.cli(DRIVER)
+        if cmd is None:
+            raise Invalid(f"{DRIVER} is not installed or not on PATH")
         try:
-            proc = subprocess.run([DRIVER, f"-s={session}", "eval", PAGE_JS, "--filename", name],
+            proc = subprocess.run([*cmd, f"-s={session}", "eval", PAGE_JS, "--filename", name],
                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=TIMEOUT)
         except FileNotFoundError:
             raise Invalid(f"{DRIVER} is not installed or not on PATH") from None

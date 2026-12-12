@@ -14,7 +14,8 @@ IS_WINDOWS = os.name == "nt"
 _STILL_ACTIVE = 259
 _PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 _CREATE_NEW_PROCESS_GROUP = 0x200
-_DETACHED_PROCESS = 0x8
+_CREATE_NO_WINDOW = 0x08000000
+GRACE = 3.0  # seconds a Windows process gets to close itself before taskkill /F
 
 
 def _run(argv: list[str], timeout: float = 15) -> str:
@@ -75,11 +76,29 @@ def command_of(pid: int) -> str:
     return out.strip()
 
 
+def _wait_gone(pid: int, seconds: float) -> bool:
+    import time
+
+    deadline = time.monotonic() + seconds
+    while alive(pid):
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.1)
+    return True
+
+
 def stop(pid: int, *, tree: bool = True, force: bool = False) -> None:
-    """Stop a process (with its group or tree by default); a process that is already gone is not an error."""
+    """Stop a process (with its group or tree by default); a process that is already gone is not an error. On Windows
+    a plain taskkill only asks windows to close (a console or background process has none), so after GRACE seconds
+    it is ended with /F."""
     try:
         if IS_WINDOWS:
-            _run(["taskkill", *(["/T"] if tree else []), *(["/F"] if force else []), "/PID", str(int(pid))])
+            t = ["/T"] if tree else []
+            if not force:
+                _run(["taskkill", *t, "/PID", str(int(pid))])
+                if _wait_gone(int(pid), GRACE):
+                    return
+            _run(["taskkill", *t, "/F", "/PID", str(int(pid))])
             return
         sig = signal.SIGKILL if force else signal.SIGTERM
         if tree:
@@ -96,6 +115,8 @@ def interrupt(pid: int) -> None:
     try:
         if IS_WINDOWS:
             _run(["taskkill", "/PID", str(int(pid))])
+            if not _wait_gone(int(pid), GRACE):
+                _run(["taskkill", "/F", "/PID", str(int(pid))])
         else:
             os.kill(int(pid), signal.SIGINT)
     except (OSError, subprocess.SubprocessError, ValueError):
@@ -134,7 +155,8 @@ def cli(name: str) -> list[str] | None:
 
 
 def detached() -> dict:
-    """Popen keyword arguments for a background process that owns its own group and outlives us."""
+    """Popen keyword arguments for a background process that owns its own group and outlives us. On Windows its console
+    is hidden (CREATE_NO_WINDOW), and console programs it starts share it instead of each opening a window."""
     if IS_WINDOWS:
-        return {"creationflags": _CREATE_NEW_PROCESS_GROUP | _DETACHED_PROCESS}
+        return {"creationflags": _CREATE_NO_WINDOW | _CREATE_NEW_PROCESS_GROUP}
     return {"start_new_session": True}
