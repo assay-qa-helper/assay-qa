@@ -48,7 +48,9 @@ def _server(category: str, tool: str, raw: dict) -> dict:
         raise Invalid(f"{where}: write_tools must be mapped tools")
     other_write = _names(raw.get("other_write_tools"), where, "other_write_tools")
     read_tools = _names(raw.get("read_tools"), where, "read_tools")
-    overlap = set(read_tools) & (set(write_tools) | set(other_write) | set(tools.values()))
+    # list_projects is the contract's one read operation: its tool may (and should) be a read tool, as in save_custom.
+    mapped_writes = {t for op, t in tools.items() if op != "list_projects"}
+    overlap = set(read_tools) & (set(write_tools) | set(other_write) | mapped_writes)
     if overlap:
         raise Invalid(f"{where}: read_tools overlap write or mapped tools: {sorted(overlap)}")
     capabilities = {op: ({"unverified": True} if op in unverified else {}) for op in tools}
@@ -149,18 +151,23 @@ _RULES: dict[str, tuple[set, set, set, set]] = {
     "mark_obsolete": ({"obsolete", "archive", "deprecate", "retire"}, set(), {"project", "set", "plan"}, set()),
     "create_set": (_CREATE, {"set", "suite", "collection"}, _DIRECTION | {"step", "run", "plan", "execution"}, set()),
     "create_plan": (_CREATE, {"plan"}, _DIRECTION | {"step", "run", "set"}, set()),
-    "create_execution": (_CREATE | {"start"}, {"execution", "run", "cycle"}, _DIRECTION | {"result", "results"},
-                         set()),
-    "report_results": ({"report", "submit", "record", "post", "update"}, {"result", "results", "run"},
-                       {"file", "import", "upload", "create", "add", "list", "get"}, set()),
+    # mutate_run (create or update by an action argument) is how some servers start a run
+    "create_execution": (_CREATE | {"start", "mutate"}, {"execution", "run", "cycle"},
+                         _DIRECTION | {"result", "results"}, set()),
+    "report_results": ({"report", "submit", "record", "post", "update", "add"}, {"result", "results"},
+                       {"file", "import", "upload", "create", "list", "get", "attachment", "attachments"}, set()),
     "link_requirement": ({"link", "add", "associate"}, {"requirement", "requirements", "coverage"}, {"get", "list"},
                          set()),
-    "list_projects": ({"list", "get", "search", "find"}, {"project", "projects"}, {"create", "update"}, set()),
+    "list_projects": ({"list", "get", "search", "find", "query", "fetch"}, {"project", "projects"},
+                      {"create", "update"}, set()),
 }
+# Assay's results files name tests by case/test id: among result tools, one keyed by case wins (add_results_for_cases
+# over add_results, which takes the run's own test ids).
+_PREFER = {"report_results": _ANY_TEST}
 _PATH_WORDS = ("path", "file", "filename")
 _EXACT_PATH_KEYS = {"path", "file_path", "filepath"}
 _EVIDENCE_OPS = ("upload_results_file", "attach_evidence")
-_READ_VERBS = {"get", "list", "search", "find", "read"}
+_READ_VERBS = {"get", "list", "search", "find", "read", "query", "fetch"}
 # a name that starts like a read but also names a change (get_or_create_test) stays gated
 _WRITE_WORDS = {"create", "add", "update", "delete", "remove", "set", "import", "upload", "edit", "modify", "move",
                 "execute", "post", "submit", "attach", "link", "assign", "mark", "archive", "publish", "send",
@@ -200,7 +207,8 @@ def map_other(category: str, server_name: str, tool_names: list[str], schemas: d
 
     Capabilities come only from what mapped; a file-upload operation maps only when the tool's argument schema
     (if known) takes a path, and is `unverified` when no schema is known. read_tools is deliberately narrow: only
-    names that plainly read (get_, list_, search_, find_, read_); every other tool stays gated as a write."""
+    names that plainly read (get_, list_, search_, find_, read_, query_, fetch_); every other tool stays gated as a
+    write. The proposal is a starting point: setup shows it with the schemas and saves what the user approves."""
     _category(category)
     names = sorted({_bare(str(n)) for n in tool_names if str(n).strip()})
     schemas = {_bare(k): v for k, v in (schemas or {}).items()}
@@ -220,7 +228,8 @@ def map_other(category: str, server_name: str, tool_names: list[str], schemas: d
                     usable.append(n)
             candidates = usable
         if candidates:
-            pick = min(candidates, key=lambda n: (len(_tokens(n)), n))
+            prefer = _PREFER.get(op, set())
+            pick = min(candidates, key=lambda n: (not set(_tokens(n)) & prefer, len(_tokens(n)), n))
             mapping[op] = pick
             used.add(pick)
     order = {op: i for i, op in enumerate(CONTRACTS[category])}
@@ -279,7 +288,8 @@ def save_custom(category: str, tool: str, server_name: str, mapping: dict, read_
     reads = sorted({_bare(r) for r in read_tools or ()})
     bad = [r for r in reads if not _is_read_name(r)]
     if bad:
-        raise Invalid(f"not plainly read tools (get_, list_, search_, find_, read_), they stay gated: {bad}")
+        raise Invalid(f"not plainly read tools (get_, list_, search_, find_, read_, query_, fetch_), they stay gated: "
+                      f"{bad}")
     clash = [r for r in reads if any(t == r and op != "list_projects" for op, t in mapped.items())]
     if clash:
         raise Invalid(f"read_tools overlap mapped operations: {clash}")
@@ -330,14 +340,21 @@ def gate_servers(server: str) -> tuple[list[tuple[str, list[str]]], bool]:
     name (the server part is the name, or ends with `_<name>`). A custom entry is matched by its name first and
     parsed second: a malformed value counts as matched with no reads, and its read_tools keep only plainly-read names
     (`_is_read_name`, the save-custom rule). When nothing matched, a catalog tool whose name the server part merely
-    contains gives one match with no reads. Raises when the catalog cannot be read."""
+    contains gives one match with no reads. Raises when the catalog cannot be read.
+
+    A custom entry saved under exactly this server's name is the mapping the user approved for it at setup: it
+    replaces catalog matches of level `known` (unverified, often empty maps). A `recommended` catalog match always
+    stays, so a custom entry can never widen a verified server's reads."""
     snorm = _gate_norm(server)
     matched: list[tuple[str, list[str]]] = []
+    known_ids: set[str] = set()
     broad: list[str] = []
     for tool, spec in tools("test_management").items():
         tool_hints = {_gate_norm(tool), _gate_norm(tool).split("-")[0].split("_")[0]}
         tool_hit = any(h and len(h) >= 4 and h in snorm for h in tool_hints)
         for s in spec["servers"]:
+            if s["level"] == "known":
+                known_ids.add(s["id"])
             if any(h and h in snorm for h in (_gate_norm(r) for r in s["recognise"])):
                 matched.append((s["id"], list(s["read_tools"])))
             elif tool_hit:
@@ -350,6 +367,8 @@ def gate_servers(server: str) -> tuple[list[tuple[str, list[str]]], bool]:
                         matched.append((s["id"], list(s["read_tools"])))
     except Exception:
         pass  # name matching above still applies
+    catalog_matches = len(matched)
+    exact_custom = False
     custom_failed = False
     try:
         entries = list(custom("test_management").items())
@@ -370,7 +389,12 @@ def gate_servers(server: str) -> tuple[list[tuple[str, list[str]]], bool]:
             reads = [_bare(r) for r in listed if _is_read_name(r)]
         except Exception:  # matched by name, unreadable value: a test-management server with no known reads
             reads, custom_failed = [], True
+            matched.append((str(name), reads))
+            continue
+        exact_custom = exact_custom or snorm == n
         matched.append((str(name), reads))
+    if exact_custom:
+        matched = [m for i, m in enumerate(matched) if i >= catalog_matches or m[0] not in known_ids]
     if not matched and broad:
         matched = [(broad[0], [])]  # recognised only by name: nothing is known to be a read
     return matched, custom_failed

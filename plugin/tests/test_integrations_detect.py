@@ -97,8 +97,8 @@ def test_map_other_read_tools_are_conservative():
     names = ["get_test", "list_projects", "search_tests", "find_plan", "read_run", "get_or_create_test",
              "fetch_test", "describe_test", "create_test", "delete_test", "run_query", "get_and_update_test"]
     out = integrations.map_other("test_management", "s", names)
-    assert out["read_tools"] == ["find_plan", "get_test", "list_projects", "read_run", "search_tests"]
-    assert "get_or_create_test" not in out["read_tools"] and "fetch_test" not in out["read_tools"]
+    assert out["read_tools"] == ["fetch_test", "find_plan", "get_test", "list_projects", "read_run", "search_tests"]
+    assert "get_or_create_test" not in out["read_tools"]
 
 
 def test_custom_mapping_saved_locally_only(run_cli):
@@ -158,3 +158,22 @@ def test_cli_commands(run_cli, monkeypatch, tmp_path):
     run_cli("integrations", "save-custom", "--category", "test_management", "--tool", "testrail", "--server", "acme-tcm",
             "--mapping", json.dumps(out["mapping"]), "--read-tools", json.dumps(out["read_tools"]))
     assert config.load()["integrations"]["custom"]["test_management"]["acme-tcm"]["read_tools"] == ["get_test_case"]
+
+
+def test_map_other_proposes_a_usable_mapping_for_a_testrail_style_server():
+    """Tool names of @uarlouski/testrail-mcp-server v3.4.0 (frozen fixture): runs are `mutate_run`, results go by case
+    id, projects are `query_*`. The proposal covers tests, executions, results, evidence and the project check."""
+    from pathlib import Path
+
+    names = (Path(__file__).parent / "fixtures" / "testrail_mcp_server_tools.txt").read_text().split()
+    schemas = {"add_attachment": {"properties": {"entity_type": {}, "entity_id": {}, "file_path": {}}}}
+    out = integrations.map_other("test_management", "testrail-mcp-server", names, schemas)
+    m = out["mapping"]
+    assert m["create_test"] == "add_case" and m["update_test"] == "update_case"
+    assert m["create_execution"] == "mutate_run"
+    assert m["report_results"] == "add_results_for_cases"  # keyed by case, not the run's test ids
+    assert m["attach_evidence"] == "add_attachment" and not out["capabilities"]["attach_evidence"]
+    assert m["list_projects"] == "query_project"
+    assert {"query_project", "get_statuses", "get_case"} <= set(out["read_tools"])
+    assert not {"mutate_run", "add_case", "update_case", "add_attachment"} & set(out["read_tools"])
+    assert out["report"] == "tests ✓ sets ✗ plans ✗ executions ✓ evidence ✓"

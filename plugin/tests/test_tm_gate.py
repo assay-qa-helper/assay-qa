@@ -99,6 +99,19 @@ def test_every_frozen_xray_tool_is_a_read_or_gated():
         assert allowed == (n in reads), n
 
 
+def test_every_frozen_testrail_tool_is_a_read_or_gated():
+    """The server name the setup step tells users to register: reads pass, everything else needs the operation."""
+    names = (FROZEN.parent / "testrail_mcp_server_tools.txt").read_text().split()
+    reads = set(next(s for s in integrations.servers("test_management", "testrail")
+                     if s["id"] == "uarlouski-testrail-mcp-server")["read_tools"])
+    assert {"query_project", "get_statuses"} <= reads
+    for n in names:
+        allowed = decide(call(f"mcp__testrail-mcp-server__{n}")).allow
+        assert allowed == (n in reads), n
+    assert not decide(call("mcp__testrail-mcp-server__add_case")).allow
+    assert not decide(call("mcp__testrail-mcp-server__add_attachment")).allow
+
+
 def test_unmapped_and_other_write_tools_are_gated():
     # not in any map, and a tool nobody has heard of: a tool is a read only when the allow-list says so
     for n in ("brand_new_tool", "set_preferences", "export_cucumber_features", "get_something_unlisted"):
@@ -192,6 +205,28 @@ def test_custom_entry_cannot_open_a_catalog_servers_writes(monkeypatch):
     assert decide(call(XRAY_READ)).allow  # both list it
     monkeypatch.setattr(integrations, "custom", lambda cat: {"xray": {"read_tools": []}})
     assert not decide(call(XRAY_READ)).allow  # matched servers disagree: not a read (fail closed)
+    # even under the server's exact name, a recommended (verified) catalog entry keeps its say
+    monkeypatch.setattr(integrations, "custom", lambda cat: {"plugin_xray-cloud_xray": {"read_tools": []}})
+    assert not decide(call(XRAY_READ)).allow
+
+
+def test_mapping_approved_for_a_known_server_replaces_its_empty_catalog_entry(monkeypatch):
+    """`pestrail` is in the catalog as `known` with no read list, so every tool is gated. The mapping the user approved
+    at setup, saved under that server's exact name, is what the gate uses then: its reads pass, writes stay gated."""
+    monkeypatch.setattr(integrations, "custom", lambda cat: {})
+    assert not decide(call("mcp__pestrail__get_case")).allow
+    monkeypatch.setattr(integrations, "custom", lambda cat: {
+        "pestrail": {"tool": "testrail", "tools": {"create_test": "add_case"}, "read_tools": ["get_case", "add_case"]}})
+    assert decide(call("mcp__pestrail__get_case")).allow
+    assert decide(call("mcp__pestrail__query_project", **{})).allow is False  # not on the approved list
+    assert not decide(call("mcp__pestrail__add_case")).allow  # a write name never becomes a read
+    operation.open("publish")
+    assert decide(call("mcp__pestrail__add_case")).allow
+
+
+def test_malformed_entry_for_a_known_server_does_not_replace_it(monkeypatch):
+    monkeypatch.setattr(integrations, "custom", lambda cat: {"pestrail": "oops"})
+    assert not decide(call("mcp__pestrail__get_case")).allow
 
 
 def test_far_future_or_forged_expiry_is_closed():

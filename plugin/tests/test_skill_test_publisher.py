@@ -62,7 +62,8 @@ def test_never_read_rule_is_scoped_to_files_with_evidence_bytes():
     assert "Never read a file that embeds evidence bytes (the Xray JSON file, the attachments in the Allure" in flat
     assert "Never read the file," not in flat
     assert "The TestRail results file holds only statuses, comments and attachment paths: read it" in flat
-    assert "per-test result calls" in " ".join(_ref("testrail.md").split())
+    ref = " ".join(_ref("testrail.md").split())
+    assert "This file holds no evidence bytes, so read it" in ref and "add_results_for_cases" in ref
 
 
 def test_possible_duplicate_is_the_users_choice():
@@ -142,9 +143,18 @@ def test_xray_reference_names_tools_and_shapes():
 
 
 def test_other_references_state_known_servers_and_unconfirmed_upload():
-    for name in ("testrail.md", "allure-testops.md"):
-        ref = _ref(name)
-        assert "known" in ref and "to be confirmed at setup" in ref
+    ref = _ref("allure-testops.md")
+    assert "known" in ref and "to be confirmed at setup" in ref
+
+
+def test_testrail_reference_uses_the_verified_server():
+    """TestRail's recommended server is verified: evidence by file path on the result, story key in refs, statuses
+    by id from get_statuses, no plan or set tools."""
+    ref = " ".join(_ref("testrail.md").split())
+    for phrase in ("@uarlouski/testrail-mcp-server", "add_case", "update_case", "mutate_run", "get_statuses",
+                   'add_attachment {entity_type: "result"', "file_path", "`refs`", "Sets and plans: not available",
+                   "assay tm link --tool testrail", "Never read or encode the evidence file"):
+        assert phrase in ref, phrase
 
 
 def test_orchestrator_routes_publish():

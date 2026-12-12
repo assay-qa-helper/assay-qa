@@ -60,6 +60,34 @@ def test_xray_plugin_tools_are_all_classified():
     assert "set_preferences" in other and "set_preferences" not in read
 
 
+def test_testrail_server_tools_are_all_classified():
+    """Frozen from @uarlouski/testrail-mcp-server v3.4.0: every tool is a read, a write or another write."""
+    frozen = (Path(__file__).parent / "fixtures" / "testrail_mcp_server_tools.txt").read_text().split()
+    (s,) = [s for s in integrations.servers("test_management", "testrail") if s["level"] == "recommended"]
+    assert s["id"] == "uarlouski-testrail-mcp-server"
+    read, write, other = set(s["read_tools"]), set(s["write_tools"]), set(s["other_write_tools"])
+    assert not (read & write) and not (read & other) and not (write & other)
+    assert read | write | other == set(frozen)
+    assert set(s["tools"].values()) <= set(frozen)
+    # evidence goes by file path; the story link and steps are case fields
+    assert s["tools"]["attach_evidence"] == "add_attachment" and not s["capabilities"]["attach_evidence"]
+    assert s["tools"]["link_requirement"] == "update_case"
+    assert s["tools"]["list_projects"] == "query_project" and "query_project" in read
+    assert "upload_results_file" not in s["tools"] and "create_plan" not in s["tools"]
+    # downloads and output files are not pure reads
+    assert {"get_cases", "query_attachment"} <= other
+
+
+def test_list_projects_may_map_to_a_read_tool_but_writes_may_not(monkeypatch):
+    base = {"id": "x", "level": "known", "recognise": ["x"], "install": "x"}
+    ok = integrations._server("test_management", "testrail",
+                              {**base, "tools": {"list_projects": "get_projects"}, "read_tools": ["get_projects"]})
+    assert ok["read_tools"] == ["get_projects"]
+    with pytest.raises(Invalid):
+        integrations._server("test_management", "testrail",
+                             {**base, "tools": {"create_test": "get_projects"}, "read_tools": ["get_projects"]})
+
+
 def test_read_tools_are_an_allow_list(monkeypatch):
     """The rule the publish gate runs (gate_servers + is_read_tool): a read only when the allow-list says so."""
     monkeypatch.setattr(integrations, "custom", lambda cat: {})

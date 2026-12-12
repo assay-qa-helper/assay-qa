@@ -30,9 +30,10 @@ for how publishing works.
   plans and executions, and uploads an execution's results file by path. It has no link tool, so a test is linked to
   its Jira story through the tracker's MCP (an issue link of type "Tests"). Other Xray servers (c4m3lblue-star/xray-mcp,
   @triparc/xray-mcp, the hosted Xray server) are known, to confirm.
-- **TestRail:** the official TestRail MCP server (closed beta), @uarlouski/testrail-mcp-server, pestrail and the hosted
-  TestRail server are known, to confirm. Upload by file path is confirmed at setup; until then publishing sends
-  statuses only.
+- **TestRail:** the recommended server is @uarlouski/testrail-mcp-server. It creates and updates cases with their
+  steps, puts the story key into References, creates runs, records results and attaches evidence to each result by file
+  path. It has no tools for test plans, so sets and plans are not published to TestRail. The official TestRail MCP
+  server (closed beta), pestrail and the hosted TestRail server are known, to confirm.
 - **Allure TestOps:** the built-in MCP of TestOps (release 26.1.1 or later, public beta), lucius-mcp and
   mshegolev/allure-testops-mcp are known, to confirm. Upload by file path is confirmed at setup; until then
   publishing sends statuses only.
