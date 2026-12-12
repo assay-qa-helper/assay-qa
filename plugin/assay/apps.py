@@ -10,7 +10,7 @@ DEFAULT_APP = "web"
 NAME_RE = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
 KINDS = ("web", "desktop")
 DRIVERS = {"web": ("mcp", "cli"),
-           "desktop": ("cdp", "peekaboo")}  # cdp: Electron/WebView2 apps; peekaboo: native macOS apps
+           "desktop": ("cdp", "peekaboo", "flaui")}  # cdp: Electron/WebView2; peekaboo: macOS; flaui: Windows
 
 
 def validate_app(name: str, entry: dict) -> dict:

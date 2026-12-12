@@ -171,6 +171,10 @@ def abort(args):
 
 
 def _driver_available(driver):
+    if driver == "flaui":
+        from assay import winui
+
+        return winui.available()
     if driver == "peekaboo":
         from assay import peekaboo
 
@@ -278,7 +282,7 @@ def check(args):
 
         out["browser_driver"] = apps.effective_driver(cfg, settings, apps.default_app(settings))
         out["apps"] = []
-        peekaboo_checked = False
+        peekaboo_checked = flaui_checked = False
         for name, entry in apps.apps_of(settings).items():
             driver = apps.effective_driver(cfg, settings, name)
             out["apps"].append({"name": name, "kind": entry["kind"], "driver": driver,
@@ -299,6 +303,13 @@ def check(args):
                     hints.append(f"the MCP server {server} runs Peekaboo: add it again named peekaboo (claude mcp "
                                  f"remove {server}; claude mcp add peekaboo -- peekaboo mcp), so Assay's gates "
                                  "recognise its tools")
+            if driver == "flaui" and not flaui_checked:
+                from assay import winui
+
+                flaui_checked = True
+                hint = winui.setup_hint(name)
+                if hint:
+                    hints.append(hint)
             for env_name, machine in out["apps"][-1]["machines"].items():
                 if machine != "local" and driver == "mcp":
                     hints.append(f"app {name} on {env_name} runs on {machine}: that needs the Playwright CLI driver "
