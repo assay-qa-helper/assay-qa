@@ -257,6 +257,39 @@ def write_testrail(items, out: Path, limit_bytes: int, statuses: dict | None = N
     return {"path": str(out), "left_out": left_out, "items": len(sendable), "not_sent": not_sent}
 
 
+GENERIC_REQUIRED = ("pass", "fail", "blocked")  # equals settings.OTHER_TOOL_STATUSES
+
+
+def write_generic(items, out: Path, limit_bytes: int, statuses: dict, *, tool: str) -> dict:
+    """Results for a test-management tool outside the catalog: one entry per test with its tool key, the tool's
+    status name, the comment and the evidence as file paths (no bytes, so the publisher may read this file and report
+    per test with the server's mapped tools). `statuses` names pass, fail and blocked; data_issue falls back to
+    blocked's name, and without not_run not-run tests are not sent. The limit applies to the evidence bytes."""
+    missing = [k for k in GENERIC_REQUIRED if not (statuses or {}).get(k)]
+    if missing:
+        raise Invalid(f"{tool} needs its result status names: set test_management.statuses."
+                      f"{', test_management.statuses.'.join(missing)}")
+    names = {**statuses, "data_issue": statuses.get("data_issue") or statuses["blocked"]}
+    out = Path(out)
+    sendable, not_sent = [], []
+    for i in items:
+        if not i.tool_key:
+            not_sent.append({"assay_key": i.test_key, "reason": "test not published"})
+        elif i.verdict not in names or not names[i.verdict]:
+            not_sent.append({"assay_key": i.test_key, "reason": "not run"})
+        else:
+            sendable.append(i)
+    left_out = _fit(sendable, limit_bytes, lambda: _attachment_bytes(sendable))
+    doc = {"execution": items[0].execution_key if items else None, "tool": tool,
+           "items": [{"assay_key": i.test_key, "version": i.version, "tool_key": i.tool_key, "verdict": i.verdict,
+                      "status": names[i.verdict], "comment": _comment(i),
+                      "evidence": [str(e.path.resolve()) for e in _kept(i)]} for i in sendable],
+           "not_sent": not_sent}
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(doc, indent=2, ensure_ascii=False), encoding="utf-8")
+    return {"path": str(out), "left_out": left_out, "items": len(sendable), "not_sent": not_sent}
+
+
 _ALLURE_FILE = re.compile(r"^[^/]*-(result\.json|container\.json|attachment(\.[A-Za-z0-9]+)?)$")
 
 

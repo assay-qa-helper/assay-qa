@@ -115,8 +115,9 @@ def test_custom_mapping_saved_locally_only(run_cli):
         integrations.save_custom("test_management", "testrail", "s", {"not_an_operation": "x"})
     with pytest.raises(Invalid):
         integrations.save_custom("test_management", "testrail", "s", {"create_test": "create_test_case"}, ["create_test_case"])
-    for tool in ("acme", "xray", "jira"):  # the tool is one of the catalog's test_management tool keys
-        with pytest.raises(Invalid, match="xray-cloud"):
+    # the tool is a catalog key or a tool outside the catalog; a near-miss of a catalog key and a tracker are refused
+    for tool, says in (("xray", "xray-cloud"), ("jira", "tracker"), ("Acme", "lowercase")):
+        with pytest.raises(Invalid, match=says):
             integrations.save_custom("test_management", tool, "s", {"create_test": "create_test_case"})
     assert "s" not in config.load()["integrations"]["custom"]["test_management"]
     assert integrations.detect("test_management") == []  # saved but not configured in Claude Code: not detected

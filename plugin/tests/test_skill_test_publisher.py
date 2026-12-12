@@ -161,3 +161,23 @@ def test_orchestrator_routes_publish():
     text = (PLUGIN / "skills" / "orchestrator" / "SKILL.md").read_text(encoding="utf-8")
     assert "assay:test-publisher" in text
     assert re.search(r"publish[^|\n]*(Xray|TestRail|Allure)", text, re.I)
+
+
+def test_publisher_generic_flow():
+    flat = " ".join(_skill().split())
+    for phrase in ("references/other.md", "`assay tm results --execution <KEY> --format generic --out <file>`",
+                   "one status per test with the mapped `report_results` tool",
+                   "`assay tm link --tool <the project's test_management.tool>`",
+                   "sets and plans only when the mapping has their operations"):
+        assert phrase in flat, phrase
+    assert (Path(__file__).resolve().parent.parent / "skills" / "test-publisher" / "references" / "other.md").is_file()
+
+
+def test_publisher_generic_evidence_only_by_verified_path():
+    """Review Focus 5: evidence goes through the mapped attach_evidence only when that operation is verified (it takes
+    a file path); otherwise the preview says statuses only."""
+    ref = " ".join(_ref("other.md").split())
+    for phrase in ("only when that operation is verified", "`statuses only: this server cannot upload files`",
+                   "pass the path", "This file holds no evidence bytes, so read it"):
+        assert phrase in ref, phrase
+    assert "base64" not in ref.lower().replace("never base64", "")

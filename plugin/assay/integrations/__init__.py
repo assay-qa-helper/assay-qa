@@ -5,6 +5,7 @@ map is not available through it."""
 from __future__ import annotations
 
 import copy
+import json
 import re
 from functools import lru_cache
 from pathlib import Path
@@ -145,6 +146,33 @@ def _category(category: str) -> dict:
 
 def tools(category: str) -> dict[str, dict]:
     return copy.deepcopy(_category(category))
+
+
+_TOOL_NAME = re.compile(r"^[a-z][a-z0-9-]{1,39}$")
+
+
+def is_catalog_tool(name) -> bool:
+    """A test-management tool Assay lists in its catalog (xray-cloud, testrail, allure-testops)."""
+    return isinstance(name, str) and name in _category("test_management")
+
+
+def check_tool_name(name) -> str:
+    """A test-management tool's name: a catalog key, or a tool outside the catalog that the user named at setup
+    (`qase`, `zephyr`: lowercase, 2-40 characters, letters, digits and dashes). A name that looks like a catalog tool
+    (`xray`, `testrail-cloud`) is refused with the key to use, and a tracker's name is refused: a typo must not start a
+    second, silent set of links."""
+    if is_catalog_tool(name):
+        return name
+    if not isinstance(name, str) or not _TOOL_NAME.match(name):
+        raise Invalid(f"a test-management tool name is lowercase letters, digits and dashes (2-40, starting with a "
+                      f"letter), not '{name}'")
+    if name in _category("trackers"):
+        raise Invalid(f"'{name}' is a tracker, not a test-management tool")
+    for key in _category("test_management"):
+        stem = key.split("-")[0]
+        if stem in name:
+            raise Invalid(f"'{name}' looks like {key}: use the tool name '{key}'")
+    return name
 
 
 def servers(category: str, tool: str) -> list[dict]:
@@ -481,8 +509,10 @@ def save_custom(category: str, tool: str, server_name: str, mapping: dict, read_
     known = list(_category(category))
     if not tool or not server_name:
         raise Invalid("a custom integration needs a tool name and a server name")
-    if tool not in known:
+    if tracker and tool not in known:
         raise Invalid(f"a custom {category} server is for one of the tools {known}, not '{tool}'")
+    if not tracker:
+        check_tool_name(tool)  # a catalog tool, or a tool outside the catalog named at setup
     if tracker and tool not in mapped_tracker_types():
         # the gate reads custom maps only for these types: any other entry would be saved and silently ignored
         raise Invalid(f"a custom tracker mapping is only for trackers with a catalog map "
@@ -579,8 +609,11 @@ def detect(category: str) -> list[dict]:
         if server_name in names:
             caps = {op: ({"unverified": True} if op in entry.get("unverified", ()) else {})
                     for op in entry.get("tools", {})}
+            # the approved mapping itself: a custom server has no reference doc, so the publisher reads its tool names
+            # (and the reads) here
             out.append({"tool": entry.get("tool"), "server_id": server_name, "level": "custom", "server": server_name,
-                        "capabilities": caps, "report": report(caps)})
+                        "capabilities": caps, "report": report(caps), "tools": dict(entry.get("tools") or {}),
+                        "read_tools": list(entry.get("read_tools") or [])})
     if category == "trackers":
         for found in out:
             label = (_category("trackers").get(found["tool"]) or {}).get("label") or found["tool"]
@@ -624,6 +657,8 @@ def gate_servers(server: str) -> tuple[list[tuple[str, list[str]]], bool]:
                 broad.append(s["id"])
     try:
         for found in detect("test_management"):  # a configured server named something else
+            if found.get("level") == "custom":
+                continue  # custom entries are matched by name below (their tool may be outside the catalog)
             if _gate_norm(found["server"]) == snorm:
                 for s in servers("test_management", found["tool"]):
                     if s["id"] == found["server_id"]:
@@ -660,7 +695,54 @@ def gate_servers(server: str) -> tuple[list[tuple[str, list[str]]], bool]:
         matched = [m for i, m in enumerate(matched) if i >= catalog_matches or m[0] not in known_ids]
     if not matched and broad:
         matched = [(broad[0], [])]  # recognised only by name: nothing is known to be a read
+    if not matched:  # a project's server this machine has no mapping for (a teammate's machine): all tools gated
+        try:
+            for name in remembered_tm_servers():
+                n = _gate_norm(name)
+                if n and (snorm == n or snorm.endswith("_" + n)):
+                    matched = [(name, [])]
+                    break
+        except Exception:
+            custom_failed = True
     return matched, custom_failed
+
+
+def _tm_servers_file():
+    from assay import paths
+
+    return paths.home() / "state" / "tm-servers.json"
+
+
+def remembered_tm_servers() -> list:
+    """The test-management servers this machine has seen in a project's settings (session start, setup check,
+    `assay project set`). The publish gate treats each as a test-management server, all tools gated until a mapping
+    exists here. Raises when the file is unreadable (the gate then fails closed)."""
+    f = _tm_servers_file()
+    if not f.exists():
+        return []
+    data = json.loads(f.read_text(encoding="utf-8"))
+    return [str(s) for s in data.get("servers") or [] if isinstance(s, str) and s]
+
+
+def remember_tm_server(settings) -> None:
+    """Record the server a project's `test_management` setting names (see remembered_tm_servers). Never raises."""
+    try:
+        server = ((settings or {}).get("test_management") or {}).get("server")
+        if not isinstance(server, str) or not server.strip():
+            return
+        try:
+            known = remembered_tm_servers()
+        except Exception:
+            known = []
+        if server in known:
+            return
+        f = _tm_servers_file()
+        f.parent.mkdir(parents=True, exist_ok=True)
+        tmp = f.with_suffix(".tmp")
+        tmp.write_text(json.dumps({"servers": known + [server]}), encoding="utf-8")
+        tmp.replace(f)
+    except Exception:
+        return
 
 
 def is_read_tool(tool_name: str, matched: list[tuple[str, list[str]]]) -> bool:

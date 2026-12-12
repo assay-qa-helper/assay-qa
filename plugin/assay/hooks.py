@@ -914,6 +914,9 @@ def _status_line() -> str:
                 active.remember_settings(cfg["active_project"], settings)  # the gates read the tracker from it
             except Exception:  # noqa: BLE001  (never block the session over it)
                 pass
+            from assay import integrations
+
+            integrations.remember_tm_server(settings)  # the publish gate knows the project's server (never raises)
         db = "ok (" + _db_mode(cfg) + ")"
         upgrade = _upgrade_note(svc)
         if upgrade:

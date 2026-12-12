@@ -13,7 +13,7 @@ What Assay works with today, how it connects, and what is coming.
 | Code and pull requests | GitHub | Reads pull requests and diffs; posts the review comment, the questions comment and the "Assay verdict" check |
 | CI | GitHub Actions, on GitHub's hosted runners or your own self-hosted runners | The `assay-qa-helper/assay-qa/.github/actions/pr-check` action — see [PR check in CI](pr-check.md); self-hosted runners reach trackers and databases inside your network ([how](pr-check.md#self-hosted-runners)) |
 | Database | Built-in local PostgreSQL, or any PostgreSQL you run | `assay db use`; backups as `.assay` bundles — see [Your data](your-data.md) |
-| Test management | Xray Cloud, TestRail, Allure TestOps | Through the tool's MCP server, chosen at setup — see [Test management](#test-management) |
+| Test management | Xray Cloud, TestRail, Allure TestOps, or another tool with an MCP server | Through the tool's MCP server, chosen at setup — see [Test management](#test-management) |
 
 Tests, runs and evidence live in Assay's own database; bugs are filed in your tracker on your yes.
 
@@ -39,6 +39,11 @@ for how publishing works.
   publishing sends statuses only.
 - **Other server:** Assay reads its tool names and input schemas, shows the mapping and what it cannot do (for
   example "no file upload: results without evidence"), and saves it on this machine only after your yes.
+- **Another test-management tool** (Qase, TestLink and others with an MCP server): choose "Other" at setup and give
+  the tool a short name (`qase`). Setup maps its server as above and stores the tool's status names for passed,
+  failed and blocked (read from the server when it can list them, otherwise you say them). Publishing then works as
+  for the tools above: tests, story links, sets and plans as far as the server's tools allow, results one status per
+  test, and evidence by file path when the server's attach tool takes a path (otherwise statuses only).
 
 ## Coming next
 

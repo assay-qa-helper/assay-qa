@@ -153,12 +153,18 @@ settings already saved (see step 0).
    a tester with `assay config set agents.<agent>.model <model>`, which wins. `.effort` sets the
    thinking effort the same way, and the value `none` removes an override. If the account may not
    use a model, Claude Code or Assay falls back to an allowed one.
-13. **Test management (optional).** Assay publishes tests and results to Xray, TestRail or Allure TestOps only
-   through the tool's MCP server (Assay has no API client for them). Skip this when the project already has
+13. **Test management (optional).** Assay publishes tests and results to Xray, TestRail, Allure TestOps or another
+   test-management tool only through the tool's MCP server (Assay has no API client for them). Skip this when the project already has
    `test_management` (`assay setup check` shows it) and the user wants nothing changed.
    1. Ask: "Which test-management tool does your team use?" with the options Xray (Cloud) · TestRail · Allure
       TestOps · None · Other. **None**: stop here, nothing is saved. Xray (Cloud), TestRail and Allure TestOps
-      are the tools `xray-cloud`, `testrail` and `allure-testops`.
+      are the tools `xray-cloud`, `testrail` and `allure-testops`. **Other** means a test-management tool that is
+      none of these (Qase, TestLink, …): ask for a short lowercase name for the tool (`qase`, `testlink`:
+      letters, digits and dashes; Assay refuses a name that looks like a catalog tool or a tracker and says which to
+      use), and ask which MCP server in Claude Code is that tool's; then map it as in step 4. When the project already has a
+      `test_management.tool` that is not a catalog tool, reuse that name and its `test_management.server` (a
+      teammate set it up): do not ask for a new name, save only this machine's mapping (step 4) under that server
+      name, and change no project setting; links recorded under that tool name stay valid only if the name stays.
    2. Run `assay integrations detect` and look for a configured server of the chosen tool (it matches Claude
       Code's MCP list by the catalog's `recognise` hints and reports its capabilities). A `recommended` server is
       used as it is. A `known` server is recognised but its catalog map is not verified (often empty, so every one
@@ -176,7 +182,9 @@ settings already saved (see step 0).
       creates runs), and remove a match that is wrong. Show the user the mapping, the read tools and the
       capabilities (for example "no file upload: results without evidence"; the report says the same for any
       operation the server lacks). Save it only after the user's approval, under the server's configured name:
-      `assay integrations save-custom --tool <xray-cloud|testrail|allure-testops> --server <name> --mapping '<json>'`.
+      `assay integrations save-custom --tool <xray-cloud|testrail|allure-testops> --server <name> --mapping '<json>'`,
+      or for an Other tool `assay integrations save-custom --tool <name> --server <server name> --mapping '<json>'`
+      with the tool name from step 1.
       Pass `--verified '["upload_results_file"]'` (or `attach_evidence`) only for an evidence operation whose
       input schema was confirmed to take a file path (`path`, `file_path` or `filepath`); every other evidence
       operation stays unverified and Assay then publishes without that evidence. The mapping stays in this
@@ -189,8 +197,12 @@ settings already saved (see step 0).
       console errors, failed requests, video) and video `failed`; change one only if asked, with
       `test_management.evidence.passed final|steps|none`, `test_management.evidence.failed full|screenshots|none`,
       `test_management.evidence.video failed|never`. If the team renamed the tool's result statuses, map them with
-      `test_management.statuses.<pass|fail|blocked|data_issue|not_run> "<status name>"`. The values are plain
-      text (`none` is a real choice); `null` removes a setting. Evidence over the
+      `test_management.statuses.<pass|fail|blocked|data_issue|not_run> "<status name>"`. For an Other tool Assay
+      knows no status names: read them from the server when it has a plainly-read status tool (a `get_statuses`,
+      `list_statuses` or similar read tool from step 4), otherwise ask the user, and store them;
+      `test_management.statuses.pass`, `test_management.statuses.fail` and `test_management.statuses.blocked` are required
+      (data issues use blocked's name unless `data_issue` is set; without `not_run`, tests that did not run are not
+      sent). The values are plain text (`none` is a real choice); `null` removes a setting. Evidence over the
       server's size limit is left out and named in the item's comment. Then report the capabilities, for example
       "Xray via xray-cloud-plugin: tests ✓ sets ✓ plans ✓ executions ✓ evidence ✓" (`assay integrations detect`
       prints the report).

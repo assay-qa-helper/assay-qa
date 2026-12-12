@@ -26,7 +26,7 @@ def test_valid_setting_fills_evidence_defaults():
 
 
 @pytest.mark.parametrize("bad", [
-    {"tool": "zephyr"}, {"tool": "xray-cloud", "server": "nope"}, {"server": "xray-cloud-plugin"},
+    {"tool": "xray"}, {"tool": "Zephyr"}, {"tool": "jira"}, {"tool": "xray-cloud", "server": "nope"}, {"tool": "zephyr", "server": "nope"}, {"server": "xray-cloud-plugin"},
     {"tool": "testrail", "server": "xray-cloud-plugin"}, {"project": ""}, {"folder_root": 3},
     {"evidence": {"passed": "all"}}, {"evidence": {"failed": "steps"}}, {"evidence": {"video": "always"}},
     {"evidence": {"colour": "x"}}, {"statuses": {"pass": ""}}, {"statuses": {"skip": "X"}}, {"statuses": {"fail": 3}},
@@ -114,3 +114,22 @@ def test_setup_skill_has_test_management_step():
                    "no file upload: results without evidence", "tests ✓ sets ✓ plans ✓ executions ✓ evidence ✓",
                    "path", "file_path", "filepath"):
         assert phrase in step, phrase
+
+
+def test_setup_other_tool_flow():
+    """Other: a tool outside the catalog. The name comes first, then the server mapping saved under that tool, then
+    the status names (read from the server when it has a plainly-read status tool, else asked), then the check."""
+    flat = " ".join(_skill().split())
+    order = ["ask for a short lowercase name for the tool", "assay integrations save-custom --tool <name> --server <server name>",
+             "a plainly-read status tool", "otherwise ask the user",
+             "`test_management.statuses.pass`, `test_management.statuses.fail` and `test_management.statuses.blocked` "
+             "are required"]
+    for phrase in order:
+        assert phrase in flat, phrase
+    assert [flat.index(p) for p in order] == sorted(flat.index(p) for p in order)
+
+
+def test_setup_reuses_the_projects_other_tool_name():
+    flat = " ".join(_skill().split())
+    assert ("When the project already has a `test_management.tool` that is not a catalog tool, reuse that name and "
+            "its `test_management.server`") in flat
