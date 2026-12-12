@@ -92,3 +92,17 @@ def test_draft_saved_with_artifact_save_is_not_reimported(svc, project, run_cli)
     out = run_cli("artifact", "import-drafts", "--project", "ACME")
     assert out["imported"] == []
     assert [(a["file"], a["artifact"]) for a in out["already_imported"]] == [(name, saved["artifact"]["key"])]
+
+
+def test_crlf_draft_is_recognised_once_saved_and_body_is_lf(svc, project, run_cli):
+    svc.open_session("ACME", "acme/web#6", "pr", "pr", subject_kind="pr")
+    name = "pr-check-acme-web-6-Ab12Cd"
+    d = paths.tmp_dir()
+    d.mkdir(parents=True, exist_ok=True)
+    (d / name).write_bytes(b"# Findings\r\n\r\nline\r\n")
+    saved = run_cli("artifact", "save", "--project", "ACME", "--session", "ACME-W1", "--kind", "pr_check",
+                    "--title", "PR check", "--file", d / name)
+    out = run_cli("artifact", "import-drafts", "--project", "ACME")
+    assert out["imported"] == []
+    assert [(a["file"], a["artifact"]) for a in out["already_imported"]] == [(name, saved["artifact"]["key"])]
+    assert svc.get_artifact(saved["artifact"]["key"])[1].body_md == "# Findings\n\nline\n"

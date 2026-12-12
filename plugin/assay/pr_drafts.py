@@ -9,7 +9,10 @@ NAME_RE = re.compile(r"^pr-check-(.+)-(\d+)-[A-Za-z0-9]{6}$")
 
 
 def sha256_of(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+    """sha256 of a file's text with CRLF and CR read as LF, as saved bodies are (text-mode reads), so a draft written
+    with Windows line endings is still recognised once it is saved. LF-only content hashes as its raw bytes."""
+    data = path.read_bytes().replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+    return hashlib.sha256(data).hexdigest()
 
 
 def candidates(name: str) -> list[str]:
