@@ -124,3 +124,44 @@ def test_remote_machine_refused(run_cli, pb, notes):
     run_cli("machine", "add", "vm", "--kind", "cdp", "--endpoint", "http://10.0.0.5:9222")
     run_cli("machine", "use", "vm", "--env", "dev1", "--app", "notes")
     run_cli("browser", "open", "--session", "s-notes", "--env", "dev1", "--app", "notes", ok=False)
+
+
+SECRET = "N0tes-Pa55-word!"
+
+
+@pytest.fixture
+def cred(svc, notes):
+    from assay import secrets
+    svc.add_credential("ACME", "editor", "login_totp")
+    secrets.provider().set("editor.password", SECRET)
+    secrets.provider().set("editor.totp", "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ")
+
+
+def test_fill_desktop_types_through_peekaboo_never_prints(run_cli, pb, cred, capsys):
+    run_cli("browser", "open", "--session", "s-notes", "--env", "dev1", "--app", "notes")
+    out = run_cli("secret", "fill", "editor", "--field", "password", "--session", "s-notes", "--app", "notes")
+    assert out["filled"] is True and SECRET not in json.dumps(out)
+    assert ["type", "--app", "Acme Notes", "--text", SECRET] in pb["calls"]()
+
+
+def test_fill_desktop_needs_open_session(run_cli, pb, cred):
+    out = run_cli("secret", "fill", "editor", "--field", "password", "--session", "nope", "--app", "notes", ok=False)
+    assert "nope" in out["error"]["message"] and SECRET not in json.dumps(out)
+    assert not any(c and c[0] == "type" for c in pb["calls"]())
+
+
+def test_fill_desktop_totp_code(run_cli, pb, cred, monkeypatch):
+    run_cli("browser", "open", "--session", "s-notes", "--env", "dev1", "--app", "notes")
+    monkeypatch.setattr("time.time", lambda: 59)
+    run_cli("secret", "fill", "editor", "--field", "totp", "--session", "s-notes", "--app", "notes")
+    assert ["type", "--app", "Acme Notes", "--text", "287082"] in pb["calls"]()
+
+
+def test_fill_without_app_still_needs_target(run_cli, pb, cred):
+    run_cli("secret", "fill", "editor", "--field", "password", "--session", "s1", ok=False)
+
+
+def test_fill_desktop_app_must_match_session(run_cli, pb, cred):
+    run_cli("browser", "open", "--session", "s-notes", "--env", "dev1", "--app", "notes")
+    run_cli("secret", "fill", "editor", "--field", "password", "--session", "s-notes", "--app", "other", ok=False)
+    assert not any(c and c[0] == "type" for c in pb["calls"]())

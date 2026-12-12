@@ -60,6 +60,22 @@ def fill(alias: str, field: str | None, target: str, session: str, fields: list[
     return {"alias": alias, "field": field, "target": target, "filled": True}
 
 
+def fill_desktop(alias: str, field: str | None, session: str, fields: list[str], app: str | None = None) -> dict:
+    """Type a registered credential's value into the field focused in a native app Assay opened with Peekaboo
+    (`assay browser open`); nothing is printed, and Peekaboo's output is discarded."""
+    from assay import browser_sessions, peekaboo
+
+    record = browser_sessions._read().get(session) or {}
+    if record.get("mode") != "peekaboo":
+        raise Invalid(f"session {session} is not a native app Assay opened; assay browser open --session {session} "
+                      "--env <env> --app <app> first, then focus the field")
+    if app is not None and record.get("app") != app:
+        raise Invalid(f"session {session} is app {record.get('app')}, not {app}")
+    field = pick_field(alias, field, fields)
+    peekaboo.run("type", "--app", record["app_target"], "--text", value_for(alias, field), capture=False)
+    return {"alias": alias, "field": field, "app": record["app"], "filled": True}
+
+
 def _var(alias: str, field: str | None) -> str:
     return re.sub("[^A-Z0-9]", "_", _key(alias, field).replace(".", "_").upper())
 
