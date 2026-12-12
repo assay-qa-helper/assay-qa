@@ -79,7 +79,8 @@ def react(args):
 
 @command("ci", "publish",
          help="Post the PR check artifact from this CI run as the pull request's one Assay comment (edited in place), "
-              "and write the posted Markdown into --out. Reads GITHUB_TOKEN. Never fails because of Assay or Claude: "
+              "and write the posted Markdown into --out. Reads the code host's token variable (GitHub: "
+              "GITHUB_TOKEN, else GH_TOKEN). Never fails because of Assay or Claude: "
               "without an artifact from this run it posts a 'could not complete' comment.",
          args=[arg("--out", required=True, help="folder for pr-check.md and pr-check-artifact.md"),
                arg("--failure", help="why the run did not produce a PR check, for the 'could not complete' comment")])

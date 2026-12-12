@@ -33,6 +33,21 @@ def test_gate_status_filters_by_subject_kind(svc, project):
     assert "tracker_write" not in svc.gate_status("acme/web#12", "ACME", kind="pr")
 
 
+def test_connector_tracker_write_gate_ignores_pr_sessions(svc, project):
+    import pytest
+
+    from assay import connectors
+    from assay.errors import NotApproved
+
+    pr = svc.open_session("ACME", "ACME-12", "pr", "pr", subject_kind="pr")
+    svc.approve_gate(pr.key, "tracker_write")  # approved on the PR session: that is not a story approval
+    with pytest.raises(NotApproved, match="assay gate approve ACME-12 tracker_write"):
+        connectors._require_gate(svc, "ACME-12", "ACME")
+    story = svc.open_session("ACME", "ACME-12", "A", "analysis")
+    svc.approve_gate(story.key, "tracker_write")
+    connectors._require_gate(svc, "ACME-12", "ACME")
+
+
 def test_find_pr_check_title_uses_the_hosts_ref(svc, project):
     s = svc.open_session("ACME", "acme/web#4", "pr", "pr", subject_kind="pr")
     art, _ = svc.save_artifact("ACME", session=s.key, kind="pr_check", title="PR check acme/web#4", body_md="ok\n")

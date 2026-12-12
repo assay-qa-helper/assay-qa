@@ -275,7 +275,8 @@ class ArtifactsMixin(ServiceBase):
             return _artifact(self._artifact_row(conn, key))
 
     def record_post(self, key: str, version: int, file: Path, target: str, url: str | None = None) -> dict:
-        """Record that a version's text was posted to `target`. The file must be that version's body, byte for byte."""
+        """Record that a version's text was posted to `target`. The file must be that version's body, with CRLF or
+        CR line endings read as LF (as saved bodies are); any other difference is refused."""
         file = Path(file)
         if not target or not target.strip():
             raise Invalid("a post needs a target (owner/name#n or a tracker key)")
