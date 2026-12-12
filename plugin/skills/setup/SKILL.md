@@ -104,6 +104,41 @@ settings already saved (see step 0).
    a tester with `assay config set agents.<agent>.model <model>`, which wins. `.effort` sets the
    thinking effort the same way, and the value `none` removes an override. If the account may not
    use a model, Claude Code or Assay falls back to an allowed one.
+13. **Test management (optional).** Assay publishes tests and results to Xray, TestRail or Allure TestOps only
+   through the tool's MCP server (Assay has no API client for them). Skip this when the project already has
+   `test_management` (`assay setup check` shows it) and the user wants nothing changed.
+   1. Ask: "Which test-management tool does your team use?" with the options Xray (Cloud) · TestRail · Allure
+      TestOps · None · Other. **None**: stop here, nothing is saved. Xray (Cloud), TestRail and Allure TestOps
+      are the tools `xray-cloud`, `testrail` and `allure-testops`.
+   2. Run `assay integrations detect` and look for a configured server of the chosen tool (it matches Claude
+      Code's MCP list by the catalog's `recognise` hints and reports its capabilities).
+   3. None found: show the recommended server (the official one when it exists and is usable; otherwise the best
+      known one, with why), its install steps, and the known alternatives, from the catalog
+      (read the tool's entries in `${CLAUDE_PLUGIN_ROOT}/assay/integrations/catalog.yml`: each server's label,
+      `level` recommended or known, `official`, `install`). The user installs it themselves; setup waits, or the user continues later (run this step again then).
+      Never install a server or run its install command for them.
+   4. **Other** (a server the catalog does not list): read the server's tool list from Claude Code's MCP list
+      (names and input schemas) into a JSON file, run `assay integrations map-other --server <name> --tools-file
+      <file>`, and show the user the mapping and the capabilities it found (for example "no file upload: results without evidence"; the report
+      says the same for any operation the server lacks). Save it only after the user's approval:
+      `assay integrations save-custom --tool <xray-cloud|testrail|allure-testops> --server <name> --mapping '<json>'`.
+      Pass `--verified '["upload_results_file"]'` (or `attach_evidence`) only for an evidence operation whose
+      input schema was confirmed to take a file path (`path`, `file_path` or `filepath`); every other evidence
+      operation stays unverified and Assay then publishes without that evidence. The mapping stays in this
+      machine's config, never in the project.
+   5. Check: call the server's `list_projects` (or its equivalent) through Claude Code and let the user choose the
+      project or space. Then store, each with `--base-version N` taken from the previous command:
+      `assay project set KEY test_management.tool <tool>`, `test_management.server <server id or custom name>`,
+      `test_management.project <key>`, and `test_management.folder_root <folder>` if tests go under a folder.
+      Evidence defaults to passed `final` (the final screenshot), failed `full` (step screenshots, page snapshot,
+      console errors, failed requests, video) and video `failed`; change one only if asked, with
+      `test_management.evidence.passed final|steps|none`, `test_management.evidence.failed full|screenshots|none`,
+      `test_management.evidence.video failed|never`. If the team renamed the tool's result statuses, map them with
+      `test_management.statuses.<pass|fail|blocked|data_issue|not_run> "<status name>"`. The values are plain
+      text (`none` is a real choice); `null` removes a setting. Evidence over the
+      server's size limit is left out and named in the item's comment. Then report the capabilities, for example
+      "Xray via xray-cloud-plugin: tests ✓ sets ✓ plans ✓ executions ✓ evidence ✓" (`assay integrations detect`
+      prints the report).
 
 ## Moving to a shared database
 

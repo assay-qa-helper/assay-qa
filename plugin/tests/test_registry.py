@@ -136,6 +136,8 @@ def _populate(conn, pid, u, shared_sha, shared_bytes):
     lo, hi = sorted((item["id"], uuid.uuid4()))
     add("pair_marks", project_id=pid, subject_kind="knowledge", a_id=lo, b_id=hi, label="possible_duplicate",
         origin="user", created_by=u, session_id=session["id"], agent_run_id=agent["id"])
+    link = add("tm_links", project_id=pid, tool="xray-cloud", kind="test", item_id=test["id"], tool_key="X-1")
+    add("tm_link_versions", link_id=link["id"], version=1)
     add("credentials", project_id=pid, alias="login-" + str(pid)[:8], type="login", fields=["username"], created_by=u)
     imp = add("imports", project_id=pid, applied_by=u)
     add("key_aliases", project_id=pid, kind="test", old_key="OLD-1", new_key="NEW-1", import_id=imp["id"])

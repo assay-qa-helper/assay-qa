@@ -40,6 +40,32 @@ a bug's root cause is healed, whether a feature flag gates every user-visible ch
 assert, likely defects in the diff and regression risk. The comment is posted to the PR only on your yes. To run it
 automatically on every pull request, see [PR check in CI](pr-check.md).
 
+## Publishing to your test-management tool
+
+Set it up once ("set up Assay", the Test management step): Xray Cloud, TestRail or Allure TestOps, through the tool's
+MCP server. Which servers are recommended or known: [Integrations](integrations.md#test-management).
+
+- "publish ACME-T1 to Xray", or a set, plan or execution key — publishes approved tests only; a draft is refused.
+  A test already published is updated through its saved link, never created twice; a set or plan adds its missing
+  tests; an execution becomes one execution in the tool, and a rerun updates the same one.
+- Story links: a test is linked to its story when the story is a Jira issue on the same Jira site. For Xray this is an
+  issue link of type "Tests" made through the tracker's MCP. Otherwise the preview says why it is not linked.
+- Evidence goes only as files the MCP server uploads by path: Assay writes the results file with `assay tm results`,
+  and the model never reads or encodes it. A server that cannot upload files gets statuses only, and the preview says
+  so. Evidence over the server's size limit is left out and named in the report.
+- Nothing is written without your yes: one preview, one question, then one operation that allows the writes for a
+  limited time. It runs in the main session; a helper agent cannot publish. `assay tm status` shows an open operation
+  and `assay tm done` closes it.
+- Default evidence: a passed test sends its final screenshot, a failed one everything (step screenshots, page snapshot,
+  console errors, failed requests), and the video goes for failed tests only. Change it with
+  `assay project set KEY <path> <value> --base-version N`, where `N` is the `settings_version` that
+  `assay project show KEY` reports. The paths and values are `test_management.evidence.passed` (`final`, `steps`,
+  `none`), `test_management.evidence.failed` (`full`, `screenshots`, `none`) and `test_management.evidence.video`
+  (`failed`, `never`). If your team renamed the result statuses, map them with
+  `test_management.statuses.<pass|fail|blocked|data_issue|not_run>`.
+- `assay tm links` lists what was published, with the tool key and the test version. `assay tm unlink --tool T
+  --kind K --assay KEY` removes a wrong link and its versions (main session only).
+
 ## Teaching Assay the product
 
 - "load docs from <file or folder>" — Markdown, text, CSV, HTML or Word exports.

@@ -103,6 +103,8 @@ _add("trial_rounds", _direct("trial_rounds", ("explorations", "users")))
 _add("refs", _direct("refs", ("users",)))  # polymorphic from/to, but the row itself carries project_id
 _add("imports", _direct("imports", ("users",)))  # a bundle applied to a project (0035): re-importing it is a no-op
 _add("pair_marks", _direct("pair_marks", ("users", "sessions", "agent_runs", "imports")))  # a_id/b_id: polymorphic
+# an Assay item -> its test-management tool key (0036); item_id is polymorphic by kind, so its targets are parents
+_add("tm_links", _direct("tm_links", ("tests", "test_sets", "test_plans", "executions")))
 _add("credentials", _direct("credentials", ("users",), ("project_id", "alias")))  # aliases and names, never values
 _add("artifacts", _direct("artifacts", ("sessions",)))
 _add("key_aliases", _direct("key_aliases", ("imports",)))  # old key -> new key after a merge
@@ -144,6 +146,7 @@ _add("trial_round_tests", _via("trial_round_tests", "trial_rounds", "round_id", 
 _add("frontier_sources", _via("frontier_sources", "frontier_entries", "entry_id", "id", "sources",
                               key=("entry_id", "source_id")))
 _add("session_events", _via("session_events", "sessions", "session_id", "id", "users", "agent_runs"))
+_add("tm_link_versions", _via("tm_link_versions", "tm_links", "link_id", key=("link_id", "version")))
 _add("artifact_versions", _via("artifact_versions", "artifacts", "artifact_id", "id", "users", "agent_runs"))
 _add("artifact_posts", _via("artifact_posts", "artifact_versions", "artifact_version_id", "id", "users"))
 
@@ -204,6 +207,8 @@ _MERGE: dict[str, tuple[MergePolicy, tuple[str, ...]]] = {
     # an import of a bundle into a project: the bundle's data is in the project, so its re-import is a no-op there
     "imports": (_A, ("carried",)),  # carried: set when a bundled row comes in with an import (history)
     "pair_marks": (_M, ("import_id",)),
+    "tm_links": (_M, ("updated_at",)),
+    "tm_link_versions": (_M, ("published_at",)),  # publishing a version again refreshes published_at
     "credentials": (_M, ()),
     "artifacts": (_A, ()),
     "key_aliases": (_L, ("import_id",)),

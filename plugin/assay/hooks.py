@@ -350,6 +350,8 @@ def _qa_home_access(tool: str, ti: dict, profile: str = "") -> str | None:
         command = str(ti.get("command") or "")
         if "/net/" in command and RAW_READERS.search(command):
             return "raw network captures hold secrets until `assay run network` redacts them; agents never read them."
+        if "tm-operation" in command:
+            return "the publish operation's state file is written only by `assay tm approve` from the main session."
         if ("state/browser" in command or "secrets.yml" in command) and not STATE_LOAD.match(command):
             return "secrets and saved browser sessions are never readable by agents; the browser driver loads them itself."
         if re.search(r"\bstate-load\b", command) and not STATE_LOAD.match(command):
@@ -504,6 +506,27 @@ def _log_implicit_phase(payload: dict, context: dict | None, get_svc: Callable[[
         return
 
 
+def _tm_gate(tool: str, profile: str) -> str | None:
+    """The publish gate: a tool of a test-management MCP server that is not on its read allow-list is a write, and
+    is refused unless the main session has a publish operation open (assay tm approve, after the user's yes).
+    Subagents never write there, open operation or not. A failure to decide refuses the call."""
+    try:
+        from assay.tm import operation
+
+        gated, _why = operation.classify(tool)
+        if not gated:
+            return None
+        if profile != "main":
+            return (f"Writing to {tool} is reserved for the main session: return the request to it; it runs "
+                    "assay tm approve after the user said yes.")
+        if operation.current() is not None:
+            return None
+    except Exception as exc:
+        return f"Writing to {tool} needs your approval first (the publish gate could not be checked: {exc})."
+    return (f"Writing to {tool} needs your approval first: the main session runs assay tm approve after you "
+            "said yes.")
+
+
 def pre_tool_use(payload: dict, policy: dict, backend_factory: Callable[[], Any],
                  rail_factory: Callable[[], Any] | None = None) -> Decision:
     tool = str(payload.get("tool_name") or "")
@@ -531,6 +554,10 @@ def pre_tool_use(payload: dict, policy: dict, backend_factory: Callable[[], Any]
             return deny(denied)
     if _matches(names, rules["deny_tools"]):
         return deny(f"this tool is not available to the {profile} agent; return the request to the main session.")
+    if tool.startswith("mcp__"):
+        refused = _tm_gate(tool, profile)
+        if refused:
+            return deny(refused)
     if tool == "Bash":
         command = str(_tool_input(payload).get("command") or "")
         run_id = (context or {}).get("agent_run_id") if profile != "main" else None

@@ -54,9 +54,9 @@ def test_frontmatter_valid(doc):
 @pytest.mark.parametrize("doc", DOCS, ids=lambda p: str(p.relative_to(PLUGIN)))
 def test_no_vendor_specific_tools_named(doc):
     text = doc.read_text(encoding="utf-8")
-    # Jira is reachable through the Atlassian MCP (tracker access mcp); test-management tools are not
-    # supported yet, so skills must not tell the agent to use them.
-    for word in ("xray", "testrail", "zephyr"):
+    # Jira is reachable through the Atlassian MCP (tracker access mcp). Xray, TestRail and Allure TestOps are
+    # supported through their MCP servers (the setup skill names them); other tools are not.
+    for word in ("zephyr",):
         assert word not in text.lower(), f"{doc.name} mentions {word}"
     if doc.name not in DRIVER_REFS:
         assert not re.search(r"\bbrowser_(?!driver\b)[a-z_]+\b", text), f"{doc.name} names an MCP browser tool"

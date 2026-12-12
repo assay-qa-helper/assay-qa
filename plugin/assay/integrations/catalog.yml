@@ -1,0 +1,226 @@
+# Integration catalog: which MCP servers Assay knows for each test-management tool and tracker.
+# level: recommended = Assay has a verified tool map; known = recognised, not yet tried.
+# tools maps a contract operation (see assay.integrations.CONTRACTS) to the server's own tool name.
+# An operation that is not listed is not available through that server. Never guess a tool name.
+# read_tools is the allow-list the publish gate trusts: EVERY tool of a recognised test-management server
+# is treated as a write unless it is listed there. A configured server with no map (or no read_tools)
+# is therefore fully gated. Only list a read tool when its name and read-only behaviour are certain.
+# When a server part matches more than one server (catalog or custom), a tool is a read only if every one of them
+# lists it (integrations.is_read_tool): read lists are never pooled.
+# write_tools / other_write_tools are informational (the publisher uses them); they never overlap read_tools.
+# unverified lists mapped operations whose mapping or behaviour (for example upload by file path)
+# is not confirmed.
+test_management:
+  xray-cloud:
+    label: Xray Cloud
+    servers:
+      - id: xray-cloud-plugin
+        label: Xray Cloud plugin (tagiranara-max/xray-cloud-plugin, MIT)
+        level: recommended
+        official: false
+        install: "/plugin marketplace add tagiranara-max/xray-cloud-plugin, then /plugin install xray-cloud@xray-cloud-plugin"
+        recognise: [xray-cloud, plugin_xray-cloud]
+        tools:
+          create_test: create_test
+          update_test: edit_test
+          add_steps: add_test_steps
+          mark_obsolete: set_lifecycle_label
+          create_set: create_test_set
+          add_to_set: add_tests_to_test_set
+          create_plan: create_test_plan
+          add_to_plan: add_tests_to_test_plan
+          create_execution: create_test_execution
+          report_results: update_test_run
+          upload_results_file: import_execution_results
+        write_tools:
+          - create_test
+          - edit_test
+          - add_test_steps
+          - set_lifecycle_label
+          - create_test_set
+          - add_tests_to_test_set
+          - create_test_plan
+          - add_tests_to_test_plan
+          - create_test_execution
+          - update_test_run
+          - import_execution_results
+        # Other tools of this server that change data; the gate treats them as writes too.
+        other_write_tools:
+          - add_tests_to_test_execution
+          - add_test_executions_to_test_plan
+          - add_test_environments_to_test_execution
+          - add_tests_to_folder
+          - create_folder
+          - create_tests_from_feature
+          - import_feature_file
+          - edit_test_step
+          - update_test_type
+          - remove_test_step
+          - remove_tests_from_test_execution
+          - remove_tests_from_test_plan
+          - remove_tests_from_test_set
+          - delete_test
+          - delete_test_set
+          - delete_test_plan
+          - delete_test_execution
+          - delete_folder
+          - move_folder
+          - move_test_step
+          - rename_folder
+          - remove_test_environments_from_test_execution
+          # set_preferences only writes the plugin's own file, export_cucumber_features writes local files:
+          # neither is a pure read, so both stay gated.
+          - set_preferences
+          - export_cucumber_features
+        read_tools:
+          - analyze_feature_tags
+          - find_related_tests
+          - get_create_fields
+          - get_requirement_coverage
+          - get_status
+          - get_test
+          - get_test_environments
+          - get_test_execution
+          - get_test_runs
+          - get_test_steps
+          - get_tests_in_folder
+          - get_tests_in_test_plan
+          - get_tests_in_test_set
+          - list_folders
+          - list_project_versions
+          - search_test_executions
+          - search_test_plans
+          - search_test_sets
+          - search_tests
+        upload: {by: file_path, format: xray-json}
+        limits: {upload_bytes: 26214400}
+      - id: c4m3lblue-star-xray-mcp
+        label: c4m3lblue-star/xray-mcp
+        level: known
+        official: false
+        install: "See https://github.com/c4m3lblue-star/xray-mcp"
+        recognise: [c4m3lblue-star/xray-mcp]
+        tools: {}
+        write_tools: []
+        limits: {upload_bytes: null}
+      - id: triparc-xray-mcp
+        label: "@triparc/xray-mcp"
+        level: known
+        official: false
+        install: "npx @triparc/xray-mcp (add it as an MCP server)"
+        recognise: ["@triparc/xray-mcp", triparc]
+        tools: {}
+        write_tools: []
+        limits: {upload_bytes: null}
+      - id: sembi-xray
+        label: Sembi hosted Xray MCP (xray.sembi.com)
+        level: known
+        official: true
+        install: "Add the remote MCP server at xray.sembi.com"
+        recognise: [xray.sembi.com]
+        tools: {}
+        write_tools: []
+        limits: {upload_bytes: null}
+  testrail:
+    label: TestRail
+    servers:
+      - id: testrail-official
+        label: Official TestRail MCP server (closed beta)
+        level: known
+        official: true
+        install: "Request access from TestRail, then add it as an MCP server"
+        recognise: [testrail-official, mcp.testrail]
+        tools: {}
+        write_tools: []
+        limits: {upload_bytes: null}
+      - id: uarlouski-testrail-mcp-server
+        label: "@uarlouski/testrail-mcp-server"
+        level: known
+        official: false
+        install: "npx @uarlouski/testrail-mcp-server (add it as an MCP server)"
+        recognise: ["@uarlouski/testrail-mcp-server", testrail-mcp-server, uarlouski]
+        tools:
+          report_results: add_results
+          attach_evidence: add_attachment
+        unverified: [report_results, attach_evidence]
+        write_tools: [add_results, add_attachment]
+        other_write_tools: [mutate_run]
+        limits: {upload_bytes: null}
+      - id: pestrail
+        label: pestrail
+        level: known
+        official: false
+        install: "See the pestrail project (add it as an MCP server)"
+        recognise: [pestrail]
+        tools: {}
+        write_tools: []
+        limits: {upload_bytes: null}
+      - id: sembi-testrail
+        label: Sembi hosted TestRail MCP (testrail.sembi.com)
+        level: known
+        official: true
+        install: "Add the remote MCP server at testrail.sembi.com"
+        recognise: [testrail.sembi.com]
+        tools: {}
+        write_tools: []
+        limits: {upload_bytes: null}
+  allure-testops:
+    label: Allure TestOps
+    servers:
+      - id: allure-testops-builtin
+        label: Allure TestOps built-in MCP (/api/mcp, release 26.1.1+, public beta)
+        level: known
+        official: true
+        install: "Enable the MCP endpoint at <your Allure TestOps URL>/api/mcp (release 26.1.1 or later)"
+        recognise: [allure-testops, allure_testops, /api/mcp]
+        tools: {}
+        write_tools: []
+        limits: {upload_bytes: null}
+      - id: lucius-mcp
+        label: lucius-mcp
+        level: known
+        official: false
+        install: "See the lucius-mcp project (add it as an MCP server)"
+        recognise: [lucius-mcp, lucius]
+        tools:
+          create_execution: create_launch
+          report_results: upload_test_results
+          attach_evidence: add_test_result_attachment
+        unverified: [create_execution, report_results, attach_evidence]
+        write_tools: [create_launch, upload_test_results, add_test_result_attachment]
+        limits: {upload_bytes: null}
+      - id: mshegolev-allure-testops-mcp
+        label: mshegolev/allure-testops-mcp
+        level: known
+        official: false
+        install: "See https://github.com/mshegolev/allure-testops-mcp"
+        recognise: [mshegolev/allure-testops-mcp, mshegolev]
+        tools: {}
+        write_tools: []
+        limits: {upload_bytes: null}
+
+trackers:
+  jira:
+    label: Jira
+    servers:
+      - id: atlassian-mcp
+        label: Atlassian MCP server
+        level: recommended
+        official: true
+        install: "Add the Atlassian MCP server (/plugin install atlassian, or https://mcp.atlassian.com)"
+        recognise: [atlassian, jira]
+        tools: {}
+        write_tools: []
+        limits: {upload_bytes: null}
+  youtrack:
+    label: YouTrack
+    servers:
+      - id: youtrack-mcp
+        label: YouTrack MCP server
+        level: recommended
+        official: true
+        install: "Enable the MCP server in YouTrack (<your YouTrack URL>/mcp) and add it to Claude Code"
+        recognise: [youtrack]
+        tools: {}
+        write_tools: []
+        limits: {upload_bytes: null}

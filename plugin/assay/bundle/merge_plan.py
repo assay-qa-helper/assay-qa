@@ -33,6 +33,9 @@ id remap (this module); equality is defined only there.
 - `_knowledge`: new revisions of an item the target has: `append` as they are when the target did not move
   (fast-forward); otherwise only the incoming head, as a pending proposal after the target's highest version, the
   rest `omitted` (diverged_chain). No incoming revision becomes current without a decision.
+- `_tm_links`: a test-management link is matched on (project, tool, kind, item_id), its unique key, not on its row
+  id: the same link made on both sides is merged (`already_present`, versions united); one with another tool_key keeps
+  the target's link and `omits` the incoming one and its versions (tm_link_kept_local).
 - `_duplicates`: possible duplicates between created knowledge items / tests and the target's current ones, with
   kb check's similarity (incoming x target only): `mark` rows, recorded by the apply step. Nothing is written here.
 
@@ -69,7 +72,8 @@ _KEY_RE = re.compile(r"^[A-Z][A-Z0-9]{1,15}$")  # service/projects.py KEY_RE
 # uuid columns without a foreign key that name a row: (table, column)
 _POLYMORPHIC = (("refs", "from_id"), ("refs", "to_id"), ("approvals", "subject_id"),
                 ("pair_marks", "a_id"), ("pair_marks", "b_id"),
-                ("test_plan_entries", "ref_id"))  # a test or a test set, by kind
+                ("test_plan_entries", "ref_id"),  # a test or a test set, by kind
+                ("tm_links", "item_id"))  # a test, set, plan or execution, by kind
 # jsonb columns holding an array of row uuids (as strings): the remap rewrites their elements
 _JSON_UUID_ARRAYS = (("explorations", "area_ids"),)
 # every other jsonb column, known to hold no row ids (settings, free-form content, counters, structured text)
@@ -249,7 +253,8 @@ def _search_path(conn, schema: str):
 
 def remap(conn, staging: Staging, plan: Plan, pairs: dict[str, str], identities: bool = True) -> None:
     """Rewrite incoming ids in staging, old -> new: every foreign key column (from pg_constraint, self-references
-    included), the polymorphic columns (refs ends, approvals.subject_id, pair_marks.a_id/b_id, keeping a_id < b_id)
+    included), the polymorphic columns (refs ends, approvals.subject_id, pair_marks.a_id/b_id keeping a_id < b_id,
+    test_plan_entries.ref_id, tm_links.item_id)
     and, with `identities`, the rows' own uuid identity. Records the pairs in plan.id_remap and <schema>._id_remap."""
     if not pairs:
         return
@@ -847,6 +852,87 @@ def _omit_links(conn, staging: Staging, plan: Plan, back: dict[str, str], droppe
                                                                             "revision": back.get(r["rev"], r["rev"])})
 
 
+# ---- test-management links -----------------------------------------------------------------------------------------
+
+# tm_links.kind -> the table of the item it names (tm_links.item_id)
+_TM_ITEM_TABLE = {"test": "tests", "set": "test_sets", "plan": "test_plans", "execution": "executions"}
+
+
+def _tm_links(conn, staging: Staging, plan: Plan) -> None:
+    """A link is unique by (project, tool, kind, item), not by its row id: two machines that each linked the same item
+    (after the item_id remap) hold two rows for one link, and inserting the incoming one would break the constraint.
+    - the same tool_key: it is the same link. The incoming row is re-pointed onto the target's (identities and its
+      versions' link_id follow) and is `already_present`; its versions are judged again against the target's: a
+      version only the bundle has is created, one both have is `already_present` and keeps the later published_at
+      (`detail.published_at`, written by the apply step).
+    - another tool_key: the target's link and its history stay. The incoming link is `omitted` (tm_link_kept_local,
+      naming the item, the tool and both keys), and so are its versions, which would otherwise dangle."""
+    s = _q(staging.schema)
+    key_sql = " ".join(f"when '{k}' then coalesce((select key from public.{t} where id = x.item_id), "
+                       f"(select key from {s}.{t} where id = x.item_id))" for k, t in _TM_ITEM_TABLE.items())
+    hits = conn.execute(f"""select x.id::text as sid, p.id::text as tid, x.tool, x.kind, x.tool_key as incoming,
+                                   p.tool_key as local, (case x.kind {key_sql} end) as item_key
+                            from {s}.tm_links x join public.tm_links p
+                              on p.project_id = x.project_id and p.tool = x.tool and p.kind = x.kind
+                             and p.item_id = x.item_id and p.id <> x.id
+                            order by x.id""").fetchall()
+    if not hits:
+        return
+    back = {new: old for old, new in plan.id_remap.items()}
+    versions: dict[str, list[int]] = {}
+    for r in conn.execute(f"select link_id::text as sid, version from {s}.tm_link_versions "
+                          "where link_id = any(%s::uuid[]) order by version", ([h["sid"] for h in hits],)):
+        versions.setdefault(r["sid"], []).append(r["version"])
+    same: dict[str, dict] = {}
+    for h in hits:
+        row = plan.row("tm_links", back.get(h["sid"], h["sid"]))
+        if row is None or row.action != "create":
+            continue
+        what = f"tm link {h['item_key']} ({h['tool']}, {h['kind']})"
+        if h["incoming"] == h["local"]:
+            same[h["sid"]] = {**h, "row": row, "what": what}
+            continue
+        note = {"reason": "tm_link_kept_local", "tool": h["tool"], "kind": h["kind"], "item_key": h["item_key"],
+                "local": h["local"], "incoming": h["incoming"], "target_link": h["tid"]}
+        _omit(row, f"{what}: kept local link {h['local']}; incoming {h['incoming']} skipped", note)
+        for v in versions.get(h["sid"], []):
+            vrow = plan.row("tm_link_versions", f"{h['sid']}:{v}")
+            if vrow is not None and vrow.action == "create":
+                _omit(vrow, f"{what} v{v} not imported: kept local link {h['local']}; incoming {h['incoming']} "
+                            "skipped", note)
+    if not same:
+        return
+    pairs = {sid: h["tid"] for sid, h in same.items()}
+    remap(conn, staging, plan, pairs)
+    for old, new in pairs.items():  # an id made fresh and now re-pointed goes straight from the bundle's to the target's
+        for k, v in list(plan.id_remap.items()):
+            if v == old and k != old:
+                plan.id_remap[k] = new
+                conn.execute(f"update {s}._id_remap set new = %s where old = %s", (new, k))
+    for sid, h in same.items():
+        row = h["row"]
+        row.action, row.target_id, row.conflict_id = "already_present", h["tid"], None
+        row.summary = f"already present: {h['what']} {h['local']}, linked on both sides (published versions united)"
+        row.detail = {**row.detail, "merged_into": h["tid"]}
+        here = {r["version"]: r["published_at"] for r in conn.execute(
+            "select version, published_at from public.tm_link_versions where link_id = %s", (h["tid"],))}
+        staged = {r["version"]: r["published_at"] for r in conn.execute(
+            f"select version, published_at from {s}.tm_link_versions where link_id = %s", (h["tid"],))}
+        for v in versions.get(sid, []):
+            vrow = plan.row("tm_link_versions", f"{sid}:{v}")
+            if vrow is None or vrow.action != "create":
+                continue
+            vrow.target_id = f"{h['tid']}:{v}"
+            if v not in here:
+                vrow.summary = f"create {h['what']} v{v} (in the link both sides made)"
+                continue
+            vrow.action = "already_present"
+            vrow.summary = f"already present: {h['what']} v{v}"
+            if staged[v] > here[v]:
+                vrow.summary += " (the later published_at, from the bundle, is kept)"
+                vrow.detail = {**vrow.detail, "published_at": staged[v].isoformat()}
+
+
 # ---- duplicate candidates ------------------------------------------------------------------------------------------
 
 # an incoming knowledge item's current revision, in staging: the latest non-pending revision of a non-retired item
@@ -977,4 +1063,4 @@ def _titles(conn, s: str, kind: str, ids: list[str]) -> dict[str, str]:
     return out
 
 
-_PASSES: list[Callable[..., None]] = [_projects, _rows, _areas, _keys, _sources, _knowledge, _duplicates]
+_PASSES: list[Callable[..., None]] = [_projects, _rows, _areas, _keys, _sources, _knowledge, _tm_links, _duplicates]

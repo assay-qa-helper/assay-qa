@@ -24,6 +24,7 @@ NO_TRANSFORM_NEEDED: dict[int, str] = {
     34: "one check constraint on pair_marks (a contradiction needs a reason); no existing row changes",
     35: "new empty table (imports), foreign keys on the import_id columns (null in older bundles) and wider kind "
         "checks; no existing row changes",
+    36: "new empty tables (tm_links, tm_link_versions) and the archive guard's lookup; no existing row changes",
 }
 
 
