@@ -117,9 +117,11 @@ class AzureBoardsConnector:
         raw = self._item(wid, expand=True)
         f = raw.get("fields") or {}
         body = _text(f.get("System.Description"))
-        criteria = _text(f.get("Microsoft.VSTS.Common.AcceptanceCriteria"))
-        if criteria:
-            body = f"{body}\n\nAcceptance criteria:\n{criteria}".lstrip("\n")
+        for label, ref in (("Repro steps", "Microsoft.VSTS.TCM.ReproSteps"), ("System info", "Microsoft.VSTS.TCM.SystemInfo"),
+                           ("Acceptance criteria", "Microsoft.VSTS.Common.AcceptanceCriteria")):
+            extra = _text(f.get(ref))
+            if extra:
+                body = f"{body}\n\n{label}:\n{extra}".lstrip("\n")
         comments, token = [], None
         while True:
             params = {"continuationToken": token} if token else {}

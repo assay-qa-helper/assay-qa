@@ -95,6 +95,16 @@ def test_fetch_issue_flattens_html_and_appends_acceptance_criteria():
     assert any(c.url.params.get("api-version") == "7.0-preview.3" for c in calls)
 
 
+def test_bug_text_comes_from_repro_steps_when_description_is_empty():
+    conn, _ = board()
+    fields = conn._state["item"]["fields"]
+    fields["System.Description"] = ""
+    fields["Microsoft.VSTS.TCM.ReproSteps"] = "<p>Open login</p><p>Click Sign in</p>"
+    fields["Microsoft.VSTS.TCM.SystemInfo"] = "<div>Chrome 120</div>"
+    desc = conn.fetch_issue("4521").description
+    assert desc.startswith("Repro steps:\nOpen login\nClick Sign in\n\nSystem info:\nChrome 120\n\nAcceptance criteria:\n")
+
+
 def test_paragraphs_are_single_line_breaks():
     from assay.connectors.azure import _text
     assert _text("<div>Given a user</div><p>When they sign in</p><p>Then<br>it works</p>") == \
