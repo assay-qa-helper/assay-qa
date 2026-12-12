@@ -200,6 +200,12 @@ def test_unknown_bash_pattern_name_is_an_error(tmp_path):
             hooks.load_policy(path)
 
 
+@pytest.mark.skip(reason="superseded by test_shipped_bash_rules_are_scoped_to_azure (Azure DevOps plan)")
+def test_shipped_policy_has_no_bash_rules_yet():
+    for block in hooks.load_policy()["profiles"].values():
+        assert all(not r["bash"] for r in block["require"])
+
+
 def test_shipped_bash_rules_are_scoped_to_azure():
     """The shipped vendor-CLI rules (the Azure CLI's) never apply to a Jira or YouTrack project: each names its
     tracker, and none names tools, so the glob rules are unchanged."""
