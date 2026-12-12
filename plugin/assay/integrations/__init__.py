@@ -672,7 +672,7 @@ _MAP_FIELDS = ("read_tools", "read_actions", "key_args", "create_tools", "scope_
 _ID_ARGS = ("issueid", "issueidorkey", "issuekey", "issue", "key", "id")
 _ID_SUFFIXES = ("id", "ids", "identifier", "identifiers")
 # the backstop for a mapped tool whose key_args found nothing (a renamed argument): bare ids under these names only
-_LINK_PREFIXES = ("workitem", "parent", "linkto", "target", "previous", "next")
+_LINK_PREFIXES = ("workitem", "parent", "linkto", "target", "source", "previous", "next")
 
 
 def _id_like(low: str) -> bool:
@@ -829,14 +829,15 @@ def _custom_tracker_map(name: str, entry) -> dict:
     return {**tmap, "read_tools": reads}
 
 
-def _tracker_entries(server: str, tracker_type: str) -> list[tuple[str, dict]]:
+def _tracker_entries(server: str, tracker_type: str, by_name: bool = True) -> list[tuple[str, dict]]:
     """The tracker map entries the server part of `mcp__<server>__<tool>` is, for this tracker type, as (id, map).
 
     Recognised as gate_servers recognises test-management servers: catalog servers by recognise hint; configured
     servers detected under another name; custom entries for this tracker by name (exact, or ending with `_<name>`). A
     malformed custom entry counts as matched with an empty map (every tool a write). An exact custom entry replaces
     `known` catalog matches, never a `recommended` one. With nothing matched, a server part containing the tracker's
-    name gives one match with an empty map. Raises when the catalog cannot be read."""
+    name gives one match with an empty map (not with by_name=False: real recognition only). Raises when the catalog
+    cannot be read."""
     snorm = _gate_norm(server)
     spec = tools("trackers").get(tracker_type)
     if spec is None:
@@ -873,12 +874,12 @@ def _tracker_entries(server: str, tracker_type: str) -> list[tuple[str, dict]]:
         matched.append((str(name), tmap))
     if exact_custom:
         matched = [m for i, m in enumerate(matched) if i >= catalog_matches or m[0] not in known_ids]
-    if not matched and len(tracker_type) >= 4 and _gate_norm(tracker_type) in snorm:
+    if by_name and not matched and len(tracker_type) >= 4 and _gate_norm(tracker_type) in snorm:
         matched = [(spec["servers"][0]["id"] if spec["servers"] else tracker_type, dict(_EMPTY_MAP))]
     return matched
 
 
-def tracker_classify(tool_name: str, tool_input: dict, tracker_type: str) -> dict:
+def tracker_classify(tool_name: str, tool_input: dict, tracker_type: str, by_name: bool = True) -> dict:
     """{kind: read | create | scope | write | unrecognised, keys: [key, ...], server: id or None} for an MCP call.
 
     The kind comes from the maps of the tracker servers the call's server part matches (_tracker_entries), checked in
@@ -889,7 +890,8 @@ def tracker_classify(tool_name: str, tool_input: dict, tracker_type: str) -> dic
     list, junk text) adds `unreadable: True` (the hook refuses such a write). Paths that find no value fall back to
     bare ids under work-item id-like argument names; a server with no key_args for the tool gives the keys of a walk
     over the whole input. A create that names a work item at a key path is a write. When the catalog cannot be read,
-    a server part containing the tracker's name is a write."""
+    a server part containing the tracker's name is a write. by_name=False drops both name-contains fallbacks: only
+    real recognition (recognise hints, detected servers, custom entries) counts."""
     if not tool_name.startswith("mcp__") or "__" not in tool_name[5:]:
         return {"kind": "unrecognised", "keys": [], "server": None}
     server = tool_name[5:].rsplit("__", 1)[0]
@@ -897,9 +899,9 @@ def tracker_classify(tool_name: str, tool_input: dict, tracker_type: str) -> dic
     tool_input = tool_input if isinstance(tool_input, dict) else {}
     fmt = _tracker_keys(tracker_type)
     try:
-        matched = _tracker_entries(server, tracker_type)
+        matched = _tracker_entries(server, tracker_type, by_name)
     except Exception:  # noqa: BLE001  (the catalog cannot be read)
-        if _gate_norm(tracker_type) in _gate_norm(server):
+        if by_name and _gate_norm(tracker_type) in _gate_norm(server):
             keys: list[str] = []
             _walk_keys(tool_input, fmt, keys)
             return {"kind": "write", "keys": list(dict.fromkeys(keys)), "server": None}

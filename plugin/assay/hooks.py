@@ -571,9 +571,22 @@ def _tracker_mcp_gate(tool: str, tool_input: dict, profile: str, rules: dict, tt
             found[kind] = c
     if not found:
         return None  # not a tracker server: nothing to decide, and no database call
+    current = ttype()
+    if ttype_cache and ttype_cache[0][1]:
+        return ttype_cache[0][1]
     if profile != "main":
-        # every write of a recognised tracker server is denied to subagents, whatever the project's tracker type
-        writes = [k for k, c in found.items() if c.get("kind") not in ("read", "unrecognised")]
+        # every write of a recognised tracker server is denied to subagents, whatever the project's tracker type.
+        # For a type other than the project's, only real recognition counts (recognise hints, a detected server, a
+        # custom entry), never "the server name contains the tracker type": a general server named `azure` is not one.
+        writes = []
+        for kind, c in found.items():
+            if kind != current:
+                try:
+                    c = integrations.tracker_classify(tool, tool_input, kind, by_name=False)
+                except Exception as exc:  # noqa: BLE001
+                    c = {"kind": "error", "why": str(exc) or type(exc).__name__}
+            if c.get("kind") not in ("read", "unrecognised"):
+                writes.append(kind)
         if not writes:
             return None
         try:
@@ -583,9 +596,6 @@ def _tracker_mcp_gate(tool: str, tool_input: dict, profile: str, rules: dict, tt
         except Exception:  # noqa: BLE001
             label = writes[0]
         return f"writing to {label} is reserved for the main session: return the request to it"
-    current = ttype()
-    if ttype_cache and ttype_cache[0][1]:
-        return ttype_cache[0][1]
     c = found.get(current) if current else None
     if c is None:
         return None  # the project's tracker is not one with a map, or does not know this server

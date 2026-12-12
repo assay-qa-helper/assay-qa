@@ -170,6 +170,10 @@ def test_a_renamed_id_argument_on_a_mapped_tool_is_still_gated(azure, svc, proje
     # a value at the key_args path that is not a key still fails closed
     bad = integrations.tracker_classify(SERVER + "wit_work_item_comment_write", {"workItemId": "abc"}, "azure")
     assert bad.get("unreadable") is True
+    # N2: source*Id names are work item ids too
+    for arg in ("sourceId", "sourceWorkItemId"):
+        found = integrations.tracker_classify(SERVER + "wit_work_item_link_write", {arg: 4521}, "azure")
+        assert found["keys"] == ["4521"], arg
 
 
 def test_a_create_that_names_a_work_item_is_a_write_on_it(azure, svc, project):
@@ -299,6 +303,30 @@ def test_subagent_bound_to_a_jira_project_is_denied_azure_server_writes(qa_home,
     assert decide({**mcp("wit_work_item", id=4521), **bound}).allow
     # main in a Jira project is not decided by the Azure map
     assert decide(mcp("wit_work_item_write", action="update", id=4521), svc).allow
+
+
+@pytest.mark.parametrize("tracker", ["jira", "youtrack"])
+def test_cross_project_subagent_check_uses_real_recognition_only(qa_home, svc, project, tmp_path, monkeypatch,
+                                                                 tracker):
+    """N1: a general Azure server merely named `azure` (@azure/mcp) is not a tracker server for a subagent in a Jira
+    or YouTrack project; Microsoft's Azure DevOps server recognised by its args is."""
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / ".claude.json").write_text(json.dumps({"mcpServers": {
+        "azure": {"command": "npx", "args": ["-y", "@azure/mcp", "server", "start"]},
+        "ado": {"command": "npx", "args": ["-y", "@azure-devops/mcp", "acme"]}}}))
+    monkeypatch.setattr(Path, "home", lambda: home)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(plugin_config, "_mcp_servers", REAL_MCP_SERVERS)
+    config.set_value("active_project", "ACME")
+    active.remember("ACME", tracker)
+    general = {"tool_name": "mcp__azure__storage_blob_upload", "tool_input": {"id": 4521}}
+    ado = {"tool_name": "mcp__ado__wit_work_item_write", "tool_input": {"action": "update", "id": 4521}}
+    with_map = [decide({**general, **SUB}, svc), decide({**ado, **SUB}, svc)]
+    monkeypatch.setattr(integrations, "mapped_tracker_types", lambda: [])
+    as_on_main = decide({**general, **SUB}, svc)
+    assert with_map[0] == as_on_main and with_map[0].allow
+    assert not with_map[1].allow and LABEL_DENY in with_map[1].message
 
 
 JIRA_CALLS = [
