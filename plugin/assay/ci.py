@@ -140,6 +140,25 @@ def host_token(host: str, env: Mapping[str, str]) -> tuple[str | None, bool]:
     return None, False
 
 
+def with_run_host(name: str, conn: dict | None, env: Mapping[str, str] | None = None) -> dict:
+    """A non-GitHub host's `make()` arguments with this CI run's fallbacks: the state's `host_url` when the settings
+    give no URL (the run's host is `name`), and the host token from the environment (SYSTEM_ACCESSTOKEN with Bearer,
+    ASSAY_AZURE_TOKEN with Basic) when no alias secret was found. What the settings give is kept."""
+    conn = dict(conn or {})
+    if not conn.get("api"):
+        try:
+            state = json.loads(state_file().read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            state = {}
+        if isinstance(state, dict) and state.get("host") == name and state.get("host_url"):
+            conn["api"] = state["host_url"]
+    if conn.get("api") and not conn.get("token"):
+        token, bearer = host_token(name, os.environ if env is None else env)
+        if token:
+            conn.update(token=token, bearer=bearer)
+    return conn
+
+
 def _prepare(env: Mapping[str, str], workspace: Path, repo: str, pr: int, head_sha: str, started: str,
              host: str = "github", host_url: str | None = None) -> dict:
     from assay import trackers
@@ -170,32 +189,31 @@ def _prepare(env: Mapping[str, str], workspace: Path, repo: str, pr: int, head_s
     reason = _probe(url, key) if url else "no ASSAY_DATABASE_URL"
     opts.pop("database_url", None)
     notes = []
+    from assay.trackers import active
+
+    active.forget_local(key, "bearer")  # a reused ASSAY_HOME must not send this run's token with an old flag
     if reason is None:
         # The shared project is never written: only this machine's token, driver, active project and checkout.
         config.set_value("database_url", url)
         if opts.get("browser_driver"):
             config.set_value("browser_driver", opts["browser_driver"].lower())
+        tracker = ((_backend().get_project(key).settings or {}).get("tracker")) or {}
         if opts.get("tracker_token"):
             from assay import secrets
 
-            tracker = ((_backend().get_project(key).settings or {}).get("tracker")) or {}
             if tracker.get("token_alias"):
                 secrets.provider().set(tracker["token_alias"], opts["tracker_token"])
             else:
                 notes.append("shared project has no tracker token alias")
-        elif pipeline_token:
+        elif host != "github" and tracker.get("type") == host:  # the shared tracker is the host's vendor
             from assay import secrets
 
-            tracker = ((_backend().get_project(key).settings or {}).get("tracker")) or {}
-            if tracker.get("type") == host:
-                secrets.provider().set(tracker.get("token_alias") or host, pipeline_token)
-            else:
-                pipeline_token = None
-        if same_vendor:
-            from assay.trackers import active
-
-            # The shared project is never written: the Bearer flag holds on this machine only.
-            active.remember_local(key, bearer=pipeline_token is not None and bearer)
+            shared_token, shared_bearer = host_token(host, env)
+            if shared_token:
+                secrets.provider().set(tracker.get("token_alias") or host, shared_token)
+                if shared_bearer:
+                    # The shared project is never written: the Bearer flag holds on this machine only.
+                    active.remember_local(key, bearer=True)
         config.set_value("active_project", key)
         try:
             from assay.trackers import active

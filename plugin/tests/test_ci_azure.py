@@ -131,6 +131,108 @@ def test_knowledge_mode_bearer_stays_local(qa_home, remote, tmp_path):
     assert auth(connectors.for_project(after)) == f"Bearer {TOKEN}"
 
 
+def test_knowledge_mode_same_vendor_follows_the_shared_tracker_type(qa_home, remote, tmp_path):
+    from assay.trackers import active
+
+    shared = Service.for_local_user(Database.open({"database_url": remote}), "t")
+    shared.create_project("ACME", "Acme", {"tracker": {"type": "azure", "access": "api", "token_alias": "team-az",
+                                                       "base_url": ORG, "project": "Fabrikam"}})
+    # The options name another tracker; the shared project's Azure tracker decides.
+    env = {**GH_OPTS, "ASSAY_DATABASE_URL": remote, "SYSTEM_ACCESSTOKEN": TOKEN}
+    del env["CLAUDE_PLUGIN_OPTION_TRACKER_TOKEN"]
+    prepare(env, tmp_path, host="azure", host_url=ORG)
+    assert secrets.provider().get("team-az") == TOKEN
+    assert active.with_local("ACME", shared.get_project("ACME").settings)["tracker"]["bearer"] is True
+
+
+def test_knowledge_mode_other_shared_vendor_gets_no_host_token(qa_home, remote, tmp_path):
+    from assay.trackers import active
+
+    shared = Service.for_local_user(Database.open({"database_url": remote}), "t")
+    shared.create_project("ACME", "Acme", {"tracker": {"type": "jira", "access": "api", "token_alias": "team-jira",
+                                                       "base_url": "https://acme.atlassian.net"}})
+    env = {**AZ_OPTS, "ASSAY_DATABASE_URL": remote, "SYSTEM_ACCESSTOKEN": TOKEN}
+    prepare(env, tmp_path, host="azure", host_url=ORG)
+    assert secrets.provider().get("team-jira") is None and secrets.provider().get("azure") is None
+    assert "bearer" not in active.with_local("ACME", shared.get_project("ACME").settings)["tracker"]
+
+
+def test_prepare_clears_a_stale_bearer_flag(local, tmp_path):
+    from assay.trackers import active
+
+    active.remember_local("ACME", bearer=True)  # left by an earlier run in a reused ASSAY_HOME
+    prepare({**AZ_OPTS, "ASSAY_AZURE_TOKEN": "pat-xyz"}, tmp_path, host="azure", host_url=ORG)
+    project = local.get_project("ACME")
+    assert "bearer" not in active.with_local("ACME", project.settings)["tracker"]
+    assert auth(connectors.for_project(project)) == "Basic"
+
+
+# ---------- the CI run's host for `pr view` and branch search ----------
+
+class CapturingHost:
+    made: dict = {}
+
+    def __init__(self, **kw):
+        CapturingHost.made = kw
+
+    def pull_request(self, repo, number):
+        raise Unavailable("stop here")
+
+
+def run_state(**extra):
+    return {"mode": "knowledge", "reason": None, "project": "ACME", "repo": REPO, "pr": 7, "head_sha": "abc",
+            "started_at": "2026-01-01T00:00:00+00:00", "host": "azure", "host_url": ORG, **extra}
+
+
+@pytest.fixture
+def jira_project(local, monkeypatch):
+    local.create_project("ACME", "Acme", {"tracker": {"type": "jira", "access": "api", "token_alias": "jira",
+                                                      "base_url": "https://acme.atlassian.net"}})
+    config.set_value("active_project", "ACME")
+    monkeypatch.setattr("assay.cli._common.backend", lambda: local)
+    monkeypatch.setitem(code_hosts._REGISTRY, "azure",
+                        dataclasses.replace(code_hosts.get("azure"), make=CapturingHost))
+    for var in ("SYSTEM_ACCESSTOKEN", "ASSAY_AZURE_TOKEN"):
+        monkeypatch.delenv(var, raising=False)
+    ci.state_file().parent.mkdir(parents=True, exist_ok=True)
+    ci.state_file().write_text(json.dumps(run_state()))
+    return local
+
+
+def test_pr_view_with_a_jira_tracker_uses_the_runs_host_url_and_bearer(run_cli, jira_project, monkeypatch):
+    monkeypatch.setenv("SYSTEM_ACCESSTOKEN", TOKEN)
+    before = jira_project.get_project("ACME")
+    run_cli("pr", "view", "--host", "azure", "--repo", REPO, "--number", 5, ok=False)
+    assert CapturingHost.made == {"api": ORG, "token": TOKEN, "bearer": True}
+    after = jira_project.get_project("ACME")
+    assert after.settings == before.settings and after.settings_version == before.settings_version
+
+
+def test_pr_view_run_fallback_with_a_pat_is_basic(run_cli, jira_project, monkeypatch):
+    monkeypatch.setenv("ASSAY_AZURE_TOKEN", "pat-xyz")
+    run_cli("pr", "view", "--host", "azure", "--repo", REPO, "--number", 5, ok=False)
+    assert CapturingHost.made == {"api": ORG, "token": "pat-xyz", "bearer": False}
+
+
+def test_pr_view_settings_win_over_the_run(run_cli, jira_project, monkeypatch):
+    secrets.provider().set("ado", "pat-2")
+    project = jira_project.get_project("ACME")
+    jira_project.update_project_settings("ACME", project.settings_version, {
+        **project.settings, "code_hosts": {"azure": {"base_url": "https://dev.azure.com/other", "token_alias": "ado"}}})
+    monkeypatch.setenv("SYSTEM_ACCESSTOKEN", TOKEN)
+    run_cli("pr", "view", "--host", "azure", "--repo", REPO, "--number", 5, ok=False)
+    assert CapturingHost.made == {"api": "https://dev.azure.com/other", "token": "pat-2", "bearer": False}
+
+
+def test_branch_search_with_a_jira_tracker_uses_the_runs_host(jira_project, monkeypatch):
+    from assay.cli import story
+
+    monkeypatch.setenv("SYSTEM_ACCESSTOKEN", TOKEN)
+    settings = jira_project.get_project("ACME").settings
+    assert story._other_hosts("ACME", settings, {"web": {"remote": REPO, "host": "azure"}}) == {
+        "azure": {"api": ORG, "token": TOKEN, "bearer": True}}
+
+
 # ---------- publish ----------
 
 def azure_state(**extra):

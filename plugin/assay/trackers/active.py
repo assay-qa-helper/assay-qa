@@ -84,6 +84,23 @@ def remember_local(project_key: str, **values) -> None:
         pass
 
 
+def forget_local(project_key: str, name: str) -> None:
+    """Remove one local tracker setting of a project; the file is not touched when it holds none. Never raises."""
+    try:
+        data = json.loads(_local_file().read_text())
+        local = data.get(project_key) if isinstance(data, dict) else None
+        if not isinstance(local, dict) or name not in local:
+            return
+        del local[name]
+        if not local:
+            del data[project_key]
+        tmp = _local_file().with_name(_local_file().name + ".tmp")
+        tmp.write_text(json.dumps(data))
+        tmp.replace(_local_file())
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def with_local(project_key: str | None, settings: dict | None) -> dict:
     """`settings` with this machine's local tracker settings for the project laid over its tracker."""
     settings = dict(settings or {})

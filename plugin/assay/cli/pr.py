@@ -29,12 +29,12 @@ def _configured_web_host():
 
 def _azure_host(host_type, url_host):
     """The Azure Repos client for the active project: the organization URL and token alias come from the tracker
-    when it is Azure Boards, else from `code_hosts.azure`; the token is the secret stored under that alias (a PAT),
-    else SYSTEM_ACCESSTOKEN or ASSAY_AZURE_TOKEN. A PR URL must be on that organization's host."""
-    import os
+    when it is Azure Boards, else from `code_hosts.azure`, else this CI run's host URL; the token is the secret
+    stored under that alias (a PAT), else SYSTEM_ACCESSTOKEN (Bearer) or ASSAY_AZURE_TOKEN (Basic). A PR URL must
+    be on that organization's host."""
     from urllib.parse import urlparse
 
-    from assay import code_hosts, config
+    from assay import ci, code_hosts, config
     from assay.cli._common import backend
     from assay.errors import Invalid, NotFound
     from assay.trackers import active
@@ -46,14 +46,12 @@ def _azure_host(host_type, url_host):
             settings = active.with_local(key, backend().get_project(key).settings)
         except NotFound:
             pass
-    conn = code_hosts.host_connection("azure", settings)
-    if not conn:
+    conn = ci.with_run_host("azure", code_hosts.host_connection("azure", settings))
+    if not conn.get("api"):
         raise Invalid("set the Azure DevOps organization URL: tracker.base_url (Azure Boards tracker) or "
                       "code_hosts.azure.base_url, with its token_alias")
     if url_host is not None and url_host != urlparse(conn["api"]).netloc.lower():
         raise Invalid(f"{url_host} is not the project's Azure DevOps host; set code_hosts.azure.base_url")
-    if not conn.get("token"):
-        conn["token"] = code_hosts.token_from_env("azure", os.environ)
     return host_type.make(**conn)
 
 

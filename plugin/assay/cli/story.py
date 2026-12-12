@@ -70,15 +70,17 @@ def snapshot(args):
 
 def _other_hosts(key: str, settings: dict, repos: dict) -> dict:
     """`make()` arguments for each non-GitHub code host the repos use, from the tracker (same vendor) or the
-    `code_hosts.<host>` block."""
-    from assay import code_hosts
+    `code_hosts.<host>` block, else this CI run's host URL and token."""
+    from assay import ci, code_hosts
     from assay.trackers import active
 
     names = {(r or {}).get("host") for r in (repos or {}).values()} - {None, "github"}
     if not names:
         return {}
     local = active.with_local(key, settings)
-    return {n: c for n in sorted(names) if n in code_hosts.names() and (c := code_hosts.host_connection(n, local))}
+    conns = {n: ci.with_run_host(n, code_hosts.host_connection(n, local)) for n in sorted(names)
+             if n in code_hosts.names()}
+    return {n: c for n, c in conns.items() if c.get("api")}
 
 
 @command("story", "changes", help="Branches and pull requests of a story: tracker links, the story's branch/PR fields, "
