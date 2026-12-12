@@ -1333,3 +1333,40 @@ def test_api_db_report(ui, project):
     body = js(payload)
     assert resp.status == 200 and [p["key"] for p in body["projects"]["here"]] == ["ACME"]
     assert body["projects"]["left"] == [] and body["suggestions"] == [] and body["active_project_missing"] is False
+
+
+# --- Windows: no selectors on pipes, no os.fchmod before Python 3.13 -------------------------------------------------
+
+def test_read_line_reads_first_line():
+    from assay.cli import ui as ui_cli
+
+    proc = subprocess.Popen([sys.executable, "-c", "import sys; sys.stdout.write('4321 abc\\nrest'); sys.stdout.flush()"],
+                            stdout=subprocess.PIPE)
+    try:
+        assert ui_cli._read_line(proc.stdout, 10) == b"4321 abc\n"
+    finally:
+        proc.wait()
+
+
+def test_read_line_timeout_returns_partial():
+    from assay.cli import ui as ui_cli
+
+    proc = subprocess.Popen([sys.executable, "-c", "import sys, time; sys.stdout.write('12'); sys.stdout.flush(); "
+                             "time.sleep(5)"], stdout=subprocess.PIPE)
+    try:
+        started = time.monotonic()
+        assert ui_cli._read_line(proc.stdout, 0.5) == b"12"
+        assert time.monotonic() - started < 3
+    finally:
+        proc.kill()
+        proc.wait()
+
+
+def test_spawn_does_not_use_selectors_or_require_fchmod():
+    from pathlib import Path
+
+    from assay.cli import ui as ui_cli
+
+    src = Path(ui_cli.__file__).read_text(encoding="utf-8")
+    assert "selectors" not in src
+    assert 'hasattr(os, "fchmod")' in src
