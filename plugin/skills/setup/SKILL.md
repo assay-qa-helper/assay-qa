@@ -71,7 +71,12 @@ settings already saved (see step 0).
 6. **Apps (optional).** By default a project tests one web app, `web`. If the product has more (a second web
    app such as a back office, or a desktop client), ask for each a short name and what it is, and add it:
    `assay app add <name> --kind web|desktop --description "<text>" --base-version N`. Desktop apps are listed
-   but cannot be driven yet. Their addresses come with the environments (6b).
+   but cannot be driven yet. Their addresses come with the environments (6b). Their driver: `cdp` for an
+   Electron or WebView2 app; `peekaboo` for any other macOS app: the user installs Peekaboo (`brew install
+   openclaw/tap/peekaboo`) and adds its MCP server to Claude Code (`claude mcp add peekaboo -- peekaboo mcp`, then
+   a new session), and grants Accessibility and Screen Recording to the program running Claude Code; `assay setup
+   check` names what is missing (in a Terminal session macOS may attribute it to the `claude` program itself).
+   A Peekaboo app's build is the full path of its `.app`.
 6b. **Environments.** Ask which environments tests run against (for example `local`, `staging`) and
    their base URLs. Set each with `assay project set KEY environments.<name> <url> --base-version N`.
    Internal and local URLs are fine: the browser runs on this machine.

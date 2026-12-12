@@ -45,8 +45,14 @@ server in a VM (`--kind playwright-server --endpoint ws://…`), a browser or ap
 (`--kind docker`). Chromium-based desktop apps — Electron, WebView2 — are driven too (`assay app add client --kind
 desktop --driver cdp`, `assay env app-set dev1 client --build /path/to/App.app`): Assay starts them with a debugging
 port and gets the same snapshots, screenshots, console and network evidence as for a website. One run can go from
-the desktop client to the website; it records each app's driver and machine kind. Other desktop apps (native
-Windows or macOS) come later.
+the desktop client to the website; it records each app's driver and machine kind.
+
+Native macOS apps are driven through [Peekaboo](https://github.com/openclaw/Peekaboo) (`--driver peekaboo`): Assay
+launches the app (or uses it as you left it, and then never quits it), the agent works on its elements by ID with a
+fresh look after every action, passwords and authenticator codes are typed by Assay into the focused field, and every
+call is pinned to that app's windows. Install Peekaboo, add its MCP server to Claude Code (`claude mcp add peekaboo --
+peekaboo mcp`) and grant Accessibility and Screen Recording; `assay setup check` tells you what is missing. Native
+Windows apps come later.
 
 ## Environment rules
 

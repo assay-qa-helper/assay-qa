@@ -521,7 +521,7 @@ def test_driver_references_follow_contract():
     contract = (refs / "driver-contract.md").read_text(encoding="utf-8")
     for item in CONTRACT_ITEMS:
         assert f"**{item}**" in contract, item
-    for name in DRIVER_REFS:
+    for name in DRIVER_REFS | {"driver-peekaboo.md"}:
         text = (refs / name).read_text(encoding="utf-8")
         section = text.split("## Contract", 1)[1].split("\n## ", 1)[0]
         missing = [i for i in CONTRACT_ITEMS if f"**{i}**" not in section]
@@ -534,3 +534,10 @@ def test_cli_driver_opens_and_closes_through_assay():
     assert "assay browser open --session $S --env" in open_section
     close_section = text.split("## Close", 1)[1]
     assert "assay browser close --session" in close_section
+
+
+def test_peekaboo_reference_keeps_agents_on_their_app():
+    text = (EXECUTOR / "references" / "driver-peekaboo.md").read_text(encoding="utf-8")
+    for must in ("app_target", "assay browser open --session", "assay secret fill", "--app", "assay browser close",
+                 "assay run evidence"):
+        assert must in text, must
