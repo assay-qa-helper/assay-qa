@@ -52,7 +52,8 @@ def test_is_services():
 
 
 def test_api_versions_table():
-    assert API_VERSIONS == {"default": "7.0", "comments": "7.0-preview.3", "properties": "7.0-preview.1"}
+    assert API_VERSIONS == {"default": "7.0", "comments": "7.0-preview.3", "properties": "7.0-preview.1",
+                            "connection": "7.0-preview"}
 
 
 def test_pat_is_basic_with_empty_user_and_bearer_for_pipelines():

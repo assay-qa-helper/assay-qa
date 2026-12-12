@@ -62,6 +62,14 @@ def test_parse_url_short_form_repo_is_the_project():
         ("org.visualstudio.com", "Proj/Proj", 5)
 
 
+def test_identity_request_uses_the_preview_api_version():
+    seen = []
+    client = host(threads_routes([]), seen).comment_client("P/r")
+    client.find(12, "<!-- assay:m -->")
+    [req] = [r for r in seen if r.url.path.endswith("/connectionData")]
+    assert req.url.params["api-version"] == "7.0-preview"
+
+
 @pytest.mark.parametrize("answer", [httpx.Response(200, json={"authenticatedUser": {}}), httpx.Response(401),
                                     httpx.Response(404)])
 def test_unknown_identity_fails_closed_without_posting(answer):

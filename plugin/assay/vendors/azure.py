@@ -10,7 +10,8 @@ import httpx
 from assay.errors import NotFound, Unavailable
 
 # GA endpoints use "default"; preview endpoints carry their own pin.
-API_VERSIONS = {"default": "7.0", "comments": "7.0-preview.3", "properties": "7.0-preview.1"}
+API_VERSIONS = {"default": "7.0", "comments": "7.0-preview.3", "properties": "7.0-preview.1",
+                "connection": "7.0-preview"}
 
 
 def _parts(url: str):

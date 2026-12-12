@@ -182,7 +182,7 @@ class AzureThreads:
     def _identity(self) -> str | None:
         if not self._me:
             try:
-                body = self.http.get("_apis/connectionData", need=NEED)
+                body = self.http.get("_apis/connectionData", api="connection", need=NEED)
             except (Unavailable, NotFound):
                 body = {}
             self._me = ((body.get("authenticatedUser") or {}).get("id")) or ""
