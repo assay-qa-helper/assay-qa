@@ -147,6 +147,33 @@ def tools(category: str) -> dict[str, dict]:
     return copy.deepcopy(_category(category))
 
 
+_TOOL_NAME = re.compile(r"^[a-z][a-z0-9-]{1,39}$")
+
+
+def is_catalog_tool(name) -> bool:
+    """A test-management tool Assay lists in its catalog (xray-cloud, testrail, allure-testops)."""
+    return isinstance(name, str) and name in _category("test_management")
+
+
+def check_tool_name(name) -> str:
+    """A test-management tool's name: a catalog key, or a tool outside the catalog that the user named at setup
+    (`qase`, `zephyr`: lowercase, 2-40 characters, letters, digits and dashes). A name that looks like a catalog tool
+    (`xray`, `testrail-cloud`) is refused with the key to use, and a tracker's name is refused: a typo must not start a
+    second, silent set of links."""
+    if is_catalog_tool(name):
+        return name
+    if not isinstance(name, str) or not _TOOL_NAME.match(name):
+        raise Invalid(f"a test-management tool name is lowercase letters, digits and dashes (2-40, starting with a "
+                      f"letter), not '{name}'")
+    if name in _category("trackers"):
+        raise Invalid(f"'{name}' is a tracker, not a test-management tool")
+    for key in _category("test_management"):
+        stem = key.split("-")[0]
+        if stem in name:
+            raise Invalid(f"'{name}' looks like {key}: use the tool name '{key}'")
+    return name
+
+
 def servers(category: str, tool: str) -> list[dict]:
     spec = _category(category).get(tool)
     if spec is None:
@@ -481,8 +508,10 @@ def save_custom(category: str, tool: str, server_name: str, mapping: dict, read_
     known = list(_category(category))
     if not tool or not server_name:
         raise Invalid("a custom integration needs a tool name and a server name")
-    if tool not in known:
+    if tracker and tool not in known:
         raise Invalid(f"a custom {category} server is for one of the tools {known}, not '{tool}'")
+    if not tracker:
+        check_tool_name(tool)  # a catalog tool, or a tool outside the catalog named at setup
     if tracker and tool not in mapped_tracker_types():
         # the gate reads custom maps only for these types: any other entry would be saved and silently ignored
         raise Invalid(f"a custom tracker mapping is only for trackers with a catalog map "

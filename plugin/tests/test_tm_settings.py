@@ -26,7 +26,7 @@ def test_valid_setting_fills_evidence_defaults():
 
 
 @pytest.mark.parametrize("bad", [
-    {"tool": "zephyr"}, {"tool": "xray-cloud", "server": "nope"}, {"server": "xray-cloud-plugin"},
+    {"tool": "xray"}, {"tool": "Zephyr"}, {"tool": "jira"}, {"tool": "xray-cloud", "server": "nope"}, {"tool": "zephyr", "server": "nope"}, {"server": "xray-cloud-plugin"},
     {"tool": "testrail", "server": "xray-cloud-plugin"}, {"project": ""}, {"folder_root": 3},
     {"evidence": {"passed": "all"}}, {"evidence": {"failed": "steps"}}, {"evidence": {"video": "always"}},
     {"evidence": {"colour": "x"}}, {"statuses": {"pass": ""}}, {"statuses": {"skip": "X"}}, {"statuses": {"fail": 3}},

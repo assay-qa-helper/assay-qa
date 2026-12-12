@@ -33,8 +33,12 @@ class TmLinksMixin(ServiceBase):
             if not value:
                 raise Invalid(f"a test-management link needs a {what}")
         known = list(integrations.tools("test_management"))
+        own = ((self.get_project(project).settings or {}).get("test_management") or {}).get("tool")
+        if own and own not in known:
+            known.append(own)  # the project's tool outside the catalog, named at setup
         if tool not in known:
-            raise Invalid(f"a test-management link's tool is one of {known}, not '{tool}'")
+            raise Invalid(f"a test-management link's tool is one of {known} (the catalog tools and this project's "
+                          f"test_management.tool), not '{tool}'")
         if version is not None:
             if kind != "test":
                 raise Invalid("only a test has published versions")
