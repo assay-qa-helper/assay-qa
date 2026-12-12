@@ -1,6 +1,7 @@
 from assay import config, connectors, repo_paths
 from assay.cli import arg, command
 from assay.cli._common import PROJECT_ARG, backend, project_key, read_text
+from assay.errors import Invalid
 
 
 def _ctx(args):
@@ -34,6 +35,17 @@ def fetch(args):
     data = issue.to_dict()
     data.pop("raw", None)
     return {"issue": data, "source_id": str(src.id)}
+
+
+@command("story", "process",
+         help="Azure Boards: the project's process and whether it has the Bug type (bugs.type Issue when not)",
+         args=[PROJECT_ARG])
+def process(args):
+    _, _, conn = _ctx(args)
+    if not (hasattr(conn, "process_name") and hasattr(conn, "has_type")):
+        raise Invalid("only Azure Boards trackers have a process (Basic, Agile, Scrum, CMMI)")
+    has_bug = conn.has_type("Bug")  # by the type, not the name: a process inherited from Basic has no Bug either
+    return {"process": conn.process_name(), "has_bug_type": has_bug, "bugs_type": "Bug" if has_bug else "Issue"}
 
 
 @command("story", "search", help="Search the tracker", args=[arg("query"), PROJECT_ARG, arg("--limit", type=int, default=20)])

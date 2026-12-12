@@ -46,7 +46,34 @@ settings already saved (see step 0).
    that `/mcp` lists the tracker's MCP server as connected. If it is missing, show the user how to add
    it and let them run it themselves (YouTrack:
    `claude mcp add --transport http youtrack https://<instance>/mcp --header "Authorization: Bearer <token>"`
-   in their own terminal; Jira: install the Atlassian plugin). Skip the rest of this step.
+   in their own terminal; Jira: install the Atlassian plugin; Azure Boards: the **Azure DevOps MCP** steps
+   below). Then skip the API part of this step.
+   - **Azure DevOps MCP** (tracker access `mcp`, Azure Boards). Microsoft's MCP servers support only
+     **Azure DevOps Services** (`dev.azure.com`, `*.visualstudio.com`). On an Azure DevOps Server (collection) URL,
+     `assay setup check` says so: offer tracker access `api` only, explain why, and continue with the
+     **Azure Boards** API steps below. Also set `tracker.type azure`, `tracker.base_url <org url>` and
+     `tracker.project <team project>` so story keys and links resolve.
+     - Recommended, the local server (the user runs it in their own terminal):
+       `claude mcp add --transport stdio azure-devops -- npx -y @azure-devops/mcp <org>`, optionally limited
+       with `-d core work work-items repositories`. Sign-in: `interactive` (the default, a browser sign-in),
+       `azcli` (`--authentication azcli`, uses `az login`), or `pat` (`--authentication pat` with
+       `PERSONAL_ACCESS_TOKEN` set to the base64 of `<any>:<pat>`).
+     - Alternative, Microsoft's remote server:
+       `claude mcp add --transport http ado https://mcp.dev.azure.com/<org> --client-id <id> --callback-port 3118`.
+       It signs in with Entra ID only and needs a custom Entra app registration for Claude Code (the Learn page
+       "Remote Azure DevOps MCP Server"); it has no verified map, so it always goes through the Other mapping below.
+     - After install, read the server's tool list (names and input schemas) into a JSON file `F` and run
+       `assay integrations compare --category trackers --server azure-devops-mcp --tools-file F`. `matches: true`:
+       done, `assay integrations detect --category trackers` shows its status line. Never save a custom entry
+       for a server that matches: a custom entry under the recommended server's name only narrows its reads.
+     - A mismatch (for example an install older than 2.9.0, whose tools were named like `wit_get_work_item`):
+       map it the Other way. `assay integrations map-other --category trackers --server <configured name>
+       --tools-file F`, show the user the proposal (reads, read actions, key arguments, creates, notes), and
+       only after their yes `assay integrations save-custom --category trackers --tool azure --server
+       <configured name> --mapping '<mapping>' --read-tools '<read_tools>' --read-actions '<read_actions>'
+       --key-args '<key_args>' --create-tools '<create_tools>' --scope-tools '<scope_tools>' --tools-file F`.
+       Save a custom entry only when compare reports a mismatch; `save-custom` refuses a tool list that
+       matches the verified map.
    Otherwise (access `api`), set each value with `assay project set KEY <path> <value> --base-version N`,
    taking `N` from the previous command's `settings_version`.
    - **YouTrack:** ask for the base URL (for example `https://youtrack.example.com`), then
@@ -59,6 +86,18 @@ settings already saved (see step 0).
      id.atlassian.com → Security → API tokens. On Jira Server / Data Center leave the email unset; the
      token is a personal access token (Profile → Personal Access Tokens). If the sprint field is not
      called `Sprint`, set `tracker.fields.sprint` to its display name. Alias `jira`.
+   - **Azure Boards:** ask for the organization URL (`https://dev.azure.com/<org>`, or
+     `https://<org>.visualstudio.com`); on Azure DevOps Server, the **collection URL** (for example
+     `https://tfs.corp/tfs/DefaultCollection`), not a project or work item URL. Then `tracker.type azure`,
+     `tracker.base_url <url>`, `tracker.token_alias azure` and `tracker.project <team project>` (the Azure DevOps
+     team project the stories live in). The token is a personal access token: User settings › Personal access
+     tokens, scopes **Work Items (Read & write)** and **Code (Read & write)**; the user stores it with
+     `assay secret set azure`. Alias `azure`. Once it is stored, run `assay story process`: it prints the
+     project's process and whether it has the Bug work item type. When `bugs_type` is `Issue` (the Basic
+     process, or one inherited from it), set `tracker.bugs.type Issue`, so bugs are filed as Issues.
+     Code host: when the team's repositories are on Azure Repos, each repo in `code.repos` (step 10) gets
+     `host: azure` (`code.repos.<name>.host azure`) and its `remote` set to `project/repo`
+     (`code.repos.<name>.remote "Acme Notes/acme-web"`); the token above (Code scope) reads it.
    If stories have fields where people put the branch name or pull request links, set
    `tracker.fields.branch` / `tracker.fields.pull_request` to those fields' names as the tracker
    shows them. Then ask the user to create the token and store it **themselves** so it never enters
@@ -93,7 +132,8 @@ settings already saved (see step 0).
    steps always get the full failure evidence.
 10. **Code and automation (optional).** If the user wants code-level analysis, ask for local clones
    of the relevant repositories and save each: `assay project set KEY code.repos.<name>.path <path>
-   --base-version N` (plus `code.repos.<name>.remote owner/name` for GitHub pull requests). If they
+   --base-version N` (plus `code.repos.<name>.remote owner/name` for GitHub pull requests; on Azure Repos
+   `code.repos.<name>.host azure` and `code.repos.<name>.remote project/repo`). If they
    hand tests to automation, save the automation code's local path: `assay project set KEY
    automation.repo <path> --base-version N`. Bug fields are learned on the first bug triage.
 11. **Existing knowledge (optional).** If the team has documentation or a Markdown knowledge base,

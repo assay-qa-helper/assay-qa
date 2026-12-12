@@ -261,6 +261,15 @@ def check(args):
         if tracker.get("type") and tracker.get("access") == "mcp":
             out["tracker"] = "mcp"
             hints.append(f"tracker: {tracker['type']} through its MCP server; check that /mcp lists it as connected")
+            from assay import integrations
+
+            if tracker["type"] in integrations.mapped_tracker_types():
+                # a tracker with a catalog map: say which server Claude Code has, and what it can do
+                out["tracker_server"] = integrations.status_line(tracker, "trackers")
+            ttype = trackers.for_settings({"tracker": tracker})
+            unsupported = ttype.mcp_unsupported(tracker) if ttype and ttype.mcp_unsupported else None
+            if unsupported:
+                hints.append(unsupported)
         elif tracker.get("type"):
             ttype = trackers.for_settings({"tracker": tracker})
             alias = tracker.get("token_alias") or (ttype.default_token_alias if ttype else "youtrack")

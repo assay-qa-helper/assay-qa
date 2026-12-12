@@ -461,7 +461,7 @@ def custom(category: str) -> dict:
 def save_custom(category: str, tool: str, server_name: str, mapping: dict, read_tools: list[str] | None = None,
                 unverified: list[str] | None = None, verified: list[str] | None = None, *,
                 read_actions: dict | None = None, key_args: dict | None = None, create_tools: dict | None = None,
-                scope_tools: list[str] | None = None) -> dict:
+                scope_tools: list[str] | None = None, offered_tools: list[str] | None = None) -> dict:
     """Save an "Other" server's mapping in the local Assay config (integrations.custom), never in a project:
     project settings live in the database and may be shared by a team.
 
@@ -469,7 +469,10 @@ def save_custom(category: str, tool: str, server_name: str, mapping: dict, read_
     (the caller confirmed the tool's schema takes a path); `unverified` flags any other operation too.
 
     A tracker server also saves its map (read_actions, key_args, create_tools, scope_tools), validated as a catalog
-    entry's; each read action must plainly read (`_is_read_action`). Test-management servers take no map."""
+    entry's; each read action must plainly read (`_is_read_action`). Test-management servers take no map.
+
+    `offered_tools` (a tracker server's tool names, as `compare` reads them) refuses the save when they match a
+    catalog server's verified map: a custom entry under that server's name would only narrow its reads."""
     from assay import config
 
     tracker = category == "trackers"
@@ -480,6 +483,10 @@ def save_custom(category: str, tool: str, server_name: str, mapping: dict, read_
         raise Invalid("a custom integration needs a tool name and a server name")
     if tool not in known:
         raise Invalid(f"a custom {category} server is for one of the tools {known}, not '{tool}'")
+    if tracker and offered_tools is not None:
+        for s in _category(category)[tool]["servers"]:
+            if s["tools"] and compare_tools(category, s["id"], offered_tools)["matches"]:
+                raise Invalid(f"this server matches the verified map; no custom mapping needed ({s['id']})")
     unknown = set(mapping) - set(CONTRACTS[category])
     if unknown:
         raise Invalid(f"operations not in the {category} contract: {sorted(unknown)}")
@@ -541,7 +548,8 @@ def compare_tools(category: str, server_id: str, tool_names: list[str]) -> dict:
 def detect(category: str) -> list[dict]:
     """The catalog and custom servers that are configured in Claude Code, with what each can do.
 
-    One entry per server: {tool, server_id, level, server (the configured name), capabilities, report}."""
+    One entry per server: {tool, server_id, level, server (the configured name), capabilities, report}; a tracker
+    server also has its status line ('Azure Boards via azure-devops-mcp: read ✓ comment ✓ tag ✓ create ✓')."""
     from assay import plugin_config
 
     configured = plugin_config._mcp_servers()
@@ -559,6 +567,10 @@ def detect(category: str) -> list[dict]:
                     for op in entry.get("tools", {})}
             out.append({"tool": entry.get("tool"), "server_id": server_name, "level": "custom", "server": server_name,
                         "capabilities": caps, "report": report(caps)})
+    if category == "trackers":
+        for found in out:
+            label = (_category("trackers").get(found["tool"]) or {}).get("label") or found["tool"]
+            found["status"] = f"{label} via {found['server_id']}: {found['report']}"
     return out
 
 
@@ -886,7 +898,7 @@ def status_line(setting: dict, category: str = "test_management") -> str:
         wanted = setting.get("server")
         for found in detect("trackers"):
             if found["tool"] == kind and wanted in (None, found["server_id"], found["server"]):
-                return f"{label} via {found['server_id']}: {found['report']}"
+                return found["status"]
         return f"{label} via {wanted or 'no server chosen'}: not detected in Claude Code"
     tool = setting.get("tool") or "?"
     wanted = setting.get("server")

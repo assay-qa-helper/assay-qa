@@ -20,6 +20,8 @@ class TrackerType:
     make_connector: Callable[[dict, str], object]  # (tracker settings, token) -> TrackerConnector
     mcp_issue_key: Callable[[dict], str | None] | None = None
     api: bool = True
+    # (tracker settings) -> a setup-check hint when tracker access mcp cannot work for these settings, else None
+    mcp_unsupported: Callable[[dict], str | None] | None = None
 
 
 _REGISTRY: dict[str, TrackerType] = {}

@@ -21,7 +21,7 @@
     "tracker_access": {
       "type": "string",
       "title": "Tracker access",
-      "description": "api: Assay calls the tracker with your token. mcp: Claude reads and writes stories through the tracker's MCP server (YouTrack's built-in MCP, or the Atlassian MCP for Jira) and no token is needed here.",
+      "description": "api: Assay calls the tracker with your token. mcp: Claude reads and writes stories through the tracker's MCP server (YouTrack's built-in MCP, the Atlassian MCP for Jira, or Microsoft's Azure DevOps MCP server for Azure Boards on Azure DevOps Services) and no token is needed here.",
       "options": [
         "api",
         "mcp"
@@ -32,7 +32,13 @@
     "tracker_url": {
       "type": "string",
       "title": "Tracker URL",
-      "description": "Base URL of your tracker, for example https://yourcompany.youtrack.cloud or https://yourcompany.atlassian.net",
+      "description": "Base URL of your tracker, for example https://yourcompany.youtrack.cloud or https://yourcompany.atlassian.net. Azure Boards: the organization URL, https://dev.azure.com/yourcompany, or on Azure DevOps Server the collection URL, for example https://tfs.yourcompany.com/tfs/DefaultCollection",
+      "required": false
+    },
+    "tracker_project": {
+      "type": "string",
+      "title": "Tracker project",
+      "description": "Azure Boards only: the Azure DevOps team project your stories live in, for example Acme Notes. Leave empty for YouTrack and Jira.",
       "required": false
     },
     "tracker_email": {
@@ -44,7 +50,7 @@
     "tracker_token": {
       "type": "string",
       "title": "Tracker token",
-      "description": "Only for tracker access api. YouTrack permanent token (Profile, Account Security, New token, scope YouTrack). Stored in your system keychain and in Assay's local secrets file; never in the chat or the database.",
+      "description": "Only for tracker access api. YouTrack permanent token (Profile, Account Security, New token, scope YouTrack). Azure Boards: a personal access token (User settings, Personal access tokens) with scopes Work Items (Read & write) and Code (Read & write). Stored in your system keychain and in Assay's local secrets file; never in the chat or the database.",
       "sensitive": true,
       "required": false
     },

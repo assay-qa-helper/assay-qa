@@ -58,9 +58,10 @@ Details and exact wording: `references/flows.md`.
 
 **Open questions.** After analysis, design or exploration, `assay question list`. If the user wants
 questions posted to the story, show the full comment text first and wait for an explicit yes. Then
-`assay gate approve KEY tracker_write`, then post it: with tracker access `api` (YouTrack or Jira),
-`assay story comment KEY --body-file <file>`; with `mcp`, the tracker's MCP comment tool (YouTrack
-`add_issue_comment`, Jira `addCommentToJiraIssue`) with exactly the text the user approved.
+`assay gate approve KEY tracker_write`, then post it: with tracker access `api` (YouTrack, Jira or Azure
+Boards), `assay story comment KEY --body-file <file>`; with `mcp`, the tracker's MCP comment tool (YouTrack
+`add_issue_comment`, Jira `addCommentToJiraIssue`, Azure Boards `wit_work_item_comment_write`) with exactly
+the text the user approved.
 
 **Knowledge.** Proposed knowledge becomes confirmed only after the user explicitly agrees:
 `assay kb confirm ITEM --base-version N`. Never confirm on your own judgment.

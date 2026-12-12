@@ -32,6 +32,15 @@ def _azure(tracker: dict, token: str):
                                 bearer=bool(tracker.get("bearer")))
 
 
+def _azure_mcp_unsupported(tracker: dict) -> str | None:
+    from assay.vendors.azure import is_services
+
+    base_url = tracker.get("base_url")
+    if base_url and not is_services(base_url):
+        return "Azure DevOps Server: Microsoft's MCP servers support only Azure DevOps Services; use tracker access api"
+    return None
+
+
 def _hints(tracker: str, own: tuple[str, ...]) -> tuple[str, ...]:
     """The tracker's own MCP hints plus the ones the integration catalog recognises for it."""
     try:
@@ -50,4 +59,4 @@ trackers.register(trackers.TrackerType(
 trackers.register(trackers.TrackerType(
     name="azure", label="Azure Boards", default_token_alias="azure", default_base_url=None, needs_email=False,
     mcp_hints=_hints("azure", ("azure-devops", "azure_devops", "azuredevops", "ado")), keys=AzureKeys(),
-    make_connector=_azure))
+    make_connector=_azure, mcp_unsupported=_azure_mcp_unsupported))

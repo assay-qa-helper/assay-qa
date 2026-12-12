@@ -74,7 +74,8 @@ How the story's branches and pull requests are found — start with `assay story
 combines, each entry marked with `found_by`:
 
 - `tracker_vcs` — commits, branches and pull requests the tracker's own integration linked
-  (YouTrack VCS changes, detached ones excluded; Jira's development panel).
+  (YouTrack VCS changes, detached ones excluded; Jira's development panel; Azure Boards' linked commits,
+  branches and pull requests on the work item).
 - `tracker_field:<name>` — branch names and pull request links people typed into the story's
   fields (`tracker.fields.branch`, `tracker.fields.pull_request` name them).
 - `branch_name` — branches in each configured repo whose name contains the story key
@@ -94,7 +95,7 @@ Do the same for subtasks and for linked stories the description names as part of
 
 - **Tracker access `mcp`:** the command still searches the repos; read the story's branch and pull
   request fields and any development links with the tracker's MCP tools (for Jira, the Atlassian
-  MCP's development or graph context tools).
+  MCP's development or graph context tools; for Azure Boards, the work item's links from `wit_work_item`).
 - **GitHub pull requests:** `assay pr view --repo <owner/name> --number <n>` (the output has the same field names as before: number, title, state, baseRefName, headRefName, headRefOid, url and more).
   Prefix branch names with `origin/` and pin them. A branch with an open pull request is analysed
   against that pull request's base, otherwise against the default branch.

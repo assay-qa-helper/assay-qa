@@ -83,7 +83,9 @@ def compare(args):
                arg("--key-args", default="{}", help="trackers: JSON {tool: [work item id argument paths]}"),
                arg("--create-tools", default="{}",
                    help="trackers: JSON {tool: [creating actions]} ([] for every action)"),
-               arg("--scope-tools", default="[]", help="trackers: JSON list of writes that are not tracker writes")])
+               arg("--scope-tools", default="[]", help="trackers: JSON list of writes that are not tracker writes"),
+               arg("--tools-file", help="trackers: the server's tool list (as for compare); refused when it matches "
+                                        "a verified map, which needs no custom mapping")])
 def save_custom(args):
     mapping, reads, unverified, verified = (_json(args.mapping, "--mapping"), _json(args.read_tools, "--read-tools"),
                                             _json(args.unverified, "--unverified"), _json(args.verified, "--verified"))
@@ -96,7 +98,9 @@ def save_custom(args):
     if (not isinstance(read_actions, dict) or not isinstance(key_args, dict) or not isinstance(create_tools, dict)
             or not isinstance(scope_tools, list)):
         raise Invalid("--read-actions, --key-args and --create-tools are JSON objects; --scope-tools is a JSON list")
+    offered = _tools_file(args.tools_file)[0] if args.tools_file else None
     return {"saved": integrations.save_custom(args.category, args.tool, args.server, mapping, reads, unverified,
                                               verified, read_actions=read_actions, key_args=key_args,
-                                              create_tools=create_tools, scope_tools=scope_tools),
+                                              create_tools=create_tools, scope_tools=scope_tools,
+                                              offered_tools=offered),
             "where": "local Assay config (integrations.custom)"}

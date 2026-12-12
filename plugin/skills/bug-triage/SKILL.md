@@ -56,7 +56,8 @@ data was wrong. Do not draft a bug for it; hand back to the orchestrator, which 
 
 Extract 3–5 keywords. Tracker access `api`: `assay story search "<query>"` (YouTrack query or Jira JQL,
 for example `project: ACME Type: Bug <keywords>` or `project = ACME AND type = Bug AND text ~ "<keywords>"`;
-plain keywords alone become a Jira text search). Access `mcp`: the tracker's MCP search tool. Record
+plain keywords alone become a Jira text search; on Azure Boards plain keywords match titles, and a query
+starting with `SELECT` is sent as WIQL). Access `mcp`: the tracker's MCP search tool. Record
 candidates; a close match that is still open is a **likely duplicate** and leads the draft. Do not
 stop to ask.
 
@@ -145,8 +146,12 @@ criterion text instead.
   keeps the tracker key and link with the bug. If its answer lists `incomplete` steps (the issue was
   created, but a field, link or attachment failed), the bug is already filed with that key: tell the
   user exactly which steps to finish by hand in the tracker, and **never run `bug create` for it again**.
-- **Y**, tracker access `mcp`: the tracker's MCP create tool (YouTrack `create_issue`, Jira
-  `createJiraIssue`) with exactly the approved fields and text, then its link tool, then
+- **Y**, tracker access `mcp`, in the main session: the create tool the integration map names
+  (`assay integrations detect --category trackers` → `create_issue`; YouTrack `create_issue`, Jira
+  `createJiraIssue`, Azure `wit_work_item_write` with `action: create`) with exactly the approved fields
+  and text, then its link tool. Evidence: attach files only through a tool that takes a file path;
+  otherwise write "evidence kept in Assay" with the run key in the description (Azure's attachment tool
+  takes base64 content, not a path, so Azure bugs say this). Then
   `assay bug link KEY --tracker-key <new key>` so Assay shows the issue next to its runs and tests.
 - Then `assay story fetch NEWKEY` (api) or `assay story snapshot` (mcp) so the bug is a source, and
   report the new key with its link.

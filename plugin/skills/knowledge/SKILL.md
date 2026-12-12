@@ -26,7 +26,8 @@ still open.
 - **YouTrack knowledge base articles and Confluence pages** (tracker access `api`):
   `assay kb article <article id> [--children]` stores the article, and with `--children` every
   sub-article, as document sources. When the tracker is Jira, the id is a Confluence page id or the
-  page's full URL (Confluence Cloud on the same site as Jira).
+  page's full URL (Confluence Cloud on the same site as Jira). Azure Boards has no articles here: ingest
+  Azure DevOps wiki pages as Markdown files (the wiki's export, or the page read through the MCP server below).
 - **Through a tracker's MCP server** (tracker access `mcp`, Confluence through the Atlassian MCP):
   read the page with the MCP tools, write it **verbatim** to a Markdown file, then
   `assay kb ingest FILE --origin <page url>`.
