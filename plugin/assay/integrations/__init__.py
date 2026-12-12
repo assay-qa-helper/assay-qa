@@ -316,6 +316,10 @@ def detect(category: str) -> list[dict]:
         name = next(n for n, where in configured if any(h in f"{n} {where}".lower() for h in hints))
         out.append({**hit, "server": name, "report": capability_report(hit["capabilities"])})
     names = {n for n, _ in configured}
+    customs = {k: v for k, v in custom(category).items() if k in names and isinstance(v, dict)}
+    # the mapping the user approved for a configured server replaces a `known` (unverified) catalog hit for that same
+    # server, as in the gate (gate_servers); a `recommended` hit stays
+    out = [f for f in out if not (f["server"] in customs and f["level"] == "known")]
     for server_name, entry in custom(category).items():
         if server_name in names:
             caps = {op: ({"unverified": True} if op in entry.get("unverified", ()) else {})
