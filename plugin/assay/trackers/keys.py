@@ -93,6 +93,77 @@ class JiraStyleKeys:
         return found[0].key if found else None
 
 
+_AZ_REF_RE = re.compile(r"(?<![\w#&/])(?:AB)?#(\d{1,9})(?!\w)", re.I)
+_AZ_AT_START_RE = re.compile(r"(?:AB)?#(\d{1,9})(?!\w)", re.I)
+_AZ_PARSE_RE = re.compile(r"(?:AB#|#)?(\d{1,9})", re.I)
+_AZ_BARE_RE = re.compile(r"(?:(?:story|item|bug|work item|analy[sz]e|groom|test|review)\s+#?)?(\d{1,9})", re.I)
+_AZ_WORKITEM_RE = re.compile(r"/_workitems/edit/(\d+)(?=[/?#]|$)")
+_AZ_CLI_RE = re.compile(r"\baz\s+boards\s+work-item\s+(?:update|show|delete)\b[^|;&\n]*?\s--id(?:=|\s+)(\d{1,9})\b")
+_URL_RE = re.compile(r"https?://[^\s<>\"')\]]+")
+
+
+class AzureKeys:
+    """Azure Boards work items: numeric ids, written #4521 or AB#4521, stored as the digits."""
+
+    def find(self, text: str, ctx: KeyContext = KeyContext()) -> list[KeyMatch]:
+        out: list[KeyMatch] = []
+        for m in _AZ_REF_RE.finditer(text):
+            out.append(KeyMatch(m.start(), m.group(), m.group(1)))
+        for m in _URL_RE.finditer(text):
+            key = self.from_url(m.group().rstrip(".,;:"))
+            if key:
+                out.append(KeyMatch(m.start(), m.group(), key))
+        if ctx.kind == "prompt" and not out:
+            bare = _AZ_BARE_RE.fullmatch(text.strip())
+            if bare:
+                out.append(KeyMatch(text.find(bare.group(1)), bare.group(1), bare.group(1)))
+        assay = [a.span() for a in ASSAY_KEY_RE.finditer(text)]
+        out = [k for k in out if not any(s <= k.start < e for s, e in assay)]
+        return sorted(out, key=lambda k: k.start)
+
+    def at_start(self, text: str) -> str | None:
+        m = _AZ_AT_START_RE.match(text.strip())
+        return m.group(1) if m else None
+
+    def parse(self, raw: str, ctx: KeyContext = KeyContext()) -> str | None:
+        s = raw.strip()
+        if re.match(r"https?://", s, re.I):
+            return self.from_url(s)
+        m = _AZ_PARSE_RE.fullmatch(s)
+        return m.group(1) if m else None
+
+    def display(self, key: str) -> str:
+        return "#" + key
+
+    def url(self, base_url: str, key: str) -> str:
+        from assay.vendors.azure import org_url  # local: the hook imports this module without httpx
+
+        return org_url(base_url) + "/_workitems/edit/" + quote(key, safe="")
+
+    def from_url(self, url: str) -> str | None:
+        m = _AZ_WORKITEM_RE.search(url)
+        return m.group(1) if m else None
+
+    def branch_pattern(self, key: str) -> re.Pattern:
+        """AB#4521, or 4521 as a whole segment or token bounded by / _ - (feature/4521-login, not feature/45210)."""
+        n = re.escape(key)
+        return re.compile(rf"(?<![\w#])AB#{n}(?!\d)|(?<![^/_\-]){n}(?![^/_\-])", re.I)
+
+    def commit_needle(self, key: str) -> str:
+        return "#" + key
+
+    def commit_pattern(self, key: str, repo_host: str | None = None, repo: str | None = None) -> re.Pattern:
+        """AB#n always; a plain #n only in an Azure Repos repository (elsewhere #n is that host's own issue)."""
+        n = re.escape(key)
+        if repo_host == "azure":
+            return re.compile(rf"(?<![\w&/])(?:AB)?#{n}(?!\d)", re.I)
+        return re.compile(rf"(?<![A-Za-z0-9])AB#{n}(?!\d)", re.I)
+
+    def cli_key(self, command: str, ctx: KeyContext = KeyContext()) -> str | None:
+        m = _AZ_CLI_RE.search(command)
+        return m.group(1) if m else None
+
+
 def slug(key: str) -> str:
     """A key as a safe file or folder name."""
     return re.sub(r"[^A-Za-z0-9_-]+", "-", key).strip("-")

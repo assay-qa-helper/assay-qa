@@ -19,6 +19,8 @@ def for_project(project: Project) -> TrackerConnector:
                       "--title T --url U --content-file F`, and write comments with the MCP tools after the "
                       "user approves (gate tracker_write)")
     ttype = trackers.get(kind)
+    if not ttype.api:
+        raise Invalid(f"{ttype.label} has no API connector in Assay; set tracker.access to mcp")
     if not tracker.get("base_url"):
         raise Invalid(f"project {project.key}: set tracker.base_url")
     alias = tracker.get("token_alias") or ttype.default_token_alias
@@ -51,11 +53,15 @@ def normalise_key(project: Project, raw: str, ctx: KeyContext | None = None) -> 
     if ttype is None:
         return raw.strip()
     raw = raw.strip()
-    key = ttype.keys.parse(raw, ctx if ctx is not None else key_context(project))
+    example = "#1234" if ttype.name == "azure" else "PROJ-123"
+    try:
+        key = ttype.keys.parse(raw, ctx if ctx is not None else key_context(project))
+    except Exception:  # a format that raises on user input: say what a key looks like
+        raise Invalid(f"'{raw}' is not a {ttype.label} key (expected {example})") from None
     if key is None and getattr(ttype.keys, "passthrough_unparsed", False):
         return raw
     if key is None:
-        raise Invalid(f"{raw!r} is not a {ttype.label} issue key")
+        raise Invalid(f"{raw!r} is not a {ttype.label} issue key (expected {example})")
     return key
 
 

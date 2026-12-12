@@ -3,7 +3,8 @@ loads without the connectors."""
 from __future__ import annotations
 
 from assay import integrations, trackers
-from assay.trackers.keys import JiraStyleKeys
+from assay.errors import Invalid
+from assay.trackers.keys import AzureKeys, JiraStyleKeys
 
 
 def _youtrack(tracker: dict, token: str):
@@ -20,9 +21,20 @@ def _jira(tracker: dict, token: str):
                          token_alias=tracker.get("token_alias") or "jira")
 
 
+def _azure(tracker: dict, token: str):
+    from assay.connectors.azure import AzureBoardsConnector
+
+    return AzureBoardsConnector(tracker["base_url"], token, fields=tracker.get("fields"),
+                                token_alias=tracker.get("token_alias") or "azure")
+
+
 def _hints(tracker: str, own: tuple[str, ...]) -> tuple[str, ...]:
     """The tracker's own MCP hints plus the ones the integration catalog recognises for it."""
-    return tuple(dict.fromkeys(own + integrations.recognise_hints("trackers", tracker)))
+    try:
+        recognised = integrations.recognise_hints("trackers", tracker)
+    except Invalid:  # a tracker the integration catalog does not list yet (azure, until its entry lands)
+        recognised = ()
+    return tuple(dict.fromkeys(own + recognised))
 
 
 trackers.register(trackers.TrackerType(
@@ -31,3 +43,7 @@ trackers.register(trackers.TrackerType(
 trackers.register(trackers.TrackerType(
     name="jira", label="Jira", default_token_alias="jira", default_base_url=None, needs_email=True,
     mcp_hints=_hints("jira", ("atlassian", "jira")), keys=JiraStyleKeys("/browse/{key}"), make_connector=_jira))
+trackers.register(trackers.TrackerType(
+    name="azure", label="Azure Boards", default_token_alias="azure", default_base_url=None, needs_email=False,
+    mcp_hints=_hints("azure", ("azure-devops", "azure_devops", "azuredevops", "ado")), keys=AzureKeys(),
+    make_connector=_azure))

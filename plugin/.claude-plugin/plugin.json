@@ -13,7 +13,8 @@
       "required": false,
       "options": [
         "youtrack",
-        "jira"
+        "jira",
+        "azure"
       ],
       "default": "youtrack"
     },
