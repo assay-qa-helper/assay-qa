@@ -107,8 +107,8 @@ def format_pr_ref(host: str, repo: str, number: int) -> str:
 
 
 def parse_pr_ref(text: str, default_host: str = "github") -> PrRef:
-    """A pull request URL of any registered host, or owner/name#n (GitHub) or owner/name!n (the default host,
-    when that host writes references with `!`)."""
+    """A pull request URL of any registered host, or owner/name#n (GitHub: exactly two path parts) or
+    owner/name!n, also group/sub/name!n (the default host, when that host writes references with `!`)."""
     text = (text or "").strip()
     for t in _REGISTRY.values():
         parsed = t.parse_url(text)
@@ -118,7 +118,9 @@ def parse_pr_ref(text: str, default_host: str = "github") -> PrRef:
     m = _SHORT_REF.match(text)
     if m:
         if m["sep"] == "#":
-            return PrRef("github", m["repo"], int(m["n"]))
+            if m["repo"].count("/") == 1:  # GitHub repos are owner/name, never deeper
+                return PrRef("github", m["repo"], int(m["n"]))
+            raise Invalid("not a pull request reference: expected a PR URL or owner/name#n")
         default = _REGISTRY.get(default_host)
         if default is not None and default.ref_sep == "!":
             return PrRef(default.name, m["repo"], int(m["n"]))

@@ -143,6 +143,39 @@ def test_tmp_file_rejects_a_path_prefix(run_cli, prefix):
     assert run_cli("tmp", "file", prefix, ok=False)["error"]["code"] == "invalid"
 
 
+_SKILL_PLACEHOLDERS = {"<url or owner/name#n>": ["https://github.com/acme/web/pull/42", "acme/web#42"],
+                       "<owner/name>": ["acme/web"], "<number>": ["42"], "<n>": ["42"]}
+
+
+def _documented_pr_commands(text):
+    """Every `assay pr view|diff ...` the skill tells the agent to run, placeholders filled with real values."""
+    import itertools
+    import re
+    import shlex
+
+    commands = []
+    for documented in re.findall(r"`(assay pr (?:view|diff) [^`]+)`", text):
+        used = [p for p in _SKILL_PLACEHOLDERS if p in documented]
+        for values in itertools.product(*(_SKILL_PLACEHOLDERS[p] for p in used)):
+            filled = documented
+            for placeholder, value in zip(used, values):
+                filled = filled.replace(placeholder, value)
+            assert "<" not in filled, f"unknown placeholder in the skill: {documented}"
+            commands.append((documented, shlex.split(filled)[1:]))
+    return commands
+
+
+def test_tech_analyst_pr_commands_parse_through_the_cli(capsys, seen):
+    commands = _documented_pr_commands((SKILLS / "tech-analyst/SKILL.md").read_text(encoding="utf-8"))
+    assert {argv[1] for _, argv in commands} == {"view", "diff"}
+    for documented, argv in commands:
+        seen.clear()
+        code = cli.main(argv)
+        out = capsys.readouterr().out
+        assert code == 0, f"{documented} -> {out}"
+        assert seen and seen[0].url.path == "/repos/acme/web/pulls/42", documented
+
+
 def test_tech_analyst_skill_uses_assay_pr_not_gh():
     text = (SKILLS / "tech-analyst/SKILL.md").read_text()
     assert "gh pr view" not in text and "gh pr diff" not in text and "mktemp" not in text

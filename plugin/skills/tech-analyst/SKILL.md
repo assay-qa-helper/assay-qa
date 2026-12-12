@@ -95,7 +95,7 @@ Do the same for subtasks and for linked stories the description names as part of
 - **Tracker access `mcp`:** the command still searches the repos; read the story's branch and pull
   request fields and any development links with the tracker's MCP tools (for Jira, the Atlassian
   MCP's development or graph context tools).
-- **GitHub pull requests:** `assay pr view <number> --repo <owner/name>` (the output has the same field names as before: number, title, state, baseRefName, headRefName, headRefOid, url and more).
+- **GitHub pull requests:** `assay pr view --repo <owner/name> --number <n>` (the output has the same field names as before: number, title, state, baseRefName, headRefName, headRefOid, url and more).
   Prefix branch names with `origin/` and pin them. A branch with an open pull request is analysed
   against that pull request's base, otherwise against the default branch.
 - Any branch or pull request the user or caller names directly is part of the change set.

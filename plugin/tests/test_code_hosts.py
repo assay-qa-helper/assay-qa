@@ -81,6 +81,22 @@ def test_parse_pr_ref_bang_needs_a_bang_default_host():
     assert names() == ["github"]
 
 
+def test_parse_pr_ref_hash_form_needs_exactly_owner_and_name():
+    for text in ("g/sub/proj#12", "a/b/c/d#1"):
+        with pytest.raises(Invalid, match="not a pull request reference"):
+            parse_pr_ref(text)
+        with pytest.raises(Invalid, match="not a pull request reference"):
+            parse_pr_ref(text, default_host="fakelab")
+    register(HostType("fakelab", "FakeLab", "!", ("FAKELAB_TOKEN",), make=lambda **kw: None,
+                      parse_url=lambda text: None))
+    try:
+        assert parse_pr_ref("g/sub/proj!12", default_host="fakelab") == PrRef("fakelab", "g/sub/proj", 12)
+        with pytest.raises(Invalid, match="not a pull request reference"):
+            parse_pr_ref("g/sub/proj#12", default_host="fakelab")
+    finally:
+        unregister("fakelab")
+
+
 def test_unknown_host_is_invalid():
     with pytest.raises(Invalid, match="unknown code host 'gitlab'"):
         get("gitlab")
