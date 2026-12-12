@@ -171,6 +171,10 @@ def abort(args):
 
 
 def _driver_available(driver):
+    if driver == "peekaboo":
+        from assay import peekaboo
+
+        return peekaboo.available()
     if driver in ("cli", "cdp"):  # cdp: desktop apps through playwright-cli
         exe = shutil.which("playwright-cli")
         if not exe:
@@ -267,6 +271,12 @@ def check(args):
             if entry["kind"] == "desktop" and not driver:
                 hints.append(f"app {name}: set its driver to drive it (assay app set {name} --driver cdp for an "
                              "Electron or WebView2 app)")
+            if driver == "peekaboo" and out["apps"][-1]["driver_available"]:
+                from assay import peekaboo
+
+                hint = peekaboo.permission_hint(name)
+                if hint:
+                    hints.append(hint)
             for env_name, machine in out["apps"][-1]["machines"].items():
                 if machine != "local" and driver == "mcp":
                     hints.append(f"app {name} on {env_name} runs on {machine}: that needs the Playwright CLI driver "

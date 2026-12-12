@@ -9,7 +9,8 @@ from assay.errors import Invalid
 DEFAULT_APP = "web"
 NAME_RE = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
 KINDS = ("web", "desktop")
-DRIVERS = {"web": ("mcp", "cli"), "desktop": ("cdp",)}  # cdp: Chromium-based desktop apps (Electron, WebView2)
+DRIVERS = {"web": ("mcp", "cli"),
+           "desktop": ("cdp", "peekaboo")}  # cdp: Electron/WebView2 apps; peekaboo: native macOS apps
 
 
 def validate_app(name: str, entry: dict) -> dict:
