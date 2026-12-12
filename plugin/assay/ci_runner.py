@@ -25,7 +25,7 @@ import time  # noqa: E402
 from pathlib import Path  # noqa: E402
 
 CLAUDE_CODE_VERSION = "2.1.341"
-HOST_LABELS = {"github": "GitHub"}
+HOST_LABELS = {"github": "GitHub", "azure": "Azure Repos"}
 ALLOWED_TOOLS = "Bash,Read,Grep,Glob,Agent,Task,Skill,Write,Edit"
 DEFAULT_TIMEOUT_S = 1200
 TIMEOUT_EXIT = 124
