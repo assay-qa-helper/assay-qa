@@ -91,6 +91,17 @@ def _skill() -> str:
     return (Path(__file__).resolve().parent.parent / "skills" / "setup" / "SKILL.md").read_text(encoding="utf-8")
 
 
+def test_setup_maps_a_known_server_like_other():
+    """A detected `known` server (unverified catalog map) is explored and mapped like Other, under its configured
+    name; the model checks the name-based proposal against the schemas before the user approves."""
+    flat = " ".join(_skill().split())
+    for phrase in ("A `recommended` server is used as it is", "A `known` server is recognised but its catalog map is "
+                   "not verified", "explore and map it exactly as in step 4", "under its configured name",
+                   "check it against the schemas", "Save it only after the user's approval, under the server's "
+                   "configured name"):
+        assert phrase in flat, phrase
+
+
 def test_setup_skill_has_test_management_step():
     text = _skill()
     assert "**Test management" in text

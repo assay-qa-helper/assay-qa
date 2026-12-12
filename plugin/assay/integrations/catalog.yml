@@ -135,17 +135,48 @@ test_management:
         limits: {upload_bytes: null}
       - id: uarlouski-testrail-mcp-server
         label: "@uarlouski/testrail-mcp-server"
-        level: known
+        level: recommended
         official: false
-        install: "npx @uarlouski/testrail-mcp-server (add it as an MCP server)"
+        install: >-
+          claude mcp add testrail-mcp-server --scope user -e TESTRAIL_INSTANCE_URL=https://<you>.testrail.io
+          -e TESTRAIL_USERNAME=<login email> -e TESTRAIL_API_KEY=<key> -- npx -y @uarlouski/testrail-mcp-server
+          (enable the API under Administration > Site Settings > API; create the key under My Settings > API Keys)
         recognise: ["@uarlouski/testrail-mcp-server", testrail-mcp-server, uarlouski]
+        # Tool list frozen from v3.4.0 (plugin/tests/fixtures/testrail_mcp_server_tools.txt). Steps, preconditions and
+        # References (the story link) are case fields, so add_steps and link_requirement go through update_case.
+        # No tool creates a test plan or marks a case obsolete; sets have no TestRail equivalent (a case lives in one
+        # suite), so those operations are not available.
         tools:
-          report_results: add_results
+          create_test: add_case
+          update_test: update_case
+          add_steps: update_case
+          link_requirement: update_case
+          create_execution: mutate_run
+          report_results: add_results_for_cases
           attach_evidence: add_attachment
-        unverified: [report_results, attach_evidence]
-        write_tools: [add_results, add_attachment]
-        other_write_tools: [mutate_run]
-        limits: {upload_bytes: null}
+          list_projects: query_project
+        write_tools: [add_case, update_case, mutate_run, add_results_for_cases, add_attachment]
+        # get_cases can write an output_file and query_attachment downloads files: not pure reads, so they stay gated.
+        other_write_tools: [update_cases, add_results, mutate_suite, mutate_section, get_cases, query_attachment]
+        read_tools:
+          - query_project
+          - query_suite
+          - query_section
+          - query_run
+          - query_plan
+          - query_test
+          - get_case
+          - get_case_fields
+          - resolve_case_field
+          - get_tests
+          - get_results
+          - get_configurations
+          - get_labels
+          - get_priorities
+          - get_statuses
+          - get_templates
+          - get_users
+        limits: {upload_bytes: 268435456}
       - id: pestrail
         label: pestrail
         level: known

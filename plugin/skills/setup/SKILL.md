@@ -111,16 +111,22 @@ settings already saved (see step 0).
       TestOps · None · Other. **None**: stop here, nothing is saved. Xray (Cloud), TestRail and Allure TestOps
       are the tools `xray-cloud`, `testrail` and `allure-testops`.
    2. Run `assay integrations detect` and look for a configured server of the chosen tool (it matches Claude
-      Code's MCP list by the catalog's `recognise` hints and reports its capabilities).
+      Code's MCP list by the catalog's `recognise` hints and reports its capabilities). A `recommended` server is
+      used as it is. A `known` server is recognised but its catalog map is not verified (often empty, so every one
+      of its tools is gated): explore and map it exactly as in step 4, under its configured name from the detect
+      output. The mapping the user approves then replaces the catalog's entry for that server.
    3. None found: show the recommended server (the official one when it exists and is usable; otherwise the best
       known one, with why), its install steps, and the known alternatives, from the catalog
       (read the tool's entries in `${CLAUDE_PLUGIN_ROOT}/assay/integrations/catalog.yml`: each server's label,
       `level` recommended or known, `official`, `install`). The user installs it themselves; setup waits, or the user continues later (run this step again then).
       Never install a server or run its install command for them.
-   4. **Other** (a server the catalog does not list): read the server's tool list from Claude Code's MCP list
-      (names and input schemas) into a JSON file, run `assay integrations map-other --server <name> --tools-file
-      <file>`, and show the user the mapping and the capabilities it found (for example "no file upload: results without evidence"; the report
-      says the same for any operation the server lacks). Save it only after the user's approval:
+   4. **Other** (a server the catalog does not list), or a `known` server from step 2: read the server's tool list
+      from Claude Code's MCP list (names and input schemas) into a JSON file, run `assay integrations map-other
+      --server <name> --tools-file <file>`. The proposal is matched by tool names; check it against the schemas and
+      descriptions, fill in an operation it missed when a tool plainly does it (for example a `mutate_run` that
+      creates runs), and remove a match that is wrong. Show the user the mapping, the read tools and the
+      capabilities (for example "no file upload: results without evidence"; the report says the same for any
+      operation the server lacks). Save it only after the user's approval, under the server's configured name:
       `assay integrations save-custom --tool <xray-cloud|testrail|allure-testops> --server <name> --mapping '<json>'`.
       Pass `--verified '["upload_results_file"]'` (or `attach_evidence`) only for an evidence operation whose
       input schema was confirmed to take a file path (`path`, `file_path` or `filepath`); every other evidence
