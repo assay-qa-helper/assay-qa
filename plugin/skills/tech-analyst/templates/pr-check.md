@@ -5,7 +5,8 @@ line with every `{…}` replaced and every `{…}` note removed, and nothing abo
 Rules:
 - **No tables.** Every section is a short list, one finding per line.
 - **Never write `#` followed by a number.** GitHub turns `#1` into a link to issue or pull request 1. Write
-  `Defect 2`, `Question 1`, `**1.**` — never `Defect #2`, `#1`.
+  `Defect 2`, `Question 1`, `**1.**` — never `Defect #2`, `#1`. A tracker item is the one exception, and only as
+  a link `[display](url)` with both values from `assay story keys`: link text is never turned into another link.
 - **Names, not codes.** Findings are shown by name and number: Criterion n, Defect n, Risk n, Flag gap n,
   Test n, Root cause n, Question n — the number is the number of the finding's ID (`AC3` → Criterion 3,
   `D2` → Defect 2; see the skill's ID rules). Under a section heading a line starts with the bold number only:
@@ -26,7 +27,7 @@ Rules:
 
 ---
 
-## {✅ Ready — no QA needed | ⚪ Ready with concerns | ❌ Needs QA or changes} — {item KEY, or "no linked item"}
+## {✅ Ready — no QA needed | ⚪ Ready with concerns | ❌ Needs QA or changes} — {the item as a link [display](url) from `assay story keys`, or "no linked item"}
 
 {the tally, one line, only the non-zero parts joined by " · ", e.g. `3 of 7 criteria met · 5 defects (4 criteria not met, 1 other) · 7 tests missing · 1 regression risk · 1 flag gap`; every criterion met: `all {N} criteria met`; nothing at all to report: `all {N} criteria met · no findings`. A criterion is **met** when it is `implemented` or `pre-existing`, tested or not: a missing test counts under tests missing, never against the criterion. Every criterion that is not met is a defect. Assay recomputes this line from the saved findings when it posts, so the counts always match the sections}
 
@@ -81,7 +82,7 @@ a missing regression test. One line each:}
 
 <details><summary>Full review</summary>
 
-**Item:** {KEY — title (bug | feature), or "no linked item: judged against the PR description"}
+**Item:** {the item as a link [display](url) — title (bug | feature), or "no linked item: judged against the PR description"}
 
 {one or two sentences: why this verdict}
 

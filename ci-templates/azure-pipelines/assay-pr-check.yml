@@ -3,7 +3,7 @@
 # Use 1 (copy this file): put it in your repository, create a pipeline from it, then add a Build validation branch
 # policy on the target branch (Repos > Branches > Branch policies). Azure Repos ignores `pr:` triggers; the policy
 # is what starts the run, and it must be set by a project admin. Draft pull requests do not trigger it.
-# Variables, permissions and the rest: README.md, "Azure Pipelines PR check".
+# Variables, permissions and the rest: docs/pr-check.md, "Azure Pipelines PR check".
 #
 # Use 2 (keep your own pipeline, pull in the steps): declare this repository as a resource and add the steps.
 # `type: github` needs a GitHub service connection in your project.
@@ -35,6 +35,8 @@ jobs:
     displayName: Assay PR check
     pool:
       vmImage: ${{ parameters.vmImage }}
+      # Self-hosted agent: replace the vmImage line with   name: <your agent pool>   (for example Default).
+      # What the agent needs: docs/pr-check.md, "Self-hosted Azure Pipelines agents".
     steps:
       - checkout: self
         fetchDepth: 0        # the review needs the full history of the merge commit

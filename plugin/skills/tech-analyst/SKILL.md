@@ -280,7 +280,10 @@ retired ID is never reused.
    SHAs (§ Reading: `git -C <path> fetch --quiet origin pull/<n>/head` gives the head) and read the
    changed files at full depth, plus what they call and what calls them. Without a clone you only have
    the diff: say so in the comment and lower your confidence.
-2. **The item.** Tracker keys in the title, branch name and body, or the key you were given. For each:
+2. **The item.** Tracker keys in the title, branch name and body, or the key you were given: write the title,
+   branch name and body to a file and run `assay story keys --text-file F --repo <repo>`; never guess key shapes.
+   Wherever the comment names an item, write it as a link `[display](url)` with that output's `display` and
+   `urls` values (a key with no url: its `display` alone, with no `#` before a number). For each:
    `assay story fetch KEY` (access `mcp`: the newest snapshot via `assay kb search "KEY"`). Decide
    whether it is a **bug** or a **feature/change**. Then gather what Assay already knows, each only if
    it exists:

@@ -14,17 +14,21 @@ def _ctx(args):
     return svc, key, connectors.for_project(project)
 
 
-@command("story", "keys", help="Tracker issue keys found in a text file, in text order",
+@command("story", "keys", help="Tracker issue keys found in a text file, in text order, with the form to write "
+                                 "each in (display, e.g. #1234 for Azure Boards) and its web address (urls; null "
+                                 "without a tracker URL)",
          args=[arg("--text-file", required=True), arg("--repo"), PROJECT_ARG])
 def keys(args):
     svc = backend()
     project = svc.get_project(project_key(args))
     ctx = connectors.key_context(project, kind="pr" if args.repo else "text", repo=args.repo)
+    fmt = connectors.key_format(project)
     found = []
-    for m in connectors.key_format(project).find(read_text(args.text_file), ctx):
+    for m in fmt.find(read_text(args.text_file), ctx):
         if m.key not in found:
             found.append(m.key)
-    return {"keys": found}
+    return {"keys": found, "display": [fmt.display(k) for k in found],
+            "urls": [connectors.issue_url(project, k) for k in found]}
 
 
 @command("story", "fetch", help="Fetch a story from the tracker and store a snapshot source",

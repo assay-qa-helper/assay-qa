@@ -258,4 +258,39 @@ project, so every reply is read.
 The Assay steps never fail the pipeline: they run with `continueOnError`, and the output is published as the
 `assay-pr-check` artifact.
 
+A new branch policy reaches open pull requests only when they next change (a push, or publishing a draft); to run it
+on an open pull request now, use **Queue** next to the policy on the pull request's page.
+
+### Self-hosted Azure Pipelines agents
+
+A new Azure DevOps organization has no Microsoft-hosted parallel jobs until Microsoft approves its free-tier request
+(<https://aka.ms/azpipelines-parallelism-request>, a few business days). A private project gets one free self-hosted
+parallel job, so an agent on your own machine works straight away. It is also the way to reach a tracker or
+database that is only inside your network.
+
+1. **Register the agent** in an agent pool (Organization settings › Agent pools; `Default` exists in every
+   organization). The PAT used to register needs **Agent Pools (Read & manage)**; it is not kept afterwards.
+2. **Point the pipeline at the pool:** in your copy of `assay-pr-check.yml`, replace `vmImage: …` under `pool:` with
+   `name: <your agent pool>`.
+3. **Give the agent what the steps use:**
+   - **PowerShell 7** (`pwsh`) on the agent's `PATH`. Linux and macOS agents need it installed; Microsoft publishes
+     packages and tarballs.
+   - **Python 3.12** in the agent's tool cache, because `UsePythonVersion` does not download Python on a self-hosted
+     agent: a folder `<agent>/_work/_tool/Python/3.12.<n>/x64` (the task's default architecture, also on Arm) with an
+     empty `x64.complete` next to it. Use a dedicated virtual environment there, not a system Python: the run
+     installs Assay into it with pip.
+   - **git** on the `PATH`. `UseNode` downloads Node itself; Claude Code is installed into the job's temporary folder.
+4. **Keep the run away from your own Claude Code setup.** Claude Code reads its settings, plugins, hooks and MCP
+   servers from the agent user's home folder. On a machine where someone also uses Claude Code, set
+   `CLAUDE_CONFIG_DIR` to an empty folder kept for the agent, so the check runs with only the Assay plugin.
+5. **Start it.** The agent reads extra variables such as `CLAUDE_CONFIG_DIR` from `.env` in the agent folder (one
+   `NAME=value` per line) however it is started. `PATH` differs:
+   - `./run.sh` (in the foreground) keeps the `PATH` of the shell that starts it, so `pwsh` must be on it there.
+   - As a service (`./svc.sh install`, then `./svc.sh start`), it takes `PATH` from the `.path` file in the agent
+     folder. Edit `.path` before starting the service.
+
+The run checks out and runs the pull request's code on that machine. Assay skips pull requests from forks, but anyone
+who can push a branch to the repository can change what the pipeline runs: use a self-hosted agent only with
+repositories whose contributors you trust.
+
 Next: [Integrations](integrations.md) · [Your data](your-data.md)
