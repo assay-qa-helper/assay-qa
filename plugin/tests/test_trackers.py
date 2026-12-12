@@ -248,6 +248,25 @@ def test_story_keys_in_text_order_unique(run_cli, svc, jira_acme, tmp_path):
         "BAD-2", "BAD-1"]
 
 
+def test_story_keys_gives_the_display_form_jira(run_cli, svc, jira_acme, tmp_path):
+    f = tmp_path / "t.txt"
+    f.write_text("BAD-2 then BAD-1")
+    out = run_cli("story", "keys", "--text-file", str(f), "--project", "ACME")
+    assert out["display"] == ["BAD-2", "BAD-1"]
+    assert out["urls"] == ["https://j.example.test/browse/BAD-2", "https://j.example.test/browse/BAD-1"]
+
+
+def test_story_keys_gives_the_display_form_azure(run_cli, svc, tmp_path):
+    svc.create_project("AZT", "Azure", {"tracker": {"type": "azure", "base_url": "https://dev.azure.com/o",
+                                                    "token_alias": "azure", "project": "P"}})
+    f = tmp_path / "pr.txt"
+    f.write_text("Rename notebooks AB#1\nbranch rename-notebook")
+    out = run_cli("story", "keys", "--text-file", str(f), "--repo", "P/r", "--project", "AZT")
+    assert out["keys"] == ["1"]
+    assert out["display"] == ["#1"]
+    assert out["urls"] == ["https://dev.azure.com/o/_workitems/edit/1"]
+
+
 def test_story_commands_normalise_the_key(run_cli, svc, jira_acme):
     run_cli("story", "snapshot", " BAD-1 ", "--title", "t", "--url", "u", "--content-file", __file__,
             "--project", "ACME")
