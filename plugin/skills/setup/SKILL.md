@@ -145,7 +145,9 @@ hooks run in Git Bash. For the Playwright CLI driver install **Node.js** (then `
 (the local database ships only for that Python; Windows on ARM runs it under emulation), so nothing else is needed.
 If `assay setup check` says Assay's Python is ARM64, run `/assay:setup` again, or point Assay at another Postgres
 with `database_url`. Files under `~/.assay` are protected by the user profile's permissions there (Windows has no
-`chmod 600`).
+`chmod 600`). Claude Code runs `bin/assay` in Git Bash; for typing Assay commands yourself in PowerShell or cmd
+(for example `assay secret set`), use `bin\assay.cmd` in the same plugin folder (Claude can tell you the path:
+`${CLAUDE_PLUGIN_ROOT}\bin\assay.cmd`).
 
 ## Moving to a shared database
 
