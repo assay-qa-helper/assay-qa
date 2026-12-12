@@ -197,3 +197,117 @@ def test_open_refuses_remote_machine(run_cli, world, client):
     run_cli("machine", "add", "vm1", "--kind", "cdp", "--endpoint", "http://10.0.0.5:9222")
     run_cli("machine", "use", "vm1", "--env", "dev1", "--app", "client")
     assert "this computer" in _open(run_cli, ok=False)["error"]["message"]
+
+
+# --- secret fill ----------------------------------------------------------------------------------------------------
+
+import json  # noqa: E402
+
+SECRET = "s3cr%t&^\"x"
+
+
+class FakeElement:
+    def __init__(self, pid, value_pattern=True, password=False, read_only=False):
+        self.CurrentProcessId, self.CurrentIsPassword = pid, password
+        self.value_pattern, self.read_only, self.CurrentValue, self.set_calls = value_pattern, read_only, "", []
+
+    def set_value(self, v):
+        self.set_calls.append(v)
+        self.CurrentValue = "" if self.CurrentIsPassword else v
+
+
+@pytest.fixture
+def uia(monkeypatch):
+    """The focused element, the foreground window's process, and keystrokes sent."""
+    state = {"element": FakeElement(4321), "foreground": 4321, "keys": []}
+    monkeypatch.setattr(winui, "IS_WINDOWS", True)
+    monkeypatch.setattr(winui, "_focused", lambda: state["element"])
+    monkeypatch.setattr(winui, "_foreground_pid", lambda: state["foreground"])
+    monkeypatch.setattr(winui, "_send_unicode", lambda text: state["keys"].append(text))
+    return state
+
+
+def test_fill_sets_value_on_focused_field(uia):
+    out = winui.fill_focused(4321, "editor@acme.test", app="client")
+    assert uia["element"].set_calls == ["editor@acme.test"] and uia["keys"] == []
+    assert out == {"method": "setvalue", "password": False, "confirmed": True}
+
+
+def test_fill_password_not_read_back(uia):
+    uia["element"] = FakeElement(4321, password=True)
+    out = winui.fill_focused(4321, SECRET, app="client")
+    assert uia["element"].set_calls == [SECRET]
+    assert out == {"method": "setvalue", "password": True, "confirmed": False}
+
+
+def test_fill_refuses_focus_in_other_process(uia):
+    from assay.errors import Invalid
+
+    uia["element"] = FakeElement(999)
+    with pytest.raises(Invalid) as exc:
+        winui.fill_focused(4321, SECRET, app="client")
+    assert exc.value.code == "focus_elsewhere" and "client" in exc.value.message
+    assert uia["element"].set_calls == [] and uia["keys"] == []
+
+
+def test_fill_falls_back_to_unicode_input(uia):
+    uia["element"] = FakeElement(4321, value_pattern=False)
+    out = winui.fill_focused(4321, SECRET, app="client")
+    assert uia["keys"] == [SECRET]
+    assert out == {"method": "keys", "password": False, "confirmed": False}
+
+
+def test_fill_read_only_field_uses_keys_not_setvalue(uia):
+    uia["element"] = FakeElement(4321, read_only=True)
+    winui.fill_focused(4321, "x", app="client")
+    assert uia["element"].set_calls == [] and uia["keys"] == ["x"]
+
+
+def test_fill_keys_refused_when_app_not_in_front(uia):
+    from assay.errors import Invalid
+
+    uia["element"] = FakeElement(4321, value_pattern=False)
+    uia["foreground"] = 999
+    with pytest.raises(Invalid) as exc:
+        winui.fill_focused(4321, SECRET, app="client")
+    assert exc.value.code == "focus_elsewhere" and uia["keys"] == []
+
+
+def test_fill_focused_off_windows_refused(monkeypatch):
+    from assay.errors import Invalid
+
+    monkeypatch.setattr(winui, "IS_WINDOWS", False)
+    with pytest.raises(Invalid):
+        winui.fill_focused(4321, "x", app="client")
+
+
+@pytest.fixture
+def cred(svc, project):
+    from assay import secrets
+
+    svc.add_credential("ACME", "editor", "login")
+    secrets.provider().set("editor.password", SECRET)
+    secrets.provider().set("editor.username", "editor@acme.test")
+
+
+def test_fill_desktop_routes_flaui_session(run_cli, world, client, cred, uia, monkeypatch):
+    monkeypatch.setattr(winui, "IS_WINDOWS", True)
+    world.run(4321, client)
+    run_cli("browser", "open", "--session", "s-client", "--env", "dev1", "--app", "client")
+    uia["element"] = FakeElement(4321, password=True)
+    out = run_cli("secret", "fill", "editor", "--field", "password", "--session", "s-client", "--app", "client")
+    assert out["filled"] is True and out["password"] is True and out["confirmed"] is False
+    assert uia["element"].set_calls == [SECRET]
+
+
+def test_fill_value_never_in_output(run_cli, world, client, cred, uia, monkeypatch, capsys):
+    monkeypatch.setattr(winui, "IS_WINDOWS", True)
+    world.run(4321, client)
+    run_cli("browser", "open", "--session", "s-client", "--env", "dev1", "--app", "client")
+    out = run_cli("secret", "fill", "editor", "--field", "password", "--session", "s-client", "--app", "client")
+    captured = capsys.readouterr()
+    assert SECRET not in json.dumps(out) and SECRET not in captured.out + captured.err
+    uia["element"] = FakeElement(999)
+    refused = run_cli("secret", "fill", "editor", "--field", "password", "--session", "s-client", "--app", "client",
+                      ok=False)
+    assert refused["error"]["code"] == "focus_elsewhere" and SECRET not in json.dumps(refused)

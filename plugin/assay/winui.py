@@ -124,3 +124,101 @@ def close_app(pid: int) -> None:
         time.sleep(0.2)
     if procs.alive(pid):
         procs.stop(pid, tree=True, force=True)
+
+
+# --- secret fill ----------------------------------------------------------------------------------------------------
+
+class _Focused:
+    """The focused UI Automation element (native UIA through comtypes), with just what secret fill needs."""
+
+    def __init__(self):
+        import comtypes.client
+
+        comtypes.client.GetModule("UIAutomationCore.dll")
+        from comtypes.gen import UIAutomationClient as U
+
+        uia = comtypes.client.CreateObject(U.CUIAutomation, interface=U.IUIAutomation)
+        self._el = uia.GetFocusedElement()
+        self.CurrentProcessId = int(self._el.CurrentProcessId)
+        self.CurrentIsPassword = bool(self._el.CurrentIsPassword)
+        pattern = self._el.GetCurrentPattern(U.UIA_ValuePatternId)
+        self._vp = pattern.QueryInterface(U.IUIAutomationValuePattern) if pattern else None
+        self.value_pattern = self._vp is not None
+        self.read_only = bool(self._vp.CurrentIsReadOnly) if self._vp else True
+
+    @property
+    def CurrentValue(self) -> str:  # noqa: N802 - mirrors UIA's name
+        return str(self._vp.CurrentValue) if self._vp else ""
+
+    def set_value(self, value: str) -> None:
+        self._vp.SetValue(value)
+
+
+def _focused():
+    return _Focused()
+
+
+def _foreground_pid() -> int:
+    import ctypes
+    from ctypes import wintypes
+
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    owner = wintypes.DWORD()
+    user32.GetWindowThreadProcessId(user32.GetForegroundWindow(), ctypes.byref(owner))
+    return int(owner.value)
+
+
+def _send_unicode(text: str) -> None:
+    """Type text as Unicode characters (no key codes, so no Shift state or keyboard layout involved)."""
+    import ctypes
+    from ctypes import wintypes
+
+    class KEYBDINPUT(ctypes.Structure):
+        _fields_ = [("wVk", wintypes.WORD), ("wScan", wintypes.WORD), ("dwFlags", wintypes.DWORD),
+                    ("time", wintypes.DWORD), ("dwExtraInfo", ctypes.c_size_t)]
+
+    class MOUSEINPUT(ctypes.Structure):  # sizes the union like the real INPUT
+        _fields_ = [("dx", wintypes.LONG), ("dy", wintypes.LONG), ("mouseData", wintypes.DWORD),
+                    ("dwFlags", wintypes.DWORD), ("time", wintypes.DWORD), ("dwExtraInfo", ctypes.c_size_t)]
+
+    class _U(ctypes.Union):
+        _fields_ = [("ki", KEYBDINPUT), ("mi", MOUSEINPUT)]
+
+    class INPUT(ctypes.Structure):
+        _fields_ = [("type", wintypes.DWORD), ("u", _U)]
+
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    data = text.encode("utf-16-le")
+    for i in range(0, len(data), 2):
+        unit = int.from_bytes(data[i:i + 2], "little")
+        pair = (INPUT * 2)(INPUT(type=1, u=_U(ki=KEYBDINPUT(0, unit, 4, 0, 0))),
+                           INPUT(type=1, u=_U(ki=KEYBDINPUT(0, unit, 4 | 2, 0, 0))))
+        if user32.SendInput(2, pair, ctypes.sizeof(INPUT)) != 2:
+            raise OSError("SendInput was blocked")
+
+
+def fill_focused(pid: int, value: str, *, app: str) -> dict:
+    """Put `value` into the focused field of the app's process: set it directly through UI Automation (no keystrokes),
+    or, for a field without a settable value, type it as Unicode characters while the app owns the foreground window.
+    Refused, with nothing set or typed, when focus is anywhere else. A password is never read back."""
+    from assay.errors import Invalid
+
+    if not IS_WINDOWS:
+        raise Invalid("the flaui driver fills fields of Windows apps only")
+    elsewhere = Invalid(f"focus is not in {app}: click the field in its window first; nothing was typed",
+                        code="focus_elsewhere")
+    el = _focused()
+    if el.CurrentProcessId != int(pid):
+        raise elsewhere
+    password = bool(el.CurrentIsPassword)
+    if el.value_pattern and not el.read_only:
+        el.set_value(value)
+        return {"method": "setvalue", "password": password,
+                "confirmed": (not password) and el.CurrentValue == value}
+    if _foreground_pid() != int(pid):
+        raise elsewhere
+    try:
+        _send_unicode(value)
+    except OSError:
+        raise Invalid(f"Windows blocked the keystrokes into {app} (a window of higher privilege in front?)") from None
+    return {"method": "keys", "password": password, "confirmed": False}

@@ -74,12 +74,18 @@ def fill_desktop(alias: str, field: str | None, session: str, fields: list[str],
     from assay import browser_sessions, peekaboo
 
     record = browser_sessions._read().get(session) or {}
-    if record.get("mode") != "peekaboo":
-        raise Invalid(f"session {session} is not a native app Assay opened; assay browser open --session {session} "
-                      "--env <env> --app <app> first, then focus the field")
+    if record.get("mode") not in ("peekaboo", "flaui"):
+        raise Invalid(f"session {session} is not a native app Assay opened (Peekaboo or FlaUI); assay browser open "
+                      f"--session {session} --env <env> --app <app> first, then focus the field")
     if app is not None and record.get("app") != app:
         raise Invalid(f"session {session} is app {record.get('app')}, not {app}")
     field = pick_field(alias, field, fields)
+    if record["mode"] == "flaui":
+        from assay import winui
+
+        result = winui.fill_focused(record["pid"], value_for(alias, field), app=record["app"])
+        return {"alias": alias, "field": field, "app": record["app"], "filled": True,
+                "confirmed": result["confirmed"], "password": result["password"]}
     confirmed = peekaboo.type_literal(record["app_target"], window, value_for(alias, field))
     return {"alias": alias, "field": field, "app": record["app"], "filled": True, "confirmed": confirmed}
 
