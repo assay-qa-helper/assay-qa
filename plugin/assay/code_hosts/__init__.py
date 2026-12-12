@@ -132,7 +132,7 @@ def parse_pr_ref(text: str, default_host: str = "github") -> PrRef:
         default = _REGISTRY.get(default_host)
         if default is not None and default.ref_sep == "!":
             # Split on the LAST `!`; a `!` inside a name travels as %21.
-            repo = "/".join(pr_ref_part(p) for p in bang["repo"].split("/"))
+            repo = "/".join(pr_ref_part(p.strip()) for p in bang["repo"].split("/"))
             return PrRef(default.name, repo, int(bang["n"]))
     raise Invalid("not a pull request reference: expected a PR URL or owner/name#n")
 

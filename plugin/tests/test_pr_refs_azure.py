@@ -42,7 +42,18 @@ def test_github_refs_unchanged():
 @pytest.mark.parametrize("text", [
     "review https://org.visualstudio.com/Proj/_git/repo/pullrequest/5",
     "see https://dev.azure.com/org/Proj/_git/repo/pullrequest/5",
-    "look at Proj/repo!5",
+    "P/r!12",
+    "review My%20Project/Web%20App!12",
 ])
 def test_route_azure_pr_check(text):
     assert route(text)["intent"] == "pr_check"
+
+
+@pytest.mark.parametrize("text", ["and/or!5 is fine", "this is great!5 times", "look at Proj/repo!5"])
+def test_route_bare_bang_prose_is_not_pr_check(text):
+    assert route(text)["intent"] != "pr_check"
+
+
+def test_bang_ref_edge_spaces_are_stripped():
+    assert parse_pr_ref(" P / r !5", default_host="azure") == PrRef("azure", "P/r", 5)
+    assert parse_pr_ref("My Project / Web App!5", default_host="azure") == PrRef("azure", "My%20Project/Web%20App", 5)
