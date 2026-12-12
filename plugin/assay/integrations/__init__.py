@@ -534,9 +534,12 @@ def save_custom(category: str, tool: str, server_name: str, mapping: dict, read_
 
 def compare_tools(category: str, server_id: str, tool_names: list[str]) -> dict:
     """The connected server's tool names against every tool a catalog entry names (its map and its contract tools):
-    {missing: named but not offered, extra: offered but not named, matches}. It matches when nothing is missing: a
-    newer server's extra tools are reported and stay unclassified, so the gate calls them writes. A missing tool means
-    the map was not verified for this server version: setup maps it the "Other" way for the user to approve."""
+    {missing: named but not offered, extra: offered but not named, required_missing: contract tools not offered,
+    matches}. It matches when every tool the entry's contract map names is offered. Other named tools may be absent
+    (a server started with a domain filter omits whole domains): they are reported as missing and do not break the
+    match. A newer server's extra tools are reported and stay unclassified, so the gate calls them writes. A missing
+    contract tool means the map was not verified for this server version: setup maps it the "Other" way for the user
+    to approve."""
     entry = next((s for spec in _category(category).values() for s in spec["servers"] if s["id"] == server_id), None)
     if entry is None:
         raise Invalid(f"unknown {category} server '{server_id}'")
@@ -547,7 +550,9 @@ def compare_tools(category: str, server_id: str, tool_names: list[str]) -> dict:
     named |= set(entry.get("scope_tools") or ())
     offered = {_bare(str(n)) for n in tool_names if str(n).strip()}
     missing, extra = sorted(named - offered), sorted(offered - named)
-    return {"missing": missing, "extra": extra, "matches": not missing}
+    required_missing = sorted(set(entry["tools"].values()) - offered)
+    return {"missing": missing, "extra": extra, "required_missing": required_missing,
+            "matches": not required_missing}
 
 
 def detect(category: str) -> list[dict]:

@@ -74,7 +74,10 @@ settings already saved (see step 0).
        --key-args '<key_args>' --create-tools '<create_tools>' --scope-tools '<scope_tools>' --tools-file F`.
        Save a custom entry only when compare reports a mismatch; `save-custom` refuses a tool list that
        matches the verified map. (Extra tools of a newer server do not make a mismatch: compare lists them, and
-       until a later Assay maps them they count as tracker writes.)
+       until a later Assay maps them they count as tracker writes. Neither does a server started with a domain
+       filter such as `-d core work work-items repositories`: compare matches when every tool of the contract
+       map is present, and lists the tools of the omitted domains as `missing`; `required_missing` names the
+       contract tools that are absent.)
      - Bug type: projects on the Basic process (or one inherited from it) have no Bug work item type. Check with
        the MCP tool `wit_work_item`, action `get_type`, `workItemType` `Bug` (and the team project). If it errors
        or returns no type, run `assay project set KEY bugs.type Issue --base-version N`, so bugs are filed as

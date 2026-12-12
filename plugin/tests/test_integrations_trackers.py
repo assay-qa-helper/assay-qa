@@ -274,18 +274,41 @@ def test_compare_tools_reports_old_server():
     out = integrations.compare_tools("trackers", "azure-devops-mcp", ["wit_get_work_item", "wit_create_work_item"])
     assert out["matches"] is False
     assert "wit_work_item" in out["missing"] and "core_list_projects" in out["missing"]
+    assert "wit_work_item" in out["required_missing"] and "core_list_projects" in out["required_missing"]
     assert out["extra"] == ["wit_create_work_item", "wit_get_work_item"]
     same = integrations.compare_tools("trackers", "azure-devops-mcp", [t["name"] for t in _fixture()["tools"]])
-    assert same == {"missing": [], "extra": [], "matches": True}
+    assert same == {"missing": [], "extra": [], "required_missing": [], "matches": True}
     newer = integrations.compare_tools("trackers", "azure-devops-mcp",
                                        [t["name"] for t in _fixture()["tools"]] + ["mcp__ado__wit_new_tool"])
     # a newer server with extra tools matches: nothing the map names is missing, and the extra tools (reported) stay
     # unclassified, so the gate calls them writes
-    assert newer == {"missing": [], "extra": ["wit_new_tool"], "matches": True}
+    assert newer == {"missing": [], "extra": ["wit_new_tool"], "required_missing": [], "matches": True}
     found = integrations.tracker_classify("mcp__azure-devops__wit_new_tool", {"id": 4521}, "azure")
     assert found["kind"] == "write" and found["keys"] == ["4521"]
     with pytest.raises(Invalid):
         integrations.compare_tools("trackers", "nope", [])
+
+
+LIVE_FILTERED_TOOLS = [
+    "core_list_project_teams", "core_list_projects", "core_get_identity_ids", "work", "work_iteration_write",
+    "work_capacity_write", "repo_repository", "repo_pull_request", "repo_pull_request_org", "repo_pull_request_thread",
+    "repo_branch", "repo_file", "repo_file_write", "repo_search_commits", "repo_pull_request_write",
+    "repo_pull_request_thread_write", "repo_create_branch", "wit_work_item", "wit_query", "wit_backlog",
+    "wit_work_item_attachment", "wit_work_item_attachment_upload", "wit_work_item_attachment_link",
+    "wit_work_item_write", "wit_work_item_comment_write", "wit_work_item_link_write"]
+
+
+def test_compare_tools_tolerates_the_domain_filter():
+    """Server 2.11.1 started with `-d core work work-items repositories` omits pipelines, wiki, search, testplan and
+    advsec tools: it still matches, those tools are only reported as missing."""
+    out = integrations.compare_tools("trackers", "azure-devops-mcp", LIVE_FILTERED_TOOLS)
+    assert out["matches"] is True and out["required_missing"] == []
+    assert out["missing"] and not set(out["missing"]) & set(LIVE_FILTERED_TOOLS)
+
+
+def test_compare_tools_live_list_with_an_unknown_extra_tool_matches():
+    out = integrations.compare_tools("trackers", "azure-devops-mcp", LIVE_FILTERED_TOOLS + ["wit_brand_new"])
+    assert out["matches"] is True and "wit_brand_new" in out["extra"]
 
 
 @pytest.mark.parametrize("tool", ["jira", "youtrack"])
