@@ -27,7 +27,8 @@ def for_project(project: Project) -> TrackerConnector:
     token = secrets.provider().get(alias)
     if not token:
         raise Invalid(f"no {ttype.label} token stored; set the token with: assay secret set {alias}")
-    return ttype.make_connector({**tracker, "token_alias": alias}, token)
+    extra = {"project_key": project.key, "bugs": (project.settings or {}).get("bugs")} if kind == "azure" else {}
+    return ttype.make_connector({**tracker, "token_alias": alias, **extra}, token)
 
 
 def key_format(project: Project) -> KeyFormat:

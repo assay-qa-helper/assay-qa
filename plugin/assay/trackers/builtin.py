@@ -24,8 +24,11 @@ def _jira(tracker: dict, token: str):
 def _azure(tracker: dict, token: str):
     from assay.connectors.azure import AzureBoardsConnector
 
-    return AzureBoardsConnector(tracker["base_url"], token, fields=tracker.get("fields"),
-                                token_alias=tracker.get("token_alias") or "azure")
+    if not tracker.get("project"):
+        raise Invalid(f"project {tracker.get('project_key') or '<KEY>'}: set tracker.project "
+                      "(the Azure DevOps team project)")
+    return AzureBoardsConnector(tracker["base_url"], token, tracker["project"], fields=tracker.get("fields"),
+                                bugs=tracker.get("bugs"), token_alias=tracker.get("token_alias") or "azure")
 
 
 def _hints(tracker: str, own: tuple[str, ...]) -> tuple[str, ...]:

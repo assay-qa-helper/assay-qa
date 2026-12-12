@@ -1,0 +1,7 @@
+{
+  "count": 2,
+  "value": [
+    {"name": "Branch", "referenceName": "Custom.Branch", "type": "string", "usage": "workItem"},
+    {"name": "Title", "referenceName": "System.Title", "type": "string", "usage": "workItem"}
+  ]
+}

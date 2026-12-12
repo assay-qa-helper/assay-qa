@@ -1,0 +1,14 @@
+{
+  "count": 4,
+  "value": [
+    {"name": "Title", "referenceName": "System.Title", "alwaysRequired": true, "dependentFields": [], "helpText": "",
+     "url": "https://dev.azure.com/acme/Acme/_apis/wit/workitemtypes/Bug/fields/System.Title"},
+    {"name": "Repro Steps", "referenceName": "Microsoft.VSTS.TCM.ReproSteps", "alwaysRequired": false,
+     "dependentFields": [], "helpText": "", "url": "https://dev.azure.com/acme/Acme/_apis/wit/workitemtypes/Bug/fields/Microsoft.VSTS.TCM.ReproSteps"},
+    {"name": "Severity", "referenceName": "Microsoft.VSTS.Common.Severity", "alwaysRequired": false,
+     "allowedValues": ["1 - Critical", "2 - High", "3 - Medium", "4 - Low"], "defaultValue": "3 - Medium",
+     "dependentFields": [], "helpText": "", "url": "https://dev.azure.com/acme/Acme/_apis/wit/workitemtypes/Bug/fields/Microsoft.VSTS.Common.Severity"},
+    {"name": "Description", "referenceName": "System.Description", "alwaysRequired": false, "dependentFields": [],
+     "helpText": "", "url": "https://dev.azure.com/acme/Acme/_apis/wit/workitemtypes/Bug/fields/System.Description"}
+  ]
+}

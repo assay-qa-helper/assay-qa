@@ -1,0 +1,12 @@
+{
+  "count": 3,
+  "value": [
+    {"name": "Title", "referenceName": "System.Title", "alwaysRequired": true, "dependentFields": [], "helpText": "",
+     "url": "https://dev.azure.com/acme/Acme/_apis/wit/workitemtypes/Issue/fields/System.Title"},
+    {"name": "Priority", "referenceName": "Microsoft.VSTS.Common.Priority", "alwaysRequired": false,
+     "allowedValues": [1, 2, 3, 4], "defaultValue": 2, "dependentFields": [], "helpText": "",
+     "url": "https://dev.azure.com/acme/Acme/_apis/wit/workitemtypes/Issue/fields/Microsoft.VSTS.Common.Priority"},
+    {"name": "Description", "referenceName": "System.Description", "alwaysRequired": false, "dependentFields": [],
+     "helpText": "", "url": "https://dev.azure.com/acme/Acme/_apis/wit/workitemtypes/Issue/fields/System.Description"}
+  ]
+}
