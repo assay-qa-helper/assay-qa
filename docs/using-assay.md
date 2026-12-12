@@ -42,7 +42,8 @@ automatically on every pull request, see [PR check in CI](pr-check.md).
 
 ## Publishing to your test-management tool
 
-Set it up once ("set up Assay", the Test management step): Xray Cloud, TestRail or Allure TestOps, through the tool's
+Set it up once ("set up Assay", the Test management step): Xray Cloud, TestRail, Allure TestOps, or another tool
+through "Other" (you name the tool, setup maps its server and asks for its status names), always through the tool's
 MCP server. Which servers are recommended or known: [Integrations](integrations.md#test-management).
 
 - "publish ACME-T1 to Xray", or a set, plan or execution key — publishes approved tests only; a draft is refused.

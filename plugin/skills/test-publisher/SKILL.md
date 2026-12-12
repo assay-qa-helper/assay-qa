@@ -17,7 +17,9 @@ The input is a test, set, plan or execution key.
 - Capabilities: `assay integrations detect` lists the configured servers and which operations each has
   (create test, steps, sets, plans, executions, upload, `link_requirement`). The tool names and argument shapes are in
   the reference for the server: `references/xray-cloud-plugin.md`, `references/testrail.md`,
-  `references/allure-testops.md`. An operation the server lacks is not done; say so in the preview.
+  `references/allure-testops.md`, and for a tool outside the catalog (any other `tool` in the settings, mapped at setup)
+  `references/other.md` with the mapping `assay integrations detect` shows. An operation the server lacks is not done;
+  say so in the preview. For an Other tool, publish sets and plans only when the mapping has their operations.
   The server itself is not reachable (not configured in Claude Code): stop and say so.
 - Tests: `assay test show KEY` gives the latest version, its `status` and its `story_ref`. Publish only an
   `approved` version, and publish that version (the one an execution ran, for results). **Refuse** a draft
@@ -30,7 +32,8 @@ The input is a test, set, plan or execution key.
 ## 2. Preview
 Lists, no tables. Name items by plain key. Show:
 - What will be created and what will be updated: `assay tm links --tool <tool>` per item (the tool is `xray-cloud`,
-  `testrail` or `allure-testops`). A linked item is updated through its tool key, never created again.
+  `testrail` or `allure-testops`, or the project's own tool name for an Other tool). A linked item is updated through
+  its tool key, never created again.
 - Unpublished tests that a set, plan or execution pulls in: they will be created first.
 - Per test, the story link: `linked to RND-915`, or `not linked: <why>` (rules in step 4).
 - Each Jira link it will make, as `ACME-T12 tests RND-915` (Xray, through the tracker's MCP; these are Jira writes).
@@ -92,6 +95,10 @@ Follow the server's reference for tool names and arguments.
      with the comment `data issue: <note>`, `not_run` is the tool's not-executed state.
    - Server cannot upload files: per-test status calls (the server's report-results tool) with the same mapping, and
      the preview said `statuses only: this server cannot upload files`.
+   - **Other tool** (outside the catalog): run `assay tm results --execution <KEY> --format generic --out <file>`
+     (it uses the project's tool, status names and evidence policy), read that file (it holds paths, no evidence
+     bytes) and report one status per test with the mapped `report_results` tool, using each item's `tool_key` and
+     `status`. Evidence follows `references/other.md`. Link with `assay tm link --tool <the project's test_management.tool>`.
    - Comments name Assay items by plain key: `Assay test ACME-T12 v3 · execution ACME-E3`. Never a link to Assay's
      UI or files, never `#` followed by a number.
    - After the tool execution exists: `assay tm link --tool <tool> --kind execution --assay <E> --tool-key <key>`.
