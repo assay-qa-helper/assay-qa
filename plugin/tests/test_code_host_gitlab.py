@@ -134,6 +134,24 @@ def test_diff_runs_git_in_the_clone(monkeypatch):
     assert calls[0][:4] == ["git", "-C", "/work/notes", "diff"] and calls[0][-1] == f"{BASE_SHA}...{HEAD}"
 
 
+def test_head_commit_is_known_before_gitlab_computes_diff_refs():
+    routes = {("GET", MR): httpx.Response(200, json=mr_json(diff_refs=None, sha=HEAD)),
+              ("GET", f"{MR}/diffs"): httpx.Response(200, json=[]),
+              ("GET", f"{MR}/commits"): httpx.Response(200, json=[])}
+    pr = host(routes).pull_request("acme/notes", 7)
+    assert (pr.base_sha, pr.head_sha) == ("", HEAD)
+
+
+def test_diff_without_base_sha_uses_raw_diffs_and_runs_no_git(monkeypatch):
+    monkeypatch.setattr(gitlab_host, "_clone_path", lambda repo: "/work/notes")
+    calls = []
+    monkeypatch.setattr(gitlab_host.subprocess, "run", lambda cmd, **kw: calls.append(cmd))
+    routes = {("GET", MR): httpx.Response(200, json=mr_json(diff_refs=None, sha=HEAD)),
+              ("GET", f"{MR}/raw_diffs"): httpx.Response(200, content=b"diff --git a/x b/x\n+new\n")}
+    assert host(routes).diff("acme/notes", 7) == "diff --git a/x b/x\n+new\n"
+    assert calls == []
+
+
 def test_search_uses_hash_n_for_an_issue_key():
     seen = []
     listing = httpx.Response(200, json=[

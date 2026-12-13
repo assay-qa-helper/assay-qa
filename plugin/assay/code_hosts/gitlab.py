@@ -79,7 +79,7 @@ class GitLabHost:
             number=mr.get("iid"), title=mr.get("title") or "", body=mr.get("description") or "",
             url=mr.get("web_url") or "", state=STATES.get(mr.get("state") or "", "OPEN"),
             draft=bool(mr.get("draft")), base_ref=mr.get("target_branch") or "", head_ref=mr.get("source_branch") or "",
-            base_sha=refs.get("base_sha") or "", head_sha=refs.get("head_sha") or "", files=files, commits=commits)
+            base_sha=refs.get("base_sha") or "", head_sha=refs.get("head_sha") or mr.get("sha") or "", files=files, commits=commits)
 
     def is_fork(self, repo: str, number: int) -> bool:
         mr = self._mr(repo, number)
