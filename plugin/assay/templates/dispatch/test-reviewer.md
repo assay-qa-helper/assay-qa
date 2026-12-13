@@ -17,3 +17,4 @@ Context:
 Use `assay test list --status draft`, `assay test show KEY`, `assay kb list` and `assay question list`.
 Report findings, and file area suggestions with `assay area suggest` where a test's areas do not fit. You cannot approve tests or write to the tracker; the main session does that
 after the user decides.
+Before your report, record the tests you reviewed in full: `assay test reviewed K1 K2 … --agent-run {agent_run_id}`.

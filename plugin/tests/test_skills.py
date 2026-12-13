@@ -565,3 +565,14 @@ def test_setup_skill_names_flaui_install_and_mcp_add():
     text = (PLUGIN / "skills" / "setup" / "SKILL.md").read_text(encoding="utf-8")
     for must in ("FlaUI-MCP", "claude mcp add flaui", "WinPilot", "flaui", ".exe"):
         assert must in text, must
+
+
+def test_reviewer_records_the_tests_it_reviewed():
+    skill = _skill("test-reviewer")
+    tpl = (PLUGIN / "assay/templates/dispatch/test-reviewer.md").read_text(encoding="utf-8")
+    pairs = (PLUGIN / "assay/templates/dispatch/test-reviewer.pairs.md").read_text(encoding="utf-8")
+    assert "assay test reviewed" in skill and "--agent-run" in skill
+    assert "Before your report" in skill and "only the tests you checked in full" in skill
+    assert "Never in pairs mode" in skill
+    assert "assay test reviewed" in tpl and "{agent_run_id}" in tpl
+    assert "assay test reviewed" not in pairs
