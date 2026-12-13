@@ -42,6 +42,12 @@ def test_action_inputs_include_tracker_repo():
         "tracker-url", "tracker-email", "tracker-token", "project", "max-turns", "assay-ref",
         "on-reply", "accept-from", "discussion-token", "discussion-authors", "tracker-project", "tracker-repo",
     }
+    assert inputs["anthropic-api-key"]["required"] is True
+    assert inputs["github-token"]["default"] == "${{ github.token }}"
+    assert inputs["tracker-access"]["default"] == "api"
+    assert inputs["max-turns"]["default"] == "80"
+    assert inputs["assay-ref"]["default"] == ""
+    assert inputs["tracker-repo"]["default"] == ""
 
 
 def test_claude_and_publish_steps_continue_on_error():

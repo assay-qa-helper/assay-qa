@@ -1204,8 +1204,9 @@ def tracker_classify(tool_name: str, tool_input: dict, tracker_type: str, by_nam
     other matches; when several decide, the strictest wins. Keys are the values at the key_args paths of every
     matched server, each read with the tracker's key format; a value there that is not a key (a fraction, a bool, a
     list, junk text) adds `unreadable: True` (the hook refuses such a write), with the format's `hint` only when a
-    composite entry's project was the fault (not a project path, or none and no default repository). Mapping entries ({project, iid[, group]}, {url}) are read with the active project's default repository and
-    tracker URL (_key_context). Paths that find no value fall back to the format's walk_keys, or else to bare ids
+    composite entry's project was the fault (not a project path, or none and no default repository). Mapping
+    entries ({project, iid[, group]}, {url}) are read with the active project's default repository and tracker URL
+    (_key_context). Paths that find no value fall back to the format's walk_keys, or else to bare ids
     under work-item id-like argument names; a server with no key_args for the tool gives the keys of a walk over the
     whole input (the format's walk_keys when it has one, its unreadable flag honoured). A create or a scope tool that
     names a work item at a key path (or an unreadable value there) is a write. When the catalog cannot be read, a

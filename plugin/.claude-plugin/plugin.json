@@ -22,7 +22,7 @@
     "tracker_access": {
       "type": "string",
       "title": "Tracker access",
-      "description": "api: Assay calls the tracker with your token. mcp: Claude reads and writes stories through the tracker's MCP server (YouTrack's built-in MCP, the Atlassian MCP for Jira, or Microsoft's Azure DevOps MCP server for Azure Boards on Azure DevOps Services, or GitLab's own MCP server) and no token is needed here.",
+      "description": "api: Assay calls the tracker with your token. mcp: Claude reads and writes stories through the tracker's MCP server (YouTrack's built-in MCP, the Atlassian MCP for Jira, Microsoft's Azure DevOps MCP server for Azure Boards on Azure DevOps Services, or GitLab's own MCP server) and no token is needed here.",
       "options": [
         "api",
         "mcp"

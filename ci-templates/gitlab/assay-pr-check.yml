@@ -11,12 +11,14 @@
 #
 # Set the variables as plain CI/CD variables of the project, never in this file (ANTHROPIC_API_KEY,
 # ASSAY_GITLAB_TOKEN, ASSAY_DATABASE_URL, CLAUDE_PLUGIN_OPTION_*, ASSAY_ON_REPLY, ASSAY_ACCEPT_FROM,
-# ASSAY_VERDICT_STATUS). Masking, token and permissions: docs/pr-check.md, "GitLab CI PR check".
-variables:
-  ASSAY_REF: "main"   # the Assay branch or tag to run
-  GIT_DEPTH: 0        # the review needs the full history
+# ASSAY_DISCUSSION_AUTHORS, ASSAY_VERDICT_STATUS). Masking, token and permissions: docs/pr-check.md, "GitLab CI PR
+# check". Included with `integrity`: set ASSAY_REF to the same tag.
 
+# Only the Assay jobs get these variables; the rest of your pipeline is unchanged.
 .assay-pr-check:
+  variables:
+    ASSAY_REF: "main"   # the Assay branch or tag to run
+    GIT_DEPTH: 0        # the review needs the full history
   rules:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
   interruptible: true

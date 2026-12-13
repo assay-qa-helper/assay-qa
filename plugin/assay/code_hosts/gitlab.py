@@ -16,7 +16,6 @@ MAX_COMMITS = 250
 MAX_SEARCH = 100
 STATES = {"opened": "OPEN", "merged": "MERGED", "closed": "CLOSED", "locked": "CLOSED"}
 STATUS_STATES = {"success": "success", "failure": "failed", "error": "failed", "pending": "pending"}
-NEED = "the token needs the api scope and Reporter access or more on the project"
 
 # <host>/<group>/<sub…>/<project>/-/merge_requests/<n>, then optionally /diffs, ?tab=… or #note_…
 _MR_URL = re.compile(r"^https?://(?P<host>[^/]+)/(?P<path>[^?#]+?)/-/merge_requests/(?P<n>\d+)(?:[/?#].*)?$")

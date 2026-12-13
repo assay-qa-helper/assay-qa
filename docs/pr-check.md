@@ -144,6 +144,7 @@ them the prepare step fails and the comment says the check could not complete. T
 | `tracker-email` | empty | tracker account email (Jira Cloud) |
 | `tracker-token` | empty | tracker API token; needed for API access |
 | `tracker-project` | empty | the tracker's project where the tracker needs one (the Azure DevOps team project for Azure Boards) |
+| `tracker-repo` | empty | the tracker's default project where the tracker has one (`group/project` for GitLab) |
 | `project` | empty | Assay project key; **required for the check to run** |
 | `max-turns` | `80` | maximum Claude Code turns |
 | `assay-ref` | empty | git ref of assay-qa to install instead of the action's own checkout |
@@ -312,6 +313,8 @@ PR check as the GitHub Action on merge request pipelines and posts the verdict a
    Compute the hash from the same URL:
    `curl -sL <raw url> | openssl dgst -sha256 -binary | openssl base64 -A`. GitLab refuses to run the pipeline if the
    file no longer matches, so an update to the template reaches you only when you change the tag and the hash.
+   The template runs Assay from `ASSAY_REF` (default `main`): set `ASSAY_REF` to the same tag, so the code it runs is
+   the version you pinned.
 
 **Variables.** Add them under Settings, CI/CD, Variables. They are plain CI/CD variables of the project; the template
 never contains a value.
@@ -322,10 +325,12 @@ never contains a value.
 | `ASSAY_GITLAB_TOKEN` | yes, Masked | the token that reads the merge request and writes notes; see below |
 | `CLAUDE_PLUGIN_OPTION_TRACKER`, `CLAUDE_PLUGIN_OPTION_TRACKER_ACCESS`, `CLAUDE_PLUGIN_OPTION_TRACKER_URL`, `CLAUDE_PLUGIN_OPTION_TRACKER_PROJECT`, `CLAUDE_PLUGIN_OPTION_PROJECT_KEY` | for story context | your tracker settings |
 | `CLAUDE_PLUGIN_OPTION_TRACKER_TOKEN` | Masked | the tracker token |
+| `CLAUDE_PLUGIN_OPTION_TRACKER_REPO` | optional | GitLab tracker: the project whose issues `#12` names, when the issues live in another project than the merge request |
+| `CLAUDE_PLUGIN_OPTION_TRACKER_EMAIL` | Jira Cloud | the account email the Jira API token belongs to |
 | `ASSAY_DATABASE_URL` | optional, Masked | the team's shared knowledge database |
 | `ASSAY_ON_REPLY`, `ASSAY_ACCEPT_FROM`, `ASSAY_DISCUSSION_AUTHORS` | optional | how replies in the thread count, as in the GitHub Action |
 | `ASSAY_VERDICT_STATUS` | optional | `on` posts the verdict as a commit status; off by default |
-| `ASSAY_REF` | optional | the Assay branch or tag, default `main`; set it as a variable, or edit the file if you copied it |
+| `ASSAY_REF` | optional | the Assay branch or tag, default `main`; set it as a variable, or edit the file if you copied it. A template included with `integrity` should set `ASSAY_REF` to the same tag |
 
 A Masked variable must be one line and at least 8 characters.
 

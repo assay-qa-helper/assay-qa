@@ -281,7 +281,8 @@ retired ID is never reused.
 1. **The pull request.** Find its repo (`settings.code.repos`, by `remote`; the URL names it).
    `assay pr view <url or owner/name#n>` (number, title, body, url, headRefName, baseRefName, files, commits, isDraft, state)
    and `assay pr diff <url or owner/name#n>`. With a configured clone, also fetch and pin base and head
-   SHAs (§ Reading: `git -C <path> fetch --quiet origin pull/<n>/head` gives the head) and read the
+   SHAs (§ Reading: `git -C <path> fetch --quiet origin pull/<n>/head` gives the head; on GitLab,
+   `git -C <path> fetch --quiet origin refs/merge-requests/<n>/head` gives it) and read the
    changed files at full depth, plus what they call and what calls them. Without a clone you only have
    the diff: say so in the comment and lower your confidence.
 2. **The item.** Tracker keys in the title, branch name and body, or the key you were given: write the title,

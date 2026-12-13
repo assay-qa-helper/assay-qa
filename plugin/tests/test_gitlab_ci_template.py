@@ -54,7 +54,16 @@ def test_runner_arguments_map_the_gitlab_variables():
     assert ('git clone --depth 1 --branch "$ASSAY_REF" https://github.com/assay-qa-helper/assay-qa '
             '"$CI_BUILDS_DIR/.assay"') in text
     assert "nodejs npm" in text
-    assert template()["variables"]["ASSAY_REF"] == "main"
+    assert template()[".assay-pr-check"]["variables"]["ASSAY_REF"] == "main"
+
+
+def test_variables_are_scoped_to_the_assay_jobs():
+    """A copied or included template must not change the rest of the user's pipeline."""
+    data = template()
+    assert "variables" not in data
+    assert data[".assay-pr-check"]["variables"] == {"ASSAY_REF": "main", "GIT_DEPTH": 0}
+    for job in ("assay-pr-check", "assay-pr-check-windows"):
+        assert data[job]["extends"] == ".assay-pr-check"
 
 
 def test_never_uses_the_empty_source_branch_sha():
@@ -75,8 +84,8 @@ def test_guard_skips_forks_drafts_and_a_missing_key():
 
 def test_full_history_artifacts_and_never_failing():
     data = template()
-    assert data["variables"]["GIT_DEPTH"] == 0
     hidden = data[".assay-pr-check"]
+    assert hidden["variables"]["GIT_DEPTH"] == 0
     assert hidden["allow_failure"] is True
     assert hidden["interruptible"] is True
     assert hidden["artifacts"] == {"paths": ["assay-out/"], "when": "always", "expire_in": "1 week"}
@@ -93,11 +102,21 @@ def test_windows_job_is_off_by_default_and_matches_linux_arguments():
 def test_no_secret_values_in_the_template():
     text = TEMPLATE.read_text()
     assert "glpat-" not in text and "sk-ant-" not in text
-    variables = template()["variables"]
+    variables = template()[".assay-pr-check"]["variables"]
     for name in ("ANTHROPIC_API_KEY", "ASSAY_GITLAB_TOKEN", "ASSAY_DATABASE_URL"):
         assert name not in variables
-    for job in (".assay-pr-check", "assay-pr-check", "assay-pr-check-windows"):
+    for job in ("assay-pr-check", "assay-pr-check-windows"):
         assert "variables" not in template()[job]
+
+
+def test_header_and_doc_name_every_variable():
+    header = TEMPLATE.read_text().split("\n.assay-pr-check:", 1)[0]
+    for name in ("ANTHROPIC_API_KEY", "ASSAY_GITLAB_TOKEN", "ASSAY_ON_REPLY", "ASSAY_ACCEPT_FROM",
+                 "ASSAY_DISCUSSION_AUTHORS", "ASSAY_VERDICT_STATUS"):
+        assert name in header, name
+    doc = DOC.read_text().split("## GitLab CI PR check", 1)[1]
+    assert "CLAUDE_PLUGIN_OPTION_TRACKER_REPO" in doc and "CLAUDE_PLUGIN_OPTION_TRACKER_EMAIL" in doc
+    assert "set `ASSAY_REF` to the same tag" in doc
 
 
 def test_both_ways_in_are_in_the_header_and_documented():

@@ -124,3 +124,15 @@ def test_bug_triage_skill_names_save_work_item():
 def test_tech_analyst_skill_reads_gitlab_merge_requests():
     text = _skill("tech-analyst")
     assert "glab" in text and "merge request" in text and "glab mr view" in text and "group/project!7" in text
+
+
+def test_tech_analyst_skill_fetches_the_merge_request_head():
+    text = _skill("tech-analyst")
+    assert "fetch --quiet origin pull/<n>/head" in text
+    assert "fetch --quiet origin refs/merge-requests/<n>/head" in text
+
+
+def test_tracker_access_description_reads_once():
+    fields = json.loads((PLUGIN / ".claude-plugin" / "plugin.json").read_text())["userConfig"]
+    assert ", or Microsoft's" not in fields["tracker_access"]["description"]
+    assert fields["tracker_access"]["description"].count(" or ") == 1
