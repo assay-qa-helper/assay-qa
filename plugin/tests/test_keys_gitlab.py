@@ -117,6 +117,12 @@ def test_cli_key():
     assert K.cli_key("glab issue view 12 --repo acme/web", CTX) == "acme/web#12"
 
 
+def test_cli_key_reads_alias_verbs():
+    assert K.cli_key("glab issue comment 12 -R Acme/Notes -m hi", KeyContext()) == "acme/notes#12"
+    assert K.cli_key("glab issue del 12", CTX) == "acme/notes#12"
+    assert K.cli_key("glab issue del 12 --repo acme/web", CTX) == "acme/web#12"
+
+
 def test_cli_key_repo_flag_forms():
     for cmd in ("glab issue close 12 -Racme/web", "glab issue close 12 -R=acme/web",
                 "glab issue close 12 -R gitlab.example.com/acme/web", "glab issue close -R https://gitlab.com/acme/web 12",

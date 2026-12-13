@@ -68,10 +68,10 @@ def _azure_discussion_host(host_url):
     return host_type.make(**ci.with_run_host("azure", {"api": org_url(host_url.rstrip("/"))}))
 
 
-def _gitlab_discussion_host(host_url):
-    """The GitLab client for `pr discussion`: --host-url (with the CI run's token) when given, else the project's
-    settings or this CI run's host. The token is the secret stored under the settings' alias, else ASSAY_GITLAB_TOKEN
-    (CI only); GitLab's client takes no bearer flag."""
+def _gitlab_discussion_host(host_url, default_api=None):
+    """The GitLab client for `pr discussion` and `pr view|diff`: --host-url (with the CI run's token) when given, else
+    the project's settings or this CI run's host, else `default_api` when the caller has one. The token is the secret
+    stored under the settings' alias, else ASSAY_GITLAB_TOKEN (CI only); GitLab's client takes no bearer flag."""
     from assay import ci, code_hosts, config
     from assay.cli._common import backend
     from assay.errors import Invalid, NotFound
@@ -92,10 +92,27 @@ def _gitlab_discussion_host(host_url):
         conn = code_hosts.host_connection("gitlab", settings)
     conn = ci.with_run_host("gitlab", conn)
     conn.pop("bearer", None)
+    if not conn.get("api") and default_api:
+        conn["api"] = default_api
+    conn.setdefault("token", None)
     if not conn.get("api"):
         raise Invalid("set the GitLab URL: tracker.base_url (GitLab tracker) or code_hosts.gitlab.base_url, or give "
                       "--host-url")
     return host_type.make(**conn)
+
+
+def _gitlab_view_host(url_host):
+    """The GitLab client for `pr view|diff`: the project's settings or this CI run's host, gitlab.com when nothing is
+    configured. A merge request URL must be on that instance's host: the token never goes to a host named by text."""
+    from urllib.parse import urlparse
+
+    from assay.errors import Invalid
+
+    host = _gitlab_discussion_host(None, default_api="https://gitlab.com")
+    if url_host is not None and url_host != urlparse(host.api).netloc.lower():
+        raise Invalid(f"{url_host} is not the configured GitLab host; set tracker.base_url or "
+                      "code_hosts.gitlab.base_url")
+    return host
 
 
 def _host_and_target(args):
@@ -118,6 +135,8 @@ def _host_and_target(args):
     host_type = code_hosts.get(host_name)
     if host_name == "azure":
         return _azure_host(host_type, url_host), repo, number
+    if host_name == "gitlab":
+        return _gitlab_view_host(url_host), repo, number
     if host_name != "github":
         raise Invalid(f"{host_type.label} pull requests cannot be read yet")
     configured = _configured_web_host()
@@ -134,7 +153,9 @@ def _host_and_target(args):
          help="Show a pull request as JSON under `gh pr view --json` field names (number, title, body, url, state, "
               "isDraft, baseRefName, headRefName, baseRefOid, headRefOid, files, commits). With a URL the API is "
               "that URL's host; otherwise the project's code_hosts.github.base_url, else github.com. Token: "
-              "GITHUB_TOKEN, GH_TOKEN, else `gh auth token`.",
+              "GITHUB_TOKEN, GH_TOKEN, else `gh auth token`. Azure Repos and GitLab merge requests read the same "
+              "way (--host azure|gitlab; GitLab: group/project!n or a merge request URL on the configured GitLab "
+              "host, gitlab.com when none is configured).",
          args=_REF_ARGS)
 def view(args):
     host, repo, number = _host_and_target(args)
@@ -142,7 +163,8 @@ def view(args):
 
 
 @command("pr", "diff",
-         help="Print a pull request's unified diff as plain text. Same reference and token rules as `pr view`.",
+         help="Print a pull request's (or a GitLab merge request's) unified diff as plain text. Same reference and "
+              "token rules as `pr view`.",
          args=_REF_ARGS)
 def diff(args):
     host, repo, number = _host_and_target(args)

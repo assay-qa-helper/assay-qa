@@ -186,6 +186,41 @@ def test_glab_cli_rules(gitlab, svc, project):
     assert decide(bash("glab ci list", **ta)).allow
 
 
+def test_glab_aliases_are_gated(gitlab, svc, project):
+    svc.open_session("ACME", KEY, "A", "analysis")
+    # `comment` and `del` are `note` and `delete`: gated on the issue's tracker_write
+    for cmd in ("glab issue comment 5 -R acme/notes -m hi", "glab issue del 5 -R acme/notes"):
+        d = decide(bash(cmd), svc)
+        assert not d.allow and APPROVE in d.message, cmd
+    # `new` is `create`: through bug triage, before any database call
+    d = decide(bash("glab issue new -t Bug -R acme/notes"))
+    assert not d.allow and "Create issues through bug triage" in d.message
+    svc.approve_gate(KEY, "tracker_write")
+    assert decide(bash("glab issue comment 5 -R acme/notes -m hi"), svc).allow
+    # a subagent never writes, under any name
+    for cmd in ("glab issue comment 5 -R acme/notes -m hi", "glab issue new -t x", "glab issue del 5 -R acme/notes",
+                "glab issue note 5 -R acme/notes -m hi", "glab issue delete 5 -R acme/notes"):
+        assert not decide(bash(cmd, **SUB)).allow, cmd
+
+
+def test_glab_repo_flag_decides_the_issue(gitlab, svc, project):
+    """The default repo is acme/notes, but `-R other/repo` names another project's issue 5."""
+    svc.open_session("ACME", "other/repo#5", "A", "analysis")
+    d = decide(bash("glab issue close 5 -R other/repo"), svc)
+    assert not d.allow and "assay gate approve other/repo#5 tracker_write" in d.message
+    d = decide(bash("glab issue comment 5 --repo other/repo -m hi"), svc)
+    assert not d.allow and "other/repo#5" in d.message
+
+
+def test_glab_read_aliases_stay_allowed_for_tech_analyst(gitlab):
+    agent_bindings.write("ta1", {"agent_run_id": "r-" + "0" * 34, "agent": "tech-analyst", "item": "ACME-12",
+                                 "mode": None, "project": "ACME"})
+    ta = {"agent_id": "ta1", "agent_type": "assay:tech-analyst"}
+    for cmd in ("glab issue show 5 -R acme/notes", "glab issue ls", "glab mr ls", "glab mr show 7", "glab ci ls"):
+        assert decide(bash(cmd, **ta)).allow, cmd
+    assert not decide(bash("glab mr create --title x", **ta)).allow
+
+
 def test_glab_cli_rules_in_a_jira_project(qa_home):
     config.set_value("active_project", "ACME")
     active.remember("ACME", "jira")

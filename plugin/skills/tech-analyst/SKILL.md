@@ -101,7 +101,8 @@ Do the same for subtasks and for linked stories the description names as part of
   against that pull request's base, otherwise against the default branch.
 - **GitLab merge requests:** read them with the read-only `glab` commands, beside `gh` and `az`: `glab mr view`,
   `glab mr list`, `glab mr diff` and `glab issue view`. A merge request is written `group/project!7`. Pin its
-  branches and analyse them as for a GitHub pull request.
+  branches and analyse them as for a GitHub pull request. `assay pr view` and `assay pr diff` read a merge request
+  the same way, from its URL or `group/project!7` with `--host gitlab`.
 - Any branch or pull request the user or caller names directly is part of the change set.
   Everything found by name, by a field or by the tracker that nobody named is shown to the user as
   a candidate list (repo, branch, pull request or commit, state, found by), and only the ones they

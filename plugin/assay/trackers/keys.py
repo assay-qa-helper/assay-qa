@@ -191,7 +191,7 @@ _GL_PROMPT_RE = re.compile(r"(?:(?:story|issue|bug|item|analy[sz]e|groom|test|re
 _GL_ISSUE_PATH_RE = re.compile(rf"/({_GL_PATH})/-/(?:issues|work_items)/([0-9]{{1,9}})/?")
 _GL_FOREIGN_PATH_RE = re.compile(rf"/{_GL_PATH}/-/(?:merge_requests|epics)/[0-9]+/?")
 _GL_GROUP_ITEM_RE = re.compile(rf"/groups/{_GL_SEG}(?:/{_GL_SEG})*/-/work_items/[0-9]+/?")
-_GL_CLI_RE = re.compile(r"\bglab\s+issue\s+(?:note|update|close|reopen|delete|view)\b([^|;&\n]*)")
+_GL_CLI_RE = re.compile(r"\bglab\s+issue\s+(?:note|comment|update|close|reopen|delete|del|view)\b([^|;&\n]*)")
 # -R value, -R=value, -Rvalue (pflag's glued shorthand), --repo value, --repo=value
 _GL_CLI_REPO_RE = re.compile(r"(?:^|\s)(?:-R(?:=|\s+)?|--repo(?:=|\s+))[\"']?([^\s\"']*)[\"']?")
 _GL_IID_FIELDS = ("iid", "issue_iid", "work_item_iid", "noteable_iid")
