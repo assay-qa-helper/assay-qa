@@ -9,6 +9,7 @@ Work is delivered in stages, each usable on its own.
 | 1c. Sets, plans and executions | Test sets, plans linked to stories or bugs, executions with reruns, per-test and per-plan history | Done |
 | Local web UI | `assay ui`: browse all projects, tests by area with search, sets and plans, execution history and evidence, and approvals; free | Done |
 | Phase 5. Evidence in the database, backups | Evidence bytes stored in the database (the disk is only a cache), `assay db status|use` for a local or remote PostgreSQL, `assay backup` / `assay restore` of whole projects into verified `.assay` bundles | Done |
+| Apps, machines and desktop | Several apps per project (web and desktop) in one test; browsers on a Playwright server, over CDP or in Docker; Electron and WebView2 apps over CDP; native macOS apps (Peekaboo) and native Windows apps (FlaUI-MCP); environment rules (reserve before use); authenticator (TOTP) logins; Assay itself on Windows | In testing (Windows on real hardware) |
 | 2. Team server | Deployable server (Docker Compose), personal tokens and roles, optional "review by someone else", move solo data to a team server | Planned |
 | 3. Paid features | Team-server UI and test tracking across testers; cloud-billed agents | Decided after outside teams have used stages 1–2 |
 

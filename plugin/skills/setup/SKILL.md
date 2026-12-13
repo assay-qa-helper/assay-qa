@@ -119,9 +119,46 @@ settings already saved (see step 0).
    plugin or the Playwright CLI, and that companies approve different tools. Ask which one their
    company allows. Set it for the project with `assay project set KEY browser_driver mcp|cli
    --base-version N` (a personal override is `assay config set browser_driver mcp|cli`).
-6. **Environments.** Ask which environments tests run against (for example `local`, `staging`) and
+6. **Apps (optional).** By default a project tests one web app, `web`. If the product has more (a second web
+   app such as a back office, or a desktop client), ask for each a short name and what it is, and add it:
+   `assay app add <name> --kind web|desktop --description "<text>" --base-version N`. Desktop apps need a
+   driver. Their addresses come with the environments (6b). Their driver: `cdp` for an
+   Electron or WebView2 app; `peekaboo` for any other macOS app: the user installs Peekaboo (`brew install
+   openclaw/tap/peekaboo`) and adds its MCP server to Claude Code (`claude mcp add peekaboo -- peekaboo mcp`, then
+   a new session), and grants Accessibility and Screen Recording to the program running Claude Code; `assay setup
+   check` names what is missing (in a Terminal session macOS may attribute it to the `claude` program itself).
+   A Peekaboo app's build is the full path of its `.app`. `flaui` for a native Windows app (Assay running on that
+   Windows computer): the user installs FlaUI-MCP (a release `FlaUI.Mcp.exe`, or `dotnet build` with the .NET 8
+   SDK from https://github.com/shanselman/FlaUI-MCP) and adds it to Claude Code (`claude mcp add flaui --
+   <path>\FlaUI.Mcp.exe`, then a new session); WinPilot.Mcp works the same way. A FlaUI app's build is the full
+   path of its `.exe`. Windows-MCP is known but not supported: its snapshots cover the whole desktop and it ships
+   shell and registry tools.
+6b. **Environments.** Ask which environments tests run against (for example `local`, `staging`) and
    their base URLs. Set each with `assay project set KEY environments.<name> <url> --base-version N`.
    Internal and local URLs are fine: the browser runs on this machine.
+   With more than one app (6), give each other app its address per environment:
+   `assay env app-set <env> <app> --url <url>` (web) or `--build <path or version> [--server <host>]`
+   (desktop), with `--base-version N`. Where the user runs an app (a VM, Docker, a remote screen) is their
+   own setting: `assay machine add …` and `assay machine use <machine> --env <env> --app <app>`; nothing
+   but `local` drives anything yet.
+   Then ask once whether there are rules for using an environment (reserve it first, connect a VPN, a
+   deploy window). Team rules: `assay env rule-add <env> --id <id> --when before|while --do "<text>"
+   [--undo "<text>"] --base-version N`; the user's own steps: the same with `--local` instead of
+   `--base-version`. Rules can also be added any time later.
+   Roles that log in with an authenticator app (2FA codes), **test accounts only** (whoever holds the key
+   holds the second factor): register the login as `assay credential add <alias> --type login_totp`. The
+   key is shown only while 2FA is being set up (QR code, often also a "can't scan?" key), so set it up
+   (again) for that account, or add a second authenticator where the sign-in system allows several:
+   - **Playwright CLI driver:** open the 2FA setup page in a CLI session (the user logs in), then
+     `assay secret capture-totp <alias> --session $S`. Assay reads the key from the page itself and stores
+     it; nobody sees it. Confirm the setup with `assay secret fill <alias> --field totp --target <ref>
+     --session $S`. `totp_not_found`: the page shows no key (ask the user to reveal it, e.g. "can't
+     scan?"); `totp_ambiguous`: more than one, show only the one being set up.
+   - **Otherwise:** the user stores the key with `! assay secret set <alias>.totp` (never in chat). Only if
+     the project allows it (`secrets.allow_visible_totp_capture`, which puts the key in the session log):
+     `assay secret capture-totp <alias> --from-text "<otpauth:// link or key>"`.
+   Setting up 2FA changes the account: do it only on the user's yes. SMS, e-mail or push codes cannot be
+   generated: the user signs in once and the session is saved.
 7. **Check.** Run `assay setup check` until `database` is `ok`, `tracker` is `ok` and
    `driver_available` is true. For each remaining hint, tell the user exactly what to do.
 8. **Roles and exploration (optional).** For exploring the app, ask which roles matter (for example
@@ -209,6 +246,18 @@ settings already saved (see step 0).
       server's size limit is left out and named in the item's comment. Then report the capabilities, for example
       "Xray via xray-cloud-plugin: tests ✓ sets ✓ plans ✓ executions ✓ evidence ✓" (`assay integrations detect`
       prints the report).
+
+## Windows
+
+Assay runs in Claude Code on Windows too. Claude Code there needs **Git for Windows**: its Bash tool and Assay's
+hooks run in Git Bash. For the Playwright CLI driver install **Node.js** (then `npm install -g
+@playwright/cli@latest`). The first start, or `/assay:setup`, installs an **x64 Python 3.12** for Assay through uv
+(the local database ships only for that Python; Windows on ARM runs it under emulation), so nothing else is needed.
+If `assay setup check` says Assay's Python is ARM64, run `/assay:setup` again, or point Assay at another Postgres
+with `database_url`. Files under `~/.assay` are protected by the user profile's permissions there (Windows has no
+`chmod 600`). Claude Code runs `bin/assay` in Git Bash; for typing Assay commands yourself in PowerShell or cmd
+(for example `assay secret set`), Assay keeps `%USERPROFILE%\.local\bin\assay.cmd` at each start; `assay setup
+check` says when that folder still has to go on the user's Path.
 
 ## Moving to a shared database
 

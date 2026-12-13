@@ -59,7 +59,8 @@ Answer the install questions (your tracker, browser driver, test environments), 
 
 Tokens never go into the chat: you store them yourself in a terminal with `assay secret set <alias>`. On macOS and
 Linux, Assay installs that command as `~/.local/bin/assay` at each Claude Code start (it follows plugin updates); if
-`~/.local/bin` is not on your `PATH`, `/assay:setup` tells you the line to add.
+`~/.local/bin` is not on your `PATH`, `/assay:setup` tells you the line to add. On Windows (Claude Code with Git for Windows) it is
+`%USERPROFILE%\.local\bin\assay.cmd`, for PowerShell and cmd.
 
 ## Azure Boards
 
