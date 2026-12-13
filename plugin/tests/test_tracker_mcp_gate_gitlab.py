@@ -331,3 +331,117 @@ def test_ci_profile_denies_glab_writes(gitlab, monkeypatch):
     monkeypatch.setenv("ASSAY_CI", "1")
     assert not decide(bash("glab mr note 7 -m hi")).allow
     assert decide(bash("glab mr view 7")).allow
+
+
+# --- second fix: coarse patterns, the parser decides ------------------------------------------------------------------
+
+QUOTED_FLAG_WRITES = ('glab mr --message="a view" note 7', 'glab issue --message="x view b" note 12',
+                      'glab issue -m="x view y" close 12', 'glab ci -f="x list" run',
+                      'glab issue -m="x view y" note 12')
+SPACED_VALUE_WRITES = ('glab issue -m "hello world" note 12', 'glab issue -l "a b" update 12',
+                       'glab incident -m "a b" note 12')
+FLAGS_BEFORE_ISSUE = ("glab -R acme/notes issue close 12", "glab --repo acme/notes issue note 12 -m hi")
+CHAINED = ("glab issue note 12 -m ok && glab issue close 13", "glab issue view 12 && glab issue close 13")
+ALL_WRITES = QUOTED_FLAG_WRITES + SPACED_VALUE_WRITES + FLAGS_BEFORE_ISSUE + CHAINED
+PLAIN_READS = ("glab issue view 12", "glab issue list", "glab mr view 7", "glab mr diff 7", "glab mr ls",
+               "glab issue -R acme/notes view 12", "glab ci status")
+
+
+def _bind(agent_id, agent):
+    agent_bindings.write(agent_id, {"agent_run_id": "r-" + agent_id.ljust(34, "0")[:34], "agent": agent,
+                                    "item": "ACME-12", "mode": None, "project": "ACME"})
+    return {"agent_id": agent_id, "agent_type": "assay:" + agent}
+
+
+def test_every_write_form_is_denied_to_every_subagent_profile():
+    for profile in SUBAGENT_PROFILES:
+        rules = hooks.effective_rules(POLICY, profile)
+        for cmd in ALL_WRITES:
+            assert any(re.search(p, cmd) for p in rules["deny_bash"]), (profile, cmd)
+
+
+def test_every_write_form_is_denied_through_the_hook_to_subagents_and_ci(gitlab, monkeypatch):
+    agents = [SUB] + [_bind(f"b{i}", name) for i, name in
+                      enumerate(("explorer", "test-executor", "tech-analyst", "test-reviewer"))]
+    for cmd in ALL_WRITES:
+        for who in agents:
+            assert not decide(bash(cmd, **who), unavailable=True).allow, (who["agent_id"], cmd)
+    monkeypatch.setenv("ASSAY_CI", "1")
+    for cmd in ALL_WRITES:
+        assert not decide(bash(cmd), unavailable=True).allow, cmd
+
+
+def test_plain_reads_pass_for_tech_analyst_and_ci(gitlab, monkeypatch):
+    ta = _bind("tr1", "tech-analyst")
+    for cmd in PLAIN_READS:
+        assert decide(bash(cmd, **ta)).allow, cmd
+    monkeypatch.setenv("ASSAY_CI", "1")
+    for cmd in PLAIN_READS:
+        assert decide(bash(cmd)).allow, cmd
+
+
+def test_new_glab_write_denies_everything_the_old_one_denied():
+    import subprocess
+    from pathlib import Path
+
+    import yaml
+
+    root = Path(hooks.__file__).resolve().parents[2]
+    old = yaml.safe_load(subprocess.run(["git", "show", "fa5a323:plugin/assay/policy/gates.yml"], cwd=root,
+                                        capture_output=True, text=True, check=True).stdout)["bash_patterns"]["glab_write"]
+    new = POLICY["patterns"]["glab_write"]
+    commands = ALL_WRITES + PLAIN_READS + (
+        "glab mr create --title x", "glab issue note 5 -m hi", "glab issue create -t x", "glab ci run",
+        "glab repo clone a/b", "glab api projects", "glab api -X POST projects/1/issues/2/notes",
+        "glab issue -R acme/notes note 12 -m x", "glab incident view 5", "glab mr approve 7", "glab mr merge 7",
+        "glab issue view 12 -R acme/notes", "glab ci view", "glab ci list", "glab ci ls", "glab repo view",
+        "glab auth status", "glab auth login", "glab mr show 7", "glab issue ls", "glab --help",
+        "glab issue --label x view 12", 'glab issue -R "acme/notes" view 12')
+    widened = {"glab issue -R acme/notes view 12"}  # the one read form the ruling adds: [R] before the read verb
+    for cmd in commands:
+        if re.search(old, cmd) and cmd not in widened:
+            assert re.search(new, cmd), cmd
+    assert not re.search(new, "glab issue -R acme/notes view 12")
+    for cmd in QUOTED_FLAG_WRITES:
+        assert re.search(new, cmd), cmd
+    assert re.search(new, "glab issue view 12 && glab issue close 13")   # every glab in the line is judged
+
+
+def test_main_session_gates_each_readable_form_on_its_issue(gitlab, svc, project):
+    for key in (KEY12, "other/repo#12", "acme/notes#13"):
+        svc.open_session("ACME", key, "A", "analysis")
+    expected = {cmd: KEY12 for cmd in QUOTED_FLAG_WRITES[1:3] + QUOTED_FLAG_WRITES[4:] + SPACED_VALUE_WRITES
+                + FLAGS_BEFORE_ISSUE}
+    expected.update({"glab -R other/repo issue close 12": "other/repo#12",
+                     "glab issue view 12 && glab issue close 13": "acme/notes#13"})
+    for cmd, key in expected.items():
+        d = decide(bash(cmd), svc)
+        assert not d.allow and f"assay gate approve {key} tracker_write" in d.message, cmd
+
+
+def test_main_session_refuses_what_it_cannot_read(gitlab, svc, project):
+    for cmd in ("glab issue note 12 -m ok && glab issue close 13", "glab issue close 12 13",
+                "GITLAB_REPO=acme/x glab issue close 12", "glab issue -x 5 close 12"):
+        d = decide(bash(cmd), svc)
+        assert not d.allow and NEED_KEY in d.message, cmd
+
+
+def test_mentions_inside_other_commands(gitlab, svc, project):
+    """`xglab` is not glab; a glab write quoted inside another command is refused in a GitLab project (it cannot be
+    read as a glab run): accepted over-matching."""
+    assert decide(bash("echo xglab issue close 5"), svc).allow
+    d = decide(bash('git log --grep "glab issue close"'), svc)
+    assert not d.allow and NEED_KEY in d.message
+
+
+def test_main_glab_rules_do_not_apply_to_jira_or_azure(qa_home, monkeypatch):
+    config.set_value("active_project", "ACME")
+    for ttype in ("jira", "azure"):
+        active.remember("ACME", ttype)
+        for cmd in ALL_WRITES + ("glab issue create -t Bug",):
+            assert decide(bash(cmd)).allow, (ttype, cmd)
+        ta = _bind("tj1", "tech-analyst")
+        for cmd in ("glab mr create --title x", "glab api projects", "glab issue note 5 -m hi"):
+            assert not decide(bash(cmd, **ta)).allow, (ttype, cmd)
+    monkeypatch.setenv("ASSAY_CI", "1")
+    assert not decide(bash("glab mr note 7 -m hi")).allow

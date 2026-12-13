@@ -30,7 +30,7 @@ BIND_RE = re.compile(r'\bassay["\']?\s+dispatch\s+bind\s+([0-9a-f-]{36})\b')
 BINDABLE = set(REGISTERED_AGENTS) | {"test-executor"}  # registered agent types: each binds only its own agent's runs
 NEED_KEY_MSG = ("could not read which issue this command writes to: give the issue number and -R group/project (or set "
                 "tracker.default_repo), then approve with assay gate approve <KEY> tracker_write")
-UNBOUND_MSG ="run `assay dispatch bind <agent run id>` from your prompt first; every other tool is held until then."
+UNBOUND_MSG = "run `assay dispatch bind <agent run id>` from your prompt first; every other tool is held until then."
 
 
 @dataclass

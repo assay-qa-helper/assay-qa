@@ -150,8 +150,25 @@ def test_cli_key_skips_flags_and_their_values_before_the_number():
                 "glab issue update -a bob -u old 12", "glab issue update --custom=9 12", "glab issue close --yes 12",
                 "glab issue update -t 'Title 7' -d 'see 8' 12"):
         assert K.cli_key(cmd, CTX) == "acme/notes#12", cmd
-    for cmd in ("glab issue close 12 13", "glab issue close", "glab issue note -m 12", "glab issue note -m hi",
-                'glab issue note -m "see 12; then" 99'):           # a separator inside a quote: not read as #12
+    for cmd in ("glab issue close 12 13", "glab issue close", "glab issue note -m 12", "glab issue note -m hi"):
+        assert K.cli_key(cmd, CTX) is None, cmd
+    # a separator inside a quote is part of the value: the issue is 99, never 12
+    assert K.cli_key('glab issue note -m "see 12; then" 99', CTX) == "acme/notes#99"
+    assert K.cli_key('glab issue note -m "unbalanced 12', CTX) is None
+
+
+def test_cli_key_reads_the_line_as_the_shell_does():
+    for cmd in ('glab issue -m "hello world" note 12', 'glab issue --message="x view b" note 12',
+                'glab issue -m="x view y" close 12', 'glab issue -l "a b" update 12', 'glab incident -m "a b" note 12',
+                "glab -R acme/notes issue close 12", "glab --repo acme/notes issue note 12 -m hi",
+                "glab issue -R acme/notes -- close 12", 'glab issue note 12 -m "it is #13"',
+                "glab issue close 12 | cat", "/usr/local/bin/glab issue close 12"):
+        assert K.cli_key(cmd, CTX) == "acme/notes#12", cmd
+    assert K.cli_key("glab -R other/repo issue close 12", CTX) == "other/repo#12"
+    assert K.cli_key("glab issue view 12 && glab issue close 13", CTX) == "acme/notes#13"
+    for cmd in ("glab issue note 12 -m ok && glab issue close 13", "glab issue note 12 -m ok; glab issue close 13",
+                "glab issue close 12\nglab issue close 13", "GITLAB_REPO=acme/x glab issue close 12",
+                "glab issue -x 5 close 12", 'git log --grep "glab issue close 12"', "glab issue list --label open"):
         assert K.cli_key(cmd, CTX) is None, cmd
 
 

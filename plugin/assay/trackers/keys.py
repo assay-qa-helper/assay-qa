@@ -193,12 +193,80 @@ _GL_PROMPT_RE = re.compile(r"(?:(?:story|issue|bug|item|analy[sz]e|groom|test|re
 _GL_ISSUE_PATH_RE = re.compile(rf"/({_GL_PATH})/-/(?:issues|work_items)/([0-9]{{1,9}})/?")
 _GL_FOREIGN_PATH_RE = re.compile(rf"/{_GL_PATH}/-/(?:merge_requests|epics)/[0-9]+/?")
 _GL_GROUP_ITEM_RE = re.compile(rf"/groups/{_GL_SEG}(?:/{_GL_SEG})*/-/work_items/[0-9]+/?")
-# flags (glab's persistent -R/--repo among them) may come before the verb
-_GL_CLI_RE = re.compile(r"\bglab\s+(?:issue|incident)((?:\s+-\S+(?:\s+[^\s-]\S*)?)*)"
-                        r"\s+(?:note|comment|update|close|reopen|open|delete|del|view)\b([^|;&\n]*)")
+_GL_WRITE_VERBS = frozenset(("note", "comment", "update", "close", "reopen", "open", "delete", "del"))
 # the glab issue flags that take a value (-m is --message on note, --milestone on update: a value either way)
 _GL_CLI_VALUE_FLAGS = frozenset(("-m", "--message", "-t", "--title", "-d", "--description", "-l", "--label", "-u",
                                  "--unlabel", "-a", "--assignee", "--milestone", "--weight", "--due-date"))
+_GL_ENV_ASSIGN_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
+
+
+def _gl_segments(command: str):
+    """The glab invocations of a shell line, each as its words after `glab` (split as the shell would, at `;`, `&`,
+    `|` and newlines outside quotes); None when the line cannot be split (an unbalanced quote). A glab run after an
+    environment assignment (`GITLAB_REPO=x glab …`) is given as None in the list: its project cannot be read."""
+    lex = shlex.shlex(command.replace("\n", ";"), posix=True, punctuation_chars=";&|()<>")
+    lex.whitespace_split = True
+    lex.commenters = ""
+    try:
+        tokens = list(lex)
+    except ValueError:
+        return None
+    segments, current = [], []
+    for tok in tokens + [";"]:
+        if tok and set(tok) <= set(";&|()<>"):
+            if current:
+                segments.append(current)
+            current = []
+        else:
+            current.append(tok)
+    out = []
+    for words in segments:
+        at = next((i for i, w in enumerate(words) if w == "glab" or w.endswith("/glab")), None)
+        if at is None:
+            continue
+        envs = any(_GL_ENV_ASSIGN_RE.match(w) for w in words[:at])
+        out.append(None if envs else words[at + 1:])
+    return out
+
+
+def _gl_mentions_write(words) -> bool:
+    """Coarse, as the gate's pattern: `issue` or `incident`, then a write verb anywhere after it (or a glab run whose
+    words cannot be read)."""
+    if words is None:
+        return True
+    at = next((i for i, w in enumerate(words) if w in ("issue", "incident")), None)
+    return at is not None and any(w in _GL_WRITE_VERBS for w in words[at + 1:])
+
+
+def _gl_parse(words):
+    """(verb, repo flag values, issue arguments) of `glab [flags] issue|incident [flags] VERB [args]`, or None when
+    the words are not that command. Flags may come anywhere; the listed value flags take the next word; `--flag=v`
+    is one word; any other flag takes no value; after `--` every word is an argument."""
+    if words is None:
+        return None
+    repo_flags, positional = [], []
+    i, plain = 0, False
+    while i < len(words):
+        tok = words[i]
+        i += 1
+        if plain or not tok.startswith("-") or tok == "-":
+            positional.append(tok)
+        elif tok == "--":
+            plain = True
+        elif tok in ("-R", "--repo"):
+            repo_flags.append(words[i] if i < len(words) else "")
+            i += 1
+        elif tok.startswith("--repo="):
+            repo_flags.append(tok[len("--repo="):])
+        elif tok.startswith("-R"):
+            repo_flags.append(tok[2:].lstrip("="))  # -Rvalue (pflag's glued shorthand), -R=value
+        elif tok in _GL_CLI_VALUE_FLAGS:
+            i += 1
+        # any other flag (and --flag=value) takes no further word
+    if len(positional) < 2 or positional[0] not in ("issue", "incident"):
+        return None
+    issues = [t for t in positional[2:] if re.match(r"https?://", t, re.I) or _GL_BARE_RE.fullmatch(t)]
+    return positional[1], repo_flags, issues
 _GL_IID_FIELDS = ("iid", "issue_iid", "work_item_iid", "noteable_iid")
 _GL_PROJECT_FIELDS = ("project_id", "id", "project", "project_path")
 _NEVER = re.compile(r"(?!)")
@@ -367,37 +435,26 @@ class GitLabKeys:
         return re.compile(full, re.I)
 
     def cli_key(self, command: str, ctx: KeyContext = KeyContext()) -> str | None:
-        """`glab issue note|update|close|reopen|delete|view <n>`, in the project of `-R`/`--repo` or else
-        tracker.default_repo; an issue URL in place of <n> is read as a URL. Flags may come before the verb and
-        before or after <n>; the issue is the one bare number or issue URL among the arguments that are not flag
-        values. None when there is not exactly one."""
-        m = _GL_CLI_RE.search(command)
-        if not m:
+        """The issue a `glab issue|incident note|update|close|reopen|delete <n>` command line writes to, in the project
+        of `-R`/`--repo` or else tracker.default_repo; an issue URL in place of <n> is read as a URL. The line is split
+        as the shell would (quoted values stay one word); flags may come anywhere after `glab`. None unless exactly
+        one glab issue/incident write command is in the line and it names exactly one issue (a line with no write,
+        a `view`, gives the issue it shows the same way)."""
+        segments = _gl_segments(command)
+        if segments is None:  # an unbalanced quote: never guess
             return None
-        args = m.group(1) + " " + m.group(2)
-        try:
-            tokens = shlex.split(args)
-        except ValueError:  # an unbalanced quote: a separator inside a quoted value cut the words; never guess
+        writes = [s for s in segments if _gl_mentions_write(s)]
+        if len(writes) > 1:
             return None
-        repo_flags: list[str] = []
-        issues: list[str] = []
-        i = 0
-        while i < len(tokens):
-            tok = tokens[i]
-            i += 1
-            if tok in ("-R", "--repo"):
-                repo_flags.append(tokens[i] if i < len(tokens) else "")
-                i += 1
-            elif tok.startswith("--repo="):
-                repo_flags.append(tok[len("--repo="):])
-            elif tok.startswith("-R") and not tok.startswith("--"):
-                repo_flags.append(tok[2:].lstrip("="))  # -Rvalue (pflag's glued shorthand), -R=value
-            elif tok in _GL_CLI_VALUE_FLAGS:
-                i += 1
-            elif tok.startswith("-"):
-                pass  # --flag=value is one token; any other flag takes no value
-            elif re.match(r"https?://", tok, re.I) or _GL_BARE_RE.fullmatch(tok):
-                issues.append(tok)
+        parsed = _gl_parse(writes[0]) if writes else None
+        if writes and (parsed is None or parsed[0] not in _GL_WRITE_VERBS):
+            return None
+        if not writes:  # no write anywhere: a single `glab issue view <n>`
+            views = [p for p in (_gl_parse(s) for s in segments) if p and p[0] == "view"]
+            if len(views) != 1:
+                return None
+            parsed = views[0]
+        _verb, repo_flags, issues = parsed
         if len(issues) != 1:
             return None
         if re.match(r"https?://", issues[0], re.I):
