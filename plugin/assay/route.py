@@ -31,8 +31,9 @@ INTENTS: list[tuple[str, list[str]]] = [
                   r"\bgithub\.com/[\w.-]+/[\w.-]+/pull/\d+",
                   r"\bdev\.azure\.com/\S+/_git/\S+/pullrequest/\d+",
                   r"\.visualstudio\.com/\S+/_git/\S+/pullrequest/\d+",
-                  r"^[^\s/]+/[^\s/!]+!\d+$",
-                  r"\b(?:check|review|verify|assess|analy[sz]e)\b[^!?]{0,30}?(?<!\S)[^\s/]+/[^\s/!]+!\d+"]),
+                  r"/-/merge_requests/\d+",
+                  r"^[^\s/!#]+(?:/[^\s/!#]+)+!\d+$",
+                  r"\b(?:check|review|verify|assess|analy[sz]e)\b[^!?]{0,30}?(?<!\S)[^\s/!#]+(?:/[^\s/!#]+)+!\d+"]),
     ("review_tests", [r"\breview tests?\b", r"\bqa review\b"]),
     ("design_tests", [r"\bcreate tests?\b", r"\bdesign tests?\b", r"\btest design\b", r"\bwrite tests?\b"]),
     ("tech_analysis", [r"\bacceptance criteria\b.*\b(?:branch|code|pr|pull request|diff|merge request)\b",
@@ -56,13 +57,24 @@ INTENTS: list[tuple[str, list[str]]] = [
 MODE_BY_INTENT = {"groom": "grooming", "analyse": "analysis", "reanalyse": "analysis", "design_tests": "analysis"}
 
 
+def _prompt_context(active) -> KeyContext:
+    """How a prompt's keys are read: with the active project's remembered default repository and tracker URL (a file
+    read, no database). Never raises: any trouble gives the bare context."""
+    try:
+        found = active.entry() or {}
+        return KeyContext(kind="prompt", default_repo=found.get("default_repo") or None,
+                          base_url=found.get("base_url") or None)
+    except Exception:  # noqa: BLE001
+        return KeyContext(kind="prompt")
+
+
 def _find_keys(text: str) -> list[str]:
     """Assay keys and the active tracker's keys, in text order (repeats kept)."""
     found = [(m.start(), m.group()) for m in _ASSAY_KEY.finditer(text)]
     try:
         from assay.trackers import active
 
-        found += [(m.start, m.key) for m in active.active_format().find(text, KeyContext(kind="prompt"))]
+        found += [(m.start, m.key) for m in active.active_format().find(text, _prompt_context(active))]
     except Exception:  # noqa: BLE001  routing must never fail because of a tracker format
         from assay.trackers import DEFAULT_KEYS
 

@@ -197,15 +197,18 @@ def search_repos(key: str, repos: dict, use_gh: bool = True, keys: KeyFormat = D
     hosts: other code hosts' `make()` arguments by host name (code_hosts.host_connection)."""
     pattern = keys.branch_pattern(key)
     gh = _gh() if use_gh else None
+    in_repo = getattr(keys, "in_repo", None)  # a format whose keys name a project (GitLab's)
     found = []
     for name, repo in (repos or {}).items():
         repo = repo or {}
+        own = in_repo is None or in_repo(key, repo.get("remote"))  # branches and PRs count only in the key's project
         if repo.get("path"):
             path = str(Path(repo["path"]).expanduser())
-            found += _branches(name, path, pattern)
+            if own:
+                found += _branches(name, path, pattern)
             found += _commits(name, path, keys.commit_pattern(key, repo.get("host"), repo.get("remote")),
                               keys.commit_needle(key))
-        if use_gh and repo.get("remote"):
+        if use_gh and repo.get("remote") and own:
             host = repo.get("host") or "github"
             found += _pull_requests(name, repo["remote"], host, key, pattern, gh, github_api=github_api,
                                     conn=(hosts or {}).get(host))
