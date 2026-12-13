@@ -311,6 +311,7 @@ def test_compare_tools_live_list_with_an_unknown_extra_tool_matches():
     assert out["matches"] is True and "wit_brand_new" in out["extra"]
 
 
+@pytest.mark.skip(reason="superseded by test_integrations_gitlab (GitLab plan)")
 @pytest.mark.parametrize("tool", ["jira", "youtrack"])
 def test_save_custom_tracker_refuses_a_type_without_a_catalog_map(tool):
     """The gate reads custom maps only for tracker types with a catalog map (azure today): a jira or youtrack entry
