@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+import shlex
 from urllib.parse import quote, unquote, urlsplit
 from dataclasses import dataclass
 from typing import Literal, Protocol
@@ -191,9 +192,12 @@ _GL_PROMPT_RE = re.compile(r"(?:(?:story|issue|bug|item|analy[sz]e|groom|test|re
 _GL_ISSUE_PATH_RE = re.compile(rf"/({_GL_PATH})/-/(?:issues|work_items)/([0-9]{{1,9}})/?")
 _GL_FOREIGN_PATH_RE = re.compile(rf"/{_GL_PATH}/-/(?:merge_requests|epics)/[0-9]+/?")
 _GL_GROUP_ITEM_RE = re.compile(rf"/groups/{_GL_SEG}(?:/{_GL_SEG})*/-/work_items/[0-9]+/?")
-_GL_CLI_RE = re.compile(r"\bglab\s+(?:issue|incident)\s+(?:note|comment|update|close|reopen|open|delete|del|view)\b([^|;&\n]*)")
-# -R value, -R=value, -Rvalue (pflag's glued shorthand), --repo value, --repo=value
-_GL_CLI_REPO_RE = re.compile(r"(?:^|\s)(?:-R(?:=|\s+)?|--repo(?:=|\s+))[\"']?([^\s\"']*)[\"']?")
+# flags (glab's persistent -R/--repo among them) may come before the verb
+_GL_CLI_RE = re.compile(r"\bglab\s+(?:issue|incident)((?:\s+-\S+(?:\s+[^\s-]\S*)?)*)"
+                        r"\s+(?:note|comment|update|close|reopen|open|delete|del|view)\b([^|;&\n]*)")
+# the glab issue flags that take a value (-m is --message on note, --milestone on update: a value either way)
+_GL_CLI_VALUE_FLAGS = frozenset(("-m", "--message", "-t", "--title", "-d", "--description", "-l", "--label", "-u",
+                                 "--unlabel", "-a", "--assignee", "--milestone", "--weight", "--due-date"))
 _GL_IID_FIELDS = ("iid", "issue_iid", "work_item_iid", "noteable_iid")
 _GL_PROJECT_FIELDS = ("project_id", "id", "project", "project_path")
 _NEVER = re.compile(r"(?!)")
@@ -363,20 +367,41 @@ class GitLabKeys:
 
     def cli_key(self, command: str, ctx: KeyContext = KeyContext()) -> str | None:
         """`glab issue note|update|close|reopen|delete|view <n>`, in the project of `-R`/`--repo` or else
-        tracker.default_repo; an issue URL in place of <n> is read as a URL."""
+        tracker.default_repo; an issue URL in place of <n> is read as a URL. Flags may come before the verb and
+        before or after <n>; the issue is the one bare number or issue URL among the arguments that are not flag
+        values. None when there is not exactly one."""
         m = _GL_CLI_RE.search(command)
         if not m:
             return None
-        args = m.group(1)
-        repo_flags = _GL_CLI_REPO_RE.findall(args)
-        rest = _GL_CLI_REPO_RE.sub(" ", args).split()
-        if not rest:
+        args = m.group(1) + " " + m.group(2)
+        try:
+            tokens = shlex.split(args)
+        except ValueError:  # an unbalanced quote (the command was cut at a shell separator): words as written
+            tokens = args.split()
+        repo_flags: list[str] = []
+        issues: list[str] = []
+        i = 0
+        while i < len(tokens):
+            tok = tokens[i]
+            i += 1
+            if tok in ("-R", "--repo"):
+                repo_flags.append(tokens[i] if i < len(tokens) else "")
+                i += 1
+            elif tok.startswith("--repo="):
+                repo_flags.append(tok[len("--repo="):])
+            elif tok.startswith("-R") and not tok.startswith("--"):
+                repo_flags.append(tok[2:].lstrip("="))  # -Rvalue (pflag's glued shorthand), -R=value
+            elif tok in _GL_CLI_VALUE_FLAGS:
+                i += 1
+            elif tok.startswith("-"):
+                pass  # --flag=value is one token; any other flag takes no value
+            elif re.match(r"https?://", tok, re.I) or _GL_BARE_RE.fullmatch(tok):
+                issues.append(tok)
+        if len(issues) != 1:
             return None
-        if re.match(r"https?://", rest[0], re.I):
-            return self.from_url(rest[0], ctx)
-        number = _GL_BARE_RE.fullmatch(rest[0])
-        if not number:
-            return None
+        if re.match(r"https?://", issues[0], re.I):
+            return self.from_url(issues[0], ctx)
+        number = _GL_BARE_RE.fullmatch(issues[0])
         # a repo flag that cannot be read names no key: never the default repository in its place (the last one wins)
         repo = _gl_cli_repo(repo_flags[-1]) if repo_flags else ctx.default_repo
         return _gl_key(repo, number.group(1))

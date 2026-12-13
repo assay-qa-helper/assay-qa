@@ -1,6 +1,8 @@
 """The tracker MCP gate for GitLab's MCP server, and the glab command-line rules: a key write needs the story's
 tracker_write gate, creates and scope writes pass in the main session and never for a subagent, and a write whose
 issue cannot be read is refused with the fix."""
+import re
+
 import pytest
 
 from assay import agent_bindings, config, hooks
@@ -249,6 +251,80 @@ def test_glab_close_without_a_repo_is_keyed_to_the_default_repo(gitlab, svc, pro
     svc.open_session("ACME", KEY, "A", "analysis")
     d = decide(bash("glab issue close 5"), svc)
     assert not d.allow and APPROVE in d.message
+
+
+FLAGS_FIRST = ("glab issue -R acme/notes note 12 -m x", "glab issue --repo=acme/notes close 12",
+               "glab issue --repo acme/notes update 12 -l bug", "glab issue -Racme/notes reopen 12",
+               "glab incident -R acme/notes close 12")
+GLAB_API_WRITES = ("glab api -X POST projects/acme%2Fnotes/issues/12/notes -f body=x",
+                   "glab api --method PUT projects/acme%2Fnotes/issues/12 -f state_event=close")
+SUBAGENT_PROFILES = [p for p in POLICY["profiles"] if p != "main" and not p.startswith("_")]
+KEY12 = "acme/notes#12"
+APPROVE12 = "assay gate approve acme/notes#12 tracker_write"
+NEED_KEY = ("could not read which issue this command writes to: give the issue number and -R group/project (or set "
+            "tracker.default_repo), then approve with assay gate approve <KEY> tracker_write")
+
+
+def test_glab_flags_before_the_verb_are_gated_on_the_issue(gitlab, svc, project):
+    svc.open_session("ACME", KEY12, "A", "analysis")
+    for cmd in FLAGS_FIRST:
+        d = decide(bash(cmd), svc)
+        assert not d.allow and APPROVE12 in d.message, cmd
+    svc.approve_gate(KEY12, "tracker_write")
+    for cmd in FLAGS_FIRST:
+        assert decide(bash(cmd), svc).allow, cmd
+
+
+def test_glab_writes_with_flags_first_or_through_the_api_are_denied_to_every_subagent():
+    for profile in SUBAGENT_PROFILES:
+        rules = hooks.effective_rules(POLICY, profile)
+        for cmd in FLAGS_FIRST + GLAB_API_WRITES + ("glab issue -R acme/notes create -t x",):
+            assert any(re.search(p, cmd) for p in rules["deny_bash"]), (profile, cmd)
+        for cmd in ("glab issue view 12 -R acme/notes", "glab issue -R acme/notes view 12", "glab mr view 7",
+                    "glab issue --repo=acme/notes list"):
+            assert not any(re.search(p, cmd) for p in rules["deny_bash"]), (profile, cmd)
+
+
+def test_glab_writes_through_hooks_are_denied_to_a_subagent(gitlab):
+    agent_bindings.write("ex1", {"agent_run_id": "r-" + "1" * 34, "agent": "explorer", "item": "ACME-12",
+                                 "mode": None, "project": "ACME"})
+    explorer = {"agent_id": "ex1", "agent_type": "assay:explorer"}
+    for cmd in FLAGS_FIRST + GLAB_API_WRITES:
+        assert not decide(bash(cmd, **explorer)).allow, cmd
+        assert not decide(bash(cmd, **SUB)).allow, cmd
+
+
+def test_glab_flags_before_the_number_are_gated_on_the_issue(gitlab, svc, project):
+    svc.open_session("ACME", KEY12, "A", "analysis")
+    for cmd in ("glab issue note -m hi 12", "glab issue update -l bug 12", 'glab issue note --message "x" 12',
+                'glab issue note -m "fix 13" 12'):
+        d = decide(bash(cmd), svc)
+        assert not d.allow and APPROVE12 in d.message, cmd
+
+
+def test_glab_write_whose_issue_cannot_be_read_is_refused(gitlab, svc, project):
+    for cmd in ("glab issue close 12 13", "glab issue close", "glab issue note -m hi", "glab issue close 12 -R web"):
+        d = decide(bash(cmd), svc)
+        assert not d.allow and NEED_KEY in d.message, cmd
+    # with the database down it is refused all the same
+    assert not decide(bash("glab issue close 12 13"), unavailable=True).allow
+
+
+def test_glab_write_without_a_default_repo_or_repo_flag_is_refused(qa_home, svc, project):
+    config.set_value("active_project", "ACME")
+    active.remember("ACME", "gitlab")
+    d = decide(bash("glab issue close 12"), svc)
+    assert not d.allow and NEED_KEY in d.message
+
+
+def test_azure_cli_rule_without_a_readable_key_still_passes_for_main(qa_home, svc, project):
+    """Only the glab rule carries need_key: an Azure command whose work item cannot be read passes as before."""
+    config.set_value("active_project", "ACME")
+    active.remember("ACME", "azure")
+    assert decide(bash("a" + "z boards work-item update --title x"), svc).allow
+    assert [r for r in POLICY["profiles"]["main"]["require"] if r.get("need_key")] == [
+        r for r in POLICY["profiles"]["main"]["require"] if r.get("trackers") == ["gitlab"]
+        and r.get("predicate") == "gate_present"]
 
 
 def test_ci_profile_denies_glab_writes(gitlab, monkeypatch):

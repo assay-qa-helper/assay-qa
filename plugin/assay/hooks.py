@@ -28,7 +28,9 @@ SETUP_MSG = "Assay's database is unavailable ({reason}). Run /assay:setup, then 
 SHELL_TOOLS = ("Bash", "PowerShell")
 BIND_RE = re.compile(r'\bassay["\']?\s+dispatch\s+bind\s+([0-9a-f-]{36})\b')
 BINDABLE = set(REGISTERED_AGENTS) | {"test-executor"}  # registered agent types: each binds only its own agent's runs
-UNBOUND_MSG = "run `assay dispatch bind <agent run id>` from your prompt first; every other tool is held until then."
+NEED_KEY_MSG = ("could not read which issue this command writes to: give the issue number and -R group/project (or set "
+                "tracker.default_repo), then approve with assay gate approve <KEY> tracker_write")
+UNBOUND_MSG ="run `assay dispatch bind <agent run id>` from your prompt first; every other tool is held until then."
 
 
 @dataclass
@@ -738,6 +740,8 @@ def pre_tool_use(payload: dict, policy: dict, backend_factory: Callable[[], Any]
         gate = str(rule.get("gate"))
         message = str(rule.get("message") or f"gate {gate} required").replace("{key}", key or "<STORY-KEY>")
         if not key and profile == "main":
+            if via == "bash" and rule.get("need_key"):
+                return deny(NEED_KEY_MSG)
             continue  # not a write to a story Assay knows about
         if not key:
             return deny(message + " (no story key found in the tool input)")

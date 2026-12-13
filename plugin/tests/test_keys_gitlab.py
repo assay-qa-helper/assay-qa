@@ -126,6 +126,24 @@ def test_cli_key_reads_alias_verbs():
     assert K.cli_key("glab incident del 5", CTX) == "acme/notes#5"
 
 
+def test_cli_key_reads_flags_before_the_verb():
+    for cmd in ("glab issue -R acme/web note 12 -m x", "glab issue --repo=acme/web close 12",
+                "glab issue --repo acme/web close 12", "glab issue -Racme/web close 12",
+                "glab incident -R acme/web close 12"):
+        assert K.cli_key(cmd, CTX) == "acme/web#12", cmd
+
+
+def test_cli_key_skips_flags_and_their_values_before_the_number():
+    for cmd in ("glab issue note -m hi 12", "glab issue update -l bug 12", 'glab issue note --message "x" 12',
+                'glab issue note -m "fix 13" 12', "glab issue update --unassign 12", "glab issue update --weight 3 12",
+                "glab issue update --due-date 2026-12-01 12", "glab issue update --milestone 4 12",
+                "glab issue update -a bob -u old 12", "glab issue update --custom=9 12", "glab issue close --yes 12",
+                "glab issue update -t 'Title 7' -d 'see 8' 12"):
+        assert K.cli_key(cmd, CTX) == "acme/notes#12", cmd
+    for cmd in ("glab issue close 12 13", "glab issue close", "glab issue note -m 12", "glab issue note -m hi"):
+        assert K.cli_key(cmd, CTX) is None, cmd
+
+
 def test_cli_key_reads_git_url_repo_values():
     for repo in ("git@gitlab.com:acme/notes.git", "https://gitlab.com/acme/notes.git", "https://gitlab.com/acme/notes",
                  "ssh://git@gitlab.com/acme/notes.git"):
