@@ -377,8 +377,8 @@ class GitLabKeys:
         args = m.group(1) + " " + m.group(2)
         try:
             tokens = shlex.split(args)
-        except ValueError:  # an unbalanced quote (the command was cut at a shell separator): words as written
-            tokens = args.split()
+        except ValueError:  # an unbalanced quote: a separator inside a quoted value cut the words; never guess
+            return None
         repo_flags: list[str] = []
         issues: list[str] = []
         i = 0

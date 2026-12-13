@@ -150,7 +150,8 @@ def test_cli_key_skips_flags_and_their_values_before_the_number():
                 "glab issue update -a bob -u old 12", "glab issue update --custom=9 12", "glab issue close --yes 12",
                 "glab issue update -t 'Title 7' -d 'see 8' 12"):
         assert K.cli_key(cmd, CTX) == "acme/notes#12", cmd
-    for cmd in ("glab issue close 12 13", "glab issue close", "glab issue note -m 12", "glab issue note -m hi"):
+    for cmd in ("glab issue close 12 13", "glab issue close", "glab issue note -m 12", "glab issue note -m hi",
+                'glab issue note -m "see 12; then" 99'):           # a separator inside a quote: not read as #12
         assert K.cli_key(cmd, CTX) is None, cmd
 
 
