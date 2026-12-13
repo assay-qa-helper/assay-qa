@@ -6,6 +6,12 @@ if sys.argv[1:2] == ["hook"]:
 
     sys.exit(hook_main(sys.argv[2:]))
 
+from assay.launcher import follow  # noqa: E402
+
+code = follow(sys.argv[1:])  # typed in a terminal after a plugin update: run the newly installed version
+if code is not None:
+    sys.exit(code)
+
 from assay.cli import main  # noqa: E402
 
 sys.exit(main())

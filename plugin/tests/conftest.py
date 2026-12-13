@@ -17,6 +17,18 @@ def no_ambient_github_token(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def never_the_real_user_path(monkeypatch):
+    """Windows: tests may read the user's Path in the registry, never change it."""
+    from assay import launcher
+
+    def refuse(*a, **k):
+        raise AssertionError("a test tried to change the real user Path")
+
+    monkeypatch.setattr(launcher, "_write_user_path", refuse)
+    monkeypatch.setattr(launcher, "_broadcast_env_change", lambda: None)
+
+
+@pytest.fixture(autouse=True)
 def qa_home(tmp_path, monkeypatch):
     """Every test runs against its own ASSAY_HOME."""
     home = tmp_path / "qa-home"
