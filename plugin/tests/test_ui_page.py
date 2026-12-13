@@ -1138,6 +1138,7 @@ def test_execution_rows_link_their_bugs(full, svc):
 def test_a_real_trial_round_shows_its_author_and_untried_drafts(seeded, svc):
     t2 = seeded["t2"]
     t3 = svc.draft_test("ACME", "Checkout total", "", [Step("Pay", "Total shown")]).key
+    svc.skip_test_reviews([t2, t3])
     rnd = svc.start_trial_round("ACME", "staging", [t2, t3], goal="test the cart")
     _run = svc.start_run(t2, 1, "staging", kind="trial", trial_round=rnd["key"])
     pass_steps(svc, _run.id)
@@ -1547,6 +1548,7 @@ def explored_world(seeded, svc):
     svc.propose_knowledge("ACME", "domain_rule", "Sharing rule", "A list can be shared", [], agent_run_id=agent.id)
     svc.propose_knowledge("ACME", "flow", "Share flow", "Open, press share", [], agent_run_id=agent.id)
     svc.open_question("ACME", "Who may share?", agent_run_id=agent.id)
+    svc.skip_test_reviews([made.key])
     rnd = svc.start_trial_round("ACME", "staging", [made.key], exploration_id=str(e.id))
     for verdict in ("runnable", "mismatch"):
         run = svc.start_run(made.key, 1, "staging", kind="trial", trial_round=rnd["key"])
@@ -1647,6 +1649,7 @@ def test_execution_page_filter_passed_and_approve_selected(seeded, svc):
         else:
             svc.finish_run(run.id, "bad", "fail", ["x"])
     drafty = svc.draft_test("ACME", "Delta", "", [Step("Do", "Done")]).key
+    svc.skip_test_reviews([drafty])
     rnd = svc.start_trial_round("ACME", "staging", [drafty])["key"]
     trial = svc.start_run(drafty, 1, "staging", kind="trial", trial_round=rnd)
     pass_steps(svc, trial.id)
@@ -1679,6 +1682,7 @@ def test_execution_page_hints_where_drafts_are_approved_not_trial_page(seeded, s
     svc.approve_test(key, 1)
     e = svc.start_execution("ACME", [key], "staging")["execution"]
     drafty = svc.draft_test("ACME", "Delta", "", [Step("Do", "Done")]).key
+    svc.skip_test_reviews([drafty])
     rnd = svc.start_trial_round("ACME", "staging", [drafty])["key"]
     result = _render(seeded, [{"hash": f"#/p/ACME/executions/{e.key}"}, {"hash": f"#/p/ACME/executions/trial/{rnd}"}])
     execution, trial = result["steps"]

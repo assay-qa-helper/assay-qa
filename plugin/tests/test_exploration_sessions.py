@@ -106,6 +106,7 @@ def test_exploration_session_page_lists_tests_knowledge_questions(svc, proj):
     t = mk(svc, agent_run_id=run.id)
     rev = svc.propose_knowledge("ACME", "domain_rule", "Sharing", "Lists can be shared", [], agent_run_id=run.id)
     svc.open_question("ACME", "Who may share?", agent_run_id=run.id)
+    svc.skip_test_reviews([t.key])
     rnd = svc.start_trial_round("ACME", "staging", [t.key], exploration_id=str(e.id))
     page = queries.session_page(svc, e.session)
     assert page["exploration"]["goal"] == "Learn how sharing works"
@@ -124,6 +125,7 @@ def test_backfill_session_shows_earlier_output(svc, db, proj):
     t = mk(svc, agent_run_id=run.id)
     svc.propose_knowledge("ACME", "domain_rule", "Sharing", "Lists can be shared", [], agent_run_id=run.id)
     svc.open_question("ACME", "Who may share?", agent_run_id=run.id)
+    svc.skip_test_reviews([t.key])
     svc.start_trial_round("ACME", "staging", [t.key], exploration_id=str(e.id))
     forget(db)
     with db.connect() as conn:  # the earlier exploration finished before the session existed
@@ -162,7 +164,9 @@ def test_backfill_provenance_exact_story_inferred_unknown(svc, db, proj):
     t_exact, t_story = mk(svc, "Exact"), mk(svc, "Story", story_ref="ACME-12")
     t_both, t_over = mk(svc, "Overlap"), mk(svc, "Exact beats time")
     t_late, t_day, t_next, t_old = mk(svc, "Late"), mk(svc, "Same day"), mk(svc, "Next day"), mk(svc, "Old")
+    svc.skip_test_reviews([t_over.key])
     svc.start_trial_round("ACME", "staging", [t_over.key], exploration_id=str(ea.id))
+    svc.skip_test_reviews([t_exact.key])
     svc.start_trial_round("ACME", "staging", [t_exact.key], exploration_id=str(ea.id))
     at = [(t_exact, "2020-01-01 00:00+00"), (t_story, "2026-03-01 11:00+00"), (t_both, "2026-03-01 11:00+00"),
           (t_over, "2026-03-01 11:00+00"), (t_late, "2026-03-01 14:00+00"), (t_day, "2026-03-05 18:00+00"),
@@ -310,6 +314,7 @@ def test_backfill_moves_story_exploration(svc, db, proj):
     two = explore(svc, "ACME-12 and ACME-13")  # names two stories: stays where it is
     by_round = explore(svc, "Round work")
     t = mk(svc, "Linked", story_ref="ACME-13")
+    svc.skip_test_reviews([t.key])
     svc.start_trial_round("ACME", "staging", [t.key], exploration_id=str(by_round.id))
     run = explorer_run(svc, by_goal)
     q = svc.open_question("ACME", "Who may share?", agent_run_id=run.id)
@@ -342,6 +347,7 @@ def test_story_session_shows_every_exploration_and_what_they_made(svc, proj):
     tb = mk(svc, "From second", agent_run_id=explorer_run(svc, eb).id)
     svc.propose_knowledge("ACME", "domain_rule", "Sharing", "Lists can be shared", [],
                           agent_run_id=explorer_run(svc, eb).id)
+    svc.skip_test_reviews([tb.key])
     rnd = svc.start_trial_round("ACME", "staging", [tb.key], exploration_id=str(eb.id))
     page = queries.session_page(svc, story.key)
     assert [x["goal"] for x in page["explorations"]] == ["First look", "Second look"]

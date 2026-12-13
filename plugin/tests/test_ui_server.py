@@ -1124,6 +1124,7 @@ def test_approve_skips_observed_steps_with_their_message(ui, svc, project):
     _staging(svc)
     cookie = login(srv, port)
     t = mk(svc, "Seen", basis="observed", approve=False)
+    svc.skip_test_reviews([t.key])
     rnd = svc.start_trial_round("ACME", "staging", [t.key])["key"]
     r = svc.start_run(t.key, 1, "staging", kind="trial", trial_round=rnd)
     pass_steps(svc, r.id)
@@ -1138,6 +1139,7 @@ def test_approve_from_trial_round_runnable(ui, svc, project):
     _staging(svc)
     cookie = login(srv, port)
     ok, mismatch, untried = (mk(svc, n, approve=False) for n in ("Alpha", "Beta", "Gamma"))
+    svc.skip_test_reviews([ok.key, mismatch.key, untried.key])
     rnd = svc.start_trial_round("ACME", "staging", [ok.key, mismatch.key, untried.key])["key"]
     r = svc.start_run(ok.key, 1, "staging", kind="trial", trial_round=rnd)
     pass_steps(svc, r.id)

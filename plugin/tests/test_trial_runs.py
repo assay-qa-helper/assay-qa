@@ -83,6 +83,7 @@ def test_trial_cli(run_cli, tmp_path):
     key = run_cli("test", "draft", "--file", f, "--project", "ACME")["test"]["key"]
     err = run_cli("run", "start", key, "--version", 1, "--env", "staging", "--trial", ok=False)["error"]
     assert "trial start" in err["message"]  # a trial run always names its round
+    run_cli("test", "review-skip", key)
     rnd = run_cli("trial", "start", "--env", "staging", "--test", key, "--project", "ACME")["round"]
     r = run_cli("run", "start", key, "--version", 1, "--env", "staging", "--trial", "--round", rnd["key"])["run"]
     assert r["kind"] == "trial"
@@ -103,6 +104,7 @@ def test_trial_rounds_know_their_drafts(svc, run_cli, tmp_path):
     a = svc.draft_test("ACME", "A", "", [Step("a", "b")]).key
     b = svc.draft_test("ACME", "B", "", [Step("a", "b")]).key
     other = svc.draft_test("ACME", "Other", "", [Step("a", "b")]).key
+    svc.skip_test_reviews([a, b, a])
     rnd = svc.start_trial_round("ACME", "staging", [a, b, a], goal="try the cart")
     assert (rnd["key"], rnd["test_keys"], rnd["goal"], rnd["started_by"], rnd["status"]) == (
         "ACME-R1", [a, b], "try the cart", "tester", "open")
@@ -125,6 +127,7 @@ def test_trial_rounds_know_their_drafts(svc, run_cli, tmp_path):
                               select p.id, 'staging', '[]', 20, 40, '{}', u.id, 'explore the cart'
                               from projects p, users u where p.key = 'ACME' and u.name = 'tester'
                               returning id""").fetchone()["id"]
+    svc.skip_test_reviews([b])
     assert svc.start_trial_round("ACME", "staging", [b], exploration_id=str(eid))["goal"] == "explore the cart"
 
 

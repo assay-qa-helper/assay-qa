@@ -525,10 +525,12 @@ def test_real_rounds_keep_their_author_and_drafts_while_older_runs_are_grouped(s
     old = svc.start_run(a, 1, "staging", kind="trial")  # from before rounds: no round
     pass_steps(svc, old.id)
     svc.finish_run(old.id, "ok", "runnable")
+    svc.skip_test_reviews([a, b])
     mine = svc.start_trial_round("ACME", "staging", [a, b], goal="cart")
     r1 = svc.start_run(a, 1, "staging", kind="trial", trial_round=mine["key"])
     svc.finish_run(r1.id, "seen", "mismatch")
     other = Service.for_local_user(db, "second-tester")
+    other.skip_test_reviews([b])
     theirs = other.start_trial_round("ACME", "staging", [b], goal="sharing")
     _run = other.start_run(b, 1, "staging", kind="trial", trial_round=theirs["key"])
     pass_steps(other, _run.id)
@@ -716,6 +718,7 @@ def test_trial_round_ignores_void_runs_and_counts_data_issue(svc, project):
     a = svc.draft_test("ACME", "A", "", [Step("a", "b")]).key
     b = svc.draft_test("ACME", "B", "", [Step("a", "b")]).key
     c = svc.draft_test("ACME", "C", "", [Step("a", "b")]).key
+    svc.skip_test_reviews([a, b, c])
     rnd = svc.start_trial_round("ACME", "staging", [a, b, c], goal="cart")
     ra = svc.start_run(a, 1, "staging", kind="trial", trial_round=rnd["key"])
     pass_steps(svc, ra.id)
@@ -842,6 +845,7 @@ def test_key_number_beyond_integer_range_is_ignored():
 def test_trial_round_marks_mismatch_item(svc, project):
     a = svc.draft_test("ACME", "A", "", [Step("a", "b")]).key
     b = svc.draft_test("ACME", "B", "", [Step("a", "b")]).key
+    svc.skip_test_reviews([a, b])
     rnd = svc.start_trial_round("ACME", "staging", [a, b], goal="marks")
     ra = svc.start_run(a, 1, "staging", kind="trial", trial_round=rnd["key"])
     svc.finish_run(ra.id, "button missing", "mismatch")
@@ -872,6 +876,7 @@ def test_run_outcomes_of_an_execution_and_a_trial_round(svc, project):
                                                   b: {"version": 1, "outcome": "failed"},
                                                   c: {"version": 1, "outcome": "voided"}}
     d = svc.draft_test("ACME", "D", "", [Step("a", "b")]).key
+    svc.skip_test_reviews([d])
     rnd = svc.start_trial_round("ACME", "staging", [d])["key"]
     assert q.run_outcomes(svc, "ACME", rnd) == {d: {"version": 1, "outcome": "failed"}}
     r = svc.start_run(d, 1, "staging", kind="trial", trial_round=rnd)
