@@ -17,7 +17,7 @@ def _load(path):
     return data
 
 
-@command("test", "draft", help="Draft a new test from a JSON file {title, preconditions, steps:[{action,expected,basis,citation}], "
+@command("test", "draft", help="Draft a new test from a JSON file {title, preconditions, steps:[{action,expected,basis,citation,app}], "
                               "story_ref, areas:[area keys], knowledge, origin: \"exploration\" (drafted from "
                               "exploration)}",
          args=[PROJECT_ARG, arg("--file", required=True),

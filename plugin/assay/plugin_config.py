@@ -11,11 +11,12 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import time
 from pathlib import Path
 
-from assay import paths, trackers
+from assay import paths, procs, trackers
 from assay.errors import Invalid
 
 PREFIX = "CLAUDE_PLUGIN_OPTION_"
@@ -470,7 +471,7 @@ def plugin_stamp() -> str:
 def bootstrap_needed() -> bool:
     if os.environ.get("ASSAY_CI") == "1":  # CI runs the plugin from its checkout; `assay ci prepare` did the setup
         return False
-    if not (paths.venv_dir() / "bin" / "python").exists():
+    if not paths.venv_python().exists():
         return True
     stamp = _stamp_file()
     return not stamp.exists() or stamp.read_text().strip() != plugin_stamp()
@@ -493,10 +494,21 @@ def setup_log() -> Path:
     return paths.home() / "logs" / "setup.log"
 
 
+def _setup_shell() -> str:
+    """A POSIX shell for bin/assay-setup: on Windows Git's bash or sh, never System32\\bash.exe (that one starts WSL,
+    a different system)."""
+    for name in ("bash", "sh"):
+        found = shutil.which(name)
+        if found and "system32" not in found.lower().replace("/", "\\"):
+            return found
+    return "/bin/sh"
+
+
 def _spawn_setup(log: Path) -> None:
     with open(log, "ab") as out:
-        subprocess.Popen(["/bin/sh", str(PLUGIN_ROOT / "bin" / "assay-setup")], stdout=out, stderr=out,
-                         stdin=subprocess.DEVNULL, start_new_session=True, env=dict(os.environ))
+        subprocess.Popen([_setup_shell(), str(PLUGIN_ROOT / "bin" / "assay-setup")], stdout=out, stderr=out,
+                         stdin=subprocess.DEVNULL, env=dict(os.environ, CLAUDE_PLUGIN_ROOT=str(PLUGIN_ROOT)),
+                         **procs.detached())
 
 
 def start_bootstrap() -> str:

@@ -77,7 +77,7 @@ _POLYMORPHIC = (("refs", "from_id"), ("refs", "to_id"), ("approvals", "subject_i
 # jsonb columns holding an array of row uuids (as strings): the remap rewrites their elements
 _JSON_UUID_ARRAYS = (("explorations", "area_ids"),)
 # every other jsonb column, known to hold no row ids (settings, free-form content, counters, structured text)
-_JSON_NO_IDS = {("projects", "settings"), ("test_versions", "steps"), ("runs", "observations"), ("runs", "external"),
+_JSON_NO_IDS = {("projects", "settings"), ("test_versions", "steps"), ("runs", "observations"), ("runs", "external"), ("runs", "apps"),
                 ("sources", "metadata"),
                 ("area_revisions", "exclusions"), ("explorations", "roles"), ("explorations", "safety"),
                 ("explorations", "counts"), ("knowledge_revisions", "structured"),

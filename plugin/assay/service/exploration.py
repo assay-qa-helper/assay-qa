@@ -44,8 +44,16 @@ class ExplorationMixin(ServiceBase):
     def _default_exploration_flag(name: str) -> str:
         return "allowed" if SAFE_ENV_NAME.match(name or "") else "forbidden"
 
-    def environment_info(self, project: str, name: str) -> dict:
-        envs = (self.get_project(project).settings or {}).get("environments") or {}
+    def environment_info(self, project: str, name: str, app: str | None = None) -> dict:
+        """The environment as the default app sees it (url, origin, exploration flag); with another `app`, that app's
+        entry (environments.<name>.apps.<app>): url and origin for a web app, build (and server) for a desktop app."""
+        from assay import apps as apps_mod
+
+        settings = self.get_project(project).settings or {}
+        if app is not None and (app != apps_mod.default_app(settings)
+                                or apps_mod.apps_of(settings)[app]["kind"] != "web"):
+            return self._app_environment_info(project, name, app, settings)
+        envs = settings.get("environments") or {}
         if name not in envs:
             raise NotFound(f"environment '{name}' is not set for {project}; known: {', '.join(sorted(envs)) or 'none'}")
         value = envs[name]
@@ -56,6 +64,27 @@ class ExplorationMixin(ServiceBase):
         if flag not in EXPLORATION_FLAGS:
             raise Invalid(f"environment '{name}': exploration must be one of {list(EXPLORATION_FLAGS)}")
         return {"name": name, "url": url, "origin": origin_of(url), "exploration": flag}
+
+    def _app_environment_info(self, project: str, name: str, app: str, settings: dict) -> dict:
+        from assay import apps as apps_mod
+
+        known = apps_mod.apps_of(settings)
+        if app not in known:
+            raise NotFound(f"the project has no app {app}; known: {', '.join(known)}")
+        envs = settings.get("environments") or {}
+        value = envs.get(name)
+        entry = ((value.get("apps") or {}).get(app) if isinstance(value, dict) else None)
+        if name not in envs or not isinstance(entry, dict):
+            raise NotFound(f"environment '{name}' has no entry for app {app} (assay env app-set {name} {app} …)")
+        flag = (value.get("exploration") if isinstance(value, dict) else None) or self._default_exploration_flag(name)
+        info = {"name": name, "app": app, "exploration": flag}
+        if known[app]["kind"] == "web":
+            if not entry.get("url"):
+                raise Invalid(f"environment '{name}': app {app} has no url")
+            info.update(url=entry["url"], origin=origin_of(entry["url"]))
+        else:
+            info.update({k: entry[k] for k in ("build", "server") if entry.get(k)})
+        return info
 
     def exploration_safety(self, project: str, environment: str) -> dict:
         settings = (self.get_project(project).settings or {}).get("exploration") or {}

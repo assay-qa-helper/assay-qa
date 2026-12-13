@@ -6,6 +6,20 @@ There is one MCP browser per Claude Code session, so a second browser agent in t
 The prompt carries no `browser session` line for this driver: use the MCP browser of your Claude Code session.
 If binding was refused for that reason, tell the main session to use the CLI driver.
 
+## Contract
+
+The full list is in `driver-contract.md`.
+
+- **Session**: the Playwright MCP browser of this Claude Code session; one at a time. A role signs in by the user
+  in that window; the login is saved per role and environment (**Saved sessions**).
+- **Observe**: `browser_snapshot`: an element tree with refs (**Snapshot**).
+- **Act**: click, type, fill, select, press, hover on a ref from the latest snapshot (**Act**).
+- **Evidence**: screenshots, page snapshot, console and network; video only when the server runs with
+  `--caps devtools` (**Video and failure evidence**).
+- **Place**: a URL path on the environment's origin.
+- **Safety boundary**: the environment's origin and the project's allowed origins; area exclusions.
+- **Where it runs**: this computer. One run per Claude Code session (the MCP browser is shared).
+
 ## Open
 
 `browser_navigate` with `url`. If a login page appears and the test needs an account: this driver has
@@ -14,7 +28,9 @@ no `secret fill`, so ask the user to log in in the MCP browser window, then save
 this machine is a `missing_prerequisite` step (see the skill). API tools that need a stored secret
 (`assay secret env <alias> -- <command>`, registered credentials only) are for the main session only: a
 subagent is refused, so record the step as `blocked` and say in the observation that the main session
-has to make that call. Once the user has logged in, a username can show in the snapshots you read; a
+has to make that call. With a `login_totp` credential the user can leave the code to you: when the login asks for the
+authenticator code, run `assay secret code <alias>` and type the `code` it returns (valid for
+`valid_for_seconds`; the authenticator secret itself is never shown). Once the user has logged in, a username can show in the snapshots you read; a
 password field's value does not. Do not copy a username into an actual result, reason or label by hand.
 
 ## Resize

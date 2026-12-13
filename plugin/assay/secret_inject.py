@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 import subprocess
 
-from assay import secrets
+from assay import procs, secrets
 from assay.errors import Invalid
 
 DRIVER = "playwright-cli"
@@ -24,6 +25,12 @@ def value_for(alias: str, field: str | None) -> str:
         raise Invalid(f"`{key}` is not set on this machine; record the step: assay run step <run_id> <n> "
                       f"--status missing_prerequisite --credential {alias} --reason \"…\"",
                       code="missing_credential")
+    if field == "totp":  # the stored value is the authenticator secret; what gets typed is the current code
+        from assay import totp
+        try:
+            return totp.code(value)
+        except Invalid as exc:
+            raise Invalid(f"`{key}`: {exc.message}", code=exc.code) from None
     return value
 
 
@@ -42,8 +49,14 @@ def fill(alias: str, field: str | None, target: str, session: str, fields: list[
     """`fields` are the fields registered for `alias` in the project's credentials; other stored secrets are refused."""
     field = pick_field(alias, field, fields)
     value = value_for(alias, field)
+    cmd = procs.cli(DRIVER)
+    if cmd is None:
+        if procs.IS_WINDOWS and shutil.which(DRIVER + ".cmd"):
+            raise Invalid(f"{DRIVER} is installed in a way Assay cannot call safely on Windows (reinstall it with npm "
+                          "install -g @playwright/cli@latest)")
+        raise Invalid(f"{DRIVER} is not installed or not on PATH")
     try:  # `--` so that a value starting with `-` is a positional argument, not an option
-        proc = subprocess.run([DRIVER, f"-s={session}", "fill", target, "--", value],
+        proc = subprocess.run([*cmd, f"-s={session}", "fill", target, "--", value],
                               capture_output=True, timeout=TIMEOUT)
     except FileNotFoundError:
         raise Invalid(f"{DRIVER} is not installed or not on PATH") from None
@@ -52,6 +65,29 @@ def fill(alias: str, field: str | None, target: str, session: str, fields: list[
     if proc.returncode != 0:  # its output is discarded: it may echo the value
         raise Invalid(f"{DRIVER} could not fill {target} (exit {proc.returncode})")
     return {"alias": alias, "field": field, "target": target, "filled": True}
+
+
+def fill_desktop(alias: str, field: str | None, session: str, fields: list[str], app: str | None = None,
+                 window: str | None = None) -> dict:
+    """Type a registered credential's value into the field focused in a native app Assay opened with Peekaboo
+    (`assay browser open`); nothing is printed, and Peekaboo's output is discarded."""
+    from assay import browser_sessions, peekaboo
+
+    record = browser_sessions._read().get(session) or {}
+    if record.get("mode") not in ("peekaboo", "flaui"):
+        raise Invalid(f"session {session} is not a native app Assay opened (Peekaboo or FlaUI); assay browser open "
+                      f"--session {session} --env <env> --app <app> first, then focus the field")
+    if app is not None and record.get("app") != app:
+        raise Invalid(f"session {session} is app {record.get('app')}, not {app}")
+    field = pick_field(alias, field, fields)
+    if record["mode"] == "flaui":
+        from assay import winui
+
+        result = winui.fill_focused(record["pid"], value_for(alias, field), app=record["app"])
+        return {"alias": alias, "field": field, "app": record["app"], "filled": True,
+                "confirmed": result["confirmed"], "password": result["password"]}
+    confirmed = peekaboo.type_literal(record["app_target"], window, value_for(alias, field))
+    return {"alias": alias, "field": field, "app": record["app"], "filled": True, "confirmed": confirmed}
 
 
 def _var(alias: str, field: str | None) -> str:

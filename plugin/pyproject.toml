@@ -4,12 +4,13 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "assay-qa"
-version = "0.10.0"
+version = "0.11.0"
 description = "AI QA assistant: local-first knowledge, versioned tests and runs."
 requires-python = ">=3.11,<3.13"
 license = "FSL-1.1-ALv2"
 dependencies = [
   "psycopg[binary]>=3.2",
+  "comtypes>=1.4; sys_platform == 'win32'",
   "pgserver>=0.1.4",
   "pyyaml>=6",
   "httpx>=0.27",

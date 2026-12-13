@@ -252,7 +252,8 @@ def _run_doc(svc, run_id, now, assets: dict | None) -> tuple[str, str]:
     out += ["## Steps", ""]
     for s in d["version_steps"]:
         n, rec = s["step"], recorded.get(s["step"])
-        out += [f"### Step {n}: {s['action']}", "", f"- Status: {rec['status'] if rec else 'not run'}",
+        action = f"[{s['app']}] {s['action']}" if s.get("app") else s["action"]
+        out += [f"### Step {n}: {action}", "", f"- Status: {rec['status'] if rec else 'not run'}",
                 f"- Expected: {(rec or {}).get('expected') or s['expected']}"]
         if rec:
             out.append(f"- Actual: {rec['actual'] or ''}")
@@ -407,6 +408,11 @@ def _origin_text(refs: _Refs, t) -> str:
     return f"From {session} ({t.provenance})"
 
 
+def step_action(s) -> str:
+    """The action as shown to people: prefixed with its app when the step names one."""
+    return f"[{s.app}] {s.action}" if getattr(s, "app", None) else s.action
+
+
 def _step_basis(s) -> str:
     quote = s.citation.split("::", 1)[1] if s.citation and "::" in s.citation else None
     return s.basis + (f", cites “{quote}”" if quote else "")
@@ -424,7 +430,7 @@ def _test_text(svc, v, now) -> tuple[str, str]:
     if v.preconditions:
         out += ["", "## Preconditions", "", v.preconditions.strip()]
     out += ["", "## Steps", "", "| # | Action | Expected | Basis |", "| --- | --- | --- | --- |"]
-    out += [f"| {i} | {_cell(s.action)} | {_cell(s.expected)} | {_cell(_step_basis(s))} |"
+    out += [f"| {i} | {_cell(step_action(s))} | {_cell(s.expected)} | {_cell(_step_basis(s))} |"
             for i, s in enumerate(v.steps, 1)]
     if v.knowledge_revision_ids:
         with svc.db.connect() as conn:

@@ -10,7 +10,11 @@ from assay.cli._common import PROJECT_ARG, backend, project_key
                arg("--goal", help="what the user wants learned, in their words"),
                arg("--story", help="run inside this story's session (without it: a survey with a session of its own)")])
 def start(args):
-    e = backend().start_exploration(project_key(args), args.env, args.role, args.area, args.minutes,
+    from assay.cli.env import require
+
+    svc, key = backend(), project_key(args)
+    require(key, args.env, "explore", args.area, svc)
+    e = svc.start_exploration(key, args.env, args.role, args.area, args.minutes,
                                     args.entries, args.goal, args.story)
     return {"exploration": e.to_dict(), "session": e.session}
 

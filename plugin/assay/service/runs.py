@@ -131,7 +131,7 @@ class RunsMixin(ServiceBase):
                 if rule["basis"] == "rule" and planned.get(r["id"]):
                     rule["planned"] = planned[r["id"]]
                 steps.append(RunStep(x["step"], x["status"], x["action"], x["expected"], x["actual"], x["reason"],
-                                     x["credential_alias"], rule, x["data_note"]))
+                                     x["credential_alias"], rule, x["data_note"], x.get("app")))
             failing = [x for x in steps if x.status in FAILING]
             summary = None
             if failing:
@@ -154,7 +154,7 @@ class RunsMixin(ServiceBase):
                            r["status"], r["actual"], r["verdict"], list(r["observations"]), evidence.get(r["id"], []),
                            r["author"], r["created_at"], r["finished_at"], r["kind"], r["execution_key"], steps,
                            summary, r["voided_at"], r["void_reason"], r["replaced_by"], r["video"],
-                           r["video_reason"]))
+                           r["video_reason"], r.get("apps")))
         return out
 
     def _runs_planned(self, conn, rows, kids) -> dict:
@@ -238,14 +238,14 @@ class RunsMixin(ServiceBase):
                 self._check_video_state(conn, run)
                 if status == "passed":
                     self._check_proof(conn, run, step, actual, vs["expected"] if expected is None else expected)
-            conn.execute("""insert into run_steps (run_id, step, status, action, expected, actual, reason, credential_alias, data_note)
-                            values (%s,%s,%s,%s,%s,%s,%s,%s,%s)
+            conn.execute("""insert into run_steps (run_id, step, status, action, expected, actual, reason, credential_alias, data_note, app)
+                            values (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
                             on conflict (run_id, step) do update set status = excluded.status, action = excluded.action,
                               expected = excluded.expected, actual = excluded.actual, reason = excluded.reason,
                               credential_alias = excluded.credential_alias, data_note = excluded.data_note,
                               recorded_at = now()""",
                          (run["id"], step, status, vs["action"], vs["expected"] if expected is None else expected,
-                          actual or "", reason, credential_alias, data_note))
+                          actual or "", reason, credential_alias, data_note, vs.get("app")))
             return next(x for x in self._run(conn, run).steps if x.step == step)
 
     def run_evidence_settings(self, run_id) -> dict:
@@ -303,7 +303,7 @@ class RunsMixin(ServiceBase):
 
     def start_run(self, test_key: str, version: int, environment: str, method: str = "agent_browser",
                   driver: str | None = None, kind: str = "official", execution: str | None = None,
-                  trial_round: str | None = None, agent_run_id=None) -> Run:
+                  trial_round: str | None = None, agent_run_id=None, apps: dict | None = None) -> Run:
         """An official run belongs to an item of `execution` (gate approved on that key); without one it gets a
         one-item execution of its own, finished with the run. Trial runs stay outside executions."""
         if kind not in RUN_KINDS:
@@ -351,10 +351,10 @@ class RunsMixin(ServiceBase):
                                        (eid, v["test_id"], v["id"])).fetchone()["id"]
             run_ref, session_id = self._provenance(conn, v["project_id"], agent_run_id)
             rid = conn.execute("""insert into runs (test_version_id, environment, method, driver, author_id, kind,
-                                                    execution_item_id, trial_round_id, session_id, agent_run_id)
-                                  values (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) returning id""",
+                                                    execution_item_id, trial_round_id, session_id, agent_run_id, apps)
+                                  values (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) returning id""",
                                (v["id"], environment, method, driver, self.actor.id, kind, item_id,
-                                round_id, session_id, run_ref)).fetchone()["id"]
+                                round_id, session_id, run_ref, Jsonb(apps) if apps else None)).fetchone()["id"]
             return self._run(conn, self._run_row(conn, rid))
 
     def _execution_item_for_run(self, conn, execution: str, test_key: str, version: int, environment: str):
@@ -592,9 +592,9 @@ class RunsMixin(ServiceBase):
     def _fill_not_run(self, conn, run, vsteps, recorded) -> None:
         for i, vs in enumerate(vsteps, 1):
             if i not in recorded:
-                conn.execute("""insert into run_steps (run_id, step, status, action, expected, actual, reason)
-                                values (%s,%s,'not_run',%s,%s,'','')""",
-                             (run["id"], i, vs["action"], vs["expected"]))
+                conn.execute("""insert into run_steps (run_id, step, status, action, expected, actual, reason, app)
+                                values (%s,%s,'not_run',%s,%s,'','',%s)""",
+                             (run["id"], i, vs["action"], vs["expected"], vs.get("app")))
 
     def void_run(self, run_id, reason: str, replaced_by=None) -> Run:
         """Take a finished run out of every result (item verdict, coverage, reports) without deleting it: it stays

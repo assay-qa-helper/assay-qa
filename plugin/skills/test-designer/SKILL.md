@@ -131,6 +131,9 @@ and the areas the survey touched.
   (a checkout test that starts in Cart and pays in Payment lists both), and `"origin": "exploration"` — also
   when no area fits yet (`"areas": []`), so it keeps the exploration run rule and must cite its rules. A test
   of a story may list its areas the same way (no `origin` then).
+- **Which app a step acts on:** when `assay app list` shows more than one app, every step names its app
+  (`"app": "client"`); a test may cross apps (create in the desktop client, check on the website). With one
+  app, leave `app` out.
 - **Every expected result states its basis:**
   - `"basis": "rule"` with `"citation": "<source id>::<exact quote>"` when documentation, confirmed
     knowledge or a user's answer says what should happen;

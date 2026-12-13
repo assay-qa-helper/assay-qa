@@ -55,6 +55,28 @@ tool_groups:
   browser:
     - mcp__*__browser_*
   # Tools that drive the person's own browser or desktop, where the Assay UI is signed in.
+  # Peekaboo (native macOS apps) under whatever name its MCP server was added; the executor and explorer only.
+  desktop:
+    - mcp__*peekaboo*__*
+    # FlaUI-MCP / WinPilot.Mcp (native Windows apps) under any server name: their tools are all windows_*.
+    - mcp__*__windows_*
+  # Never for helper agents: it plans on its own, drives a browser outside Assay, sends screenshots to an AI provider,
+  # reads or writes the clipboard, moves windows between Spaces, launches or quits any app (assay browser open/close
+  # does that for the app under test), moves or closes any window, or works the Dock. A deny list: a tool a later
+  # Peekaboo adds is allowed until listed here.
+  desktop_risky:
+    - mcp__*peekaboo*__agent
+    - mcp__*peekaboo*__browser
+    - mcp__*peekaboo*__analyze
+    - mcp__*peekaboo*__clipboard
+    - mcp__*peekaboo*__paste
+    - mcp__*peekaboo*__space
+    - mcp__*peekaboo*__app
+    - mcp__*peekaboo*__window
+    - mcp__*peekaboo*__dock
+    # Windows driver: launching or closing any app or window (assay browser open/close does that for the app).
+    - mcp__*__windows_launch
+    - mcp__*__windows_close
   real_browser:
     - mcp__claude-in-chrome__*
     - mcp__computer-use__*
@@ -65,7 +87,7 @@ bash_patterns:
   approve: '\bassay["'']?\s+(gate\s+(approve|clear)|session\s+(close|cancel)|test\s+(approve|obsolete|restore|needs-change|origin)|tm\s+approve|kb\s+(confirm|dispute|accept|reject|activate)|bug\s+(create|link|dismiss|import)|explore\s+approve|area\s+(policy|confirm)|review\s+confirm|artifact\s+(approve|posted|import-drafts)|pr\s+post|ci\s+(publish|outdated|react|cleanup)|frontier\s+exclude|role\s+forget|project\s+reset|run\s+void|run\s+bugs\s+(\S+\s+)?(add|remove))\b'
   tracker_write: '\bassay["'']?\s+story\s+(comment|tag)\b'
   browser: '\bplaywright-cli\b'
-  secret_fill: '\bassay["'']?\s+secret\s+fill\b'
+  secret_fill: '\bassay["'']?\s+secret\s+(fill|code)\b'
   # Only the test-executor records an observed flag state (the run it executed is the evidence).
   flag_set: '\bassay["'']?\s+flag\s+set\b'
   repo_write: '\bgit\b[^|;&]*?\s(commit|push|checkout|switch|reset|merge|rebase|clean|stash|apply|am|cherry-pick|revert|restore|rm|mv|add|tag|pull|init|clone|update-ref|config|gc|notes|worktree|submodule|replace|filter-branch|branch\s+-[dDmMcCf])\b'
@@ -101,8 +123,8 @@ profiles:
     deny_bash: [$approve, $gh_write, $az_write, '\bassay["'']?\s+pr\s+discussion\b']
 
   _subagent:
-    deny_tools: [$tracker_write, $real_browser, mcp__*__browser_run_code_unsafe, mcp__*__createConfluenceContent,
-                 mcp__*__updateConfluenceContent]
+    deny_tools: [$tracker_write, $real_browser, $desktop_risky, mcp__*__browser_run_code_unsafe,
+                 mcp__*__createConfluenceContent, mcp__*__updateConfluenceContent]
     deny_bash:
       - $approve
       - $tracker_write
@@ -117,13 +139,30 @@ profiles:
       - '\bassay["'']?\s+run\s+start\b(?![^|;&\n]*\s--(execution|trial)\b)'
       - '\bassay["'']?\s+(project\s+set|config\s+set|integrations\s+save-custom|tm\s+(link|unlink|done))\b'
       - '\bassay["'']?\s+flag\s+set\b(?![^|;&\n]*\s--observed-run[\s=]+[0-9a-fA-F-]{4,})'
-      - '\bassay["'']?\s+secret\s+(set|forget|env)\b'
+      - '\bassay["'']?\s+secret\s+(set|forget|env|capture-totp)\b'
       - '\bassay["'']?\s+(db\s+use|backup|restore)\b'
       - '\bassay["'']?\s+import\b(?![^|;&\n]*\s--dry-run(?=\s|$))'
       - '\bassay["'']?\s+import\b[^|;&\n]*(["''`#<>]|\$\(|\s--(\s|$))'
       - '\bassay["'']?\s+(project\s+(archive|unarchive)|mark\s+(dismiss|close|add)|kb\s+(retire|unretire))\b'
       - '\bassay["'']?\s+credential\s+(add|remove)\b'
       - '\bassay["'']?\s+evidence\s+attach\b'
+      # Environment rules and check-ins are the main session's (it carries out the steps, with the user's yes).
+      - '\bassay["'']?\s+env\s+(checkin|checkout|rule-add|rule-remove)\b'
+      - 'env-checkins\.json'
+      # Machines are the user's own setup (local config); subagents only open and close sessions on them.
+      - '\bassay["'']?\s+machine\s+(add|remove|use|start|stop)\b'
+      # An app's address or build is shared project data, and a build is a program Assay starts.
+      - '\bassay["'']?\s+env\s+app-set\b'
+      # Peekaboo's own command line (agent, clipboard, …), and ways around these checks or the desktop gates (a nested
+      # shell, eval, AppleScript UI scripting). Best effort, like python -c above: agents use Peekaboo's MCP tools and
+      # Assay's commands only; a reason or note that names Peekaboo is refused too (say "the desktop driver").
+      - '(?i)peekaboo'
+      - '\b(ba|z|k|da)?sh\s+-c\b'
+      - '(^|[\s;&|(`])eval\s'
+      - '\bosascript\b'
+      # The Windows driver's own servers, and PowerShell UI Automation or synthetic keys (best effort, as above).
+      - '(?i)flaui|winpilot'
+      - '(?i)\b(powershell|pwsh)(\.exe)?\b[^|;&\n]*(UIAutomation|SendKeys|SendWait|SetForegroundWindow)'
       - 'python[0-9.]*\s+(-c\b|-\s|-$|<<)'
       - '\bpsql\b'
       - 'active-agent\.json'
@@ -136,15 +175,15 @@ profiles:
       - '\b(curl|wget|nc)\b[^|;&\n]*(127\.0\.0\.1|localhost)'
 
   subagent-unknown:
-    deny_tools: [$browser]
+    deny_tools: [$browser, $desktop]
     deny_bash: [$browser, $secret_fill, $flag_set]
 
   tech-analyst:
-    deny_tools: [$browser, Agent]
+    deny_tools: [$browser, $desktop, Agent]
     deny_bash: [$browser, $secret_fill, $flag_set, $repo_write, $gh_write, $az_write]
 
   test-reviewer:
-    deny_tools: [$browser, Agent]
+    deny_tools: [$browser, $desktop, Agent]
     deny_bash:
       - $browser
       - $secret_fill
@@ -152,11 +191,11 @@ profiles:
       - '\bassay["'']?\s+kb\s+(propose|revise)\b'
 
   analyst:
-    deny_tools: [$browser, Agent]
+    deny_tools: [$browser, $desktop, Agent]
     deny_bash: [$browser, $secret_fill, $flag_set]
 
   designer:
-    deny_tools: [$browser, Agent]
+    deny_tools: [$browser, $desktop, Agent]
     deny_bash: [$browser, $secret_fill, $flag_set]
 
   explorer:

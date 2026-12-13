@@ -24,6 +24,8 @@ FILE_WRITE_TOOLS = {"Write", "Edit", "NotebookEdit", "MultiEdit"}
 POLICY_FILE = Path(__file__).resolve().parent / "policy" / "gates.yml"
 SETUP_MSG = "Assay's database is unavailable ({reason}). Run /assay:setup, then retry."
 # A subagent's first command binds it to its own agent run; the hook does the binding before the command runs.
+# Claude Code runs commands with Bash, or on Windows also with a PowerShell tool: both get the same command rules.
+SHELL_TOOLS = ("Bash", "PowerShell")
 BIND_RE = re.compile(r'\bassay["\']?\s+dispatch\s+bind\s+([0-9a-f-]{36})\b')
 BINDABLE = set(REGISTERED_AGENTS) | {"test-executor"}  # registered agent types: each binds only its own agent's runs
 UNBOUND_MSG = "run `assay dispatch bind <agent run id>` from your prompt first; every other tool is held until then."
@@ -236,7 +238,7 @@ def _rule_applies(rule: dict, names: list[str], tool: str, command: str, ttype: 
     active project's tracker type is listed."""
     if _matches(names, rule.get("tools") or []):
         via = "tools"
-    elif tool == "Bash" and any(re.search(p, command) for p in rule.get("bash") or []):
+    elif tool in SHELL_TOOLS and any(re.search(p, command) for p in rule.get("bash") or []):
         via = "bash"
     else:
         return None
@@ -348,7 +350,7 @@ def _qa_home_access(tool: str, ti: dict, profile: str = "") -> str | None:
 
     home = paths.home().expanduser().resolve()
     protected = _protected(paths)
-    if tool == "Bash":
+    if tool in SHELL_TOOLS:
         command = str(ti.get("command") or "")
         if "/net/" in command and RAW_READERS.search(command):
             return "raw network captures hold secrets until `assay run network` redacts them; agents never read them."
@@ -493,7 +495,7 @@ def _log_implicit_phase(payload: dict, context: dict | None, get_svc: Callable[[
     """The phase rail: log the phase a mapped assay command implies, for skills that forget to. Never changes the
     decision and never raises; connects to the database only when the command maps."""
     try:
-        if str(payload.get("tool_name") or "") != "Bash":
+        if str(payload.get("tool_name") or "") not in SHELL_TOOLS:
             return
         phase = implicit_phase(str(_tool_input(payload).get("command") or ""))
         if not phase:
@@ -648,7 +650,7 @@ def pre_tool_use(payload: dict, policy: dict, backend_factory: Callable[[], Any]
                  rail_factory: Callable[[], Any] | None = None) -> Decision:
     tool = str(payload.get("tool_name") or "")
     profile, context = _subagent(payload)
-    if profile != "main" and tool == "Bash":
+    if profile != "main" and tool in SHELL_TOOLS:
         bind = BIND_RE.search(str(_tool_input(payload).get("command") or ""))
         if bind:
             refused = _bind(payload, bind.group(1), backend_factory)
@@ -688,7 +690,7 @@ def pre_tool_use(payload: dict, policy: dict, backend_factory: Callable[[], Any]
                                     backend_factory)
         if refused:
             return deny(refused)
-    if tool == "Bash":
+    if tool in SHELL_TOOLS:
         command = str(_tool_input(payload).get("command") or "")
         run_id = (context or {}).get("agent_run_id") if profile != "main" else None
         if run_id and PHASE_CMD.search(command) and "--agent-run" not in command:
@@ -698,7 +700,7 @@ def pre_tool_use(payload: dict, policy: dict, backend_factory: Callable[[], Any]
             if re.search(pat, command):
                 return deny(f"this command is reserved for the main session (pattern {pat}).")
 
-    command = str(_tool_input(payload).get("command") or "") if tool == "Bash" else ""
+    command = str(_tool_input(payload).get("command") or "") if tool in SHELL_TOOLS else ""
     applicable = []
     for r in rules["require"]:
         via = _rule_applies(r, names, tool, command, ttype)
@@ -872,7 +874,25 @@ def session_start(env=None) -> str:
         found = plugin_config.pending_message(_default_backend())
     except Exception:  # never block the session over it
         found = None
-    return line + ("\n" + found if found else "")
+    reminders = checkin_reminders()
+    return line + ("\n" + found if found else "") + "".join("\n" + r for r in reminders)
+
+
+def checkin_reminders() -> list[str]:
+    """One line per environment check-in with undo steps still pending (reads only the local state file)."""
+    try:
+        from assay import env_checkins
+
+        out = []
+        for c in env_checkins.status():
+            if not c["pending"]:
+                continue
+            steps = "; ".join(f"{p['id']} — {p['undo']}" for p in c["pending"])
+            out.append(f"Assay: you are still checked in to {c['env']} ({c['project']}) since {c['at']}"
+                       f"{' (stale)' if c['stale'] else ''}; still to undo: {steps}")
+        return out
+    except Exception:  # never block the session over it
+        return []
 
 
 def _db_mode(cfg: dict) -> str:

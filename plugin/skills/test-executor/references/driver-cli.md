@@ -5,9 +5,26 @@ Use this reference when `assay setup check` reports `browser_driver: cli`. Comma
 name: every run gets its own, so parallel runs never share a browser. Install: `npm install -g @playwright/cli@latest`, then
 `playwright-cli install-browser`.
 
+## Contract
+
+The full list is in `driver-contract.md`.
+
+- **Session**: a named `playwright-cli` session per run (`-s=$S`). Logins with `assay secret fill`; saved per role and
+  environment (**Saved sessions**).
+- **Observe**: `snapshot`: an element tree with refs (**Snapshot**).
+- **Act**: click, fill, type, select, press, hover on a ref from the latest snapshot (**Act**).
+- **Evidence**: screenshots, page HTML, snapshot, console, network and video (**Video and failure evidence**).
+- **Place**: a URL path on the environment's origin.
+- **Safety boundary**: the environment's origin and the project's allowed origins; area exclusions.
+- **Where it runs**: this computer, or the user's machine for the app (a Playwright server, a Docker container, a
+  CDP browser or desktop app), chosen by `assay browser open`. Runs can go in parallel, each in its own session.
+
 ## Open
 
-`playwright-cli -s=$S open <url>` (add `--headed` when the user wants to watch). Later navigation:
+`assay browser open --session $S --env <environment>` (add `--headed` when the user wants to watch). Assay
+opens the session the way your machine for that app needs: a local browser, a Playwright server in a VM or
+Docker, or a browser or desktop app over CDP. Another app of the test gets its own session:
+`assay browser open --session $S-<app> --env <environment> --app <app>`. Later navigation:
 `playwright-cli -s=$S goto <url>`. If a login page appears and the test needs an account, log in with the
 credential the user stored (`assay credential list` shows the aliases and their fields): for each field,
 `assay secret fill <alias> --field username|password --target <ref> --session $S` (`<ref>` is the field's
@@ -15,6 +32,9 @@ element ref from the latest snapshot). Assay types the value itself and prints n
 secret with `fill` or `type`, and never print one. Only credentials registered with `assay credential add`
 can be filled; any other stored secret is refused. A credential that is not stored on this machine is a
 `missing_prerequisite` step (see the skill).
+- **Authenticator 2FA** (a `login_totp` credential): after the password, fill the code field with
+  `assay secret fill <alias> --field totp --target <ref> --session $S`. Assay types the current code; the
+  authenticator secret is never shown. A code is valid for 30 seconds: fill it right before submitting.
 - After `secret fill` the **username** can show in the snapshots you read (a textbox's current value is part
   of the snapshot), so it can reach the transcript. A password field's value is not shown. Do not copy a
   username into an actual result, reason or label by hand.
@@ -122,4 +142,5 @@ Verified with `@playwright/cli` (`state-save`, `state-load`, named sessions `-s=
 
 ## Close
 
-`playwright-cli -s=$S close` when the last test is finished.
+`assay browser close --session $S` (and each `$S-<app>`) when the last test is finished: it closes a browser
+Assay opened, detaches from a remote one (which keeps running) and stops a desktop app Assay started.

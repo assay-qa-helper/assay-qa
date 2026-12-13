@@ -17,9 +17,31 @@ def start(args):
     if args.trial and not args.round:
         raise Invalid("a trial run belongs to a trial round: assay trial start --env <env> --test <key> … gives its "
                       "key; then add --round <key>")
-    run = backend().start_run(args.key, args.version, args.env, args.method, args.driver, kind, args.execution,
-                              trial_round=args.round, agent_run_id=args.agent_run)
+    from assay.cli.env import require
+
+    svc = backend()
+    test = svc.get_test(args.key, args.version)
+    require(test.project_key, args.env, "trial" if args.trial else "run", test.areas, svc)
+    run = svc.start_run(args.key, args.version, args.env, args.method, args.driver, kind, args.execution,
+                        trial_round=args.round, agent_run_id=args.agent_run,
+                        apps=_apps_used(svc, test, args.env, args.driver))
     return {"run": run.to_dict()}
+
+
+def _apps_used(svc, test, env: str, driver: str | None) -> dict:
+    """{app: {driver, machine_kind}} for the apps the test's steps act on; never a machine's name or address."""
+    from assay import apps, config
+
+    settings = svc.get_project(test.project_key).settings or {}
+    default = apps.default_app(settings)
+    used = sorted({s.app or default for s in test.steps})
+    out = {}
+    for app in used:
+        machine = config.machine_for(test.project_key, env, app)
+        kind = "local" if machine == "local" else (config.machines().get(machine) or {}).get("kind", "unknown")
+        app_driver = driver if app == default and driver else apps.effective_driver(config.load(), settings, app)
+        out[app] = {"driver": app_driver, "machine_kind": kind}
+    return out
 
 
 @command("run", "evidence", help="Attach a file (screenshot, snapshot, log) to a running run",

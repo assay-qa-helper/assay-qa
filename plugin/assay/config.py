@@ -21,6 +21,9 @@ DEFAULTS: dict[str, Any] = {
     "database_previous": None,
     "secrets": {"provider": "file"},
     "repo_paths": {},  # {"owner/name": "/this/machine/path"}: local folder for a repo, never stored in the project
+    "environment_rules": {},  # {PROJECT: {env: [rules]}}: personal environment rules (assay env rule add --local)
+    "machines": {},  # {name: {kind, endpoint|image|host, …}}: where this user's drivers run (assay machine add)
+    "machine_for": {},  # {PROJECT: {env: {app: machine}}}: which machine an app runs on for this user
 }
 ALLOWED: dict[str, tuple | None] = {
     "mode": ("solo",),
@@ -103,6 +106,71 @@ def save(cfg: dict) -> None:
     path = paths.config_file()
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(yaml.safe_dump(cfg, sort_keys=False, allow_unicode=True), encoding="utf-8")
+
+
+
+def local_env_rules(project: str, env: str) -> list[dict]:
+    """This user's personal rules for an environment of a project (never stored in the project)."""
+    rules = ((load().get("environment_rules") or {}).get(project) or {}).get(env) or []
+    return [r for r in rules if isinstance(r, dict)]
+
+
+def set_local_env_rules(project: str, env: str, rules: list[dict]) -> None:
+    cfg = load()
+    per_project = cfg.setdefault("environment_rules", {}).setdefault(project, {})
+    if rules:
+        per_project[env] = rules
+    else:
+        per_project.pop(env, None)
+        if not per_project:
+            cfg["environment_rules"].pop(project, None)
+    save(cfg)
+
+
+
+def machines() -> dict:
+    return {k: v for k, v in (load().get("machines") or {}).items() if isinstance(v, dict)}
+
+
+def set_machine(name: str, entry: dict | None) -> None:
+    cfg = load()
+    found = cfg.setdefault("machines", {})
+    if entry is None:
+        found.pop(name, None)
+    else:
+        found[name] = entry
+    save(cfg)
+
+
+def machine_for(project: str, env: str, app: str) -> str:
+    """The machine this user runs `app` of `env` on; `local` unless set."""
+    per_project = (load().get("machine_for") or {}).get(project) or {}
+    per_env = per_project.get(env) if isinstance(per_project, dict) else None
+    name = per_env.get(app) if isinstance(per_env, dict) else None
+    return name or "local"
+
+
+def machine_uses() -> list[tuple[str, str, str, str]]:
+    """(project, env, app, machine) for every machine assignment."""
+    out = []
+    for project, envs in (load().get("machine_for") or {}).items():
+        for env, per_app in (envs or {}).items():
+            out += [(project, env, app, m) for app, m in (per_app or {}).items()]
+    return out
+
+
+def set_machine_for(project: str, env: str, app: str, name: str | None) -> None:
+    cfg = load()
+    per_env = cfg.setdefault("machine_for", {}).setdefault(project, {}).setdefault(env, {})
+    if name and name != "local":
+        per_env[app] = name
+    else:
+        per_env.pop(app, None)
+        if not per_env:
+            cfg["machine_for"][project].pop(env, None)
+        if not cfg["machine_for"][project]:
+            cfg["machine_for"].pop(project, None)
+    save(cfg)
 
 
 def _coerce(value: str | None):
