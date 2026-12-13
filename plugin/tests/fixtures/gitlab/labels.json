@@ -1,0 +1,5 @@
+[
+  {"id": 1, "name": "bug", "color": "#d9534f", "description": "Something is broken"},
+  {"id": 2, "name": "workflow::in review", "color": "#428bca", "description": null},
+  {"id": 3, "name": "priority::2", "color": "#f0ad4e", "description": null}
+]

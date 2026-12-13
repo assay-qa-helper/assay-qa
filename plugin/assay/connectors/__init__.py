@@ -31,7 +31,7 @@ def for_project(project: Project) -> TrackerConnector:
         raise Invalid(f"no {ttype.label} token stored; set the token with: assay secret set {alias}")
     # bugs.type lives at the top level (settings.bugs); an older tracker.bugs is kept when there is none (R19)
     bugs = (project.settings or {}).get("bugs") or tracker.get("bugs")
-    extra = {"project_key": project.key, "bugs": bugs} if kind == "azure" else {}
+    extra = {"project_key": project.key, "bugs": bugs} if kind in ("azure", "gitlab") else {}
     return ttype.make_connector({**tracker, "token_alias": alias, **extra}, token)
 
 

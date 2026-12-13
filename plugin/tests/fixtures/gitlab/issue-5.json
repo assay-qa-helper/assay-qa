@@ -1,0 +1,19 @@
+{
+  "id": 9001,
+  "iid": 5,
+  "project_id": 77,
+  "title": "Saving a note twice duplicates it",
+  "description": "Steps:\n1. Open a note\n2. Press Save twice\n\nScreenshot: ![shot](/uploads/0123456789abcdef0123456789abcdef/shot.png)\n\nLog: [trace.txt](/uploads/fedcba9876543210fedcba9876543210/trace.txt)",
+  "state": "opened",
+  "created_at": "2026-12-01T09:00:00.000Z",
+  "updated_at": "2026-12-02T10:30:00.000Z",
+  "closed_at": null,
+  "labels": ["bug", "workflow::in review", "priority::2"],
+  "milestone": {"id": 12, "iid": 3, "project_id": 77, "title": "Sprint 7", "state": "active", "due_date": "2026-12-20"},
+  "assignees": [{"id": 31, "username": "sam", "name": "Sam Tester", "state": "active"}],
+  "author": {"id": 30, "username": "alex", "name": "Alex Author", "state": "active"},
+  "type": "ISSUE",
+  "web_url": "https://gitlab.example.com/acme/notes/-/issues/5",
+  "references": {"short": "#5", "relative": "#5", "full": "acme/notes#5"},
+  "_links": {"self": "https://gitlab.example.com/api/v4/projects/77/issues/5"}
+}

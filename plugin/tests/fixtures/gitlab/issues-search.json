@@ -1,0 +1,6 @@
+[
+  {"id": 9001, "iid": 5, "project_id": 77, "title": "Saving a note twice duplicates it", "state": "opened",
+   "web_url": "https://gitlab.example.com/acme/notes/-/issues/5", "references": {"short": "#5", "relative": "#5", "full": "acme/notes#5"}},
+  {"id": 9004, "iid": 8, "project_id": 77, "title": "Save button is hidden on small screens", "state": "opened",
+   "web_url": "https://gitlab.example.com/acme/notes/-/issues/8", "references": {"short": "#8", "relative": "#8", "full": "acme/notes#8"}}
+]
