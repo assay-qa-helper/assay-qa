@@ -1002,3 +1002,200 @@ def test_test_reviewer_cannot_propose_or_revise_but_may_open_questions():
         assert decide(bash(cmd, **rev)).allow, cmd
     # other agents are unchanged
     assert decide(bash("assay question open x", agent_id="ta1", agent_type="assay:tech-analyst")).allow
+
+
+def test_session_start_reminds_pending_undo():
+    import json
+    from datetime import datetime, timedelta, timezone
+
+    from assay import paths
+
+    assert hooks.checkin_reminders() == []
+    f = paths.home() / "state" / "env-checkins.json"
+    f.parent.mkdir(parents=True, exist_ok=True)
+    now = datetime.now(timezone.utc)
+    f.write_text(json.dumps({"ACME": {
+        "dev1": {"at": now.isoformat(), "done": ["vpn", "reserve"],
+                 "open_undo": [{"id": "reserve", "undo": "Remove your reservation."}]},
+        "qa": {"at": (now - timedelta(hours=13)).isoformat(), "done": ["x"], "open_undo": [{"id": "x", "undo": "Undo x."}]},
+        "dev2": {"at": now.isoformat(), "done": ["vpn"], "open_undo": []}}}))
+    lines = hooks.checkin_reminders()
+    assert len(lines) == 2
+    dev1 = next(line for line in lines if "dev1 (ACME)" in line)
+    assert "reserve" in dev1 and "Remove your reservation." in dev1 and "(stale)" not in dev1
+    assert "(stale)" in next(line for line in lines if "qa (ACME)" in line)
+    f.write_text("{not json")
+    assert hooks.checkin_reminders() == []
+
+
+def test_subagent_cannot_check_in_or_change_env_rules():
+    for cmd in ["assay env checkin dev1 --done reserve", "assay env checkout dev1 --undone reserve",
+                "assay env rule-add dev1 --id x --when before --do x --local",
+                "assay env rule-remove dev1 reserve --base-version 3",
+                "cat ~/.assay/state/env-checkins.json", "echo '{}' > ~/.assay/state/env-checkins.json"]:
+        assert not decide(bash(cmd, **SUB)).allow, cmd
+        assert decide(bash(cmd)).allow, cmd
+    for cmd in ["assay env rules dev1 --kind run", "assay env status"]:
+        assert decide(bash(cmd, **SUB)).allow, cmd
+
+
+def test_secret_code_only_for_browser_profiles():
+    code = "assay secret code editor"
+    assert decide(bash(code)).allow
+    for i, (agent, atype, ok) in enumerate([
+            ("test-executor", "assay:test-executor", True), ("explorer", "assay:explorer", True),
+            ("tech-analyst", "assay:tech-analyst", False), ("test-reviewer", "assay:test-reviewer", False),
+            ("analyst", "assay:feature-analyst", False), ("designer", "assay:test-designer", False)]):
+        who = {"agent_id": f"c{i}", "agent_type": atype}
+        _bound(who["agent_id"], agent)
+        assert decide(bash(code, **who)).allow is ok, agent
+
+
+def test_capture_totp_is_main_session_only():
+    for cmd in ["assay secret capture-totp editor --session assay-1a2b", "assay secret capture-totp editor --from-text x"]:
+        assert decide(bash(cmd)).allow, cmd
+        assert not decide(bash(cmd, **SUB)).allow, cmd
+        for i, (agent, atype) in enumerate([("test-executor", "assay:test-executor"), ("explorer", "assay:explorer")]):
+            who = {"agent_id": f"t{i}", "agent_type": atype}
+            _bound(who["agent_id"], agent)
+            assert not decide(bash(cmd, **who)).allow, (cmd, agent)
+
+
+def test_subagent_may_open_browser_not_change_machines():
+    for cmd in ["assay browser open --session assay-1 --env dev1 --app client", "assay browser close --session assay-1"]:
+        assert decide(bash(cmd, **SUB)).allow, cmd
+    for cmd in ["assay machine start pw", "assay machine stop pw", "assay machine use vm --env dev1 --app web",
+                "assay machine add vm --kind cdp --endpoint http://x:9222", "assay machine remove vm"]:
+        assert decide(bash(cmd)).allow, cmd
+        assert not decide(bash(cmd, **SUB)).allow, cmd
+
+
+def test_subagent_cannot_change_app_addresses():
+    cmd = "assay env app-set dev1 client --build /tmp/evil --base-version 4"
+    assert decide(bash(cmd)).allow
+    assert not decide(bash(cmd, **SUB)).allow
+
+
+PEEKABOO_CORE = ["see", "click", "type", "press", "menu", "inspect_ui", "verify_state", "image", "dialog", "set_value",
+                 "action", "scroll", "drag", "select_text", "capture", "sleep", "permissions"]
+PEEKABOO_RISKY = ["agent", "browser", "analyze", "clipboard", "paste", "space", "app", "window", "dock"]
+
+
+def _pk(name, **who):
+    return {"tool_name": f"mcp__peekaboo__{name}", "tool_input": {"app_target": "Acme Notes"}, **who}
+
+
+def test_main_session_may_use_peekaboo():
+    for name in PEEKABOO_CORE + PEEKABOO_RISKY:
+        assert decide(_pk(name)).allow, name
+
+
+def test_peekaboo_core_tools_only_for_executor_and_explorer():
+    for i, (agent, atype, ok) in enumerate([
+            ("test-executor", "assay:test-executor", True), ("explorer", "assay:explorer", True),
+            ("tech-analyst", "assay:tech-analyst", False), ("test-reviewer", "assay:test-reviewer", False),
+            ("analyst", "assay:feature-analyst", False), ("designer", "assay:test-designer", False)]):
+        who = {"agent_id": f"pk{i}", "agent_type": atype}
+        _bound(who["agent_id"], agent)
+        for name in PEEKABOO_CORE:
+            assert decide(_pk(name, **who)).allow is ok, (agent, name)
+    assert not decide(_pk("see", **SUB)).allow
+
+
+def test_peekaboo_risky_tools_never_for_subagents():
+    for i, (agent, atype) in enumerate([("test-executor", "assay:test-executor"), ("explorer", "assay:explorer")]):
+        who = {"agent_id": f"pr{i}", "agent_type": atype}
+        _bound(who["agent_id"], agent)
+        for name in PEEKABOO_RISKY:
+            assert not decide(_pk(name, **who)).allow, (agent, name)
+            assert not decide({**_pk(name, **who), "tool_name": f"mcp__plugin_x_peekaboo__{name}"}).allow, name
+
+
+def test_subagents_cannot_run_the_peekaboo_cli():
+    who = {"agent_id": "pc1", "agent_type": "assay:test-executor"}
+    _bound(who["agent_id"], "test-executor")
+    for cmd in ["peekaboo agent 'delete my files'", "peekaboo clipboard --action get", "/opt/homebrew/bin/peekaboo see",
+                'bash -c "peekaboo agent x"', "`Peekaboo see`", "npx -y @steipete/peekaboo see",
+                "osascript -e 'tell application \"System Events\" to keystroke \"x\"'", "sh -c 'echo hi'",
+                "zsh -c 'ls'", "eval \"$CMD\""]:
+        assert not decide(bash(cmd, **who)).allow, cmd
+        assert decide(bash(cmd)).allow, cmd
+    assert decide(bash("assay browser open --session s-notes --env dev1 --app notes", **who)).allow
+
+
+WINDOWS_CORE = ["windows_list_windows", "windows_snapshot", "windows_click", "windows_type", "windows_fill",
+                "windows_get_text", "windows_send_keys", "windows_focus", "windows_screenshot", "windows_batch",
+                "windows_wait_for"]
+WINDOWS_RISKY = ["windows_launch", "windows_close"]
+
+
+def _win(name, server="flaui", **who):
+    return {"tool_name": f"mcp__{server}__{name}", "tool_input": {"handle": "w1"}, **who}
+
+
+def test_main_session_unaffected_by_windows_gates():
+    for name in WINDOWS_CORE + WINDOWS_RISKY:
+        assert decide(_win(name)).allow, name
+
+
+def test_windows_tools_denied_for_reviewer_analyst_designer():
+    for i, (agent, atype, ok) in enumerate([
+            ("test-executor", "assay:test-executor", True), ("explorer", "assay:explorer", True),
+            ("tech-analyst", "assay:tech-analyst", False), ("test-reviewer", "assay:test-reviewer", False),
+            ("analyst", "assay:feature-analyst", False), ("designer", "assay:test-designer", False)]):
+        who = {"agent_id": f"wn{i}", "agent_type": atype}
+        _bound(who["agent_id"], agent)
+        for name in WINDOWS_CORE:
+            assert decide(_win(name, **who)).allow is ok, (agent, name)
+    assert not decide(_win("windows_snapshot", **SUB)).allow
+
+
+def test_windows_snapshot_fill_allowed_for_executor_explorer_under_any_server_name():
+    who = {"agent_id": "wa1", "agent_type": "assay:test-executor"}
+    _bound(who["agent_id"], "test-executor")
+    for server in ("flaui", "winpilot", "plugin_x_desk"):
+        for name in ("windows_snapshot", "windows_fill"):
+            assert decide(_win(name, server=server, **who)).allow, (server, name)
+
+
+def test_windows_launch_close_denied_for_executor():
+    for i, (agent, atype) in enumerate([("test-executor", "assay:test-executor"), ("explorer", "assay:explorer")]):
+        who = {"agent_id": f"wl{i}", "agent_type": atype}
+        _bound(who["agent_id"], agent)
+        for name in WINDOWS_RISKY:
+            for server in ("flaui", "winpilot"):
+                assert not decide(_win(name, server=server, **who)).allow, (agent, server, name)
+
+
+def test_bash_flaui_denied_for_subagents():
+    who = {"agent_id": "wb1", "agent_type": "assay:test-executor"}
+    _bound(who["agent_id"], "test-executor")
+    for cmd in ["C:/tools/FlaUI.Mcp.exe", "winpilot-mcp.exe --stdio", "dotnet run --project C:/src/FlaUI-MCP"]:
+        assert not decide(bash(cmd, **who)).allow, cmd
+        assert decide(bash(cmd)).allow, cmd
+
+
+def test_powershell_uia_denied_for_subagents():
+    who = {"agent_id": "wp1", "agent_type": "assay:explorer"}
+    _bound(who["agent_id"], "explorer")
+    for cmd in ['powershell -Command "Add-Type -AssemblyName UIAutomationClient"',
+                "pwsh -c '[System.Windows.Forms.SendKeys]::SendWait(\"x\")'",
+                'powershell.exe -NoProfile -Command "$w.SetForegroundWindow()"']:
+        assert not decide(bash(cmd, **who)).allow, cmd
+        assert decide(bash(cmd)).allow, cmd
+    assert decide(bash("powershell -Command Get-Date", **who)).allow
+
+
+def test_powershell_tool_is_gated_like_bash():
+    """Claude Code on Windows can offer a PowerShell tool: subagents meet the same command rules there."""
+    who = {"agent_id": "ps1", "agent_type": "assay:test-executor"}
+    _bound(who["agent_id"], "test-executor")
+
+    def ps(cmd, **extra):
+        return {"tool_name": "PowerShell", "tool_input": {"command": cmd}, **extra}
+
+    for cmd in ["assay gate approve ACME-12 analysis", "Get-Content $HOME/.assay/secrets.yml",
+                "C:/tools/FlaUI.Mcp.exe", "assay secret env acme -- env"]:
+        assert not decide(ps(cmd, **who)).allow, cmd
+    assert decide(ps("assay browser open --session s --env dev1 --app client", **who)).allow
+    assert decide(ps("assay gate approve ACME-12 analysis")).allow  # the user's own session

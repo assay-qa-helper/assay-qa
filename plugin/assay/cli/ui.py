@@ -12,15 +12,13 @@ import http.client
 import json
 import os
 import secrets
-import selectors
-import signal
 import subprocess
 import sys
 import time
 import webbrowser
 from urllib.parse import quote
 
-from assay import paths
+from assay import paths, procs
 from assay.cli import arg, command
 from assay.errors import Unavailable
 
@@ -53,19 +51,7 @@ def _write_state(st: dict) -> None:
 
 
 def _alive(pid: int) -> bool:
-    try:
-        os.waitpid(pid, os.WNOHANG)  # reap it if it is our own exited child
-    except ChildProcessError:
-        pass
-    except OSError:
-        pass
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    return True
+    return procs.alive(pid)
 
 
 def _instance(st: dict) -> str | None:
@@ -81,12 +67,53 @@ def _instance(st: dict) -> str | None:
         return None
 
 
+def _read_line(stream, timeout: float) -> bytes:
+    """The first line the stream writes (with its newline), or what arrived before `timeout` or the end. A reader
+    thread does the reading (Windows cannot wait on a pipe with select). The stream is closed by the thread when it
+    finishes, so a server that keeps running never blocks us."""
+    import queue
+    import threading
+
+    chunks: queue.Queue = queue.Queue()
+
+    def reader():
+        try:
+            while True:
+                chunk = os.read(stream.fileno(), 64)
+                chunks.put(chunk)
+                if not chunk or b"\n" in chunk:
+                    break
+        except OSError:
+            chunks.put(b"")
+        finally:
+            try:
+                stream.close()
+            except OSError:
+                pass
+
+    threading.Thread(target=reader, daemon=True).start()
+    line, deadline = b"", time.monotonic() + timeout
+    while not line.endswith(b"\n"):
+        try:
+            chunk = chunks.get(timeout=max(0.0, deadline - time.monotonic()))
+        except queue.Empty:
+            break
+        if not chunk:
+            break
+        line += chunk
+        if b"\n" in line:
+            line = line[:line.index(b"\n") + 1]
+            break
+    return line
+
+
 def _spawn(port: int, key: str) -> dict:
     """Start `python -m assay.ui.server` detached; the login key goes on stdin, never argv or env."""
     log_dir = paths.home() / "state"
     log_dir.mkdir(parents=True, exist_ok=True)
     log_fd = os.open(log_dir / "ui.log", os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0), 0o600)
-    os.fchmod(log_fd, 0o600)
+    if hasattr(os, "fchmod"):  # not on Windows before Python 3.13
+        os.fchmod(log_fd, 0o600)
     # The server must run the same `assay` as this process: left to the interpreter's install or the working
     # directory it may resolve another checkout with an older schema, which refuses the (newer) database.
     env = dict(os.environ)
@@ -95,22 +122,11 @@ def _spawn(port: int, key: str) -> dict:
     with os.fdopen(log_fd, "ab") as log:
         proc = subprocess.Popen([sys.executable, "-m", "assay.ui.server", "--port", str(port)], env=env,
                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log,
-                                start_new_session=True, close_fds=True)
+                                close_fds=True, **procs.detached())
     try:
         proc.stdin.write((key + "\n").encode())
         proc.stdin.close()
-        line = b""
-        sel = selectors.DefaultSelector()
-        sel.register(proc.stdout, selectors.EVENT_READ)
-        deadline = time.monotonic() + START_TIMEOUT
-        while not line.endswith(b"\n") and time.monotonic() < deadline:
-            if sel.select(timeout=max(0.0, deadline - time.monotonic())):
-                chunk = os.read(proc.stdout.fileno(), 64)
-                if not chunk:
-                    break
-                line += chunk
-        sel.close()
-        proc.stdout.close()
+        line = _read_line(proc.stdout, START_TIMEOUT)
     except OSError:
         line = b""
     parts = line.decode("ascii", "replace").split()
@@ -131,11 +147,7 @@ def _spawn(port: int, key: str) -> dict:
 
 
 def _is_ui_process(pid: int) -> bool:
-    try:
-        out = subprocess.run(["ps", "-p", str(pid), "-o", "command="], capture_output=True, text=True, timeout=5)
-    except (OSError, subprocess.SubprocessError):
-        return False
-    return "assay.ui.server" in out.stdout
+    return "assay.ui.server" in procs.command_of(pid)
 
 
 def _stop_running(st: dict | None) -> None:
@@ -146,10 +158,7 @@ def _stop_running(st: dict | None) -> None:
     ours = _instance(st) == st["instance"] or _is_ui_process(st["pid"])
     if not ours:
         return
-    try:
-        os.kill(st["pid"], signal.SIGTERM)
-    except OSError:
-        return
+    procs.stop(st["pid"])  # the tree: in a Windows venv python.exe is a stub and the server its child
     deadline = time.monotonic() + 5
     while _alive(st["pid"]) and time.monotonic() < deadline:
         time.sleep(0.05)

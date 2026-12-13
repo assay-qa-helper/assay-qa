@@ -70,11 +70,20 @@ def _registered_fields(args) -> list[str]:
     return list(cred.fields)
 
 
-@command("secret", "fill", help="Fill a browser field with a registered credential's value (never printed)",
-         args=[arg("alias"), arg("--target", required=True), arg("--session", required=True), arg("--field"),
-               PROJECT_ARG])
+@command("secret", "fill", help="Fill a field with a registered credential's value (never printed): a browser "
+         "field (--target, Playwright CLI) or the focused field of a native app (--app, Peekaboo or FlaUI)",
+         args=[arg("alias"), arg("--target"), arg("--session", required=True), arg("--field"),
+               arg("--app", help="the app of a Peekaboo or FlaUI session: fill its focused field"),
+               arg("--window", help="with --app, Peekaboo only: the window title from your latest see"), PROJECT_ARG])
 def secret_fill(args):
     from assay import secret_inject
+    if args.app and args.target:
+        raise Invalid("give --target (a browser field) or --app (a native app's focused field), not both")
+    if args.app:
+        return secret_inject.fill_desktop(args.alias, args.field, args.session, _registered_fields(args), args.app,
+                                          args.window)
+    if not args.target:
+        raise Invalid("give --target <ref> (a browser field) or --app <app> (the focused field of a native app)")
     return secret_inject.fill(args.alias, args.field, args.target, args.session, _registered_fields(args))
 
 
@@ -84,3 +93,25 @@ def secret_env(args):
     from assay import secret_inject
     cmd = args.cmd[1:] if args.cmd[:1] == ["--"] else args.cmd
     return secret_inject.run_with_env(args.alias, _registered_fields(args), cmd)
+
+
+@command("secret", "code", help="The current authenticator (TOTP) code of a registered login_totp credential; "
+         "the secret itself is never printed", args=[arg("alias"), PROJECT_ARG])
+def secret_code(args):
+    from assay import secret_inject, totp
+    if "totp" not in _registered_fields(args):
+        raise Invalid(f"credential `{args.alias}` has no authenticator secret (register it with --type login_totp)")
+    return {"alias": args.alias, "code": secret_inject.value_for(args.alias, "totp"),
+            "valid_for_seconds": totp.valid_for_seconds()}
+
+
+@command("secret", "capture-totp", help="Store a login_totp credential's authenticator key, read from the 2FA setup "
+         "page of a Playwright CLI session (never printed); --from-text only with the project's opt-in",
+         args=[arg("alias"), arg("--session"), arg("--from-text", dest="text"), PROJECT_ARG])
+def secret_capture_totp(args):
+    from assay import totp_capture
+    if "totp" not in _registered_fields(args):
+        raise Invalid(f"credential `{args.alias}` has no authenticator key (register it with --type login_totp)")
+    settings = backend().get_project(project_key(args)).settings or {}
+    allowed = (settings.get("secrets") or {}).get("allow_visible_totp_capture") in (True, "true")
+    return totp_capture.capture(args.alias, args.session, args.text, allowed)

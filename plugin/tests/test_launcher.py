@@ -174,3 +174,46 @@ def test_setup_tells_users_to_use_their_terminal():
     assert "in their own terminal" in setup and "assay secret set <alias>" in setup
     readme = (root / "README.md").read_text()
     assert "~/.local/bin/assay" in readme
+
+
+# --- Windows: %USERPROFILE%\.local\bin\assay.cmd runs the plugin's bin\assay.cmd ------------------------------------
+
+@pytest.fixture
+def win_plugin(plugin):
+    (plugin / "bin" / "assay.cmd").write_bytes(b"@echo off\r\n")
+    return plugin
+
+
+def test_windows_writes_a_cmd_launcher(win_plugin, bin_dir):
+    out = launcher.refresh(win_plugin, platform="win32")
+    assert out["state"] == "written" and out["path"].endswith("assay.cmd")
+    data = (bin_dir / "assay.cmd").read_bytes()
+    assert data.startswith(b"@echo off\r\n") and b"\n" not in data.replace(b"\r\n", b"")
+    text = data.decode()
+    assert launcher.WIN_MARK in text and f'"{win_plugin / "bin" / "assay.cmd"}" %*' in text
+    assert not (bin_dir / "assay").exists()
+
+
+def test_windows_rewrites_current_and_foreign_like_posix(win_plugin, bin_dir, tmp_path):
+    launcher.refresh(win_plugin, platform="win32")
+    assert launcher.refresh(win_plugin, platform="win32")["state"] == "current"
+    newer = tmp_path / "cache" / "assay" / "assay" / "def456"
+    (newer / "bin").mkdir(parents=True)
+    (newer / "bin" / "assay.cmd").write_bytes(b"@echo off\r\n")
+    assert launcher.refresh(newer, platform="win32")["state"] == "written"
+    assert "def456" in (bin_dir / "assay.cmd").read_text()
+    (bin_dir / "assay.cmd").write_text("@echo off\r\necho mine\r\n")
+    assert launcher.refresh(newer, platform="win32")["state"] == "foreign"
+
+
+def test_windows_without_assay_cmd_is_skipped(plugin, bin_dir):
+    assert launcher.refresh(plugin, platform="win32")["state"] == "skipped"
+
+
+def test_windows_hint_when_not_on_path(win_plugin, bin_dir, monkeypatch):
+    launcher.refresh(win_plugin, platform="win32")
+    monkeypatch.setenv("PATH", "/usr/bin")
+    hint = launcher.hint(platform="win32")
+    assert hint and str(bin_dir) in hint and "Environment Variables" in hint
+    monkeypatch.setenv("PATH", str(bin_dir))
+    assert launcher.hint(platform="win32") is None

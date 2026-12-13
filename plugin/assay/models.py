@@ -131,6 +131,13 @@ class Step(Record):
     expected: str
     basis: str = "rule"           # rule: backed by knowledge, docs or an answer; observed: current behaviour only
     citation: str | None = None   # "<source id>::<exact quote>" for a rule-based expected result
+    app: str | None = None        # the app the step acts on; None: the project's default app
+
+    def to_dict(self) -> dict:
+        d = super().to_dict()
+        if d.get("app") is None:
+            d.pop("app", None)  # steps without an app are stored exactly as before apps existed
+        return d
 
 
 @dataclass(frozen=True)
@@ -157,6 +164,11 @@ class TestVersion(Record):
     provenance: str | None = None  # how that is known: recorded, exact, story, inferred, unknown, set_by_user
     agent_run_id: UUID | None = None  # the agent run that wrote this version
     open_marks: list = field(default_factory=list)  # [{id, label, other, reason}] pair marks still open on the test
+
+    def to_dict(self) -> dict:
+        d = super().to_dict()
+        d["steps"] = [s.to_dict() for s in self.steps]  # asdict() bypasses Step.to_dict (which drops an unset app)
+        return d
 
 
 @dataclass(frozen=True)
@@ -186,6 +198,13 @@ class RunStep(Record):
     credential_alias: str | None
     rule: dict
     data_note: str | None = None
+    app: str | None = None  # the app the step acted on; None: the default app
+
+    def to_dict(self) -> dict:
+        d = super().to_dict()
+        if d.get("app") is None:
+            d.pop("app", None)
+        return d
 
 
 @dataclass(frozen=True)
@@ -226,6 +245,14 @@ class Run(Record):
     replaced_by: UUID | None = None
     video: str | None = None
     video_reason: str | None = None
+    apps: dict | None = None  # {app: {driver, machine_kind}} the run used; None for runs from before apps
+
+    def to_dict(self) -> dict:
+        d = super().to_dict()
+        d["steps"] = [s.to_dict() for s in self.steps]  # asdict() bypasses RunStep.to_dict
+        if d.get("apps") is None:
+            d.pop("apps", None)
+        return d
 
 
 @dataclass(frozen=True)

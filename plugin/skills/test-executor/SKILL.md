@@ -27,8 +27,23 @@ Then log the phase: `assay session phase KEY execution --step "running <N> tests
 
 1. `assay setup check` → `browser_driver`. Read `references/driver-mcp.md` or
    `references/driver-cli.md` (only the one that matches) and `references/browser-judgment.md`.
-2. `assay project show` → `settings.environments[environment]` is the base URL. Missing → stop and
-   report that the environment has no URL.
+2. `assay project show` → `settings.environments[environment]` is the base URL (or its `url` when it is a
+   mapping). Missing → stop and report that the environment has no URL.
+   **Environment rules:** `assay env rules <environment> --kind <run|trial> --role <role>… --area <area>…` (every role and every area of the tests) → keep every
+   `while` rule for the whole run (for example a deploy window, or "never change global settings as
+   Admin"). A step that would break one is not done: record it `blocked` with the rule id in the reason.
+   The main session has already carried out the `before` steps; `env_rules_pending` from `run start`
+   means it has not: return at once and say so.
+   **Tests that act on several apps** (steps with an `app`; `assay app list` shows each app's driver): with the
+   CLI driver, open one session per app (`assay browser open --session $S-<app> --env <environment> --app
+   <app>`) and do each step in its app's session; the default app keeps `$S`. A desktop app (driver `cdp`) is
+   never navigated with `goto`: work in its windows. A native macOS app (driver `peekaboo`) is worked with
+   Peekaboo's tools as `references/driver-peekaboo.md` says, always with its `app_target`. A native Windows app
+   (driver `flaui`) is worked with the `windows_*` tools as `references/driver-flaui.md` says, always with its
+   window handle. Never open one app's address in another app's session.
+   A step whose app has no driver, or whose driver is not available here (the MCP driver for anything but the
+   default app on this computer), is recorded `blocked` with the reason "Assay cannot drive <app> here"
+   (trial: `not_runnable`).
 3. **Check every saved login before any run.** For each role the tests use, load its saved session
    (driver reference, **Saved sessions**) and open the base URL. A redirect to a login or SSO page, a
    sign-in form, or a 401 means the login has expired (or was never saved). Then **start no run** for any

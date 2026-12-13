@@ -27,8 +27,12 @@ def _params(values):
 
 
 def _browser_driver(svc, project):
-    """The browser driver as `assay setup check` resolves it: personal config, then the project's setting."""
-    return config.load().get("browser_driver") or (svc.get_project(project).settings or {}).get("browser_driver")
+    """The default app's driver as `assay setup check` resolves it: personal config, then the app's, then the
+    project's browser_driver."""
+    from assay import apps
+
+    settings = svc.get_project(project).settings or {}
+    return apps.effective_driver(config.load(), settings, apps.default_app(settings))
 
 
 _PR_URL = re.compile(r"^https?://github\.com/([^/\s]+)/([^/\s]+)/pull/(\d+)(?:[/?#].*)?$")
@@ -168,12 +172,22 @@ def abort(args):
 
 
 def _driver_available(driver):
-    if driver == "cli":
-        exe = shutil.which("playwright-cli")
+    if driver == "flaui":
+        from assay import winui
+
+        return winui.available()
+    if driver == "peekaboo":
+        from assay import peekaboo
+
+        return peekaboo.available()
+    if driver in ("cli", "cdp"):  # cdp: desktop apps through playwright-cli
+        from assay import procs
+
+        exe = procs.cli("playwright-cli")
         if not exe:
             return False
         try:
-            return subprocess.run([exe, "--version"], capture_output=True, timeout=20).returncode == 0
+            return subprocess.run([*exe, "--version"], capture_output=True, timeout=20).returncode == 0
         except (OSError, subprocess.SubprocessError):
             return False
     if driver == "mcp":
@@ -224,13 +238,27 @@ def reuse(args):
     return plugin_config.reuse("keep" if args.keep else "replace", os.environ, backend)
 
 
+def _local_db(cfg: dict) -> bool:
+    return not cfg.get("database_url")
+
+
+def _platform() -> str:
+    return {"darwin": "macos", "win32": "windows"}.get(sys.platform, "linux")
+
+
 @command("setup", "check", help="Report what is set up and what is missing")
 def check(args):
+    import platform
+
     cfg = config.load()
-    out = {"python": sys.version.split()[0], "venv": paths.venv_dir().is_dir(), "database": "ok",
-           "project": cfg.get("active_project"), "tracker": "not_configured",
+    out = {"python": sys.version.split()[0], "platform": _platform(), "venv": paths.venv_dir().is_dir(),
+           "database": "ok", "project": cfg.get("active_project"), "tracker": "not_configured",
            "browser_driver": cfg.get("browser_driver"), "driver_available": False, "hints": []}
     hints = out["hints"]
+    if out["platform"] == "windows" and platform.machine().upper() in ("ARM64", "AARCH64") \
+            and _local_db(cfg):
+        hints.append("Assay's Python is ARM64; the local database needs x64 Python 3.12 (run /assay:setup again, "
+                     "or set database_url to another Postgres)")
     try:
         from assay import launcher
 
@@ -258,7 +286,42 @@ def check(args):
         hints.append("project: assay project create KEY --name NAME, then assay project use KEY")
     else:
         settings = svc.get_project(out["project"]).settings
-        out["browser_driver"] = out["browser_driver"] or settings.get("browser_driver")
+        from assay import apps
+
+        out["browser_driver"] = apps.effective_driver(cfg, settings, apps.default_app(settings))
+        out["apps"] = []
+        peekaboo_checked = flaui_checked = False
+        for name, entry in apps.apps_of(settings).items():
+            driver = apps.effective_driver(cfg, settings, name)
+            out["apps"].append({"name": name, "kind": entry["kind"], "driver": driver,
+                                "driver_available": bool(driver) and _driver_available(driver),
+                                "machines": {e: config.machine_for(out["project"], e, name)
+                                             for e in sorted((settings or {}).get("environments") or {})}})
+            if entry["kind"] == "desktop" and not driver:
+                hints.append(f"app {name}: set its driver to drive it (assay app set {name} --driver cdp for an "
+                             "Electron or WebView2 app)")
+            if driver == "peekaboo" and out["apps"][-1]["driver_available"] and not peekaboo_checked:
+                from assay import peekaboo
+
+                peekaboo_checked = True
+                hint = peekaboo.permission_hint(name)
+                if hint:
+                    hints.append(hint)
+                for server in peekaboo.misnamed_servers():
+                    hints.append(f"the MCP server {server} runs Peekaboo: add it again named peekaboo (claude mcp "
+                                 f"remove {server}; claude mcp add peekaboo -- peekaboo mcp), so Assay's gates "
+                                 "recognise its tools")
+            if driver == "flaui" and not flaui_checked:
+                from assay import winui
+
+                flaui_checked = True
+                hint = winui.setup_hint(name)
+                if hint:
+                    hints.append(hint)
+            for env_name, machine in out["apps"][-1]["machines"].items():
+                if machine != "local" and driver == "mcp":
+                    hints.append(f"app {name} on {env_name} runs on {machine}: that needs the Playwright CLI driver "
+                                 "(assay config set browser_driver cli)")
         from assay import integrations
 
         tm = settings.get("test_management")

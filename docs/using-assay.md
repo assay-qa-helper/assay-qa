@@ -3,6 +3,9 @@
 You talk to Assay in Claude Code, in plain language, usually with a story key. Every decision — knowledge, tests,
 bugs, tracker writes, PR comments — waits for your yes.
 
+Assay runs in Claude Code on macOS, Linux and Windows. On Windows, Claude Code needs Git for Windows, and Assay
+installs its own x64 Python 3.12 on the first start (see the setup skill's Windows section).
+
 ## Stories
 
 - "analyse ACME-12", "groom ACME-12" — reads the story, checks it against what Assay knows, lists ambiguities and
@@ -24,6 +27,54 @@ bugs, tracker writes, PR comments — waits for your yes.
   sub-execution; every test and plan keeps its history.
 - "Show the report for the checkout area" opens a local page with the tests, every run's evidence and the coverage
   table. It never leaves your machine.
+- Logins with an authenticator app (2FA codes) run without you, for test accounts: register the account as a
+  `login_totp` credential and give Assay its authenticator key once. The key is shown only while 2FA is set up, so
+  set it up (again) with Assay watching: `assay secret capture-totp` reads it from the setup page itself (Playwright
+  CLI driver) and stores it without showing it; or store it yourself with `! assay secret set <alias>.totp`. Assay
+  then types the current code. Whoever holds the key holds the second factor: use it for test accounts only. SMS,
+  e-mail or push codes and SSO still need you to sign in once, and the login is saved.
+
+## Apps and machines
+
+A project tests one web app (`web`) unless you add more: `assay app add admin --kind web --base-version N`,
+`assay app add client --kind desktop --base-version N` (N from `assay project show`). Each environment then gives every app its address (`assay env app-set dev1 admin --url …`, or
+`--build` for a desktop client), and test steps can name the app they act on, so one test can cross from the
+desktop client to the website. Where *you* run an app — this computer, a VM, Docker, a remote screen — is your own
+setting (`assay machine add`, `assay machine use`), never stored in the project.
+
+With the Playwright CLI driver, Assay reaches each app where you run it: a browser on this computer, a Playwright
+server in a VM (`--kind playwright-server --endpoint ws://…`), a browser or app with a debugging port (`--kind cdp
+--endpoint http://…:9222`), or a Docker container it starts for you with a Playwright version matching yours
+(`--kind docker`). Chromium-based desktop apps — Electron, WebView2 — are driven too (`assay app add client --kind
+desktop --driver cdp`, `assay env app-set dev1 client --build /path/to/App.app`): Assay starts them with a debugging
+port and gets the same snapshots, screenshots, console and network evidence as for a website. One run can go from
+the desktop client to the website; it records each app's driver and machine kind.
+
+Native macOS apps are driven through [Peekaboo](https://github.com/openclaw/Peekaboo) (`--driver peekaboo`): Assay
+launches the app (or uses it as you left it, and then never quits it), the agent works on its elements by ID with a
+fresh look after every action, passwords and authenticator codes are typed by Assay into the focused field, and every
+call is pinned to that app's windows. Install Peekaboo, add its MCP server to Claude Code (`claude mcp add peekaboo --
+peekaboo mcp`) and grant Accessibility and Screen Recording; `assay setup check` tells you what is missing.
+
+Native Windows apps are driven through [FlaUI-MCP](https://github.com/shanselman/FlaUI-MCP) (`--driver flaui`;
+WinPilot.Mcp works the same way), with Assay running on that Windows computer: Assay starts the app (or uses it as
+you left it, and then never closes it), the agent works in the app's own window by element refs and checks every
+typed value by reading it back, and passwords are set by Assay into the focused field (refused when focus is in any
+other app). Add the server to Claude Code with `claude mcp add flaui -- <path>\FlaUI.Mcp.exe`.
+
+## Environment rules
+
+Rules for using an environment — "reserve dev1 on the booking page first", "connect the VPN", "no runs 12:00–13:00"
+— are kept by Assay, not left to memory. Team rules live in the project (`assay env rule-add dev1 … --base-version
+N`), your own steps only on your machine (`--local`). A rule is `before` (with an optional `undo`) or `while`, and
+can be limited to kinds of work (`--kind run|trial|explore`), areas or, for `while` rules, roles.
+
+Before exploring or running on an environment, Assay shows its `before` steps in order — yours first, then the
+team's — carries them out with your yes (or hands you the ones only a person can do) and checks in
+(`assay env checkin`). A run or exploration is refused until every applicable step is checked in; a check-in lasts
+12 hours. When the work is done, `assay env checkout` lists the undo steps, last done first, and the next session
+reminds you of any left open. In CI only rules marked `--ci auto` can be carried out; an environment with any other
+`before` rule is refused there, naming the rule.
 
 ## Bugs
 

@@ -177,3 +177,78 @@ def test_env_child_gets_no_assay_secret_variables_and_times_out(monkeypatch):
     monkeypatch.setattr(secret_inject, "TIMEOUT", 1)
     with pytest.raises(Invalid, match="timed out"):
         secret_inject.run_with_env("tok", ["token"], ["sleep", "5"])
+
+
+TOTP_SECRET = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
+
+
+def test_fill_totp_types_current_code(svc, fake_cli, capsys, monkeypatch):
+    svc.add_credential("ACME", "editor", "login_totp")
+    secrets.provider().set("editor.totp", TOTP_SECRET)
+    monkeypatch.setattr("time.time", lambda: 59)
+    code, out, err = _run(capsys, "secret", "fill", "editor", "--field", "totp", "--target", "e7", "--session", "s1")
+    assert code == 0
+    assert fake_cli.read_text().split("\n")[:5] == ["-s=s1", "fill", "e7", "--", "287082"]
+    assert TOTP_SECRET not in out and TOTP_SECRET not in err
+
+
+def test_secret_code_prints_code_never_secret(svc, capsys, monkeypatch):
+    svc.add_credential("ACME", "editor", "login_totp")
+    secrets.provider().set("editor.totp", TOTP_SECRET)
+    monkeypatch.setattr("time.time", lambda: 59)
+    code, out, _ = _run(capsys, "secret", "code", "editor")
+    assert code == 0
+    data = json.loads(out)
+    assert data["code"] == "287082" and data["alias"] == "editor"
+    assert data["valid_for_seconds"] == 1
+    assert TOTP_SECRET not in out
+
+
+def test_secret_code_needs_totp_field(capsys):
+    secrets.provider().set("paypal-test-account.password", VALUE)
+    code, out, _ = _run(capsys, "secret", "code", "paypal-test-account")
+    assert code != 0 and VALUE not in out
+
+
+def test_bad_totp_secret_names_alias_never_value(svc, capsys):
+    svc.add_credential("ACME", "editor", "login_totp")
+    secrets.provider().set("editor.totp", "not!base32!secret")
+    code, out, _ = _run(capsys, "secret", "code", "editor")
+    assert code != 0
+    err = json.loads(out)["error"]
+    assert err["code"] == "bad_totp_secret" and "editor.totp" in err["message"]
+    assert "not!base32!secret" not in out
+
+
+def test_fill_windows_bypasses_cmd_shim(tmp_path, monkeypatch):
+    """cmd.exe re-parses a .cmd shim's arguments (% ^ & | < > "): a secret goes to node and the CLI's js directly."""
+    import subprocess as sp
+
+    from assay import procs, secret_inject
+    from tests.test_procs import _shim_dir
+
+    d = _shim_dir(tmp_path)
+    monkeypatch.setattr(procs, "IS_WINDOWS", True)
+    monkeypatch.setenv("PATH", str(d))
+    value = '%PATH% & echo ^"x'
+    monkeypatch.setattr(secret_inject, "value_for", lambda alias, field: value)
+    seen = []
+    monkeypatch.setattr(sp, "run", lambda argv, **k: seen.append(argv) or sp.CompletedProcess(argv, 0, b"", b""))
+    secret_inject.fill("acme", "password", "e5", "s1", ["password"])
+    argv = seen[0]
+    assert argv[:2] == [str(d / "node.exe"), str(d / "node_modules" / "@playwright" / "cli" / "cli.js")]
+    assert argv[-1] == value and not any(a.endswith(".cmd") for a in argv)
+
+
+def test_fill_windows_unresolvable_cli_refused(tmp_path, monkeypatch):
+    from assay import procs, secret_inject
+    from assay.errors import Invalid
+
+    from tests.test_procs import _shim_dir
+
+    monkeypatch.setattr(procs, "IS_WINDOWS", True)
+    monkeypatch.setenv("PATH", str(_shim_dir(tmp_path, text="@ECHO off\r\nunknown layout %*\r\n")))
+    monkeypatch.setattr(secret_inject, "value_for", lambda alias, field: "x")
+    with pytest.raises(Invalid) as exc:
+        secret_inject.fill("acme", "password", "e5", "s1", ["password"])
+    assert "cannot call safely on Windows" in exc.value.message

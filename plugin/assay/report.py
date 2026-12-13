@@ -14,6 +14,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from assay import paths
+from assay.export_md import step_action
 from assay.errors import Invalid, NotFound
 
 SCOPES = ("area", "story", "test", "run")
@@ -185,7 +186,7 @@ class _Builder:
 
     def test(self, t, runs) -> str:
         steps = "".join(
-            f"<tr><td>{i}</td><td>{_e(s.action)}</td><td>{_e(s.expected)}{self.quote(s.citation)}</td>"
+            f"<tr><td>{i}</td><td>{_e(step_action(s))}</td><td>{_e(s.expected)}{self.quote(s.citation)}</td>"
             f'<td><span class="chip">{_e(s.basis)}</span></td></tr>' for i, s in enumerate(t.steps, 1))
         ref = " · ".join(x for x in (f"story {_e(t.story_ref)}" if t.story_ref else "",
                                      ("area " if len(t.areas) == 1 else "areas ") + _e(", ".join(t.areas))
