@@ -94,3 +94,11 @@ def test_playwright_server_endpoint_keeps_a_given_browser(run_cli, pw):
     run_cli("machine", "use", "vm", "--env", "dev1", "--app", "web")
     run_cli("browser", "open", "--session", "assay-1", "--env", "dev1")
     assert pw()[0][1] == "--endpoint=ws://win-vm:3000/?browser=firefox"
+
+
+def test_mcp_driver_has_no_assay_session_and_says_how_to_log_in(run_cli, pw):
+    run_cli("config", "set", "browser_driver", "mcp")
+    out = run_cli("browser", "open", "--session", "assay-1", "--env", "dev1", ok=False)
+    msg = out["error"]["message"]
+    assert "Playwright MCP" in msg and "browser_navigate" in msg and "assay secret name" in msg
+    assert "not installed" not in msg and pw() == []

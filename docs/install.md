@@ -40,6 +40,20 @@ start so it follows plugin updates; a file there that Assay did not write is lef
 your `PATH`, `assay setup check` (and `/assay:setup`) gives you the line to add to `~/.zprofile` (zsh) or `~/.bashrc`
 (bash). Set `ASSAY_LAUNCHER_DIR` to put the command in another folder.
 
+**Logging in with the Playwright MCP driver.** Assay keeps a copy of your stored credential fields (passwords and
+usernames, not tokens or authenticator keys) in `~/.assay/playwright-mcp-secrets.env` (mode 0600), the format
+Playwright MCP reads. Add it once to `~/.claude/settings.json`; `/assay:setup` offers to do it, and `assay setup
+check` shows the exact entry:
+
+```json
+"env": { "PLAYWRIGHT_MCP_SECRETS_FILE": "/Users/you/.assay/playwright-mcp-secrets.env" }
+```
+
+Start a new Claude Code session afterwards. Agents then log in by typing a credential's name
+(`ASSAY_SECRET_ACME_PASSWORD`, from `assay secret name acme --field password`); Playwright MCP types the value and
+shows `<secret>ASSAY_SECRET_ACME_PASSWORD</secret>` wherever it would appear. Playwright MCP reads the file when it
+starts, so after `assay secret set` reconnect it (`/mcp` → playwright → Reconnect) or start a new session.
+
 To use your own PostgreSQL instead of the built-in one, enter its URL in the install form
 (`postgresql://user:password@host:5432/db`). Assay keeps the password in `secrets.yml`, not in its settings file. A URL
 without a password uses `PGPASSWORD` or `~/.pgpass`. More in [Your data](your-data.md).

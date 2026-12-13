@@ -87,7 +87,7 @@ bash_patterns:
   approve: '\bassay["'']?\s+(gate\s+(approve|clear)|session\s+(close|cancel)|test\s+(approve|obsolete|restore|needs-change|origin)|tm\s+approve|kb\s+(confirm|dispute|accept|reject|activate)|bug\s+(create|link|dismiss|import)|explore\s+approve|area\s+(policy|confirm)|review\s+confirm|artifact\s+(approve|posted|import-drafts)|pr\s+post|ci\s+(publish|outdated|react|cleanup)|frontier\s+exclude|role\s+forget|project\s+reset|run\s+void|run\s+bugs\s+(\S+\s+)?(add|remove))\b'
   tracker_write: '\bassay["'']?\s+story\s+(comment|tag)\b'
   browser: '\bplaywright-cli\b'
-  secret_fill: '\bassay["'']?\s+secret\s+(fill|code)\b'
+  secret_fill: '\bassay["'']?\s+secret\s+(fill|code|name)\b'
   # Only the test-executor records an observed flag state (the run it executed is the evidence).
   flag_set: '\bassay["'']?\s+flag\s+set\b'
   repo_write: '\bgit\b[^|;&]*?\s(commit|push|checkout|switch|reset|merge|rebase|clean|stash|apply|am|cherry-pick|revert|restore|rm|mv|add|tag|pull|init|clone|update-ref|config|gc|notes|worktree|submodule|replace|filter-branch|branch\s+-[dDmMcCf])\b'

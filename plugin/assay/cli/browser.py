@@ -30,6 +30,12 @@ def open_(args):
         if driver == "peekaboo":
             return browser_sessions.open_peekaboo(args.session, app, name, info.get("build"))
         return browser_sessions.open_desktop(args.session, app, name, machine, info.get("build"))
+    if apps.effective_driver(config.load(), settings, app) == "mcp":
+        from assay.errors import Invalid
+
+        raise Invalid(f"{app} uses the Playwright MCP driver, which has its own browser and no Assay session: open "
+                      f"{info.get('url')} with browser_navigate; to log in, type the name from `assay secret name "
+                      "<alias> --field <field>` and the MCP types the value")
     return browser_sessions.open_session(args.session, app, name, machine, info.get("url"), args.headed)
 
 
