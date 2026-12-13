@@ -18,7 +18,7 @@ Assay runs inside Claude Code on your machine. Setup takes a few minutes.
 
 Claude Code asks for:
 
-- your tracker (YouTrack or Jira), and whether Assay reaches it with a token or through the tracker's MCP server;
+- your tracker (YouTrack, Jira, Azure Boards or GitLab), and whether Assay reaches it with a token or through the tracker's MCP server;
 - its URL and token, and your project;
 - your browser driver (Playwright MCP or Playwright CLI, whichever your company approves);
 - your test environments, as `name=url` pairs.
@@ -27,7 +27,7 @@ On the next start Assay installs itself in the background: a private Python envi
 database (`pgserver`) under `~/.assay/`. Run `/assay:setup` to finish anything still missing, such as the browser
 driver install. Your install answers are kept, so it never asks for them again, even after a failed first install.
 
-If Claude Code already reaches your tracker through its MCP server (YouTrack's, or the Atlassian plugin for Jira),
+If Claude Code already reaches your tracker through its MCP server (YouTrack's, the Atlassian plugin for Jira, Microsoft's Azure DevOps server, or GitLab's own),
 Assay uses that and needs no token. Change your answers with `/plugin configure assay@assay`.
 
 ## Tokens and passwords
