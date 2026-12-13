@@ -243,3 +243,39 @@ def test_linked_changes_merges_related_and_closing():
 
 def test_field_changes_is_empty():
     assert tracker().field_changes("acme/notes#5") == []
+
+
+def test_a_gitlab_project_without_a_url_reads_gitlab_com(svc):
+    from assay import connectors, secrets
+
+    p = svc.create_project("ACME", "Acme", {"tracker": {"type": "gitlab", "default_repo": "acme/notes"}})
+    secrets.provider().set("gitlab", "tok")
+    conn = connectors.for_project(p)
+    calls = []
+    conn.api._client = httpx.Client(transport=httpx.MockTransport(
+        lambda r: calls.append(r) or httpx.Response(404, json={"message": "404 Not Found"})))
+    with pytest.raises(NotFound):
+        conn.fetch_issue("acme/notes#5")
+    assert calls and calls[0].url.host == "gitlab.com"
+    assert connectors.issue_url(p, "acme/notes#5") == "https://gitlab.com/acme/notes/-/issues/5"
+
+
+def test_a_jira_project_without_a_url_still_needs_one(svc):
+    from assay import connectors, secrets
+
+    p = svc.create_project("ACME", "Acme", {"tracker": {"type": "jira"}})
+    secrets.provider().set("jira", "tok")
+    with pytest.raises(Invalid, match="set tracker.base_url"):
+        connectors.for_project(p)
+    assert connectors.issue_url(p, "ACME-5") is None
+
+
+def test_setup_apply_does_not_ask_for_a_gitlab_url(svc):
+    from assay import plugin_config
+
+    opts = plugin_config.read_options({"CLAUDE_PLUGIN_OPTION_TRACKER": "gitlab",
+                                       "CLAUDE_PLUGIN_OPTION_TRACKER_ACCESS": "api",
+                                       "CLAUDE_PLUGIN_OPTION_TRACKER_REPO": "acme/notes",
+                                       "CLAUDE_PLUGIN_OPTION_PROJECT_KEY": "ACME"})
+    out = plugin_config.apply(opts, lambda: svc)
+    assert "tracker_url" not in out["missing"]

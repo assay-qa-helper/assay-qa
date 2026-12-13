@@ -124,3 +124,36 @@ def test_jira_project_routing_unchanged(project):
     active.remember("ACME", "jira", None)
     r = route("analyse ACME-12")
     assert r["keys"] == ["ACME-12"] and r["intent"] == "analyse"
+
+
+def _keys_project(svc, tmp_path, host):
+    svc.create_project("ACME", "Acme", {"tracker": {"type": "gitlab", "default_repo": "acme/notes"},
+                                        "code": {"repos": {"web": {"remote": "acme/web", **host}}}})
+    f = tmp_path / "pr.txt"
+    f.write_text("Fixes #12; see acme/notes#3")
+    return str(f)
+
+
+def test_story_keys_expands_a_short_number_only_for_a_gitlab_repo(run_cli, svc, tmp_path, monkeypatch):
+    monkeypatch.delenv("ASSAY_CI", raising=False)
+    f = _keys_project(svc, tmp_path, {"host": "github"})
+    keys = lambda *extra: run_cli("story", "keys", "--text-file", f, "--project", "ACME", *extra)["keys"]  # noqa: E731
+    assert keys("--repo", "acme/web") == ["acme/notes#3"]                          # the repo entry says GitHub
+    assert keys("--repo", "acme/web", "--host", "gitlab") == ["acme/web#12", "acme/notes#3"]
+    assert keys("--repo", "acme/other") == ["acme/notes#3"]                        # no entry, no CI run: unknown
+
+
+def test_story_keys_reads_the_host_from_the_repo_entry_or_the_ci_run(run_cli, svc, tmp_path, monkeypatch):
+    import json
+
+    from assay import ci
+
+    monkeypatch.delenv("ASSAY_CI", raising=False)
+    f = _keys_project(svc, tmp_path, {"host": "gitlab"})
+    keys = lambda *extra: run_cli("story", "keys", "--text-file", f, "--project", "ACME", *extra)["keys"]  # noqa: E731
+    assert keys("--repo", "Acme/Web") == ["acme/web#12", "acme/notes#3"]
+    ci.state_file().parent.mkdir(parents=True, exist_ok=True)
+    ci.state_file().write_text(json.dumps({"host": "gitlab", "repo": "acme/other"}))
+    assert keys("--repo", "acme/other") == ["acme/notes#3"]                        # outside CI the state is not read
+    monkeypatch.setenv("ASSAY_CI", "1")
+    assert keys("--repo", "acme/other") == ["acme/other#12", "acme/notes#3"]

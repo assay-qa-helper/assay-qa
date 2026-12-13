@@ -384,7 +384,8 @@ def apply(opts: dict, backend_factory, replace: bool = False) -> dict:
 
     active.remember_settings(key, stored_settings)  # the hooks read the tracker from this record
     stored_tracker = stored_settings.get("tracker") or {}
-    if access == "api" and not stored_tracker.get("base_url"):
+    if (access == "api" and not stored_tracker.get("base_url")
+            and not (tracker in trackers.names() and trackers.get(tracker).default_base_url)):  # GitLab: gitlab.com
         missing.append("tracker_url")
     if (access == "api" and tracker in trackers.names() and trackers.get(tracker).needs_email
             and not stored_tracker.get("email")

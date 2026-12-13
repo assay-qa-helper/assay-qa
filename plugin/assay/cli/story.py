@@ -14,14 +14,41 @@ def _ctx(args):
     return svc, key, connectors.for_project(project)
 
 
+def _repo_host(project, repo: str):
+    """The code host of `repo`: the `host` of the project's code.repos entry with that remote (GitHub when the entry
+    names none), else this CI run's host (ASSAY_CI=1), else None (unknown)."""
+    import json
+    import os
+    from urllib.parse import unquote
+
+    from assay import ci
+
+    want = unquote(repo).strip().lower()
+    for entry in (((project.settings or {}).get("code") or {}).get("repos") or {}).values():
+        if isinstance(entry, dict) and unquote(str(entry.get("remote") or "")).strip().lower() == want:
+            return entry.get("host") or "github"
+    if os.environ.get("ASSAY_CI") == "1":
+        try:
+            state = json.loads(ci.state_file().read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            state = None
+        if isinstance(state, dict):
+            return state.get("host") or "github"  # a GitHub run's state names no host
+    return None
+
+
 @command("story", "keys", help="Tracker issue keys found in a text file, in text order, with the form to write "
                                  "each in (display, e.g. #1234 for Azure Boards) and its web address (urls; null "
                                  "without a tracker URL)",
-         args=[arg("--text-file", required=True), arg("--repo"), PROJECT_ARG])
+         args=[arg("--text-file", required=True), arg("--repo"),
+               arg("--host", help="the code host of --repo (github, azure, gitlab); default: the host of the "
+                                  "project's repository with that remote, else this CI run's host"),
+               PROJECT_ARG])
 def keys(args):
     svc = backend()
     project = svc.get_project(project_key(args))
-    ctx = connectors.key_context(project, kind="pr" if args.repo else "text", repo=args.repo)
+    host = (getattr(args, "host", None) or _repo_host(project, args.repo)) if args.repo else None
+    ctx = connectors.key_context(project, kind="pr" if args.repo else "text", repo=args.repo, repo_host=host)
     fmt = connectors.key_format(project)
     found = []
     for m in fmt.find(read_text(args.text_file), ctx):

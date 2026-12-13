@@ -23,8 +23,18 @@ def test_parse_refuses_what_is_not_a_key():
 
 
 def test_pr_text_expands_with_the_pr_repo():
-    ctx = KeyContext(kind="pr", repo="acme/web", default_repo="acme/notes")
+    ctx = KeyContext(kind="pr", repo="acme/web", default_repo="acme/notes", repo_host="gitlab")
     assert [m.key for m in K.find("Closes #12 and acme/notes#3", ctx)] == ["acme/web#12", "acme/notes#3"]
+
+
+def test_short_number_in_a_pr_is_expanded_only_on_gitlab():
+    """#12 in a GitHub pull request is GitHub's own item, never a GitLab issue; an unknown host expands nothing."""
+    for host in ("github", "azure", None):
+        ctx = KeyContext(kind="pr", repo="acme/web", default_repo="acme/notes", repo_host=host)
+        assert [m.key for m in K.find("Fixes #12", ctx)] == [], host
+        assert [m.key for m in K.find("Fixes #12, see acme/notes#3", ctx)] == ["acme/notes#3"], host
+    gitlab = KeyContext(kind="pr", repo="acme/web", repo_host="gitlab")
+    assert [m.key for m in K.find("Fixes #12", gitlab)] == ["acme/web#12"]
 
 
 def test_gitlab_find_false_positives():

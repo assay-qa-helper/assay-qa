@@ -342,6 +342,10 @@ this only for a project whose contributors you trust, and give the token the sma
 - Where the tier allows it: a project access token or group access token with the `api` scope and the Developer
   role. The notes appear under the bot user, which is clearer in the merge request.
 
+**Jira or YouTrack as the tracker.** The job reads the merge request with `ASSAY_GITLAB_TOKEN` and the story with the
+tracker's own `CLAUDE_PLUGIN_OPTION_TRACKER*` variables (`CLAUDE_PLUGIN_OPTION_TRACKER`, `_URL`, `_TOKEN`, and
+`_EMAIL` for Jira Cloud). The GitLab token is never sent to the tracker, and the tracker token never to GitLab.
+
 **Verdict status.** Off by default. Set `ASSAY_VERDICT_STATUS` to `on` to also post the verdict as a commit status on
 the merge request. The token then needs at least the Developer role. A red status ("Needs QA or changes") blocks
 merging in projects that have "Pipelines must succeed" turned on, so turn it on only when you want that.

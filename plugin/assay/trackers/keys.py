@@ -21,6 +21,7 @@ class KeyContext:
     repo: str | None = None
     default_repo: str | None = None
     base_url: str | None = None  # the tracker's URL (tracker.base_url), for formats whose issue URLs name a host
+    repo_host: str | None = None  # the code host of `repo` (kind "pr"): a short #n is that host's own item elsewhere
 
 
 @dataclass(frozen=True)
@@ -280,7 +281,7 @@ class GitLabKeys:
             key = self.from_url(raw.rstrip(".,;:"), ctx)
             if key:
                 out.append(KeyMatch(start, raw, key))
-        if ctx.kind == "pr":
+        if ctx.kind == "pr" and ctx.repo_host == "gitlab":  # #n on GitHub or Azure is that host's own item
             for m in _GL_SHORT_RE.finditer(text):
                 key = _gl_key(ctx.repo, m.group(1))
                 if key and not in_url(m.start()):

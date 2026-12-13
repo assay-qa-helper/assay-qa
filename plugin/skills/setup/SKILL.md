@@ -134,6 +134,12 @@ settings already saved (see step 0).
      Code host: when the team's repositories are on GitLab, each repo in `code.repos` (step 10) gets
      `host: gitlab` (`code.repos.<name>.host gitlab`) and its `remote` set to `group/sub/project`
      (`code.repos.<name>.remote acme/notes`); the same token reads merge requests.
+   - **Code on GitLab, tracker not GitLab** (Jira, YouTrack or Azure Boards for the stories): each repo in
+     `code.repos` gets `host: gitlab` (`code.repos.<name>.host gitlab`) and `remote` set to `group/project`
+     (`code.repos.<name>.remote acme/notes`). Then `code_hosts.gitlab.base_url <url>` (the GitLab instance URL,
+     `https://gitlab.com` or the self-managed host) and `code_hosts.gitlab.token_alias <alias>` (for example
+     `gitlab`); the user stores a GitLab token (scope `read_api`, or `api` to post) in their terminal with
+     `assay secret set <alias>`. Without them Assay cannot search the repository's merge requests.
    If stories have fields where people put the branch name or pull request links, set
    `tracker.fields.branch` / `tracker.fields.pull_request` to those fields' names as the tracker
    shows them. Then ask the user to create the token and store it **themselves** so it never enters

@@ -23,8 +23,10 @@ def for_project(project: Project) -> TrackerConnector:
     ttype = trackers.get(kind)
     if not ttype.api:
         raise Invalid(f"{ttype.label} has no API connector in Assay; set tracker.access to mcp")
-    if not tracker.get("base_url"):
+    base_url = tracker.get("base_url") or ttype.default_base_url  # gitlab.com for GitLab; None for the others
+    if not base_url:
         raise Invalid(f"project {project.key}: set tracker.base_url")
+    tracker = {**tracker, "base_url": base_url}
     alias = tracker.get("token_alias") or ttype.default_token_alias
     token = secrets.provider().get(alias)
     if not token:
@@ -44,10 +46,11 @@ def key_format(project: Project) -> KeyFormat:
     return ttype.keys if ttype else trackers.DEFAULT_KEYS
 
 
-def key_context(project: Project, kind: str = "text", repo: str | None = None) -> KeyContext:
-    """How keys are read for a project: `kind` and `repo` from the caller, the default repository and the tracker
-    URL from the project's tracker settings."""
-    return trackers.context_for_settings(project.settings, kind, repo)
+def key_context(project: Project, kind: str = "text", repo: str | None = None,
+                repo_host: str | None = None) -> KeyContext:
+    """How keys are read for a project: `kind`, `repo` and the repo's code host from the caller, the default
+    repository and the tracker URL from the project's tracker settings."""
+    return trackers.context_for_settings(project.settings, kind, repo, repo_host)
 
 
 def normalise_key(project: Project, raw: str, ctx: KeyContext | None = None) -> str:
@@ -137,10 +140,10 @@ def issue_url(project: Project, key: str) -> str | None:
     """The web address of a tracker issue (no network): YouTrack /issue/KEY, Jira /browse/KEY. None without a
     tracker URL."""
     tracker = (project.settings or {}).get("tracker") or {}
-    base = str(tracker.get("base_url") or "").rstrip("/")
+    ttype = trackers.for_settings(project.settings)
+    base = str(tracker.get("base_url") or (ttype.default_base_url if ttype else "") or "").rstrip("/")
     if not base or not key:
         return None
-    ttype = trackers.for_settings(project.settings)
     fmt = ttype.keys if ttype else trackers.get("youtrack").keys  # no known tracker: the /issue/KEY form
     return fmt.url(base, key)
 
