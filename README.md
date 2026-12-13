@@ -79,10 +79,35 @@ Choose tracker `azure` at install. Two ways in:
 
 Repositories on Azure Repos go in `code.repos` with `host: azure` and `remote` set to `project/repo`.
 
+## GitLab
+
+Choose tracker `gitlab` at install. Two ways in:
+
+- **API:** the tracker URL is the instance URL (`https://gitlab.com`, or your self-managed host), the default project
+  is `tracker.default_repo` (`group/project`), and the token is a personal access token with the `api` scope (or
+  `read_api` for read-only use), stored with `assay secret set gitlab`.
+- **MCP:** GitLab's own MCP server: `claude mcp add -s user --transport http GitLab https://<host>/api/v4/mcp`, then
+  sign in with OAuth through `/mcp`. The server rejects legacy personal access tokens. MCP access must be allowed on
+  the top-level group (GitLab.com) or on the instance (self-managed). `/assay:setup` checks its tools against the
+  verified map.
+
+Issue keys are written `group/project#12`, or `#12` when `tracker.default_repo` is set. Merge requests are
+`group/project!7`. Repositories on GitLab go in `code.repos` with `host: gitlab` and `remote` set to `group/project`.
+
+Code on GitLab with Jira or YouTrack as the tracker: give each repository `host: gitlab` and `remote: group/project`
+in `code.repos`, and add a `code_hosts.gitlab` block with `base_url` (the instance URL) and `token_alias`; store
+the GitLab token with `assay secret set <alias>`. The tracker keeps its own URL and token.
+
 ## Azure Pipelines PR check
 
 On Azure Repos, copy [`ci-templates/azure-pipelines/assay-pr-check.yml`](ci-templates/azure-pipelines/assay-pr-check.yml)
 and create a pipeline from it. Setup, variables and permissions: [PR check in CI](docs/pr-check.md#azure-pipelines-pr-check).
+
+## GitLab CI PR check
+
+On GitLab, copy [`ci-templates/gitlab/assay-pr-check.yml`](ci-templates/gitlab/assay-pr-check.yml) into your
+`.gitlab-ci.yml`, or include it from its raw GitHub URL with an `integrity` hash. It runs on merge request pipelines.
+Variables, the token and the verdict status: [PR check in CI](docs/pr-check.md#gitlab-ci-pr-check).
 
 ## Read more
 

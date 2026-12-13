@@ -99,6 +99,10 @@ Do the same for subtasks and for linked stories the description names as part of
 - **GitHub pull requests:** `assay pr view --repo <owner/name> --number <n>` (the output has the same field names as before: number, title, state, baseRefName, headRefName, headRefOid, url and more).
   Prefix branch names with `origin/` and pin them. A branch with an open pull request is analysed
   against that pull request's base, otherwise against the default branch.
+- **GitLab merge requests:** read them with the read-only `glab` commands, beside `gh` and `az`: `glab mr view`,
+  `glab mr list`, `glab mr diff` and `glab issue view`. A merge request is written `group/project!7`. Pin its
+  branches and analyse them as for a GitHub pull request. `assay pr view` and `assay pr diff` read a merge request
+  the same way, from its URL or `group/project!7` with `--host gitlab`.
 - Any branch or pull request the user or caller names directly is part of the change set.
   Everything found by name, by a field or by the tracker that nobody named is shown to the user as
   a candidate list (repo, branch, pull request or commit, state, found by), and only the ones they
@@ -277,7 +281,8 @@ retired ID is never reused.
 1. **The pull request.** Find its repo (`settings.code.repos`, by `remote`; the URL names it).
    `assay pr view <url or owner/name#n>` (number, title, body, url, headRefName, baseRefName, files, commits, isDraft, state)
    and `assay pr diff <url or owner/name#n>`. With a configured clone, also fetch and pin base and head
-   SHAs (§ Reading: `git -C <path> fetch --quiet origin pull/<n>/head` gives the head) and read the
+   SHAs (§ Reading: `git -C <path> fetch --quiet origin pull/<n>/head` gives the head; on GitLab,
+   `git -C <path> fetch --quiet origin refs/merge-requests/<n>/head` gives it) and read the
    changed files at full depth, plus what they call and what calls them. Without a clone you only have
    the diff: say so in the comment and lower your confidence.
 2. **The item.** Tracker keys in the title, branch name and body, or the key you were given: write the title,

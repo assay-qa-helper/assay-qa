@@ -28,6 +28,8 @@ SETUP_MSG = "Assay's database is unavailable ({reason}). Run /assay:setup, then 
 SHELL_TOOLS = ("Bash", "PowerShell")
 BIND_RE = re.compile(r'\bassay["\']?\s+dispatch\s+bind\s+([0-9a-f-]{36})\b')
 BINDABLE = set(REGISTERED_AGENTS) | {"test-executor"}  # registered agent types: each binds only its own agent's runs
+NEED_KEY_MSG = ("could not read which issue this command writes to: give the issue number and -R group/project (or set "
+                "tracker.default_repo), then approve with assay gate approve <KEY> tracker_write")
 UNBOUND_MSG = "run `assay dispatch bind <agent run id>` from your prompt first; every other tool is held until then."
 
 
@@ -250,7 +252,7 @@ def _rule_applies(rule: dict, names: list[str], tool: str, command: str, ttype: 
 
 def _cli_key(command: str, svc: Any) -> str | None:
     """The story key a vendor-CLI command names, read with the active tracker's key format."""
-    default_repo = None
+    default_repo = base_url = None
     try:
         from assay import config
         from assay.trackers import active
@@ -258,15 +260,16 @@ def _cli_key(command: str, svc: Any) -> str | None:
         project = config.load().get("active_project")
         known = active.entry(project) if project else None
         if known is not None:
-            default_repo = known.get("default_repo")
+            default_repo, base_url = known.get("default_repo"), known.get("base_url")
         elif project:
-            default_repo = ((svc.get_project(project).settings or {}).get("tracker") or {}).get("default_repo")
+            tracker = (svc.get_project(project).settings or {}).get("tracker") or {}
+            default_repo, base_url = tracker.get("default_repo"), tracker.get("base_url")
     except Exception:  # noqa: BLE001
-        default_repo = None
+        default_repo = base_url = None
     try:
         from assay.trackers.keys import KeyContext
 
-        return _active_format().cli_key(command, KeyContext(default_repo=default_repo))
+        return _active_format().cli_key(command, KeyContext(default_repo=default_repo, base_url=base_url))
     except Exception:  # noqa: BLE001
         found = _SHIM.find(command)
         return found[0].key if found else None
@@ -619,6 +622,8 @@ def _tracker_mcp_gate(tool: str, tool_input: dict, profile: str, rules: dict, tt
     if c["kind"] != "write":
         return None
     if c.get("unreadable"):  # it names work items no one can check: fail closed
+        if c.get("hint"):
+            return f"could not read the issue in {tool}: {c['hint']}"
         return (f"could not read the work item id in {tool}; ask the user to approve with assay gate approve <KEY> "
                 "tracker_write after naming the work item")
     if not c["keys"]:
@@ -735,6 +740,8 @@ def pre_tool_use(payload: dict, policy: dict, backend_factory: Callable[[], Any]
         gate = str(rule.get("gate"))
         message = str(rule.get("message") or f"gate {gate} required").replace("{key}", key or "<STORY-KEY>")
         if not key and profile == "main":
+            if via == "bash" and rule.get("need_key"):
+                return deny(NEED_KEY_MSG)
             continue  # not a write to a story Assay knows about
         if not key:
             return deny(message + " (no story key found in the tool input)")

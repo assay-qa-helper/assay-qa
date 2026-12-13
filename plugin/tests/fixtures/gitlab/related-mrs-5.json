@@ -1,0 +1,6 @@
+[
+  {"id": 4001, "iid": 12, "project_id": 77, "title": "Ignore the second save", "state": "opened",
+   "web_url": "https://gitlab.example.com/acme/notes/-/merge_requests/12", "references": {"short": "!12", "relative": "!12", "full": "acme/notes!12"}},
+  {"id": 4002, "iid": 9, "project_id": 77, "title": "Refactor save handler", "state": "merged",
+   "web_url": "https://gitlab.example.com/acme/notes/-/merge_requests/9", "references": {"short": "!9", "relative": "!9", "full": "acme/notes!9"}}
+]

@@ -171,6 +171,99 @@ class AzureDiscussion:
         return []
 
 
+# A GitLab project or group access-token user: `project_<id>_bot…`, `group_<id>_bot…`.
+_GITLAB_BOT = re.compile(r"^(project|group)_\d+_bot")
+_GITLAB_LEVELS = ((50, "admin"), (40, "maintain"), (30, "write"))
+_GITLAB_REPORTER = 20  # the lowest role whose comment text --authors collaborators shows
+
+
+class GitLabDiscussion:
+    """GitLab merge request discussions as a DiscussionSource. Authors are usernames; the project role comes from the
+    members API, one lookup per user (Reporter or higher is a MEMBER, whose text --authors collaborators shows;
+    Developer or higher is `write` or above, so plain on-reply accept trusts them). REST does not say
+    who edited a note, so an edited note has no known editor and is untrusted; there is no team lookup."""
+
+    label = "GitLab"
+    permissions_supported = True
+    teams_supported = False
+
+    def __init__(self, notes_client):
+        self.notes = notes_client
+        self.warnings: list[str] = []  # lookups that failed; `collect` adds them to its own
+        self._user_ids: dict[str, object] = {}  # username -> user id, as seen on the notes
+        self._editors: dict[str, str] = {}  # node id -> author, for notes never edited
+        self._levels: dict[object, int | None] = {}  # user id -> project access level (None: no role or no answer)
+
+    @staticmethod
+    def _bot(who: dict) -> bool:
+        return bool(who.get("bot")) or bool(_GITLAB_BOT.match(str(who.get("username") or "")))
+
+    def comments(self, pr: int) -> list[dict]:
+        out = []
+        for discussion in self.notes.discussions(pr):
+            first = None
+            for n in discussion.get("notes") or []:
+                nid = n.get("id")
+                if first is None:
+                    first = nid
+                if n.get("system"):
+                    continue
+                who = n.get("author") or {}
+                login = who.get("username") or None
+                if login and who.get("id") is not None:
+                    self._user_ids[login] = who["id"]
+                position = n.get("position") or {}
+                path = position.get("new_path") or position.get("old_path") if position else None
+                line = (position.get("new_line") or position.get("old_line")) if path else None
+                bot = self._bot(who)
+                user = {"login": login, "type": "Bot" if bot else "User"}
+                # anyone signed in may comment on a public or internal project: a member is Reporter or higher
+                level = None if bot else self._level(who.get("id"))
+                raw = {"id": nid, "node_id": f"gitlab:{nid}", "user": user,
+                       "created_at": n.get("created_at"), "updated_at": n.get("updated_at") or n.get("created_at"),
+                       "html_url": self.notes.url(pr, nid), "path": path, "line": line,
+                       "in_reply_to_id": first if nid != first else None, "body": n.get("body"),
+                       "author_association": "MEMBER" if level is not None and level >= _GITLAB_REPORTER else "NONE"}
+                if n.get("updated_at") in (None, n.get("created_at")):
+                    self._editors[raw["node_id"]] = login or GHOST
+                out.append(_normalize(raw, "inline" if path else "conversation"))
+        return out
+
+    def _level(self, user_id) -> int | None:
+        """The user's access level on the project, looked up once per user; None when unknown or refused."""
+        if user_id is None:
+            return None
+        if user_id not in self._levels:
+            self._levels[user_id] = self.notes.member_level(user_id)
+        return self._levels[user_id]
+
+    def permission(self, login: str) -> str | None:
+        level = self._level(self._user_ids.get(login))
+        if level is None:
+            note = f"GitLab: could not read {login}'s role; not trusted"
+            if note not in self.warnings:
+                self.warnings.append(note)
+            return None
+        return next((name for floor, name in _GITLAB_LEVELS if level >= floor), "read")
+
+    def team_members(self, spec: str):
+        return None
+
+    def me(self) -> str | None:
+        return self.notes.user().get("username")
+
+    def editors(self, node_ids: list[str]) -> dict[str, str | None]:
+        # Only a note never edited has a known editor (its author). An edited note is left out, so `collect` finds
+        # its editor unknown and does not trust it; a None value would read as "known, edited by nobody else".
+        return {n: self._editors[n] for n in node_ids if n in self._editors}
+
+    def pull(self, pr: int) -> dict:
+        return {}  # no head commit: the commits since the previous review are not listed on GitLab
+
+    def commits_since(self, base_sha: str, head_sha: str) -> list[dict]:
+        return []
+
+
 def _source(source) -> DiscussionSource:
     return source if hasattr(source, "comments") else GitHubDiscussion(source)
 
@@ -287,6 +380,9 @@ def collect(source: DiscussionSource | GitHubPR, pr: int, on_reply: str = "keep"
         warnings.append("Could not tell who last edited some comments: those comments are untrusted.")
     if deleted_editor:
         warnings.append("Some comments were last edited by an account that no longer exists: they are untrusted.")
+    own = getattr(gh, "warnings", None)  # what the source itself could not read (GitLab's role lookups)
+    if isinstance(own, list):
+        warnings.extend(w for w in own if w not in warnings)
     _fit_budget(out, budget_bytes)
     return {"previous": previous, "questions_asked": questions_asked, "commits_since": commits, "comments": out,
             "warnings": warnings}

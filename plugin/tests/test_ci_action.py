@@ -1,5 +1,6 @@
 from pathlib import Path
 
+import pytest
 import yaml
 
 ROOT = Path(__file__).parents[2]
@@ -19,6 +20,7 @@ def step_by_id(step_id):
     return next(s for s in steps() if s.get("id") == step_id)
 
 
+@pytest.mark.skip(reason="superseded by test_action_inputs_include_tracker_repo (GitLab plan)")
 def test_action_inputs():
     inputs = load()["inputs"]
     assert set(inputs) == {
@@ -31,6 +33,21 @@ def test_action_inputs():
     assert inputs["tracker-access"]["default"] == "api"
     assert inputs["max-turns"]["default"] == "80"
     assert inputs["assay-ref"]["default"] == ""
+
+
+def test_action_inputs_include_tracker_repo():
+    inputs = load()["inputs"]
+    assert set(inputs) == {
+        "anthropic-api-key", "github-token", "database-url", "tracker", "tracker-access",
+        "tracker-url", "tracker-email", "tracker-token", "project", "max-turns", "assay-ref",
+        "on-reply", "accept-from", "discussion-token", "discussion-authors", "tracker-project", "tracker-repo",
+    }
+    assert inputs["anthropic-api-key"]["required"] is True
+    assert inputs["github-token"]["default"] == "${{ github.token }}"
+    assert inputs["tracker-access"]["default"] == "api"
+    assert inputs["max-turns"]["default"] == "80"
+    assert inputs["assay-ref"]["default"] == ""
+    assert inputs["tracker-repo"]["default"] == ""
 
 
 def test_claude_and_publish_steps_continue_on_error():

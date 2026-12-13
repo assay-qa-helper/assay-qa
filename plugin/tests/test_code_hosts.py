@@ -98,6 +98,7 @@ def test_parse_pr_ref_hash_form_needs_exactly_owner_and_name():
         unregister("fakelab")
 
 
+@pytest.mark.skip(reason="superseded by test_code_host_gitlab (GitLab plan)")
 @pytest.mark.skip(reason="superseded by test_code_hosts_registry (Azure DevOps plan)")
 def test_unknown_host_is_invalid():
     with pytest.raises(Invalid, match="unknown code host 'gitlab'"):

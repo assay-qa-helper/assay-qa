@@ -1,0 +1,8 @@
+[
+  {"id": 9002, "iid": 6, "project_id": 77, "title": "Notes list shows stale titles", "state": "opened",
+   "web_url": "https://gitlab.example.com/acme/notes/-/issues/6", "references": {"short": "#6", "relative": "#6", "full": "acme/notes#6"},
+   "issue_link_id": 55, "link_type": "relates_to"},
+  {"id": 9003, "iid": 2, "project_id": 78, "title": "Sync service drops writes", "state": "opened",
+   "web_url": "https://gitlab.example.com/acme/sync/-/issues/2", "references": {"short": "#2", "relative": "acme/sync#2", "full": "Acme/Sync#2"},
+   "issue_link_id": 56, "link_type": "is_blocked_by"}
+]

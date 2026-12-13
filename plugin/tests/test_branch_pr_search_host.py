@@ -2,6 +2,7 @@ import dataclasses
 import functools
 
 import httpx
+import pytest
 
 from assay import branches, code_hosts
 from assay.code_hosts import github as github_host
@@ -56,11 +57,19 @@ def test_graphql_failure_is_a_search_failed_entry(monkeypatch):
     assert out[0]["repo"] == "web" and "502" in out[0]["reason"] and "secret-token" not in out[0]["reason"]
 
 
+@pytest.mark.skip(reason="superseded by test_code_host_gitlab (GitLab plan)")
 def test_unknown_host_is_a_search_failed_entry(monkeypatch):
     monkeypatch.setattr(branches, "_gh", lambda: None)
     out = branches.search_repos("ACME-12", {"web": {"remote": "acme/web", "host": "gitlab"}})
     assert len(out) == 1 and out[0]["kind"] == "search_failed"
     assert out[0]["found_by"] == "pull_request_search" and "gitlab" in out[0]["reason"]
+
+
+def test_branch_search_reports_an_unknown_host(monkeypatch):
+    monkeypatch.setattr(branches, "_gh", lambda: None)
+    out = branches.search_repos("ACME-12", {"web": {"remote": "acme/web", "host": "bitbucket"}})
+    assert len(out) == 1 and out[0]["kind"] == "search_failed"
+    assert out[0]["found_by"] == "pull_request_search" and "bitbucket" in out[0]["reason"]
 
 
 def _graphql_recorder(monkeypatch):

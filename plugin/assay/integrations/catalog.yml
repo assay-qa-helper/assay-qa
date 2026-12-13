@@ -230,6 +230,20 @@ test_management:
         write_tools: []
         limits: {upload_bytes: null}
 
+# A tracker server's map (the PreToolUse gate classifies its MCP calls by it; integrations.tracker_classify):
+#   read_tools: tools that only read. read_actions: {tool: [action, ...]}: the tool reads for these `action` values.
+#   key_args: {tool: [entry, ...]}: where a call names work items. Each entry is one of
+#     - a key path: `name`, `name[]` (a list), `name[].field`, `name~` (space- or comma-separated ids); each value is
+#       read with the tracker's key format;
+#     - {project: <arg>, iid: <arg or arg[]>, group: <arg>} (group optional): a project argument plus an issue number
+#       (GitLab): the key is `<project>#<iid>`; an iid without a project is in the project of the tool's {url} key
+#       (unreadable when a url value gave no key), or in the default repository when no url is given; an iid with a
+#       group and no project is a group's work item (named, no key); a numeric project ID is unreadable;
+#     - {url: <arg>}: an issue URL is its key; a URL that names something else on the tracker (a merge request, an
+#       epic, a project or group page) names nothing; any other value is unreadable.
+#   create_tools: {tool: [action, ...]} ([]: every call creates). scope_tools: writes that are not tracker writes.
+#   A create or a scope tool whose key_args name a work item (or hold an unreadable value) is a key write.
+#   unlisted_tools: tools the server still serves but no longer lists (never reported missing by compare).
 trackers:
   jira:
     label: Jira
@@ -314,6 +328,71 @@ trackers:
           Claude Code, see the Learn page "Remote Azure DevOps MCP Server"):
           claude mcp add --transport http ado https://mcp.dev.azure.com/<org> --client-id <id> --callback-port 3118
         recognise: ["mcp.dev.azure.com"]
+        tools: {}
+        write_tools: []
+        limits: {upload_bytes: null}
+  gitlab:
+    label: GitLab
+    servers:
+      # Verified against the server's tool list at 19.7 (plugin/tests/fixtures/mcp/gitlab-mcp-19.7.json: 49 listed
+      # tools, and 10 superseded ones the docs say are unlisted but still callable); the work item tools hold from
+      # 19.5. Every tool is classified: read, key write, create, or scope (a write that is not a tracker write).
+      # save_note and save_work_item are a scope write and a create unless their key_args name a work item.
+      - id: gitlab-mcp
+        label: GitLab MCP server
+        level: recommended
+        official: true
+        install: >-
+          Add GitLab's own MCP server (GitLab.com or your instance):
+          claude mcp add -s user --transport http GitLab https://<host>/api/v4/mcp
+          then run /mcp in Claude Code to sign in. MCP access must be allowed on the top-level group (GitLab.com) or
+          on the instance (self-managed). Legacy personal access tokens are rejected: sign in with OAuth, or use a
+          fine-grained token.
+        recognise: [gitlab, "/api/v4/mcp"]
+        verified_version: "19.7"
+        verified_min: "19.5"
+        tools:
+          fetch_issue: get_work_item
+          search: list_work_items
+          add_comment: save_note
+          add_tag: save_work_item
+          create_issue: save_work_item
+          list_projects: list_projects
+        write_tools: []
+        read_tools: [get_artifact_file, get_commit, get_group, get_job, get_mcp_server_version, get_merge_request,
+                     get_pages_content, get_pipeline, get_project, get_repository_file, get_saved_view_work_items,
+                     get_user, get_work_item, get_work_item_types, list_branches, list_commits, list_groups,
+                     list_merge_requests, list_milestones, list_pipeline_schedules, list_pipelines,
+                     list_project_members, list_projects, list_releases, list_repository_tree, list_tags, list_todos,
+                     list_user_events, list_work_item_saved_views, list_work_items, search, search_labels,
+                     semantic_search, validate_ci_file,
+                     # superseded, still callable
+                     get_issue, get_workitem_notes, get_merge_request_commits, get_merge_request_diffs,
+                     get_merge_request_pipelines, get_merge_request_conflicts, get_merge_request_notes,
+                     get_pipeline_jobs]
+        key_args:
+          save_note: [{url: url}, {project: project_id, iid: work_item_iid, group: group_id}]
+          # parent_id is a global work item ID, never a group/project#n key: a call that sets it is unreadable
+          save_work_item: [{url: url}, {project: project_id, iid: work_item_iid, group: group_id}, parent_id]
+          link_work_items: [{url: url}, {project: project_id, iid: work_item_iid, group: group_id},
+                            {project: project_id, iid: "work_items_ids[]", group: group_id}]
+        create_tools: {save_work_item: [], create_issue: []}   # create_issue (superseded): id is the project
+        scope_tools: [save_note, accept_merge_request, add_branch, add_commit, apply_suggestion, delete_pipeline,
+                      fork_repository, save_merge_request, save_merge_request_review, save_pipeline, save_pipeline_job,
+                      save_project, save_todo, manage_pipeline]
+        unlisted_tools: [create_issue, get_issue, get_merge_request_commits, get_merge_request_conflicts,
+                         get_merge_request_diffs, get_merge_request_notes, get_merge_request_pipelines,
+                         get_pipeline_jobs, get_workitem_notes, manage_pipeline]
+        limits: {upload_bytes: null}
+      - id: zereight-gitlab-mcp
+        label: GitLab MCP server (zereight, community)
+        level: known
+        official: false
+        install: >-
+          The community server @zereight/mcp-gitlab (npx -y @zereight/mcp-gitlab, with a GitLab token in its
+          environment; GITLAB_READ_ONLY_MODE=true keeps it read-only). Assay has no verified map for it: setup maps
+          it the "Other" way for you to approve.
+        recognise: ["mcp-gitlab", zereight]
         tools: {}
         write_tools: []
         limits: {upload_bytes: null}

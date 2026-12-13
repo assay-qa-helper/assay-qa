@@ -7,15 +7,24 @@ What Assay works with today, how it connects, and what is coming.
 | Area | Works with | How |
 |---|---|---|
 | AI agent | Claude Code | Assay is a Claude Code plugin: skills, helper agents, and hooks that enforce human approvals |
-| Trackers | Jira (Cloud, Server and Data Center), YouTrack | By API token, or through the tracker's MCP server (the Atlassian plugin for Jira, YouTrack's built-in MCP) — no token needed then |
+| Trackers | Jira (Cloud, Server and Data Center), YouTrack, Azure Boards, GitLab issues | By API token, or through the tracker's MCP server — no token needed then. Details per tracker are listed under the table |
 | Knowledge sources | Markdown, text, CSV, HTML and Word files; Confluence pages; YouTrack articles; a Markdown knowledge-base folder | "load docs from …", "import the article …", `assay kb import` |
 | Browser | Playwright MCP or Playwright CLI | Chosen at install — whichever your company approves; both log in with your stored credentials without showing them to the agent ([Playwright MCP setup](install.md#tokens-and-passwords)) |
 | Desktop apps | Electron and WebView2 apps through Playwright over CDP; native macOS apps through Peekaboo; native Windows apps through FlaUI-MCP (or WinPilot.Mcp) | Assay runs on the computer with the app's screen |
 | Where apps run | This computer, a Playwright server in a VM, a CDP browser, a Docker container | Your own setting (`assay machine`); the Playwright CLI driver |
-| Code and pull requests | GitHub | Reads pull requests and diffs; posts the review comment, the questions comment and the "Assay verdict" check |
-| CI | GitHub Actions, on GitHub's hosted runners or your own self-hosted runners | The `assay-qa-helper/assay-qa/.github/actions/pr-check` action — see [PR check in CI](pr-check.md); self-hosted runners reach trackers and databases inside your network ([how](pr-check.md#self-hosted-runners)) |
+| Code and pull requests | GitHub, Azure Repos, GitLab (merge requests) | Reads pull requests (merge requests) and diffs; posts the review comment, the questions comment and the "Assay verdict" status (on GitLab off unless turned on) |
+| CI | GitHub Actions, on GitHub's hosted runners or your own self-hosted runners; Azure Pipelines; GitLab CI | For GitHub, the `assay-qa-helper/assay-qa/.github/actions/pr-check` action — see [PR check in CI](pr-check.md); self-hosted runners reach trackers and databases inside your network ([how](pr-check.md#self-hosted-runners)). Copyable templates in `ci-templates/` for Azure Pipelines and GitLab CI — see [PR check in CI](pr-check.md) |
 | Database | Built-in local PostgreSQL, or any PostgreSQL you run | `assay db use`; backups as `.assay` bundles — see [Your data](your-data.md) |
 | Test management | Xray Cloud, TestRail, Allure TestOps, or another tool with an MCP server | Through the tool's MCP server, chosen at setup — see [Test management](#test-management) |
+
+Tracker details:
+
+- **Jira:** an API token, or the Atlassian plugin's MCP server.
+- **YouTrack:** an API token, or YouTrack's built-in MCP.
+- **Azure Boards:** an API token (a personal access token with Work Items read & write), or Microsoft's Azure DevOps MCP server (Azure DevOps Services only).
+- **GitLab issues:** an API token (a personal access token with `api`), or GitLab's own MCP server at `/api/v4/mcp`. GitLab's MCP server signs in with OAuth through `/mcp` and rejects legacy personal access tokens; MCP access must be allowed on the top-level group (GitLab.com) or the instance (self-managed). Issue keys are `group/project#12`, or `#12` with `tracker.default_repo`.
+
+The tracker and the code host are chosen separately, so Jira or YouTrack with code on GitLab or Azure Repos works.
 
 Tests, runs and evidence live in Assay's own database; bugs are filed in your tracker on your yes.
 
@@ -49,7 +58,7 @@ for how publishing works.
 
 ## Coming next
 
-- More trackers and code hosts, such as Azure DevOps, GitLab and Bitbucket
+- More trackers and code hosts: Bitbucket, then GitHub Issues as a tracker
 - Insight from your automated test results
 - More AI agents and CI systems
 - Test-management servers confirmed beyond Xray Cloud's, and more tools

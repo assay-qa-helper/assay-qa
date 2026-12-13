@@ -13,11 +13,13 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from assay import code_hosts
-from assay.errors import Invalid, Unavailable
+from assay.errors import Invalid, QAError, Unavailable
 from assay.trackers import DEFAULT_KEYS
 from assay.trackers.keys import KeyFormat
 
 TIMEOUT = 30
+GITLAB_NO_TOKEN = ("GitLab: set code_hosts.gitlab.base_url and code_hosts.gitlab.token_alias (assay secret set "
+                   "<alias>) to search merge requests")
 
 
 def key_pattern(key: str) -> re.Pattern:
@@ -166,21 +168,28 @@ def _pull_requests(repo: str, remote: str, host: str, key: str, pattern: re.Patt
     """Pull requests whose head branch or title names the story, found through the repo's code host.
     The API base is the project's (github_api for GitHub, `conn` for other hosts: api, token, bearer) or the host's
     default: the remote comes from trusted settings, never from untrusted text."""
+    def failed(reason: str) -> list[dict]:
+        return [{"kind": "search_failed", "repo": repo, "found_by": "pull_request_search", "reason": reason}]
+
     try:
         host_type = code_hosts.get(host)
         if host != "github" and conn:
             conn = {**conn, "token": conn.get("token") or code_hosts.token_from_env(host, os.environ)}
             if not conn["token"]:
-                return []
+                return failed(GITLAB_NO_TOKEN) if host == "gitlab" else []
             rows = host_type.make(gh=gh, **conn).search_pull_requests(remote, key)
             return _matching(repo, rows, pattern)
         token = code_hosts.token_from_env(host, os.environ)
+        if host == "gitlab" and not token:  # never an anonymous search: a private project would only answer 404
+            return failed(GITLAB_NO_TOKEN)
         if gh is None and not token:
             return []
         extra = {"api": github_api} if host == "github" and github_api else {}
         rows = host_type.make(token=token, gh=gh, **extra).search_pull_requests(remote, key)
-    except (Unavailable, Invalid) as exc:
-        return [{"kind": "search_failed", "repo": repo, "found_by": "pull_request_search", "reason": str(exc)}]
+    except QAError as exc:
+        if host == "github" and not isinstance(exc, (Unavailable, Invalid)):
+            raise  # GitHub's search behaves as before
+        return failed(str(exc))
     return _matching(repo, rows, pattern)
 
 
@@ -197,15 +206,18 @@ def search_repos(key: str, repos: dict, use_gh: bool = True, keys: KeyFormat = D
     hosts: other code hosts' `make()` arguments by host name (code_hosts.host_connection)."""
     pattern = keys.branch_pattern(key)
     gh = _gh() if use_gh else None
+    in_repo = getattr(keys, "in_repo", None)  # a format whose keys name a project (GitLab's)
     found = []
     for name, repo in (repos or {}).items():
         repo = repo or {}
+        own = in_repo is None or in_repo(key, repo.get("remote"))  # branches and PRs count only in the key's project
         if repo.get("path"):
             path = str(Path(repo["path"]).expanduser())
-            found += _branches(name, path, pattern)
+            if own:
+                found += _branches(name, path, pattern)
             found += _commits(name, path, keys.commit_pattern(key, repo.get("host"), repo.get("remote")),
                               keys.commit_needle(key))
-        if use_gh and repo.get("remote"):
+        if use_gh and repo.get("remote") and own:
             host = repo.get("host") or "github"
             found += _pull_requests(name, repo["remote"], host, key, pattern, gh, github_api=github_api,
                                     conn=(hosts or {}).get(host))

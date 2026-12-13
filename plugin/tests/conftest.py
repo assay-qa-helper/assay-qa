@@ -194,7 +194,7 @@ def fake_tracker_hash_keys_format():
         def url(self, base_url, key):
             return base_url.rstrip("/") + "/o/r/issues/" + key.rpartition("#")[2]
 
-        def from_url(self, url):
+        def from_url(self, url, ctx=None):
             return None
 
         def branch_pattern(self, key):

@@ -206,12 +206,33 @@ def test_shipped_policy_has_no_bash_rules_yet():
         assert all(not r["bash"] for r in block["require"])
 
 
+@pytest.mark.skip(reason="superseded by test_shipped_bash_rules_are_scoped_to_one_tracker (GitLab plan)")
 def test_shipped_bash_rules_are_scoped_to_azure():
     """The shipped vendor-CLI rules (the Azure CLI's) never apply to a Jira or YouTrack project: each names its
     tracker, and none names tools, so the glob rules are unchanged."""
     rules = [r for block in hooks.load_policy()["profiles"].values() for r in block["require"] if r["bash"]]
     assert len(rules) == 2
     assert all(r.get("trackers") == ["azure"] and not r["tools"] for r in rules)
+
+
+def test_shipped_bash_rules_are_scoped_to_one_tracker():
+    """The shipped vendor-CLI rules (the Azure CLI's and GitLab's) never apply to a Jira or YouTrack project: each
+    names its tracker, and none names tools, so the glob rules are unchanged."""
+    rules = [r for block in hooks.load_policy()["profiles"].values() for r in block["require"] if r["bash"]]
+    assert len(rules) == 4
+    assert all(r.get("trackers") in (["azure"], ["gitlab"]) and not r["tools"] for r in rules)
+    assert sorted(r["trackers"][0] for r in rules) == ["azure", "azure", "gitlab", "gitlab"]
+
+
+def test_shipped_glab_write_pattern():
+    pattern = hooks.load_policy()["patterns"]["glab_write"]
+    for command in ("glab mr create --title x", "glab issue note 5 -m hi", "glab issue create -t x",
+                    "glab ci run", "glab repo clone a/b", "glab api projects"):
+        assert re.search(pattern, command), command
+    for command in ("glab issue view 5", "glab issue list", "glab mr view 7", "glab mr list", "glab mr diff 7",
+                    "glab repo view", "glab auth status", "glab ci view", "glab ci list", "glab ci status",
+                    "echo xglab qux"):
+        assert not re.search(pattern, command), command
 
 
 def test_shipped_az_write_pattern():

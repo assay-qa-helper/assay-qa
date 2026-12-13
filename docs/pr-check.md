@@ -144,6 +144,7 @@ them the prepare step fails and the comment says the check could not complete. T
 | `tracker-email` | empty | tracker account email (Jira Cloud) |
 | `tracker-token` | empty | tracker API token; needed for API access |
 | `tracker-project` | empty | the tracker's project where the tracker needs one (the Azure DevOps team project for Azure Boards) |
+| `tracker-repo` | empty | the tracker's default project where the tracker has one (`group/project` for GitLab) |
 | `project` | empty | Assay project key; **required for the check to run** |
 | `max-turns` | `80` | maximum Claude Code turns |
 | `assay-ref` | empty | git ref of assay-qa to install instead of the action's own checkout |
@@ -292,5 +293,89 @@ database that is only inside your network.
 The run checks out and runs the pull request's code on that machine. Assay skips pull requests from forks, but anyone
 who can push a branch to the repository can change what the pipeline runs: use a self-hosted agent only with
 repositories whose contributors you trust.
+
+## GitLab CI PR check
+
+For GitLab, use [`ci-templates/gitlab/assay-pr-check.yml`](../ci-templates/gitlab/assay-pr-check.yml). It runs the same
+PR check as the GitHub Action on merge request pipelines and posts the verdict as a merge request note.
+
+**Two ways in.**
+
+1. **Copy the file** into your `.gitlab-ci.yml`.
+2. **Include it** from its raw GitHub URL, pinned to a tag or a commit and to the file's hash:
+
+   ```yaml
+   include:
+     - remote: https://raw.githubusercontent.com/assay-qa-helper/assay-qa/<tag or commit>/ci-templates/gitlab/assay-pr-check.yml
+       integrity: sha256-<hash>
+   ```
+
+   Compute the hash from the same URL:
+   `curl -sL <raw url> | openssl dgst -sha256 -binary | openssl base64 -A`. GitLab refuses to run the pipeline if the
+   file no longer matches, so an update to the template reaches you only when you change the tag and the hash.
+   The template runs Assay from `ASSAY_REF` (default `main`): set `ASSAY_REF` to the same tag, so the code it runs is
+   the version you pinned.
+
+**Variables.** Add them under Settings, CI/CD, Variables. They are plain CI/CD variables of the project; the template
+never contains a value.
+
+| Variable | Needed | Notes |
+|---|---|---|
+| `ANTHROPIC_API_KEY` | yes, Masked | without it the job is skipped with a notice |
+| `ASSAY_GITLAB_TOKEN` | yes, Masked | the token that reads the merge request and writes notes; see below |
+| `CLAUDE_PLUGIN_OPTION_TRACKER`, `CLAUDE_PLUGIN_OPTION_TRACKER_ACCESS`, `CLAUDE_PLUGIN_OPTION_TRACKER_URL`, `CLAUDE_PLUGIN_OPTION_TRACKER_PROJECT`, `CLAUDE_PLUGIN_OPTION_PROJECT_KEY` | for story context | your tracker settings |
+| `CLAUDE_PLUGIN_OPTION_TRACKER_TOKEN` | Masked | the tracker token |
+| `CLAUDE_PLUGIN_OPTION_TRACKER_REPO` | optional | GitLab tracker: the project whose issues `#12` names, when the issues live in another project than the merge request |
+| `CLAUDE_PLUGIN_OPTION_TRACKER_EMAIL` | Jira Cloud | the account email the Jira API token belongs to |
+| `ASSAY_DATABASE_URL` | optional, Masked | the team's shared knowledge database |
+| `ASSAY_ON_REPLY`, `ASSAY_ACCEPT_FROM`, `ASSAY_DISCUSSION_AUTHORS` | optional | how replies in the thread count, as in the GitHub Action |
+| `ASSAY_VERDICT_STATUS` | optional | `on` posts the verdict as a commit status; off by default |
+| `ASSAY_REF` | optional | the Assay branch or tag, default `main`; set it as a variable, or edit the file if you copied it. A template included with `integrity` should set `ASSAY_REF` to the same tag |
+
+A Masked variable must be one line and at least 8 characters.
+
+**Protected or not.** Leave `ANTHROPIC_API_KEY` and `ASSAY_GITLAB_TOKEN` **not Protected**, unless the source branches
+of your merge requests are protected too. A Protected variable reaches only pipelines on protected branches, so
+a merge request from a normal branch would find the variables empty and skip the check. The trade-off: a variable that
+is not Protected can be read by a pipeline on any branch, so anyone who can push a branch can print it in a job. Use
+this only for a project whose contributors you trust, and give the token the smallest role that works.
+
+**The token.** `ASSAY_GITLAB_TOKEN` must be able to write merge request notes. `CI_JOB_TOKEN` cannot, so it is not used.
+
+- GitLab.com Free: a personal access token with the `api` scope, from an account that may comment on the project.
+  The notes appear under that account's name.
+- Where the tier allows it: a project access token or group access token with the `api` scope and the Developer
+  role. The notes appear under the bot user, which is clearer in the merge request.
+
+**Jira or YouTrack as the tracker.** The job reads the merge request with `ASSAY_GITLAB_TOKEN` and the story with the
+tracker's own `CLAUDE_PLUGIN_OPTION_TRACKER*` variables (`CLAUDE_PLUGIN_OPTION_TRACKER`, `_URL`, `_TOKEN`, and
+`_EMAIL` for Jira Cloud). The GitLab token is never sent to the tracker, and the tracker token never to GitLab.
+
+**Verdict status.** Off by default. Set `ASSAY_VERDICT_STATUS` to `on` to also post the verdict as a commit status on
+the merge request. The token then needs at least the Developer role. A red status ("Needs QA or changes") blocks
+merging in projects that have "Pipelines must succeed" turned on, so turn it on only when you want that.
+
+**What it skips.** Merge requests from forks and draft merge requests are skipped with a notice, and so is a run
+without `ANTHROPIC_API_KEY`. GitLab has no pipeline trigger for notes, so Assay reads replies in the thread on the
+next pipeline (a push, or a manual run of the merge request pipeline).
+
+**Never fails the pipeline.** The Assay job has `allow_failure: true`; it never turns the pipeline red. The output is
+kept as the job artifact `assay-out/` for a week, even when the run failed.
+
+**Self-managed runners.**
+
+- The `assay-pr-check` job uses the `python:3.12` image, so the runner needs the Docker (or Kubernetes) executor and
+  outbound access to GitHub, the Anthropic API, and the Debian and npm package servers. A tracker or database inside
+  your network must be reachable from the runner.
+- With the **shell executor** there is no image: the runner's machine needs Python 3.12, Node 18 or newer, git and
+  a Linux shell. Remove the `apt-get` line, and in the file remove `image:`. Claude Code reads its settings, plugins
+  and hooks from the runner user's home folder; on a machine where someone also uses Claude Code, set
+  `CLAUDE_CONFIG_DIR` to an empty folder for the runner, so the check runs with only the Assay plugin.
+- The check runs the merge request's code on that machine. Anyone who can push a branch can change what the pipeline
+  runs: use your own runners only for projects whose contributors you trust.
+- **Windows.** The file has an `assay-pr-check-windows` job, off by default. Delete its `rules:` block to turn it on.
+  It uses the GitLab.com Windows runner tag `saas-windows-medium-amd64`; on your own Windows runner, change the tag.
+  It installs Python and Node with Chocolatey, then runs the same steps in PowerShell. Turn on only one of the
+  two jobs for a project, or both post a note.
 
 Next: [Integrations](integrations.md) · [Your data](your-data.md)

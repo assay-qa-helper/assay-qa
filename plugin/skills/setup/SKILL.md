@@ -40,14 +40,29 @@ settings already saved (see step 0).
 3. **Project.** Skip this when `assay setup check` shows a project. Otherwise ask for a short project key (2–16 upper-case letters or digits) and a name.
    `assay project create KEY --name "<name>"`, then `assay project use KEY`.
 4. **Tracker.** When no token was given and Claude Code already has the tracker's MCP server (YouTrack's,
-   the Atlassian plugin for Jira, or Microsoft's Azure DevOps MCP server for Azure Boards), Assay uses it and `assay setup check` shows `tracker: mcp`, or
+   the Atlassian plugin for Jira, Microsoft's Azure DevOps MCP server for Azure Boards, or GitLab's own MCP server), Assay uses it and `assay setup check` shows `tracker: mcp`, or
    `tracker: mcp_available` with the one command that switches to it: run that, and never ask for a
    token then. If the install answers chose tracker access `mcp`, there is no token to store: check
    that `/mcp` lists the tracker's MCP server as connected. If it is missing, show the user how to add
    it and let them run it themselves (YouTrack:
    `claude mcp add --transport http youtrack https://<instance>/mcp --header "Authorization: Bearer <token>"`
    in their own terminal; Jira: install the Atlassian plugin; Azure Boards: the **Azure DevOps MCP** steps
-   below). Then skip the API part of this step.
+   below; GitLab: the **GitLab MCP** steps below). Then skip the API part of this step.
+   - **GitLab MCP** (tracker access `mcp`, GitLab). GitLab's own MCP server signs in with OAuth, not with a
+     personal access token (it rejects legacy tokens). Set `tracker.type gitlab`, `tracker.base_url <instance url>`
+     (default `https://gitlab.com`) and `tracker.default_repo <group/project>` so issue keys resolve.
+     - The user runs this in their own terminal:
+       `claude mcp add -s user --transport http GitLab https://<host>/api/v4/mcp` (`<host>` is `gitlab.com` or
+       their self-managed host). Then they run `/mcp` in Claude Code and sign in to GitLab in the browser.
+     - MCP access must be allowed: on GitLab.com, by an owner of the top-level group; on a self-managed
+       instance, by an administrator. If the sign-in works but the tools are missing or refused, check that
+       setting first.
+     - After install, read the server's tool list (names and input schemas) into a JSON file `F` and run
+       `assay integrations compare --category trackers --server gitlab-mcp --tools-file F`. `matches: true`:
+       done, `assay integrations detect --category trackers` shows its status line. On a mismatch, map it the
+       Other way, as in the Azure DevOps MCP steps above (`assay integrations map-other`, the user's yes, then
+       `assay integrations save-custom --category trackers --tool gitlab ...`). Never save a custom entry for a
+       server that matches.
    - **Azure DevOps MCP** (tracker access `mcp`, Azure Boards). Microsoft's MCP servers support only
      **Azure DevOps Services** (`dev.azure.com`, `*.visualstudio.com`). On an Azure DevOps Server (collection) URL,
      `assay setup check` says so: offer tracker access `api` only, explain why, and continue with the
@@ -107,10 +122,28 @@ settings already saved (see step 0).
      Code host: when the team's repositories are on Azure Repos, each repo in `code.repos` (step 10) gets
      `host: azure` (`code.repos.<name>.host azure`) and its `remote` set to `project/repo`
      (`code.repos.<name>.remote "Acme Notes/acme-web"`); the token above (Code scope) reads it.
+   - **GitLab:** ask for the instance URL (`https://gitlab.com`, or the self-managed host; default
+     `https://gitlab.com`) and the default project as `group/project` (or `group/sub/project`). Then
+     `tracker.type gitlab`, `tracker.base_url <url>`, `tracker.token_alias gitlab` and
+     `tracker.default_repo <group/project>`. Without `tracker.default_repo`, `#12` is not a key and bug filing has
+     no project; keys are then written `group/project#12`. Optional: `tracker.repos` (more projects to read
+     issues from), `tracker.group` (a group to search across), `bugs.project` (the project bugs are filed in, when
+     not the default) and `bugs.labels` (labels added to each bug). The token is a personal access token
+     (Preferences › Access tokens) with the scope **`api`**, or **`read_api`** for read-only use; the user
+     stores it in their terminal with `assay secret set gitlab`. Alias `gitlab`.
+     Code host: when the team's repositories are on GitLab, each repo in `code.repos` (step 10) gets
+     `host: gitlab` (`code.repos.<name>.host gitlab`) and its `remote` set to `group/sub/project`
+     (`code.repos.<name>.remote acme/notes`); the same token reads merge requests.
+   - **Code on GitLab, tracker not GitLab** (Jira, YouTrack or Azure Boards for the stories): each repo in
+     `code.repos` gets `host: gitlab` (`code.repos.<name>.host gitlab`) and `remote` set to `group/project`
+     (`code.repos.<name>.remote acme/notes`). Then `code_hosts.gitlab.base_url <url>` (the GitLab instance URL,
+     `https://gitlab.com` or the self-managed host) and `code_hosts.gitlab.token_alias <alias>` (for example
+     `gitlab`); the user stores a GitLab token (scope `read_api`, or `api` to post) in their terminal with
+     `assay secret set <alias>`. Without them Assay cannot search the repository's merge requests.
    If stories have fields where people put the branch name or pull request links, set
    `tracker.fields.branch` / `tracker.fields.pull_request` to those fields' names as the tracker
    shows them. Then ask the user to create the token and store it **themselves** so it never enters
-   the chat: tell them to run `assay secret set <alias>` (`youtrack`, `jira` or `azure`) in their own terminal, not
+   the chat: tell them to run `assay secret set <alias>` (`youtrack`, `jira` or `azure`), or `gitlab` for GitLab, in their own terminal, not
    in this chat, and paste the token there. Assay installs that `assay` command at `~/.local/bin/assay` on macOS
    and Linux; when `assay setup check` has an `assay command:` hint, pass on its line. If the command is not found,
    give them the full path instead: `"<plugin root>/bin/assay" secret set <alias>`, with the plugin root written

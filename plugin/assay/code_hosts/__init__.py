@@ -155,6 +155,14 @@ def host_connection(name: str, settings: dict | None) -> dict:
     tracker = settings.get("tracker") if isinstance(settings.get("tracker"), dict) else {}
     same = tracker.get("type") == name
     block = tracker if same else ((settings.get("code_hosts") or {}).get(name) or {})
+    if name == "gitlab":
+        # A GitLab tracker (or code_hosts.gitlab block) needs no base_url: gitlab.com is the default instance.
+        if not isinstance(block, dict) or not (same or block):
+            return {}
+        from assay.vendors.gitlab import instance_url
+
+        alias = block.get("token_alias") or (name if same else None)
+        return {"api": instance_url(block.get("base_url")), "token": secrets.provider().get(alias) if alias else None}
     if not isinstance(block, dict) or not block.get("base_url"):
         return {}
     api = str(block["base_url"]).rstrip("/")
@@ -167,6 +175,7 @@ def host_connection(name: str, settings: dict | None) -> dict:
             "bearer": bool(block.get("bearer"))}
 
 
-# Azure first, so its URLs are tried before GitHub's.
+# Azure and GitLab first, so their URLs are tried before GitHub's.
 from assay.code_hosts import azure  # noqa: E402,F401  (registers the Azure Repos host)
+from assay.code_hosts import gitlab  # noqa: E402,F401  (registers the GitLab host)
 from assay.code_hosts import github  # noqa: E402,F401  (registers the GitHub host)

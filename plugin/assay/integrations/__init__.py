@@ -5,6 +5,7 @@ map is not available through it."""
 from __future__ import annotations
 
 import copy
+import dataclasses
 import json
 import re
 from functools import lru_cache
@@ -69,6 +70,8 @@ def _server(category: str, tool: str, raw: dict) -> dict:
     }
     if category == "trackers":
         out.update(_tracker_map(where, raw, read_tools))
+        # tools the server still serves but no longer lists (compare_tools never calls them missing)
+        out["unlisted_tools"] = _names(raw.get("unlisted_tools"), where, "unlisted_tools")
         for key in ("verified_version", "verified_min"):
             value = raw.get(key)
             if value is not None and not isinstance(value, str):
@@ -87,31 +90,72 @@ def _actions(value, where: str, field: str) -> dict[str, list[str]]:
     return {k: list(v) for k, v in value.items()}
 
 
+_ARG_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_KEY_MAPPINGS = ({"project", "iid"}, {"project", "iid", "group"}, {"url"})
+_KEY_MAPPING_MSG = "key_args entries must be a path or {project, iid[, group]} or {url}"
+
+
+def _key_mapping_ok(entry: dict) -> bool:
+    """A key_args mapping entry: {project, iid[, group]} or {url}, each value an argument name (`iid` may also be
+    `name[]`, a list of iids)."""
+    if set(entry) not in _KEY_MAPPINGS:
+        return False
+    for field, value in entry.items():
+        if not isinstance(value, str):
+            return False
+        name = value[:-2] if field == "iid" and value.endswith("[]") else value
+        if not _ARG_NAME.match(name):
+            return False
+    return True
+
+
+def _key_args(value, where: str) -> dict:
+    """key_args: tool -> [entry, ...], each entry a key path (text) or a mapping (_key_mapping_ok)."""
+    if value is None:
+        return {}
+    if not isinstance(value, dict) or not all(isinstance(k, str) and k and isinstance(v, list)
+                                              for k, v in value.items()):
+        raise Invalid(f"{where}: key_args must map tool names to lists of names")
+    out: dict = {}
+    for tool, entries in value.items():
+        for entry in entries:
+            if isinstance(entry, str) and entry:
+                continue
+            if not (isinstance(entry, dict) and _key_mapping_ok(entry)):
+                raise Invalid(f"{where}: {_KEY_MAPPING_MSG}: {tool}: {entry!r}")
+        out[tool] = [dict(e) if isinstance(e, dict) else e for e in entries]
+    return out
+
+
 def _tracker_map(where: str, raw: dict, read_tools: list[str]) -> dict:
     """A tracker entry's map: read_actions, key_args, create_tools and scope_tools, validated.
 
     A tool is a read (read_tools), or reads for some actions (read_actions), or a write: a key write (key_args), a
     create (create_tools) or a scope tool. A read_actions tool may carry keys and creates for its other actions only.
-    `tool_list_fixture` (tests only) is the server's real tool list: every key and create tool must be in it."""
+    A scope tool may carry key_args too: it is a key write when they name a work item (as a create is), never a
+    create. `tool_list_fixture` (tests only) is the server's real tool list: every key and create tool must be in it
+    or in `unlisted_tools` (tools a server still serves but no longer lists)."""
     read_actions = _actions(raw.get("read_actions"), where, "read_actions")
-    key_args = _actions(raw.get("key_args"), where, "key_args")
+    key_args = _key_args(raw.get("key_args"), where)
     create_tools = _actions(raw.get("create_tools"), where, "create_tools")
     scope_tools = _names(raw.get("scope_tools"), where, "scope_tools")
-    bad_paths = sorted(p for paths in key_args.values() for p in paths if not _KEY_PATH.match(p))
+    bad_paths = sorted(p for paths in key_args.values() for p in paths if isinstance(p, str)
+                       and not _KEY_PATH.match(p))
     if bad_paths:
         raise Invalid(f"{where}: key_args paths must be name, name[], name[].field or name~: {bad_paths}")
     overlap = set(read_tools) & (set(read_actions) | set(key_args) | set(create_tools) | set(scope_tools))
     if overlap:
         raise Invalid(f"{where}: read_tools overlap read_actions or write tools: {sorted(overlap)}")
-    overlap = set(scope_tools) & (set(key_args) | set(create_tools))
+    overlap = set(scope_tools) & set(create_tools)
     if overlap:
-        raise Invalid(f"{where}: scope_tools overlap key or create tools: {sorted(overlap)}")
+        raise Invalid(f"{where}: scope_tools overlap create tools: {sorted(overlap)}")
     for tool, actions in create_tools.items():
         if tool in read_actions and (not actions or set(actions) & set(read_actions[tool])):
             raise Invalid(f"{where}: {tool} creates with an action it lists as a read")
     listed = raw.get("tool_list_fixture")
     if listed is not None:
-        unknown = sorted((set(key_args) | set(create_tools)) - set(listed))
+        unlisted = raw.get("unlisted_tools") or ()
+        unknown = sorted((set(key_args) | set(create_tools)) - set(listed) - set(unlisted))
         if unknown:
             raise Invalid(f"{where}: key or create tools the server does not have: {unknown}")
     return {"read_actions": read_actions, "key_args": key_args, "create_tools": create_tools,
@@ -312,13 +356,16 @@ def _is_read_action(action: str) -> bool:
     return bool(toks) and toks[0] in _READ_VERBS and not set(toks[1:]) & _WRITE_WORDS
 
 
-def map_other(category: str, server_name: str, tool_names: list[str], schemas: dict | None = None) -> dict:
+def map_other(category: str, server_name: str, tool_names: list[str], schemas: dict | None = None, *,
+              tracker_type: str | None = None) -> dict:
     """Propose how an unlisted ("Other") server's tools serve the contract, by name.
 
     Capabilities come only from what mapped; a file-upload operation maps only when the tool's argument schema
     (if known) takes a path, and is `unverified` when no schema is known. read_tools is deliberately narrow: only
     names that plainly read (get_, list_, search_, find_, read_, query_, fetch_); every other tool stays gated as a
-    write. The proposal is a starting point: setup shows it with the schemas and saves what the user approves."""
+    write. The proposal is a starting point: setup shows it with the schemas and saves what the user approves.
+
+    A tracker server's key arguments follow `tracker_type`'s key format (default: the active project's tracker)."""
     _category(category)
     names = sorted({_bare(str(n)) for n in tool_names if str(n).strip()})
     schemas = {_bare(k): v for k, v in (schemas or {}).items()}
@@ -349,7 +396,12 @@ def map_other(category: str, server_name: str, tool_names: list[str], schemas: d
         unverified = op in ("upload_results_file", "attach_evidence") and _takes_path(schemas.get(tool)) is None
         capabilities[op] = {"unverified": True} if unverified else {}
     if category == "trackers":
-        proposal = _propose_tracker_map(names, schemas, notes)
+        if tracker_type is None:
+            from assay.trackers import active
+
+            tracker_type = active.tracker_type()
+        composite = tracker_type is not None and hasattr(_tracker_keys(tracker_type), "walk_keys")
+        proposal = _propose_tracker_map(names, schemas, notes, composite=composite)
         return {"category": category, "server": server_name, "mapping": mapping, "capabilities": capabilities,
                 **proposal, "unmapped_tools": [n for n in names if n not in used], "notes": notes,
                 "report": tracker_report(capabilities)}
@@ -411,7 +463,31 @@ def _is_issue_tool(name: str) -> bool:
     return bool({"issue", "issues", "wit", "workitem", "workitems"} & set(toks)) or ("work", "item") in pairs
 
 
-def _propose_tracker_map(names: list[str], schemas: dict, notes: list[str]) -> dict:
+# composite keys (a format with walk_keys, GitLab): the project argument and the issue-number argument, in preference
+_PROJECT_ARGS = ("project_id", "id", "project", "project_path")
+_IID_ARGS = ("iid", "issue_iid", "work_item_iid", "noteable_iid")
+
+
+def _composite_key_args(props: dict) -> tuple[list, set]:
+    """The mapping entries a schema's arguments give for a composite key format: {project, iid[, group]} for a
+    project argument next to an iid one, {url} for a `url` argument; and the argument names they use."""
+    entries: list = []
+    used: set = set()
+    project = next((p for p in _PROJECT_ARGS if p in props), None)
+    iid = next((i for i in _IID_ARGS if i in props), None)
+    if project and iid:
+        entry = {"project": project, "iid": iid}
+        if "group_id" in props:
+            entry["group"] = "group_id"
+        entries.append(entry)
+        used |= set(entry.values())
+    if "url" in props:
+        entries.append({"url": "url"})
+        used.add("url")
+    return entries, used
+
+
+def _propose_tracker_map(names: list[str], schemas: dict, notes: list[str], composite: bool = False) -> dict:
     """read_tools, read_actions, key_args, create_tools (and an empty scope_tools) proposed for a tracker server.
 
     A tool is a read only by the name and action rules: an `action` enum whose every value reads (on a plainly read
@@ -420,7 +496,9 @@ def _propose_tracker_map(names: list[str], schemas: dict, notes: list[str]) -> d
     Creates are issue creation only: an issue-create name (create_issue, create_work_item, create_bug, new_issue,
     after at most one prefix), or the action value create on an issue tool (issue, work_item, wit); add_child
     writes the parent and stays a key write.
-    With an action enum only the create actions are listed; [] (every action) only for an action-less tool."""
+    With an action enum only the create actions are listed; [] (every action) only for an action-less tool.
+    `composite` (a key format with walk_keys): a project argument next to an iid one gives {project, iid[, group]}
+    and a `url` argument {url}; the arguments they use are not proposed as plain key paths as well."""
     reads: list[str] = []
     read_actions: dict[str, list[str]] = {}
     key_args: dict[str, list[str]] = {}
@@ -441,7 +519,10 @@ def _propose_tracker_map(names: list[str], schemas: dict, notes: list[str]) -> d
             continue
         if annotations.get("readOnlyHint") is True:
             notes.append(f"{n}: the server marks it read-only; kept gated")
-        paths = _key_paths(props)
+        paths: list = _key_paths(props)
+        if composite:
+            entries, used = _composite_key_args(props)
+            paths = entries + [p for p in paths if re.match(r"[A-Za-z_][A-Za-z0-9_]*", p).group() not in used]
         if paths:
             key_args[n] = paths
         if enum:
@@ -570,7 +651,8 @@ def compare_tools(category: str, server_id: str, tool_names: list[str]) -> dict:
     (a server started with a domain filter omits whole domains): they are reported as missing and do not break the
     match. A newer server's extra tools are reported and stay unclassified, so the gate calls them writes. A missing
     contract tool means the map was not verified for this server version: setup maps it the "Other" way for the user
-    to approve."""
+    to approve. The entry's `unlisted_tools` are never reported missing (the server serves them without listing
+    them)."""
     entry = next((s for spec in _category(category).values() for s in spec["servers"] if s["id"] == server_id), None)
     if entry is None:
         raise Invalid(f"unknown {category} server '{server_id}'")
@@ -580,7 +662,9 @@ def compare_tools(category: str, server_id: str, tool_names: list[str]) -> dict:
         named |= set(entry.get(key) or {})
     named |= set(entry.get("scope_tools") or ())
     offered = {_bare(str(n)) for n in tool_names if str(n).strip()}
-    missing, extra = sorted(named - offered), sorted(offered - named)
+    # a tool the server serves without listing it (GitLab's superseded tools) is never missing from a live list
+    unlisted = set(entry.get("unlisted_tools") or ())
+    missing, extra = sorted(named - offered - unlisted), sorted(offered - named)
     required_missing = sorted(set(entry["tools"].values()) - offered)
     return {"missing": missing, "extra": extra, "required_missing": required_missing,
             "matches": not required_missing}
@@ -756,7 +840,8 @@ def is_read_tool(tool_name: str, matched: list[tuple[str, list[str]]]) -> bool:
 
 # --- the tracker gate's rule (the PreToolUse hook, 3.9 syntax) --------------------------------------------------------
 # A tracker MCP call is a read, a create, a scope write (not a tracker write) or a key write, by the catalog's tracker
-# map. Only trackers whose catalog entry has a map are classified (azure); Jira and YouTrack keep the glob rules.
+# map. Only trackers whose catalog entry has a map are classified (azure, gitlab); Jira and YouTrack keep the glob
+# rules.
 
 _TRACKER_RANK = {"read": 0, "scope": 1, "create": 2, "write": 3}
 _MAP_FIELDS = ("read_tools", "read_actions", "key_args", "create_tools", "scope_tools")
@@ -778,7 +863,7 @@ def _work_item_id_like(low: str) -> bool:
 
 
 def mapped_tracker_types() -> list[str]:
-    """The tracker types whose catalog entry has a map on some server (azure today), in catalog order."""
+    """The tracker types whose catalog entry has a map on some server (azure, gitlab), in catalog order."""
     return [kind for kind, spec in tools("trackers").items()
             if any(s.get(f) for s in spec["servers"] for f in _MAP_FIELDS)]
 
@@ -794,9 +879,9 @@ def _tracker_keys(tracker_type: str):
         return DEFAULT_KEYS
 
 
-def _parse_key(fmt, value) -> str | None:
-    """A key from an argument value: text the format parses ("#4521", " 4521 "), an int, or a whole-number float
-    (4521.0). Anything else (bool, a fraction, a list, a mapping, junk text) is None."""
+def _key_text(value) -> str | None:
+    """An argument value as key text: text, an int, or a whole-number float (4521.0); None for anything else (bool,
+    a fraction, a list, a mapping)."""
     if isinstance(value, bool):
         return None
     if isinstance(value, float):
@@ -805,10 +890,52 @@ def _parse_key(fmt, value) -> str | None:
         value = int(value)
     if not isinstance(value, (str, int)):
         return None
+    return str(value).strip()
+
+
+def _parse_key(fmt, value, ctx=None) -> str | None:
+    """A key from an argument value: text the format parses ("#4521", " 4521 "), an int, or a whole-number float
+    (4521.0). Anything else (bool, a fraction, a list, a mapping, junk text) is None. `ctx` (a KeyContext) tells
+    the format the active project's default repository and tracker URL."""
+    text = _key_text(value)
+    if text is None:
+        return None
     try:
-        return fmt.parse(str(value).strip())
+        return fmt.parse(text) if ctx is None else fmt.parse(text, ctx)
     except Exception:  # noqa: BLE001
         return None
+
+
+def _key_context(tracker_type: str):
+    """The KeyContext of the active project's tracker (its default repository and URL), when that tracker is
+    `tracker_type`; otherwise (no active project, another tracker, anything unreadable) an empty one. Never raises,
+    never calls the database (the remembered entry)."""
+    from assay.trackers.keys import KeyContext
+
+    try:
+        from assay.trackers import active
+
+        found = active.entry()
+    except Exception:  # noqa: BLE001
+        found = None
+    if not isinstance(found, dict) or found.get("type") != tracker_type:
+        return KeyContext()
+    return KeyContext(default_repo=found.get("default_repo") or None, base_url=found.get("base_url") or None)
+
+
+def _format_walk(fmt, tool_input: dict, ctx, keys: list, text: bool = True, id_name=_id_like) -> bool:
+    """The walk for keys over a whole input: the format's own walk_keys when it has one (its unreadable flag is
+    returned), else _walk_keys (never unreadable). text=False reads no keys from free text, in either walk."""
+    walk = getattr(fmt, "walk_keys", None)
+    if walk is None:
+        _walk_keys(tool_input, fmt, keys, text=text, id_name=id_name)
+        return False
+    try:
+        found, unreadable = walk(tool_input, ctx, text=text)
+    except Exception:  # noqa: BLE001  (a walk that fails cannot say which issue the call names)
+        return True
+    keys.extend(found)
+    return bool(unreadable)
 
 
 def _walk_keys(value, fmt, out: list, under_id: bool = False, text: bool = True, id_name=_id_like) -> None:
@@ -859,28 +986,125 @@ def _path_values(tool_input: dict, path: str) -> list:
     return [v for v in out if v is not None and not (isinstance(v, str) and not v.strip())]
 
 
-def _entry_keys(entry: dict, bare: str, tool_input: dict, fmt) -> tuple[list[str], bool, bool]:
-    """The keys a server's key_args paths name in the input; whether a value there could not be read as a key (its
-    call then names work items no one can check: the gate refuses it); and whether the keys came from key_args.
-    Without key_args for the tool: the walk. When the key_args paths find no value at all (an argument renamed in a
-    server version the map was not verified for): the bare ids under work-item id-like argument names, not text."""
+def _present(value) -> bool:
+    return value is not None and not (isinstance(value, str) and not value.strip())
+
+
+def _composite_keys(fmt, tool_input: dict, spec: dict, ctx, out: list,
+                    url_projects=None) -> tuple[bool, bool, bool, bool]:
+    """A {project, iid[, group]} entry: a key per value at `iid`, in the project at `project`. Without a project
+    (and without a group): in the project of the key the tool's {url} entry gave (`url_projects`: None when no url
+    value is present; a url value that gave no key, or keys in several projects, leaves the iid unreadable), else in
+    the default repository. Returns (whether a value was at `iid`, unreadable, whether it is a group's work item: a
+    value at `iid` with a group and no project names a work item but no key, whether the unreadable value is the
+    project's fault: a project that is not a project path, or none and no default repository)."""
+    iids = _path_values(tool_input, spec["iid"])
+    if not iids:
+        return False, False, False, False
+    project = tool_input.get(spec["project"])
+    group = tool_input.get(spec["group"]) if "group" in spec else None
+    if not _present(project) and _present(group):
+        return True, False, True, False
+    if _present(project) and not isinstance(project, str):
+        return True, True, False, True  # a numeric project ID: no key can be read from it
+    if _present(project):
+        base = project.strip()
+        wrong_project = not _parse_key(fmt, f"{base}#1", ctx)
+    elif url_projects is not None:
+        distinct = list(dict.fromkeys(url_projects))
+        base = distinct[0] if len(distinct) == 1 else None
+        wrong_project = False
+    else:
+        base = ""  # the default repository
+        wrong_project = ctx is None or not getattr(ctx, "default_repo", None)
+    unreadable = False
+    for iid in iids:
+        number = _key_text(iid)
+        key = None
+        if number and base is not None:
+            key = _parse_key(fmt, f"{base}#{number}" if base else f"#{number}", ctx)
+        if key:
+            out.append(key)
+        else:
+            unreadable = True
+    return True, unreadable, False, unreadable and wrong_project
+
+
+def _url_keys(fmt, tool_input: dict, spec: dict, ctx, out: list) -> tuple[bool, bool]:
+    """A {url} entry: a URL the format reads as a key; one that names something else on the tracker
+    (`foreign_url`: a merge request, an epic, a project) names nothing; any other value is unreadable. Returns
+    (whether a value was there, unreadable)."""
+    values = _path_values(tool_input, spec["url"])
+    unreadable = False
+    foreign = getattr(fmt, "foreign_url", None)
+    for value in values:
+        key = _parse_key(fmt, value, ctx) if isinstance(value, str) else None
+        if key:
+            out.append(key)
+            continue
+        try:
+            elsewhere = isinstance(value, str) and foreign is not None and bool(foreign(value.strip(), ctx))
+        except Exception:  # noqa: BLE001
+            elsewhere = False
+        if not elsewhere:
+            unreadable = True
+    return bool(values), unreadable
+
+
+def _entry_keys(entry: dict, bare: str, tool_input: dict, fmt, ctx=None) -> tuple[list[str], bool, bool, bool]:
+    """The keys a server's key_args entries name in the input; whether a value there could not be read as a key (its
+    call then names work items no one can check: the gate refuses it); whether the key_args entries named a work
+    item (a key, an unreadable value, or a group's work item), which makes a create or a scope tool a key write; and
+    whether an unreadable value is a composite entry's project's fault (the format's hint then applies).
+    {url} entries are read first: a project-less iid of a composite entry follows the URL's project. A plain key
+    path is read without the default repository (it names a whole key; a bare number there is no key).
+    Without key_args for the tool: the walk (the format's walk_keys when it has one), naming nothing. When the
+    key_args entries find no value at all (an argument renamed in a server version the map was not verified for):
+    the format's walk_keys without text (its iid arguments with their project), or else the bare ids under
+    work-item id-like argument names; never keys in free text."""
     paths = (entry.get("key_args") or {}).get(bare)
     out: list[str] = []
     if paths is None:
-        _walk_keys(tool_input, fmt, out)
-        return out, False, False
-    unreadable, seen = False, False
+        return out, _format_walk(fmt, tool_input, ctx, out), False, False
+    unreadable, seen, group_item, wrong_project = False, False, False, False
+    url_projects = None  # the projects of the keys the {url} entries gave; None: no url value present
+    key_project = getattr(fmt, "key_project", None)
     for path in paths:
+        if isinstance(path, dict) and "url" in path:
+            url_keys: list[str] = []
+            found, bad = _url_keys(fmt, tool_input, path, ctx, url_keys)
+            out.extend(url_keys)
+            seen, unreadable = seen or found, unreadable or bad
+            if found:
+                url_projects = list(url_projects or [])
+                for key in url_keys:
+                    try:
+                        url_projects.append(key_project(key) if key_project else None)
+                    except Exception:  # noqa: BLE001
+                        url_projects.append(None)
+    if url_projects is not None and None in url_projects:
+        url_projects = []  # a project no one can read: a project-less iid stays unreadable
+    plain_ctx = dataclasses.replace(ctx, default_repo=None) if ctx is not None else None
+    for path in paths:
+        if isinstance(path, dict):
+            if "url" in path:
+                continue
+            found, bad, group, project_fault = _composite_keys(fmt, tool_input, path, ctx, out, url_projects)
+            group_item = group_item or group
+            wrong_project = wrong_project or project_fault
+            seen, unreadable = seen or found, unreadable or bad
+            continue
         for value in _path_values(tool_input, path):
             seen = True
-            key = None if value is _UNREADABLE else _parse_key(fmt, value)
+            key = None if value is _UNREADABLE else _parse_key(fmt, value, plain_ctx)
             if key:
                 out.append(key)
             else:
                 unreadable = True
     if not seen:
-        _walk_keys(tool_input, fmt, out, text=False, id_name=_work_item_id_like)
-    return out, unreadable, True
+        bad = _format_walk(fmt, tool_input, ctx, out, text=False, id_name=_work_item_id_like)
+        unreadable = unreadable or bad
+    return out, unreadable, bool(out) or unreadable or group_item, wrong_project
 
 
 def _entry_kind(entry: dict, bare: str, action) -> str:
@@ -979,10 +1203,14 @@ def tracker_classify(tool_name: str, tool_input: dict, tracker_type: str, by_nam
     entry decides only the tools it names (with any other match naming them too); other tools are decided by the
     other matches; when several decide, the strictest wins. Keys are the values at the key_args paths of every
     matched server, each read with the tracker's key format; a value there that is not a key (a fraction, a bool, a
-    list, junk text) adds `unreadable: True` (the hook refuses such a write). Paths that find no value fall back to
-    bare ids under work-item id-like argument names; a server with no key_args for the tool gives the keys of a walk
-    over the whole input. A create that names a work item at a key path is a write. When the catalog cannot be read,
-    a server part containing the tracker's name is a write. by_name=False drops both name-contains fallbacks: only
+    list, junk text) adds `unreadable: True` (the hook refuses such a write), with the format's `hint` only when a
+    composite entry's project was the fault (not a project path, or none and no default repository). Mapping
+    entries ({project, iid[, group]}, {url}) are read with the active project's default repository and tracker URL
+    (_key_context). Paths that find no value fall back to the format's walk_keys, or else to bare ids
+    under work-item id-like argument names; a server with no key_args for the tool gives the keys of a walk over the
+    whole input (the format's walk_keys when it has one, its unreadable flag honoured). A create or a scope tool that
+    names a work item at a key path (or an unreadable value there) is a write. When the catalog cannot be read, a
+    server part containing the tracker's name is a write. by_name=False drops both name-contains fallbacks: only
     real recognition (recognise hints, detected servers, custom entries) counts."""
     if not tool_name.startswith("mcp__") or "__" not in tool_name[5:]:
         return {"kind": "unrecognised", "keys": [], "server": None}
@@ -990,13 +1218,14 @@ def tracker_classify(tool_name: str, tool_input: dict, tracker_type: str, by_nam
     bare = _bare(tool_name)
     tool_input = tool_input if isinstance(tool_input, dict) else {}
     fmt = _tracker_keys(tracker_type)
+    ctx = _key_context(tracker_type)
     try:
         matched = _tracker_entries(server, tracker_type, by_name)
     except Exception:  # noqa: BLE001  (the catalog cannot be read)
         if by_name and _gate_norm(tracker_type) in _gate_norm(server):
             keys: list[str] = []
-            _walk_keys(tool_input, fmt, keys)
-            return {"kind": "write", "keys": list(dict.fromkeys(keys)), "server": None}
+            bad = _format_walk(fmt, tool_input, ctx, keys)
+            return _classified("write", keys, None, bad, fmt)
         return {"kind": "unrecognised", "keys": [], "server": None}
     if not matched:
         return {"kind": "unrecognised", "keys": [], "server": None}
@@ -1018,19 +1247,31 @@ def tracker_classify(tool_name: str, tool_input: dict, tracker_type: str, by_nam
     else:
         kind, winner = "write", matched[0][0]
     keys: list[str] = []
-    unreadable, path_named = False, False
+    unreadable, path_named, wrong_project = False, False, False
     for _server_id, entry in matched:
-        entry_keys, bad, from_paths = _entry_keys(entry, bare, tool_input, fmt)
+        entry_keys, bad, named_item, project_fault = _entry_keys(entry, bare, tool_input, fmt, ctx)
         keys.extend(entry_keys)
         unreadable = unreadable or bad
-        path_named = path_named or (from_paths and (bool(entry_keys) or bad))
-    if kind == "create" and path_named:
-        kind = "write"  # a create that also names a work item at a key path (parentId) writes that work item
+        path_named = path_named or named_item
+        wrong_project = wrong_project or project_fault
+    if kind in ("create", "scope") and path_named:
+        # a create or a scope tool that also names a work item at a key path (parentId, work_item_iid, an issue URL)
+        # writes that work item
+        kind = "write"
     if kind == "read":
         return {"kind": kind, "keys": [], "server": winner}
-    out = {"kind": kind, "keys": list(dict.fromkeys(keys)), "server": winner}
+    return _classified(kind, keys, winner, unreadable, fmt, wrong_project)
+
+
+def _classified(kind: str, keys: list, server, unreadable: bool, fmt, wrong_project: bool = False) -> dict:
+    """tracker_classify's result: `unreadable` only when set, with the format's `hint` (how to name the project so
+    the issue can be read) only when a composite entry's project was the fault (`wrong_project`)."""
+    out = {"kind": kind, "keys": list(dict.fromkeys(keys)), "server": server}
     if unreadable:
         out["unreadable"] = True
+        hint = getattr(fmt, "unreadable_hint", None)
+        if hint and wrong_project:
+            out["hint"] = hint
     return out
 
 
