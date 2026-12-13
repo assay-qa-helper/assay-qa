@@ -94,7 +94,8 @@ Follow the server's reference for tool names and arguments.
      `test_management.statuses`). `pass` is passed, `fail` is failed, `blocked` is blocked, `data_issue` is blocked
      with the comment `data issue: <note>`, `not_run` is the tool's not-executed state.
    - Server cannot upload files: per-test status calls (the server's report-results tool) with the same mapping, and
-     the preview said `statuses only: this server cannot upload files`.
+     the preview said `statuses only: this server cannot upload files`. Write the results with `--no-evidence` then,
+     so no evidence is copied and no comment names evidence that was never going to be sent.
    - **Other tool** (outside the catalog): run `assay tm results --execution <KEY> --format generic --out <file>`
      (it uses the project's tool, status names and evidence policy), read that file (it holds paths, no evidence
      bytes) and report one status per test with the mapped `report_results` tool, using each item's `tool_key` and

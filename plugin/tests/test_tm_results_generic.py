@@ -55,7 +55,7 @@ def test_generic_not_run_without_status_not_sent(svc, world, tmp_path):
     statuses = {k: v for k, v in STATUSES.items() if k != "not_run"}
     res = results.write_generic(_items(svc, world), tmp_path / "g.json", LIMIT, statuses, tool="qase")
     assert res["items"] == 4
-    assert res["not_sent"] == [{"assay_key": world["keys"]["not_run"], "reason": "not run"}]
+    assert res["not_sent"] == [{"test_key": world["keys"]["not_run"], "reason": "not run"}]
 
 
 def test_generic_unpublished_test_not_sent(svc, world, tmp_path):

@@ -305,6 +305,8 @@ export function ExecutionDetailPage({ project, execKey }) {
       <h1>${e.title} <span class="muted">· ${e.environment}</span></h1>
       <span class=${"pill" + (e.status === "open" ? " warn" : "")}>${e.status}</span>
     </div>
+    ${(d.tm_links || []).length ? html`<div class="muted line">Published to ${d.tm_links.map((l) =>
+      `${l.tool} as ${l.tool_key}`).join(" · ")}</div>` : null}
     <div class="actions">
       <button type="button" class="btn" disabled=${busy || !failures}
         title=${roundData && !failures ? "Nothing in the round failed or was blocked" : ""}

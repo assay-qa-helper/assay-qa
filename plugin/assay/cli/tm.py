@@ -6,7 +6,7 @@ _KINDS = ["test", "set", "plan", "execution"]
 
 @command("tm", "link", help="Record which test-management tool key an Assay test, set, plan or execution was published as "
                             "(republishing updates the link; --version records a published test version)",
-         args=[PROJECT_ARG, arg("--tool", required=True, help="the catalog tool: xray-cloud, testrail or allure-testops"),
+         args=[PROJECT_ARG, arg("--tool", required=True, help="xray-cloud, testrail, allure-testops, or the project's own test_management.tool"),
                arg("--kind", required=True, choices=_KINDS), arg("--assay", required=True, help="the Assay key"),
                arg("--tool-key", required=True, help="the key in the tool"),
                arg("--version", type=int, help="the test version published (tests only)")])
@@ -15,7 +15,7 @@ def link(args):
 
 
 @command("tm", "unlink", help="Remove a wrong test-management link and its published versions (main session only)",
-         args=[PROJECT_ARG, arg("--tool", required=True, help="the catalog tool: xray-cloud, testrail or allure-testops"),
+         args=[PROJECT_ARG, arg("--tool", required=True, help="xray-cloud, testrail, allure-testops, or the project's own test_management.tool"),
                arg("--kind", required=True, choices=_KINDS), arg("--assay", required=True, help="the Assay key")])
 def unlink(args):
     return {"unlinked": backend().tm_unlink(project_key(args), args.tool, args.kind, args.assay)}
@@ -36,7 +36,9 @@ _FORMATS = {  # format -> (integration tool name of the links, default limit in 
          args=[arg("--execution", required=True, help="the Assay execution key"),
                arg("--format", required=True, choices=list(_FORMATS)),
                arg("--out", required=True, help="the file to write (a directory for allure)"),
-               arg("--limit-mb", type=float, help="size limit in MB (default 25)")])
+               arg("--limit-mb", type=float, help="size limit in MB (default 25)"),
+               arg("--no-evidence", action="store_true",
+                   help="statuses only: no evidence and no size notes (the server cannot upload files by path)")])
 def results_cmd(args):
     from pathlib import Path
 
@@ -58,6 +60,8 @@ def results_cmd(args):
             raise Invalid(f"format {args.format} writes {tool} results, but the project's test_management.tool is "
                           f"{setting['tool']}")
         policy, statuses = setting["evidence"], setting.get("statuses") or None
+    if args.no_evidence:
+        policy = {"passed": "none", "failed": "none", "video": "never"}
     items = results.collect(svc, args.execution, policy, tool=tool)
     limit = int((args.limit_mb if args.limit_mb is not None else default_mb) * 1024 * 1024)
     if writer == "write_generic":

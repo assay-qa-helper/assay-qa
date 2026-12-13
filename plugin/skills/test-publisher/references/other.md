@@ -22,5 +22,5 @@ Read each tool's input schema in Claude Code before the first call. If this mach
 - Evidence: through the mapped `attach_evidence`, only when that operation is verified (setup confirmed its schema
   takes `path`, `file_path` or `filepath`): pass the path from the entry's `evidence` list, one call per file. Never
   read, encode or paste an evidence file. When `attach_evidence` is missing or unverified, the preview says
-  `statuses only: this server cannot upload files`.
+  `statuses only: this server cannot upload files`, and the results command gets `--no-evidence`.
 - Obsolete: only through a mapped `mark_obsolete`; otherwise leave the test and say so.
