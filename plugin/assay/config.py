@@ -252,6 +252,9 @@ def _write_secrets(data: dict) -> None:
     with os.fdopen(fd, "w", encoding="utf-8") as fh:
         fh.write(yaml.safe_dump(data, allow_unicode=True))
     os.chmod(path, 0o600)
+    from assay import mcp_secrets
+
+    mcp_secrets.write(data)  # Playwright MCP's copy of the credential fields follows every change
 
 
 def delete_secret(alias: str) -> None:

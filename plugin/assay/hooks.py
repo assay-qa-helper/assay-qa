@@ -330,8 +330,10 @@ STATE_LOAD = re.compile(
 
 
 def _protected(paths_mod) -> list[Path]:
+    from assay import mcp_secrets
+
     return [paths_mod.secrets_file().expanduser().resolve(), paths_mod.browser_state_dir().expanduser().resolve(),
-            paths_mod.agent_bindings_dir().expanduser().resolve()]
+            paths_mod.agent_bindings_dir().expanduser().resolve(), mcp_secrets.path().expanduser().resolve()]
 
 
 def _touches_protected(target: Path, home: Path, protected: list[Path]) -> bool:
@@ -356,7 +358,8 @@ def _qa_home_access(tool: str, ti: dict, profile: str = "") -> str | None:
             return "raw network captures hold secrets until `assay run network` redacts them; agents never read them."
         if "tm-operation" in command:
             return "the publish operation's state file is written only by `assay tm approve` from the main session."
-        if ("state/browser" in command or "secrets.yml" in command) and not STATE_LOAD.match(command):
+        if (("state/browser" in command or "secrets.yml" in command or "playwright-mcp-secrets" in command
+             or "PLAYWRIGHT_MCP_SECRETS_FILE" in command) and not STATE_LOAD.match(command)):
             return "secrets and saved browser sessions are never readable by agents; the browser driver loads them itself."
         if re.search(r"\bstate-load\b", command) and not STATE_LOAD.match(command):
             return "state-load takes only a saved browser session (a file under state/browser/)."
@@ -852,6 +855,13 @@ def session_start(env=None) -> str:
             launcher.refresh(launcher.plugin_root(env))
         except Exception:
             pass
+    try:  # Playwright MCP does not start when the file its env variable names is missing
+        from assay import mcp_secrets
+
+        if not mcp_secrets.path().exists():
+            mcp_secrets.write()
+    except Exception:
+        pass
     if plugin_config.bootstrap_needed():
         failure = plugin_config.last_failure()
         if failure and not plugin_config.setup_running():
@@ -978,12 +988,57 @@ def user_prompt_submit(payload: dict) -> str:
     return ""
 
 
+BROWSER_TOOL = re.compile(r"^mcp__.+__browser_[a-z_]+$")
+
+
+def _scrubbed(value: Any, known: list[str]) -> Any:
+    from assay import secrets
+
+    if isinstance(value, str):
+        return secrets.scrub(value, known)
+    if isinstance(value, list):
+        return [_scrubbed(v, known) for v in value]
+    if isinstance(value, dict):
+        return {k: _scrubbed(v, known) for k, v in value.items()}
+    return value
+
+
+def post_tool_use(payload: dict) -> dict | None:
+    """A browser MCP tool's output with every stored secret replaced, in any form Assay knows (raw, JSON-, HTML- and
+    URL-escaped, base64); None when there is nothing to replace. Playwright MCP redacts the raw value of what is in its
+    secrets file; this also covers escaped forms and a password the user typed by hand."""
+    if not BROWSER_TOOL.match(str(payload.get("tool_name") or "")):
+        return None
+    from assay import secrets
+
+    known = secrets.known_values()
+    response = payload.get("tool_response")
+    if not known or response is None:
+        return None
+    if isinstance(response, dict) and isinstance(response.get("content"), list):
+        response = response["content"]
+    new = _scrubbed(response, known)
+    if new == response:
+        return None
+    return {"hookSpecificOutput": {"hookEventName": "PostToolUse", "updatedMCPToolOutput": new}}
+
+
 def main(argv: list[str]) -> int:
     event = argv[0] if argv else ""
     try:
-        payload = json.load(sys.stdin) if event in ("pre-tool-use", "user-prompt-submit") else {}
+        payload = (json.load(sys.stdin)
+                   if event in ("pre-tool-use", "user-prompt-submit", "post-tool-use") else {})
     except (json.JSONDecodeError, ValueError):
         payload = {}
+    if event == "post-tool-use":
+        try:
+            out = post_tool_use(payload)
+        except Exception as exc:  # never fail the tool over it
+            sys.stderr.write(f"[assay redact] hook error: {exc}\n")
+            return 0
+        if out:
+            print(json.dumps(out))
+        return 0
     if event == "pre-tool-use":
         try:
             decision = pre_tool_use(payload, load_policy(), _default_backend, _rail_backend)

@@ -46,12 +46,21 @@ def test_setup_windows_finds_python_named_python(sandbox):
 
 def test_setup_windows_rejects_arm64_python(sandbox):
     """pgserver has no ARM64 wheel: an ARM64 Python 3.12 is not usable for Assay's venv."""
-    arm = FAKE_PY.replace('case "$1" in', 'case "$2" in *machine*) exit 1 ;; esac\ncase "$1" in')
+    arm = FAKE_PY.replace('case "$1" in', 'case "$2" in *get_platform*) exit 1 ;; esac\ncase "$1" in')
     _exe(sandbox["fakebin"] / "python", arm)
     _exe(sandbox["fakebin"] / "python3", arm)  # shadows a system python3 (and keeps the test off the network)
     out = _setup(sandbox)
     assert f"-m venv {sandbox['home']}/venv" not in sandbox["log"].read_text() and out.returncode != 0
     assert "x64" in (sandbox["home"] / "state" / "setup.failed").read_text()
+
+
+def test_setup_windows_accepts_x64_python_emulated_on_arm(sandbox):
+    """Under x64 emulation platform.machine() names the hardware (ARM64): the check asks the interpreter's build."""
+    emulated = FAKE_PY.replace('case "$1" in', 'case "$2" in *machine*) exit 1 ;; esac\ncase "$1" in')
+    _exe(sandbox["fakebin"] / "python", emulated)
+    _exe(sandbox["fakebin"] / "python3", emulated)
+    _setup(sandbox)
+    assert f"-m venv {sandbox['home']}/venv" in sandbox["log"].read_text()
 
 
 @pytest.fixture

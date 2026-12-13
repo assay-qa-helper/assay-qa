@@ -22,16 +22,24 @@ The full list is in `driver-contract.md`.
 
 ## Open
 
-`browser_navigate` with `url`. If a login page appears and the test needs an account: this driver has
-no `secret fill`, so ask the user to log in in the MCP browser window, then save the role state (see
-**Saved sessions**). Never type a secret yourself and never print one. A credential that is not stored on
+`browser_navigate` with `url`. If a login page appears and the test needs an account, log in yourself:
+
+1. `assay secret name <alias> --field <field>` for each field (for example `password`, and `username` if it is
+   stored). It returns a `name` such as `ASSAY_SECRET_ACME_PASSWORD`, never the value.
+2. Type that **name** as the text, with `browser_type` or `browser_fill_form`. Playwright MCP types the stored
+   value instead, and every snapshot and result shows `<secret>NAME</secret>` where the value would be.
+3. With a `login_totp` credential, when the login asks for the authenticator code, run `assay secret code <alias>`
+   and type the `code` it returns (valid for `valid_for_seconds`; the authenticator key itself is never shown).
+
+If `assay secret name` returns a `note` (this session's Playwright MCP does not read Assay's secrets file), typing
+the name would type the name itself: stop and report it; the user runs `/assay:setup`. If the field still shows the
+literal name after you typed it, the MCP started before the secret was stored: report "Playwright MCP needs a
+reconnect (/mcp)". Never type a secret's value yourself and never print one. A credential that is not stored on
 this machine is a `missing_prerequisite` step (see the skill). API tools that need a stored secret
 (`assay secret env <alias> -- <command>`, registered credentials only) are for the main session only: a
 subagent is refused, so record the step as `blocked` and say in the observation that the main session
-has to make that call. With a `login_totp` credential the user can leave the code to you: when the login asks for the
-authenticator code, run `assay secret code <alias>` and type the `code` it returns (valid for
-`valid_for_seconds`; the authenticator secret itself is never shown). Once the user has logged in, a username can show in the snapshots you read; a
-password field's value does not. Do not copy a username into an actual result, reason or label by hand.
+has to make that call. A username can show in the snapshots you read; a stored password shows only as
+`<secret>NAME</secret>`. Do not copy a username into an actual result, reason or label by hand.
 
 ## Resize
 
@@ -105,11 +113,9 @@ Verified with `@playwright/mcp` 0.0.86: a session file can only be loaded when t
 (`--storage-state <path>` with `--isolated`); otherwise the server keeps one persistent browser
 profile, so a login survives between sessions.
 
-- **This driver cannot switch roles within one session: run one role per exploration.**
-- **Keep a role logged in:** before the exploration, ask the user to log in as that role in the MCP
-  browser window. The persistent profile keeps the login for later sessions.
-- **Another role:** finish the exploration, ask the user to log out and log in as the next role, and
-  start a new exploration for it.
+- **One browser profile, one role at a time:** log in as the role with its credential (see **Open**). The
+  persistent profile keeps the login for later sessions.
+- **Another role:** log out in the app, then log in with the other role's credential the same way.
 - **Path for the CLI driver or a server started with `--storage-state`:** `assay role state-path
   <role> --env <environment>`. Never read that file.
 - **Expired:** a redirect to the login page or a 401 means the login is gone. Stop and report

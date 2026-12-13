@@ -118,7 +118,14 @@ settings already saved (see step 0).
 5. **Browser driver.** Explain that Assay drives the browser through either the Playwright MCP
    plugin or the Playwright CLI, and that companies approve different tools. Ask which one their
    company allows. Set it for the project with `assay project set KEY browser_driver mcp|cli
-   --base-version N` (a personal override is `assay config set browser_driver mcp|cli`).
+   --base-version N` (a personal override is `assay config set browser_driver mcp|cli`). Both log in by
+   themselves with the stored credentials. With the MCP driver, `assay setup check` then gives a
+   `playwright_mcp` hint until Claude Code passes Assay's secrets file to Playwright MCP: show the user the
+   `env` entry it names, and with their consent add it to `~/.claude/settings.json` (merge it into an existing
+   `env` block; Read the file first and keep everything else), then ask them to start a new Claude Code
+   session. That file holds the stored credential fields (not tokens, not authenticator keys), mode 0600 like
+   `secrets.yml`; Assay rewrites it when a secret changes, and Playwright MCP reads it when it starts, so after
+   `assay secret set` the user reconnects it (`/mcp` → playwright → Reconnect).
 6. **Apps (optional).** By default a project tests one web app, `web`. If the product has more (a second web
    app such as a back office, or a desktop client), ask for each a short name and what it is, and add it:
    `assay app add <name> --kind web|desktop --description "<text>" --base-version N`. Desktop apps need a

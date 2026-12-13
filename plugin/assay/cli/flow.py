@@ -3,6 +3,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import sysconfig
 import uuid
 
 from assay import agent_bindings, config, dispatch, paths, route as routing, secrets, trackers
@@ -255,7 +256,8 @@ def check(args):
            "database": "ok", "project": cfg.get("active_project"), "tracker": "not_configured",
            "browser_driver": cfg.get("browser_driver"), "driver_available": False, "hints": []}
     hints = out["hints"]
-    if out["platform"] == "windows" and platform.machine().upper() in ("ARM64", "AARCH64") \
+    # the interpreter's own build, not platform.machine(): under x64 emulation that names the hardware (ARM64)
+    if out["platform"] == "windows" and sysconfig.get_platform().lower().endswith(("arm64", "aarch64")) \
             and _local_db(cfg):
         hints.append("Assay's Python is ARM64; the local database needs x64 Python 3.12 (run /assay:setup again, "
                      "or set database_url to another Postgres)")
@@ -362,4 +364,14 @@ def check(args):
             hints.append("mcp: install the Playwright plugin in Claude Code (/plugin install playwright)"
                          if out["browser_driver"] == "mcp" else
                          "cli: npm install -g @playwright/cli@latest, then playwright-cli install-browser")
+    if out["browser_driver"] == "mcp" or any(a["driver"] == "mcp" for a in out.get("apps") or []):
+        from assay import mcp_secrets
+
+        mcp_secrets.write()  # it must exist before Claude Code passes its path: Playwright MCP does not start without it
+        out["playwright_mcp_secrets"] = "ok" if mcp_secrets.configured() else "not_configured"
+        if out["playwright_mcp_secrets"] != "ok":
+            hints.append(f"playwright_mcp: so the MCP driver can log in by itself, add  \"env\": "
+                         f"{{\"{mcp_secrets.ENV}\": \"{mcp_secrets.path().as_posix()}\"}}  to ~/.claude/settings.json "
+                         "(merge it into an existing env block), then start a new Claude Code session; Assay keeps "
+                         "that file up to date from your stored credentials")
     return out

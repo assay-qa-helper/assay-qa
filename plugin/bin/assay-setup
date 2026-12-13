@@ -26,10 +26,11 @@ case "${ASSAY_UNAME:-$(uname -s 2>/dev/null)}" in
   *) WIN=""; VBIN="bin"; EXE=""; UVPY="" ;;
 esac
 
-# On Windows also x64: the local database (pgserver) has no ARM64 wheel.
+# On Windows also x64: the local database (pgserver) has no ARM64 wheel. The interpreter's own build (sysconfig), not
+# platform.machine(), which names the hardware (ARM64) when an x64 Python runs under emulation.
 ok() {
   if [ -n "$WIN" ]; then
-    "$1" -c 'import sys, platform; sys.exit(0 if (3, 11) <= sys.version_info[:2] <= (3, 12) and platform.machine().upper() in ("AMD64", "X86_64") else 1)' 2>/dev/null
+    "$1" -c 'import sys, sysconfig; sys.exit(0 if (3, 11) <= sys.version_info[:2] <= (3, 12) and sysconfig.get_platform() == "win-amd64" else 1)' 2>/dev/null
   else
     "$1" -c 'import sys; sys.exit(0 if (3, 11) <= sys.version_info[:2] <= (3, 12) else 1)' 2>/dev/null
   fi

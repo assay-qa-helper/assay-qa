@@ -25,7 +25,13 @@ def secret_set(args):
     if not value:
         raise Invalid("no secret value on stdin")
     secrets.provider().set(args.alias, value)
-    return {"alias": args.alias}
+    out = {"alias": args.alias}
+    from assay import mcp_secrets
+
+    if mcp_secrets.configured() and "." in args.alias and not args.alias.endswith(".totp"):
+        out["playwright_mcp"] = ("Playwright MCP reads its secrets only when it starts: reconnect it (/mcp → "
+                                 "playwright → Reconnect) or start a new session")
+    return out
 
 
 @command("secret", "list", help="List stored secret aliases (never values)")
@@ -85,6 +91,25 @@ def secret_fill(args):
     if not args.target:
         raise Invalid("give --target <ref> (a browser field) or --app <app> (the focused field of a native app)")
     return secret_inject.fill(args.alias, args.field, args.target, args.session, _registered_fields(args))
+
+
+@command("secret", "name", help="The name to type for a credential field with the Playwright MCP driver "
+         "(browser_type or browser_fill_form); the MCP types the value and never shows it",
+         args=[arg("alias"), arg("--field"), PROJECT_ARG])
+def secret_name(args):
+    from assay import mcp_secrets, secret_inject
+    field = secret_inject.pick_field(args.alias, args.field, _registered_fields(args))
+    if field == "totp":
+        raise Invalid("an authenticator key is never typed: type the code from `assay secret code "
+                      f"{args.alias}` instead")
+    if config.stored_secret(f"{args.alias}.{field}") is None:
+        raise Invalid(f"`{args.alias}.{field}` is not stored on this machine; ask the user to run "
+                      f"`! assay secret set {args.alias}.{field}`")
+    out = {"alias": args.alias, "field": field, "name": mcp_secrets.name_of(args.alias, field)}
+    if not mcp_secrets.configured():
+        out["note"] = ("Playwright MCP in this session does not read Assay's secrets file, so typing the name types "
+                       "the name itself; ask the user to run /assay:setup (browser driver step)")
+    return out
 
 
 @command("secret", "env", help="Run a command with a registered credential in its environment; output is scrubbed",

@@ -131,3 +131,12 @@ def test_setup_check_hints_cli_for_remote(run_cli, svc):
     assert "web on dev1 runs on vm" in hints and "Playwright CLI" in hints
     client = next(a for a in out["apps"] if a["name"] == "client")
     assert client["driver"] == "cdp" and "cannot drive" not in hints
+
+
+def test_add_set_remove_return_the_next_base_version(run_cli, svc):
+    v = svc.get_project("ACME").settings_version
+    out = run_cli("app", "add", "admin", "--kind", "web", "--base-version", v)
+    assert out["settings_version"] == v + 1
+    out = run_cli("app", "set", "admin", "--description", "back office", "--base-version", out["settings_version"])
+    assert out["settings_version"] == v + 2
+    assert run_cli("app", "remove", "admin", "--base-version", v + 2)["settings_version"] == v + 3

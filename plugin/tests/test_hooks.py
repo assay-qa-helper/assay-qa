@@ -1039,8 +1039,8 @@ def test_subagent_cannot_check_in_or_change_env_rules():
         assert decide(bash(cmd, **SUB)).allow, cmd
 
 
-def test_secret_code_only_for_browser_profiles():
-    code = "assay secret code editor"
+@pytest.mark.parametrize("code", ["assay secret code editor", "assay secret name editor --field password"])
+def test_secret_code_and_name_only_for_browser_profiles(code):
     assert decide(bash(code)).allow
     for i, (agent, atype, ok) in enumerate([
             ("test-executor", "assay:test-executor", True), ("explorer", "assay:explorer", True),
@@ -1199,3 +1199,18 @@ def test_powershell_tool_is_gated_like_bash():
         assert not decide(ps(cmd, **who)).allow, cmd
     assert decide(ps("assay browser open --session s --env dev1 --app client", **who)).allow
     assert decide(ps("assay gate approve ACME-12 analysis")).allow  # the user's own session
+
+
+def test_subagents_cannot_read_the_playwright_mcp_secrets_file():
+    from assay import mcp_secrets
+
+    f = mcp_secrets.write() and mcp_secrets.path()
+    _bound("a1", "test-executor")
+    who = {"agent_id": "a1", "agent_type": "assay:test-executor"}
+    assert decide({"tool_name": "Read", "tool_input": {"file_path": "/etc/hosts"}, **who}).allow
+    assert decide(bash("ls", **who)).allow
+    for tool, ti in (("Read", {"file_path": str(f)}), ("Grep", {"path": str(f)})):
+        assert not decide({"tool_name": tool, "tool_input": ti, **who}).allow, tool
+    for cmd in (f"cat {f}", "cat ~/.assay/playwright-mcp-secrets.env", "Get-Content $HOME/.assay/playwright-mcp-secrets.env",
+                "grep . $PLAYWRIGHT_MCP_SECRETS_FILE", "cat \"$PLAYWRIGHT_MCP_SECRETS_FILE\"", "printenv | cat; cat ${PLAYWRIGHT_MCP_SECRETS_FILE}"):
+        assert not decide(bash(cmd, **who)).allow, cmd

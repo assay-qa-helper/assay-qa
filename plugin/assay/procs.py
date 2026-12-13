@@ -70,7 +70,7 @@ def command_of(pid: int) -> str:
             out = _run(["powershell", "-NoProfile", "-Command",
                         f"(Get-CimInstance Win32_Process -Filter 'ProcessId={int(pid)}').CommandLine"])
         else:
-            out = _run(["ps", "-o", "command=", "-p", str(int(pid))], timeout=10)
+            out = _run(["ps", "-ww", "-o", "command=", "-p", str(int(pid))], timeout=10)  # -ww: never cut to 80 columns
     except (OSError, subprocess.SubprocessError, ValueError):
         return ""
     return out.strip()

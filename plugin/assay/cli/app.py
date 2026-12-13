@@ -12,10 +12,11 @@ def _row(settings: dict, name: str, entry: dict) -> dict:
             "default": name == apps.default_app(settings)}
 
 
-def _save(svc, key: str, base_version: int, found: dict) -> dict:
+def _save(svc, key: str, base_version: int, found: dict):
+    """The updated project: its settings, and settings_version for the next --base-version."""
     settings = copy.deepcopy(svc.get_project(key).settings or {})
     settings["apps"] = found
-    return svc.update_project_settings(key, base_version, settings).settings
+    return svc.update_project_settings(key, base_version, settings)
 
 
 @command("app", "list", help="Apps of the project (without any set: one app, web)", args=[PROJECT_ARG])
@@ -34,8 +35,8 @@ def add(args):
         raise Invalid(f"the project already has an app {args.name}")
     found[args.name] = apps.validate_app(args.name, {"kind": args.kind, "driver": args.driver,
                                                      "description": args.description})
-    settings = _save(svc, key, args.base_version, found)
-    return {"app": _row(settings, args.name, found[args.name])}
+    project = _save(svc, key, args.base_version, found)
+    return {"app": _row(project.settings, args.name, found[args.name]), "settings_version": project.settings_version}
 
 
 @command("app", "set", help="Change an app's driver or description",
@@ -52,8 +53,8 @@ def set_(args):
     if args.description is not None:
         entry["description"] = args.description
     found[args.name] = apps.validate_app(args.name, entry)
-    settings = _save(svc, key, args.base_version, found)
-    return {"app": _row(settings, args.name, found[args.name])}
+    project = _save(svc, key, args.base_version, found)
+    return {"app": _row(project.settings, args.name, found[args.name]), "settings_version": project.settings_version}
 
 
 @command("app", "remove", help="Remove an app (refused while test steps name it, and for the last app)",
@@ -73,5 +74,5 @@ def remove(args):
         more = f" and {len(using) - 5} more" if len(using) > 5 else ""
         raise Invalid(f"test steps still act on {args.name}: {', '.join(using[:5])}{more}", code="app_in_use")
     del found[args.name]
-    _save(svc, key, args.base_version, found)
-    return {"removed": args.name}
+    project = _save(svc, key, args.base_version, found)
+    return {"removed": args.name, "settings_version": project.settings_version}

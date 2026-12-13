@@ -9,7 +9,7 @@ What Assay works with today, how it connects, and what is coming.
 | AI agent | Claude Code | Assay is a Claude Code plugin: skills, helper agents, and hooks that enforce human approvals |
 | Trackers | Jira (Cloud, Server and Data Center), YouTrack | By API token, or through the tracker's MCP server (the Atlassian plugin for Jira, YouTrack's built-in MCP) — no token needed then |
 | Knowledge sources | Markdown, text, CSV, HTML and Word files; Confluence pages; YouTrack articles; a Markdown knowledge-base folder | "load docs from …", "import the article …", `assay kb import` |
-| Browser | Playwright MCP or Playwright CLI | Chosen at install — whichever your company approves |
+| Browser | Playwright MCP or Playwright CLI | Chosen at install — whichever your company approves; both log in with your stored credentials without showing them to the agent ([Playwright MCP setup](install.md#tokens-and-passwords)) |
 | Desktop apps | Electron and WebView2 apps through Playwright over CDP; native macOS apps through Peekaboo; native Windows apps through FlaUI-MCP (or WinPilot.Mcp) | Assay runs on the computer with the app's screen |
 | Where apps run | This computer, a Playwright server in a VM, a CDP browser, a Docker container | Your own setting (`assay machine`); the Playwright CLI driver |
 | Code and pull requests | GitHub | Reads pull requests and diffs; posts the review comment, the questions comment and the "Assay verdict" check |

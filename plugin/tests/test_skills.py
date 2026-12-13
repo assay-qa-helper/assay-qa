@@ -137,10 +137,11 @@ def test_driver_cli_uses_secret_fill():
     assert "assay secret fill" in text and "assay secret env" in text and "outerHTML" in text
 
 
-def test_driver_mcp_page_html_and_no_secret_fill():
+def test_driver_mcp_page_html_and_login_by_secret_name():
     text = (EXECUTOR / "references" / "driver-mcp.md").read_text(encoding="utf-8")
     assert "outerHTML" in text and "filename" in text
-    assert "no `secret fill`" in text and "ask the user to log in" in text
+    assert "assay secret name" in text and "<secret>NAME</secret>" in text and "assay secret code" in text
+    assert "ask the user to log in" not in text
 
 
 def test_no_skill_writes_or_reads_state_artifacts():
