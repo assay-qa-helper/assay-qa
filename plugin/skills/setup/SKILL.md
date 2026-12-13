@@ -263,8 +263,9 @@ hooks run in Git Bash. For the Playwright CLI driver install **Node.js** (then `
 If `assay setup check` says Assay's Python is ARM64, run `/assay:setup` again, or point Assay at another Postgres
 with `database_url`. Files under `~/.assay` are protected by the user profile's permissions there (Windows has no
 `chmod 600`). Claude Code runs `bin/assay` in Git Bash; for typing Assay commands yourself in PowerShell or cmd
-(for example `assay secret set`), Assay keeps `%USERPROFILE%\.local\bin\assay.cmd` at each start; `assay setup
-check` says when that folder still has to go on the user's Path.
+(for example `assay secret set`), Assay keeps `%USERPROFILE%\.local\bin\assay.cmd` at each start and puts that folder on the user's Path itself;
+when `assay setup check` has an `assay command:` hint (open a new window, or add the folder by hand when that
+failed), pass it on.
 
 ## Moving to a shared database
 

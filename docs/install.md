@@ -35,8 +35,8 @@ Assay uses that and needs no token. Change your answers with `/plugin configure 
 Tokens stay on your machine, in `~/.assay/secrets.yml` (mode 0600), and never enter the chat or the database.
 
 You store one yourself, in a terminal (not in the Claude Code chat): `assay secret set <alias>`, then paste the token
-and press Enter. On macOS and Linux, Assay keeps that command at `~/.local/bin/assay`, rewritten at each Claude Code
-start so it follows plugin updates; a file there that Assay did not write is left alone. If `~/.local/bin` is not on
+and press Enter. On macOS and Linux, Assay keeps that command at `~/.local/bin/assay`; after `/plugin update` it runs the
+new version at once, without a new Claude Code session; a file there that Assay did not write is left alone. If `~/.local/bin` is not on
 your `PATH`, `assay setup check` (and `/assay:setup`) gives you the line to add to `~/.zprofile` (zsh) or `~/.bashrc`
 (bash). Set `ASSAY_LAUNCHER_DIR` to put the command in another folder.
 
