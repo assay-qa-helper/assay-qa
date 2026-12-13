@@ -232,6 +232,13 @@ def check(args):
            "browser_driver": cfg.get("browser_driver"), "driver_available": False, "hints": []}
     hints = out["hints"]
     try:
+        from assay import launcher
+
+        if (command := launcher.hint()):
+            hints.append(command)
+    except Exception:  # never fail the check over the terminal command
+        pass
+    try:
         svc = backend()
     except QAError as exc:
         out["database"] = f"error: {exc.message}"

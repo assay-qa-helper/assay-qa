@@ -21,6 +21,7 @@ def qa_home(tmp_path, monkeypatch):
     """Every test runs against its own ASSAY_HOME."""
     home = tmp_path / "qa-home"
     monkeypatch.setenv("ASSAY_HOME", str(home))
+    monkeypatch.setenv("ASSAY_LAUNCHER_DIR", str(tmp_path / "launcher-bin"))  # never the real ~/.local/bin
     for k in list(__import__("os").environ):
         if k.startswith("ASSAY_SECRET_"):
             monkeypatch.delenv(k)
