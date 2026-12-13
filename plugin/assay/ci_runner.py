@@ -26,9 +26,9 @@ from pathlib import Path  # noqa: E402
 from urllib.parse import quote, unquote  # noqa: E402
 
 CLAUDE_CODE_VERSION = "2.1.341"
-HOST_LABELS = {"github": "GitHub", "azure": "Azure Repos"}
+HOST_LABELS = {"github": "GitHub", "azure": "Azure Repos", "gitlab": "GitLab"}
 # A pull request reference's separator per host, like code_hosts' format_pr_ref (the runner cannot import Assay).
-REF_SEP = {"github": "#", "azure": "!"}
+REF_SEP = {"github": "#", "azure": "!", "gitlab": "!"}
 DEFAULT_REF_SEP = "!"
 ALLOWED_TOOLS = "Bash,Read,Grep,Glob,Agent,Task,Skill,Write,Edit"
 DEFAULT_TIMEOUT_S = 1200

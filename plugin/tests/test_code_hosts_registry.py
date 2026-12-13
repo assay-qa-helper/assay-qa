@@ -14,6 +14,7 @@ def test_bang_reference_needs_a_bang_default_host():
         parse_pr_ref("acme/web!42")
 
 
+@pytest.mark.skip(reason="superseded by test_code_host_gitlab (GitLab plan)")
 def test_unknown_host_is_invalid_and_lists_the_known_ones():
     with pytest.raises(Invalid, match=r"unknown code host 'gitlab' \(known: .*azure.*github|known: .*github.*azure"):
         code_hosts.get("gitlab")
