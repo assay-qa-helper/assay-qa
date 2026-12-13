@@ -372,9 +372,10 @@ class GitLabKeys:
         repo = _gl_cli_repo(repo_flags[-1]) if repo_flags else ctx.default_repo
         return _gl_key(repo, number.group(1))
 
-    def walk_keys(self, tool_input: dict, ctx: KeyContext = KeyContext()) -> tuple[list[str], bool]:
+    def walk_keys(self, tool_input: dict, ctx: KeyContext = KeyContext(), text: bool = True) -> tuple[list[str], bool]:
         """The keys a tool input names (for tools no map describes) and whether it names an issue it cannot read: an
-        issue iid with a numeric or missing project is unreadable; one beside a group_id alone names no issue."""
+        issue iid with a numeric or missing project is unreadable; one beside a group_id alone names no issue.
+        text=False reads only the iid-style arguments with their project, not keys in free text."""
         keys: list[str] = []
         unreadable = False
         iid = next((tool_input[f] for f in _GL_IID_FIELDS if tool_input.get(f) is not None), None)
@@ -403,8 +404,9 @@ class GitLabKeys:
                 for v in value:
                     yield from strings(v)
 
-        for text in strings(tool_input):
-            keys.extend(m.key for m in self.find(text, ctx))
+        if text:
+            for value in strings(tool_input):
+                keys.extend(m.key for m in self.find(value, ctx))
         return list(dict.fromkeys(keys)), unreadable
 
 

@@ -924,13 +924,13 @@ def _key_context(tracker_type: str):
 
 def _format_walk(fmt, tool_input: dict, ctx, keys: list, text: bool = True, id_name=_id_like) -> bool:
     """The walk for keys over a whole input: the format's own walk_keys when it has one (its unreadable flag is
-    returned), else _walk_keys (never unreadable)."""
+    returned), else _walk_keys (never unreadable). text=False reads no keys from free text, in either walk."""
     walk = getattr(fmt, "walk_keys", None)
     if walk is None:
         _walk_keys(tool_input, fmt, keys, text=text, id_name=id_name)
         return False
     try:
-        found, unreadable = walk(tool_input, ctx)
+        found, unreadable = walk(tool_input, ctx, text=text)
     except Exception:  # noqa: BLE001  (a walk that fails cannot say which issue the call names)
         return True
     keys.extend(found)
@@ -1043,7 +1043,8 @@ def _entry_keys(entry: dict, bare: str, tool_input: dict, fmt, ctx=None) -> tupl
     item (a key, an unreadable value, or a group's work item), which makes a create or a scope tool a key write.
     Without key_args for the tool: the walk (the format's walk_keys when it has one), naming nothing. When the
     key_args entries find no value at all (an argument renamed in a server version the map was not verified for):
-    the format's walk_keys, or else the bare ids under work-item id-like argument names, not text."""
+    the format's walk_keys without text (its iid arguments with their project), or else the bare ids under
+    work-item id-like argument names; never keys in free text."""
     paths = (entry.get("key_args") or {}).get(bare)
     out: list[str] = []
     if paths is None:

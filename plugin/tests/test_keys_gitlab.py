@@ -143,6 +143,17 @@ def test_walk_keys_reads_strings_too():
     assert K.unreadable_hint == "pass project_id as the project path (group/project), not its numeric ID"
 
 
+def test_walk_keys_without_text_reads_only_iid_arguments():
+    body = {"body": "see acme/web#3", "url": "https://gitlab.com/acme/notes/-/issues/4"}
+    assert K.walk_keys(body, CTX, text=False) == ([], False)
+    assert K.walk_keys({"project_id": "Acme/Notes", "issue_iid": 5, **body}, CTX, text=False) == (["acme/notes#5"],
+                                                                                                  False)
+    assert K.walk_keys({"project_id": "90257082", "issue_iid": 5, **body}, CTX, text=False) == ([], True)
+    assert K.walk_keys({"issue_iid": 5}, KeyContext(), text=False) == ([], True)
+    assert K.walk_keys({"issue_iid": 5}, CTX, text=False) == (["acme/notes#5"], False)
+    assert K.walk_keys({"group_id": "acme", "work_item_iid": 2, **body}, CTX, text=False) == ([], False)
+
+
 def test_key_context_url_agrees_with_the_client():
     from assay.trackers.keys import _gitlab_root
     from assay.vendors.gitlab import instance_url

@@ -191,6 +191,18 @@ def test_scope_tool_with_a_key_is_a_write(gitlab):
     assert c("accept_merge_request", project_id="acme/notes", merge_request_iid=7)["kind"] == "scope"
 
 
+def test_mapped_tools_read_no_keys_from_free_text(gitlab):
+    """A mapped tool whose key arguments are empty never takes a key from free text: a mention is not a write."""
+    assert c("save_note", project_id="acme/notes", merge_request_iid=7, body="fixes acme/notes#12") == {
+        "kind": "scope", "keys": [], "server": "gitlab-mcp"}
+    assert c("save_work_item", project_id="acme/notes", title="Bug", description="see acme/notes#12") == {
+        "kind": "create", "keys": [], "server": "gitlab-mcp"}
+    # an unmapped tool (no key_args at all) still reads text
+    integrations.save_custom("trackers", "gitlab", "zgl", {"fetch_issue": "get_issue"}, read_tools=["get_issue"])
+    found = integrations.tracker_classify("mcp__zgl__post_comment", {"body": "see acme/notes#12"}, "gitlab")
+    assert found == {"kind": "write", "keys": ["acme/notes#12"], "server": "zgl"}
+
+
 def test_create_becomes_a_write_with_an_iid(gitlab):
     assert c("save_work_item", project_id="acme/notes", title="Bug", type_name="Issue") == {
         "kind": "create", "keys": [], "server": "gitlab-mcp"}
