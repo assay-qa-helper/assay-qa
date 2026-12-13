@@ -1,0 +1,130 @@
+import re
+
+from assay.trackers.keys import GitLabKeys, KeyContext
+
+K = GitLabKeys()
+CTX = KeyContext(default_repo="acme/notes", base_url="https://gitlab.com")
+
+
+def test_parse_forms_give_one_key():
+    for raw in ("Acme/Notes#5", "acme/notes#5", "#5", "5",
+                "https://gitlab.com/Acme/Notes/-/issues/5", "https://gitlab.com/acme/notes/-/work_items/5/"):
+        assert K.parse(raw, CTX) == "acme/notes#5"
+    assert K.parse("acme/sub/notes#05", CTX) == "acme/sub/notes#5"
+    assert K.parse("#5", KeyContext()) is None
+    assert K.parse("acme/notes!5", CTX) is None
+    assert K.parse("https://gitlab.com/acme/notes/-/merge_requests/5", CTX) is None
+
+
+def test_parse_refuses_what_is_not_a_key():
+    for raw in ("notes#5", "acme/notes#", "acme/notes#5x", "PROJ-12", "-acme/notes#5", "acme//notes#5", ""):
+        assert K.parse(raw, CTX) is None, raw
+    assert K.parse("#5", KeyContext(kind="pr", repo="acme/web", default_repo="acme/notes")) == "acme/web#5"
+
+
+def test_pr_text_expands_with_the_pr_repo():
+    ctx = KeyContext(kind="pr", repo="acme/web", default_repo="acme/notes")
+    assert [m.key for m in K.find("Closes #12 and acme/notes#3", ctx)] == ["acme/web#12", "acme/notes#3"]
+
+
+def test_gitlab_find_false_positives():
+    p = KeyContext(kind="prompt", default_repo="acme/notes", base_url="https://gitlab.com")
+    long = "Open the form, see the #12 heading and !12, then PROJ-T12 and a&#39;b, https://x.test/a/b#3 twice."
+    assert K.find(long, p) == []
+    assert [m.key for m in K.find("story #12", p)] == ["acme/notes#12"]
+    assert [m.key for m in K.find("check acme/notes#12 please, it is long enough to be prose", p)] == ["acme/notes#12"]
+    assert K.find("story #12", KeyContext(kind="prompt")) == []          # no default repo: no key
+
+
+def test_find_short_prompts_text_and_urls():
+    p = KeyContext(kind="prompt", default_repo="acme/notes", base_url="https://gitlab.com")
+    for prompt in ("#12", " 12 ", "analyse 12", "Groom #12", "review #12"):
+        assert [m.key for m in K.find(prompt, p)] == ["acme/notes#12"], prompt
+    assert K.find("#12", KeyContext(kind="text", default_repo="acme/notes")) == []
+    assert K.find("PR #12", KeyContext(kind="pr")) == []                  # no PR repo: dropped
+    url = "see https://gitlab.com/Acme/Notes/-/issues/7#note_1, and -acme/notes#3 or acme/notes#3x"
+    assert [m.key for m in K.find(url, p)] == ["acme/notes#7"]
+
+
+def test_at_start_and_display():
+    assert K.at_start("  Acme/Notes#5 fix it") == "acme/notes#5"
+    assert K.at_start("#5 fix it") is None and K.at_start("fix acme/notes#5") is None
+    assert K.display("acme/notes#5") == "acme/notes#5"
+
+
+def test_from_url_needs_the_tracker_host_and_handles_a_relative_root():
+    assert K.from_url("https://evil.test/acme/notes/-/issues/5", CTX) is None
+    sub = KeyContext(base_url="https://gl.corp/gitlab")
+    assert K.from_url("https://gl.corp/gitlab/acme/notes/-/issues/5", sub) == "acme/notes#5"
+    assert K.from_url("https://gitlab.com/acme/notes/issues/5", CTX) is None     # the pre-/-/ form is not read
+
+
+def test_from_url_edges():
+    assert K.from_url("https://GitLab.com/acme/notes/-/issues/5?x=1#note_2") == "acme/notes#5"   # no ctx: gitlab.com
+    assert K.from_url("http://gitlab.com/acme/notes/-/issues/5") == "acme/notes#5"
+    assert K.from_url("https://gitlab.com.evil.test/acme/notes/-/issues/5") is None
+    assert K.from_url("https://gl.corp/gitlabx/acme/notes/-/issues/5", KeyContext(base_url="https://gl.corp/gitlab")) is None
+    assert K.from_url("https://gitlab.com/notes/-/issues/5") is None                 # one segment: not a project
+    assert K.from_url("https://gitlab.com/acme/notes/-/issues/5/edit") is None
+    assert K.from_url("/acme/notes/-/issues/5") is None                               # a path alone has no host
+
+
+def test_foreign_url_is_narrow():
+    assert K.foreign_url("https://gitlab.com/acme/notes/-/merge_requests/7", CTX)
+    assert K.foreign_url("https://gitlab.com/groups/acme/-/epics/2", CTX) and K.foreign_url("https://gitlab.com/acme/notes", CTX)
+    assert not K.foreign_url("https://gitlab.com/acme/notes/issues/5", CTX)
+    assert not K.foreign_url("https://evil.test/acme/notes/-/merge_requests/7", CTX)
+    assert not K.foreign_url("https://gitlab.com/acme/notes/-/issues/5", CTX)
+    assert not K.foreign_url("https://gitlab.com/acme/notes/-/pipelines/5", CTX)
+
+
+def test_url_and_gitlab_quoting():
+    assert K.url("https://gitlab.com/", "acme/sub/notes#5") == "https://gitlab.com/acme/sub/notes/-/issues/5"
+    assert not re.search(r"[#!?]", K.url("https://gitlab.com", "a/b#c!d?e")[len("https://gitlab.com"):])
+    assert K.url(None, "acme/notes#5") == "https://gitlab.com/acme/notes/-/issues/5"
+
+
+def test_in_repo():
+    assert K.in_repo("acme/notes#5", "Acme/Notes") and K.in_repo("acme/sub/notes#5", "acme%2Fsub%2Fnotes")
+    assert not K.in_repo("acme/notes#5", "acme/web")
+
+
+def test_branch_and_commit_patterns():
+    assert K.branch_pattern("acme/notes#12").search("12-fix-login")
+    assert not K.branch_pattern("acme/notes#12").search("112-x") and not K.branch_pattern("acme/notes#12").search("feature/12")
+    assert K.commit_pattern("acme/notes#12", "github", "o/r").search("Fix Acme/Notes#12")
+    assert not K.commit_pattern("acme/notes#12", "gitlab", "acme/web").search("Fixes #12")
+    assert K.commit_pattern("acme/notes#12", "gitlab", "Acme/Notes").search("Fixes #12")
+    assert not K.commit_pattern("acme/notes#12", "gitlab", "acme/notes").search("Fixes #123")
+    assert K.commit_needle("acme/notes#12") == "#12"
+
+
+def test_cli_key():
+    assert K.cli_key("glab issue note 12 -R Acme/Notes -m hi", KeyContext()) == "acme/notes#12"
+    assert K.cli_key("glab issue close 12", CTX) == "acme/notes#12"
+    assert K.cli_key("glab issue close 12", KeyContext()) is None and K.cli_key("glab mr note 12 -m x", CTX) is None
+    assert K.cli_key("glab issue update 12 --repo=acme/web --label x", CTX) == "acme/web#12"
+    assert K.cli_key("glab issue view 12 --repo acme/web", CTX) == "acme/web#12"
+
+
+def test_walk_keys():
+    assert K.walk_keys({"project_id": "Acme/Notes", "issue_iid": 5}, KeyContext()) == (["acme/notes#5"], False)
+    assert K.walk_keys({"id": "90257082", "issue_iid": 5}, KeyContext()) == ([], True)
+    assert K.walk_keys({"issue_iid": 5}, CTX) == (["acme/notes#5"], False)
+    assert K.walk_keys({"group_id": "acme", "work_item_iid": 2}, KeyContext()) == ([], False)
+    assert K.walk_keys({"project_id": "acme/notes", "merge_request_iid": 7}, KeyContext()) == ([], False)
+
+
+def test_walk_keys_reads_strings_too():
+    assert K.walk_keys({"issue_iid": 5}, KeyContext()) == ([], True)                 # no project, no default
+    keys, unreadable = K.walk_keys({"body": "see acme/web#3", "url": "https://gitlab.com/acme/notes/-/issues/4"}, CTX)
+    assert (sorted(keys), unreadable) == (["acme/notes#4", "acme/web#3"], False)
+    assert K.unreadable_hint == "pass project_id as the project path (group/project), not its numeric ID"
+
+
+def test_key_context_url_agrees_with_the_client():
+    from assay.trackers.keys import _gitlab_root
+    from assay.vendors.gitlab import instance_url
+
+    for url in (None, "", "https://gitlab.com/", "https://gl.corp/gitlab/", " https://x.test "):
+        assert _gitlab_root(url) == instance_url(url)

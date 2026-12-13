@@ -250,7 +250,7 @@ def _rule_applies(rule: dict, names: list[str], tool: str, command: str, ttype: 
 
 def _cli_key(command: str, svc: Any) -> str | None:
     """The story key a vendor-CLI command names, read with the active tracker's key format."""
-    default_repo = None
+    default_repo = base_url = None
     try:
         from assay import config
         from assay.trackers import active
@@ -258,15 +258,16 @@ def _cli_key(command: str, svc: Any) -> str | None:
         project = config.load().get("active_project")
         known = active.entry(project) if project else None
         if known is not None:
-            default_repo = known.get("default_repo")
+            default_repo, base_url = known.get("default_repo"), known.get("base_url")
         elif project:
-            default_repo = ((svc.get_project(project).settings or {}).get("tracker") or {}).get("default_repo")
+            tracker = (svc.get_project(project).settings or {}).get("tracker") or {}
+            default_repo, base_url = tracker.get("default_repo"), tracker.get("base_url")
     except Exception:  # noqa: BLE001
-        default_repo = None
+        default_repo = base_url = None
     try:
         from assay.trackers.keys import KeyContext
 
-        return _active_format().cli_key(command, KeyContext(default_repo=default_repo))
+        return _active_format().cli_key(command, KeyContext(default_repo=default_repo, base_url=base_url))
     except Exception:  # noqa: BLE001
         found = _SHIM.find(command)
         return found[0].key if found else None

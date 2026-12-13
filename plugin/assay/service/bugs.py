@@ -11,24 +11,24 @@ from psycopg.types.json import Jsonb
 from assay.errors import Conflict, Invalid, NotFound
 from assay.models import Bug
 from assay.service.base import ServiceBase
-from assay.trackers import DEFAULT_KEYS, keys_for_settings
-from assay.trackers.keys import KeyFormat
+from assay.trackers import DEFAULT_KEYS, context_for_settings, keys_for_settings
+from assay.trackers.keys import KeyContext, KeyFormat
 
 _ASSAY_KEY = re.compile(r"[A-Z][A-Z0-9_]*-B\d+")
 
 
-def parse_bug_link(text: str, keys: KeyFormat = DEFAULT_KEYS) -> tuple[str, str]:
+def parse_bug_link(text: str, keys: KeyFormat = DEFAULT_KEYS, ctx: KeyContext = KeyContext()) -> tuple[str, str]:
     """A pasted bug link or key -> ("tracker", key) or ("assay", key). A tracker URL or bare key is read with the
-    project's key format (Jira: /browse/KEY, YouTrack: /issue/KEY[/title], a bare KEY-12); PROJECT-B3 is an Assay
-    bug."""
+    project's key format and key context (Jira: /browse/KEY, YouTrack: /issue/KEY[/title], a bare KEY-12; GitLab:
+    an issue URL on the tracker's host); PROJECT-B3 is an Assay bug."""
     s = text.strip() if isinstance(text, str) else ""
     if _ASSAY_KEY.fullmatch(s):
         return "assay", s
     try:
-        if (key := keys.parse(s)):
+        if (key := keys.parse(s, ctx)):
             return "tracker", key
-        if re.match(r"https?://", s):
-            if (key := keys.from_url(urlparse(s).path)):
+        if re.match(r"https?://", s):  # the whole URL (a host-checking format), then its path (as before)
+            if (key := keys.from_url(s, ctx) or keys.from_url(urlparse(s).path, ctx)):
                 return "tracker", key
     except Exception:  # a format that raises on pasted text reads it as unparsed
         pass
@@ -182,10 +182,11 @@ class BugsMixin(ServiceBase):
         parsed: dict[tuple[str, str], str] = {}
         with self.db.connect() as conn:
             run = self._run_row(conn, run_id)
-            keys = keys_for_settings(conn.execute("select settings from projects where id = %s",
-                                                  (run["project_id"],)).fetchone()["settings"])
+            settings = conn.execute("select settings from projects where id = %s",
+                                    (run["project_id"],)).fetchone()["settings"]
+            keys, ctx = keys_for_settings(settings), context_for_settings(settings)
             for text in inputs:  # all of them first: one bad input refuses the call
-                parsed.setdefault(parse_bug_link(text, keys), text)
+                parsed.setdefault(parse_bug_link(text, keys, ctx), text)
             if step is not None:
                 count = len(self._version_steps(conn, run))
                 if isinstance(step, bool) or not isinstance(step, int) or not 1 <= step <= count:

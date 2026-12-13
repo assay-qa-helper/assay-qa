@@ -1,5 +1,6 @@
 """Each project's tracker type and default repository, remembered in a small file so the hooks need no database to
-read keys. An entry is `{"type": ..., "default_repo": ...}`; older files hold the type alone, as a plain string."""
+read keys. An entry is `{"type": ..., "default_repo": ...}`, plus `"base_url"` when the tracker has one; older files
+hold the type alone, as a plain string."""
 from __future__ import annotations
 
 import json
@@ -25,20 +26,30 @@ def _text(value) -> str | None:
     return value if isinstance(value, str) and value else None
 
 
+def _new_entry(tracker_type, default_repo, base_url) -> dict:
+    """An entry; `base_url` is held only when set, so an entry without one reads (and is written) as before."""
+    entry = {"type": _text(tracker_type), "default_repo": _text(default_repo)}
+    if _text(base_url):
+        entry["base_url"] = _text(base_url)
+    return entry
+
+
 def _entry(value) -> dict | None:
+    """The entry as stored; read `base_url` with .get() (None for an entry without one, as older entries are)."""
     if isinstance(value, str):  # the older form: the tracker type alone
-        return {"type": _text(value), "default_repo": None}
+        return _new_entry(value, None, None)
     if isinstance(value, dict):
-        return {"type": _text(value.get("type")), "default_repo": _text(value.get("default_repo"))}
+        return _new_entry(value.get("type"), value.get("default_repo"), value.get("base_url"))
     return None
 
 
-def remember(project_key: str, tracker_type: str | None, default_repo: str | None = None) -> None:
-    """Record a project's tracker type (None: the project has no tracker) and default repository. Never raises: the
-    cache is only a convenience."""
+def remember(project_key: str, tracker_type: str | None, default_repo: str | None = None,
+             base_url: str | None = None) -> None:
+    """Record a project's tracker type (None: the project has no tracker), default repository and tracker URL. Never
+    raises: the cache is only a convenience."""
     try:
         data = _read()
-        entry = {"type": _text(tracker_type), "default_repo": _text(default_repo)}
+        entry = _new_entry(tracker_type, default_repo, base_url)
         if data.get(project_key) == entry:
             return
         data[project_key] = entry
@@ -56,7 +67,8 @@ def remember_settings(project_key: str, settings: dict | None) -> None:
     try:
         tracker = (settings or {}).get("tracker") or {}
         tracker = tracker if isinstance(tracker, dict) else {}
-        remember(project_key, _text(tracker.get("type")), _text(tracker.get("default_repo")))
+        remember(project_key, _text(tracker.get("type")), _text(tracker.get("default_repo")),
+                 _text(tracker.get("base_url")))
     except Exception:  # noqa: BLE001
         pass
 

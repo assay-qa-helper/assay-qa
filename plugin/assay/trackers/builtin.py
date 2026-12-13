@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from assay import integrations, trackers
 from assay.errors import Invalid
-from assay.trackers.keys import AzureKeys, JiraStyleKeys
+from assay.trackers.keys import AzureKeys, GitLabKeys, JiraStyleKeys
 
 
 def _youtrack(tracker: dict, token: str):
@@ -30,6 +30,14 @@ def _azure(tracker: dict, token: str):
     return AzureBoardsConnector(tracker["base_url"], token, tracker["project"], fields=tracker.get("fields"),
                                 bugs=tracker.get("bugs"), token_alias=tracker.get("token_alias") or "azure",
                                 bearer=bool(tracker.get("bearer")))
+
+
+def _gitlab(tracker: dict, token: str):
+    from assay.connectors.gitlab import GitLabIssuesConnector
+
+    return GitLabIssuesConnector(tracker.get("base_url"), token, default_repo=tracker.get("default_repo"),
+                                 repos=tracker.get("repos"), group=tracker.get("group"), bugs=tracker.get("bugs"),
+                                 token_alias=tracker.get("token_alias") or "gitlab")
 
 
 def _azure_mcp_unsupported(tracker: dict) -> str | None:
@@ -60,3 +68,6 @@ trackers.register(trackers.TrackerType(
     name="azure", label="Azure Boards", default_token_alias="azure", default_base_url=None, needs_email=False,
     mcp_hints=_hints("azure", ("azure-devops", "azure_devops", "azuredevops", "ado")), keys=AzureKeys(),
     make_connector=_azure, mcp_unsupported=_azure_mcp_unsupported))
+trackers.register(trackers.TrackerType(
+    name="gitlab", label="GitLab", default_token_alias="gitlab", default_base_url="https://gitlab.com",
+    needs_email=False, mcp_hints=_hints("gitlab", ("gitlab",)), keys=GitLabKeys(), make_connector=_gitlab))

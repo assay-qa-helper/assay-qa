@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import re
-from urllib.parse import quote
+from urllib.parse import quote, unquote, urlsplit
 from dataclasses import dataclass
 from typing import Literal, Protocol
 
@@ -19,6 +19,7 @@ class KeyContext:
     kind: Literal["prompt", "pr", "text"] = "text"
     repo: str | None = None
     default_repo: str | None = None
+    base_url: str | None = None  # the tracker's URL (tracker.base_url), for formats whose issue URLs name a host
 
 
 @dataclass(frozen=True)
@@ -29,12 +30,14 @@ class KeyMatch:
 
 
 class KeyFormat(Protocol):
+    example: str  # what a key looks like, for messages
+
     def find(self, text: str, ctx: KeyContext = KeyContext()) -> list[KeyMatch]: ...
     def at_start(self, text: str) -> str | None: ...
     def parse(self, raw: str, ctx: KeyContext = KeyContext()) -> str | None: ...
     def display(self, key: str) -> str: ...
     def url(self, base_url: str, key: str) -> str: ...
-    def from_url(self, url: str) -> str | None: ...
+    def from_url(self, url: str, ctx: KeyContext = KeyContext()) -> str | None: ...
     def branch_pattern(self, key: str) -> re.Pattern: ...
     def commit_needle(self, key: str) -> str: ...
     def commit_pattern(self, key: str, repo_host: str | None = None, repo: str | None = None) -> re.Pattern: ...
@@ -45,6 +48,7 @@ class JiraStyleKeys:
     """PROJ-123 keys, as Jira and YouTrack write them."""
 
     passthrough_unparsed = True  # what parse() cannot read is passed on as typed, as before key formats existed
+    example = "PROJ-123"
 
     def __init__(self, url_template: str):
         self.url_template = url_template
@@ -71,7 +75,7 @@ class JiraStyleKeys:
     def url(self, base_url: str, key: str) -> str:
         return base_url.rstrip("/") + self.url_template.format(key=quote(key, safe=""))
 
-    def from_url(self, url: str) -> str | None:
+    def from_url(self, url: str, ctx: KeyContext = KeyContext()) -> str | None:
         m = _ISSUE_PATH_RE.search(url)
         return m.group(1) if m else None
 
@@ -113,6 +117,8 @@ def _az_id(digits: str) -> str:
 class AzureKeys:
     """Azure Boards work items: numeric ids, written #4521 or AB#4521, stored as the digits (no leading zeros)."""
 
+    example = "#1234"
+
     def find(self, text: str, ctx: KeyContext = KeyContext()) -> list[KeyMatch]:
         out: list[KeyMatch] = []
         for m in _AZ_REF_RE.finditer(text):
@@ -148,7 +154,7 @@ class AzureKeys:
 
         return org_url(base_url) + "/_workitems/edit/" + quote(key, safe="")
 
-    def from_url(self, url: str) -> str | None:
+    def from_url(self, url: str, ctx: KeyContext = KeyContext()) -> str | None:
         m = _AZ_WORKITEM_RE.search(url)
         return _az_id(m.group(1)) if m else None
 
@@ -170,6 +176,214 @@ class AzureKeys:
     def cli_key(self, command: str, ctx: KeyContext = KeyContext()) -> str | None:
         m = _AZ_CLI_RE.search(command)
         return _az_id(m.group(1)) if m else None
+
+
+# GitLab: a project path (two or more segments) and an issue number; ASCII digits only, as for Azure.
+_GL_SEG = r"[A-Za-z0-9_][A-Za-z0-9_.-]*"
+_GL_PATH = rf"{_GL_SEG}(?:/{_GL_SEG})+"
+_GL_PATH_RE = re.compile(_GL_PATH)
+_GL_KEY_RE = re.compile(rf"({_GL_PATH})#([0-9]{{1,9}})")
+_GL_FIND_RE = re.compile(rf"(?<![\w./-])({_GL_PATH})#([0-9]{{1,9}})(?!\w)")
+_GL_AT_START_RE = re.compile(rf"({_GL_PATH})#([0-9]{{1,9}})(?!\w)")
+_GL_SHORT_RE = re.compile(r"(?<![\w#&/])#([0-9]{1,9})(?!\w)")
+_GL_BARE_RE = re.compile(r"#?([0-9]{1,9})")
+_GL_PROMPT_RE = re.compile(r"(?:(?:story|issue|bug|item|analy[sz]e|groom|test|review)\s+)?#?([0-9]{1,9})", re.I)
+_GL_ISSUE_PATH_RE = re.compile(rf"/({_GL_PATH})/-/(?:issues|work_items)/([0-9]{{1,9}})/?")
+_GL_FOREIGN_PATH_RE = re.compile(rf"/{_GL_PATH}/-/(?:merge_requests|epics)/[0-9]+/?")
+_GL_CLI_RE = re.compile(r"\bglab\s+issue\s+(?:note|update|close|reopen|delete|view)\b([^|;&\n]*)")
+_GL_CLI_REPO_RE = re.compile(r"(?:^|\s)(?:-R|--repo)(?:=|\s+)[\"']?([^\s\"']*)[\"']?")
+_GL_IID_FIELDS = ("iid", "issue_iid", "work_item_iid", "noteable_iid")
+_GL_PROJECT_FIELDS = ("project_id", "id", "project", "project_path")
+_NEVER = re.compile(r"(?!)")
+
+
+def _gitlab_root(url: str | None) -> str:
+    """`assay.vendors.gitlab.instance_url`, kept here because the hook reads URLs without httpx (a test pins that
+    the two agree)."""
+    url = (url or "").strip()
+    return url.rstrip("/") if url else "https://gitlab.com"
+
+
+def _gl_key(path: str | None, number: str) -> str | None:
+    """`group/project#n` with the path lower-cased and n as an integer; None when the path is not a project path."""
+    if not path or not _GL_PATH_RE.fullmatch(path):
+        return None
+    return path.lower() + "#" + str(int(number))
+
+
+def _gl_rest(url: str, ctx: KeyContext) -> str | None:
+    """The URL's path after the tracker's root (host compared case-insensitively, scheme ignored), or None when the
+    URL is not on the tracker's instance."""
+    try:
+        got, root = urlsplit(url.strip()), urlsplit(_gitlab_root(ctx.base_url))
+    except ValueError:
+        return None
+    if got.scheme.lower() not in ("http", "https") or not got.netloc or got.netloc.lower() != root.netloc.lower():
+        return None
+    prefix = root.path.rstrip("/")
+    if not got.path.startswith(prefix + "/"):
+        return None
+    return got.path[len(prefix):]
+
+
+class GitLabKeys:
+    """GitLab issues: `group/sub/project#n`, stored with the project path lower-cased and n without leading zeros. A
+    short `#n` is read only where the project is known (a PR's repository, or tracker.default_repo)."""
+
+    example = "group/project#123"
+    path_keys = True  # a key holds the project path, so its URL does too
+    unreadable_hint = "pass project_id as the project path (group/project), not its numeric ID"
+
+    @staticmethod
+    def _short_repo(ctx: KeyContext) -> str | None:
+        return ctx.repo if ctx.kind == "pr" else ctx.default_repo
+
+    def find(self, text: str, ctx: KeyContext = KeyContext()) -> list[KeyMatch]:
+        urls = [(m.start(), m.end(), m.group()) for m in _URL_RE.finditer(text)]
+
+        def in_url(i: int) -> bool:
+            return any(s <= i < e for s, e, _ in urls)
+
+        out: list[KeyMatch] = []
+        for m in _GL_FIND_RE.finditer(text):
+            key = _gl_key(m.group(1), m.group(2))
+            if key and not in_url(m.start()):
+                out.append(KeyMatch(m.start(), m.group(), key))
+        for start, _, raw in urls:
+            key = self.from_url(raw.rstrip(".,;:"), ctx)
+            if key:
+                out.append(KeyMatch(start, raw, key))
+        if ctx.kind == "pr":
+            for m in _GL_SHORT_RE.finditer(text):
+                key = _gl_key(ctx.repo, m.group(1))
+                if key and not in_url(m.start()):
+                    out.append(KeyMatch(m.start(), m.group(), key))
+        elif ctx.kind == "prompt":
+            stripped = text.strip()
+            bare = _GL_PROMPT_RE.fullmatch(stripped)
+            key = _gl_key(ctx.default_repo, bare.group(1)) if bare else None
+            if key:
+                offset = len(text) - len(text.lstrip())
+                out.append(KeyMatch(offset + bare.start(1), bare.group(1), key))
+        assay = [a.span() for a in ASSAY_KEY_RE.finditer(text)]
+        out = [k for k in out if not any(s <= k.start < e for s, e in assay)]
+        return sorted(out, key=lambda k: k.start)
+
+    def at_start(self, text: str) -> str | None:
+        m = _GL_AT_START_RE.match(text.strip())
+        return _gl_key(m.group(1), m.group(2)) if m else None
+
+    def parse(self, raw: str, ctx: KeyContext = KeyContext()) -> str | None:
+        s = raw.strip()
+        if re.match(r"https?://", s, re.I):
+            return self.from_url(s, ctx)
+        m = _GL_KEY_RE.fullmatch(s)
+        if m:
+            return _gl_key(m.group(1), m.group(2))
+        m = _GL_BARE_RE.fullmatch(s)
+        return _gl_key(self._short_repo(ctx), m.group(1)) if m else None
+
+    def display(self, key: str) -> str:
+        return key
+
+    def url(self, base_url: str | None, key: str) -> str:
+        from assay.vendors.gitlab import instance_url  # local: the hook imports this module without httpx
+
+        path, _, n = key.rpartition("#")
+        return (instance_url(base_url) + "/" + "/".join(quote(p, safe="") for p in path.split("/"))
+                + "/-/issues/" + quote(n, safe=""))
+
+    def from_url(self, url: str, ctx: KeyContext = KeyContext()) -> str | None:
+        """An issue or work item URL on the tracker's instance -> its key; anything else (another host, a merge
+        request, the pre-`/-/` form) -> None."""
+        rest = _gl_rest(url, ctx)
+        m = _GL_ISSUE_PATH_RE.fullmatch(rest) if rest else None
+        return _gl_key(m.group(1), m.group(2)) if m else None
+
+    def foreign_url(self, url: str, ctx: KeyContext = KeyContext()) -> bool:
+        """True only for a URL on the tracker's instance that names something other than an issue: a merge request,
+        an epic, or a project or group page."""
+        rest = _gl_rest(url, ctx)
+        if not rest:
+            return False
+        if _GL_FOREIGN_PATH_RE.fullmatch(rest):
+            return True
+        segments = [s for s in rest.split("/") if s]
+        return bool(segments) and not {"-", "issues", "work_items"} & set(segments)
+
+    def in_repo(self, key: str, remote: str) -> bool:
+        return unquote(remote or "").lower() == key.rpartition("#")[0]
+
+    def branch_pattern(self, key: str) -> re.Pattern:
+        """GitLab's "create branch from issue" names: `12-fix-login` (not `112-x`, not `feature/12`)."""
+        return re.compile(rf"^{re.escape(key.rpartition('#')[2])}-")
+
+    def commit_needle(self, key: str) -> str:
+        return "#" + key.rpartition("#")[2]
+
+    def commit_pattern(self, key: str, repo_host: str | None = None, repo: str | None = None) -> re.Pattern:
+        """`group/project#n` in any case, never #n0; a plain #n only in a commit of that project's own repository on
+        GitLab (elsewhere #n is another project's issue). A text that is not a GitLab key matches nothing."""
+        path, sep, n = key.rpartition("#")
+        if not sep or not _GL_PATH_RE.fullmatch(path) or not re.fullmatch(r"[0-9]+", n):
+            return _NEVER
+        full = rf"(?<![\w./-]){re.escape(path)}#{n}(?![0-9])"
+        if repo_host == "gitlab" and repo and self.in_repo(key, repo):
+            return re.compile(rf"{full}|(?<![\w&/])#{n}(?![0-9])", re.I)
+        return re.compile(full, re.I)
+
+    def cli_key(self, command: str, ctx: KeyContext = KeyContext()) -> str | None:
+        """`glab issue note|update|close|reopen|delete|view <n>`, in the project of `-R`/`--repo` or else
+        tracker.default_repo; an issue URL in place of <n> is read as a URL."""
+        m = _GL_CLI_RE.search(command)
+        if not m:
+            return None
+        args = m.group(1)
+        repo_flag = _GL_CLI_REPO_RE.search(args)
+        rest = _GL_CLI_REPO_RE.sub(" ", args).split()
+        if not rest:
+            return None
+        if re.match(r"https?://", rest[0], re.I):
+            return self.from_url(rest[0], ctx)
+        number = _GL_BARE_RE.fullmatch(rest[0])
+        if not number:
+            return None
+        return _gl_key(repo_flag.group(1) if repo_flag else ctx.default_repo, number.group(1))
+
+    def walk_keys(self, tool_input: dict, ctx: KeyContext = KeyContext()) -> tuple[list[str], bool]:
+        """The keys a tool input names (for tools no map describes) and whether it names an issue it cannot read: an
+        issue iid with a numeric or missing project is unreadable; one beside a group_id alone names no issue."""
+        keys: list[str] = []
+        unreadable = False
+        iid = next((tool_input[f] for f in _GL_IID_FIELDS if tool_input.get(f) is not None), None)
+        if iid is not None:
+            number = str(iid) if isinstance(iid, (int, str)) and not isinstance(iid, bool) else ""
+            project = next((tool_input[f] for f in _GL_PROJECT_FIELDS if tool_input.get(f) not in (None, "")), None)
+            if not re.fullmatch(r"[0-9]{1,9}", number):
+                unreadable = True
+            elif project is None and tool_input.get("group_id") not in (None, ""):
+                pass  # a group's work item: not a project issue
+            else:
+                path = project if project is not None else ctx.default_repo
+                key = _gl_key(path, number) if isinstance(path, str) else None
+                if key:
+                    keys.append(key)
+                else:
+                    unreadable = True
+
+        def strings(value):
+            if isinstance(value, str):
+                yield value
+            elif isinstance(value, dict):
+                for v in value.values():
+                    yield from strings(v)
+            elif isinstance(value, (list, tuple)):
+                for v in value:
+                    yield from strings(v)
+
+        for text in strings(tool_input):
+            keys.extend(m.key for m in self.find(text, ctx))
+        return list(dict.fromkeys(keys)), unreadable
 
 
 def slug(key: str) -> str:

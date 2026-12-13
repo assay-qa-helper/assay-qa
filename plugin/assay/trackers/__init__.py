@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from typing import Callable
 
 from assay.errors import Invalid
-from assay.trackers.keys import JiraStyleKeys, KeyFormat
+from assay.trackers.keys import JiraStyleKeys, KeyContext, KeyFormat
 
 
 @dataclass(frozen=True)
@@ -62,6 +62,15 @@ def for_settings(settings: dict | None) -> TrackerType | None:
 def keys_for_settings(settings: dict | None) -> KeyFormat:
     t = for_settings(settings)
     return t.keys if t else DEFAULT_KEYS
+
+
+def context_for_settings(settings: dict | None, kind: str = "text", repo: str | None = None) -> KeyContext:
+    """How keys are read for a project's settings: `kind` and `repo` from the caller, the default repository and the
+    tracker URL from the tracker settings."""
+    tracker = (settings or {}).get("tracker") or {}
+    tracker = tracker if isinstance(tracker, dict) else {}
+    return KeyContext(kind=kind, repo=repo, default_repo=tracker.get("default_repo") or None,
+                      base_url=tracker.get("base_url") or None)
 
 
 from assay.trackers import builtin  # noqa: E402,F401  (registers the built-in trackers)
