@@ -7,7 +7,7 @@ What Assay works with today, how it connects, and what is coming.
 | Area | Works with | How |
 |---|---|---|
 | AI agent | Claude Code | Assay is a Claude Code plugin: skills, helper agents, and hooks that enforce human approvals |
-| Trackers | Jira (Cloud, Server and Data Center), YouTrack | By API token, or through the tracker's MCP server (the Atlassian plugin for Jira, YouTrack's built-in MCP) — no token needed then |
+| Trackers | Jira (Cloud, Server and Data Center), YouTrack, GitLab issues | By API token (for GitLab a personal access token with `api`), or through the tracker's MCP server (the Atlassian plugin for Jira, YouTrack's built-in MCP, GitLab's own MCP server at `/api/v4/mcp`) — no token needed then. GitLab's MCP server signs in with OAuth through `/mcp` and rejects legacy personal access tokens; MCP access must be allowed on the top-level group (GitLab.com) or the instance (self-managed). Issue keys are `group/project#12`, or `#12` with `tracker.default_repo` |
 | Knowledge sources | Markdown, text, CSV, HTML and Word files; Confluence pages; YouTrack articles; a Markdown knowledge-base folder | "load docs from …", "import the article …", `assay kb import` |
 | Browser | Playwright MCP or Playwright CLI | Chosen at install — whichever your company approves; both log in with your stored credentials without showing them to the agent ([Playwright MCP setup](install.md#tokens-and-passwords)) |
 | Desktop apps | Electron and WebView2 apps through Playwright over CDP; native macOS apps through Peekaboo; native Windows apps through FlaUI-MCP (or WinPilot.Mcp) | Assay runs on the computer with the app's screen |
@@ -49,7 +49,7 @@ for how publishing works.
 
 ## Coming next
 
-- More trackers and code hosts, such as Azure DevOps, GitLab and Bitbucket
+- More trackers and code hosts, such as Azure DevOps and Bitbucket
 - Insight from your automated test results
 - More AI agents and CI systems
 - Test-management servers confirmed beyond Xray Cloud's, and more tools

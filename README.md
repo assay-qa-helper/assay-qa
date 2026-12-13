@@ -77,6 +77,21 @@ Choose tracker `azure` at install. Two ways in:
 
 Repositories on Azure Repos go in `code.repos` with `host: azure` and `remote` set to `project/repo`.
 
+## GitLab
+
+Choose tracker `gitlab` at install. Two ways in:
+
+- **API:** the tracker URL is the instance URL (`https://gitlab.com`, or your self-managed host), the default project
+  is `tracker.default_repo` (`group/project`), and the token is a personal access token with the `api` scope (or
+  `read_api` for read-only use), stored with `assay secret set gitlab`.
+- **MCP:** GitLab's own MCP server: `claude mcp add -s user --transport http GitLab https://<host>/api/v4/mcp`, then
+  sign in with OAuth through `/mcp`. The server rejects legacy personal access tokens. MCP access must be allowed on
+  the top-level group (GitLab.com) or on the instance (self-managed). `/assay:setup` checks its tools against the
+  verified map.
+
+Issue keys are written `group/project#12`, or `#12` when `tracker.default_repo` is set. Merge requests are
+`group/project!7`. Repositories on GitLab go in `code.repos` with `host: gitlab` and `remote` set to `group/project`.
+
 ## Azure Pipelines PR check
 
 On Azure Repos, copy [`ci-templates/azure-pipelines/assay-pr-check.yml`](ci-templates/azure-pipelines/assay-pr-check.yml)

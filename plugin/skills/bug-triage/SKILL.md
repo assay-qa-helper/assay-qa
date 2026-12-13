@@ -148,7 +148,8 @@ criterion text instead.
   user exactly which steps to finish by hand in the tracker, and **never run `bug create` for it again**.
 - **Y**, tracker access `mcp`, in the main session: the create tool the integration map names
   (`assay integrations detect --category trackers` → `create_issue`; YouTrack `create_issue`, Jira
-  `createJiraIssue`, Azure `wit_work_item_write` with `action: create`) with exactly the approved fields
+  `createJiraIssue`, Azure `wit_work_item_write` with `action: create`, GitLab `save_work_item` with
+  `type_name: Issue` and `project_id` as the project path, `group/project`) with exactly the approved fields
   and text, then its link tool. Evidence: attach files only through a tool that takes a file path;
   otherwise write "evidence kept in Assay" with the run key in the description (Azure's attachment tool
   takes base64 content, not a path, so Azure bugs say this). Then
