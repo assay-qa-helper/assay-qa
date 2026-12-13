@@ -331,8 +331,12 @@ class GitLabKeys:
         segments = [s.lower() for s in rest.split("/") if s]
         return bool(segments) and not {"-", "issues", "work_items"} & set(segments)
 
+    def key_project(self, key: str) -> str:
+        """The project path of a key: `group/sub/project` of `group/sub/project#5`."""
+        return key.rpartition("#")[0]
+
     def in_repo(self, key: str, remote: str) -> bool:
-        return unquote(remote or "").lower() == key.rpartition("#")[0]
+        return unquote(remote or "").lower() == self.key_project(key)
 
     def branch_pattern(self, key: str) -> re.Pattern:
         """GitLab's "create branch from issue" names: `12-fix-login` (not `112-x`, not `feature/12`)."""

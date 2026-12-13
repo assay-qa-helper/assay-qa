@@ -236,7 +236,8 @@ test_management:
 #     - a key path: `name`, `name[]` (a list), `name[].field`, `name~` (space- or comma-separated ids); each value is
 #       read with the tracker's key format;
 #     - {project: <arg>, iid: <arg or arg[]>, group: <arg>} (group optional): a project argument plus an issue number
-#       (GitLab): the key is `<project>#<iid>`; an iid without a project is in the default repository; an iid with a
+#       (GitLab): the key is `<project>#<iid>`; an iid without a project is in the project of the tool's {url} key
+#       (unreadable when a url value gave no key), or in the default repository when no url is given; an iid with a
 #       group and no project is a group's work item (named, no key); a numeric project ID is unreadable;
 #     - {url: <arg>}: an issue URL is its key; a URL that names something else on the tracker (a merge request, an
 #       epic, a project or group page) names nothing; any other value is unreadable.
@@ -371,7 +372,8 @@ trackers:
                      get_pipeline_jobs]
         key_args:
           save_note: [{url: url}, {project: project_id, iid: work_item_iid, group: group_id}]
-          save_work_item: [{url: url}, {project: project_id, iid: work_item_iid, group: group_id}]
+          # parent_id is a global work item ID, never a group/project#n key: a call that sets it is unreadable
+          save_work_item: [{url: url}, {project: project_id, iid: work_item_iid, group: group_id}, parent_id]
           link_work_items: [{url: url}, {project: project_id, iid: work_item_iid, group: group_id},
                             {project: project_id, iid: "work_items_ids[]", group: group_id}]
         create_tools: {save_work_item: [], create_issue: []}   # create_issue (superseded): id is the project

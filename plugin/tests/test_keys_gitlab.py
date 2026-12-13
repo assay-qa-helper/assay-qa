@@ -154,6 +154,11 @@ def test_walk_keys_without_text_reads_only_iid_arguments():
     assert K.walk_keys({"group_id": "acme", "work_item_iid": 2, **body}, CTX, text=False) == ([], False)
 
 
+def test_key_project():
+    assert K.key_project("group/sub/project#5") == "group/sub/project"
+    assert K.key_project(K.parse("Acme/Notes#7")) == "acme/notes"
+
+
 def test_key_context_url_agrees_with_the_client():
     from assay.trackers.keys import _gitlab_root
     from assay.vendors.gitlab import instance_url

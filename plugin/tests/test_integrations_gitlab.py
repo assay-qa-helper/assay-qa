@@ -60,7 +60,7 @@ def test_gitlab_entry_matches_the_frozen_fixture():
     assert s["read_actions"] == {}
     assert s["key_args"] == {
         "save_note": [{"url": "url"}, PROJECT_IID],
-        "save_work_item": [{"url": "url"}, PROJECT_IID],
+        "save_work_item": [{"url": "url"}, PROJECT_IID, "parent_id"],
         "link_work_items": [{"url": "url"}, PROJECT_IID,
                             {"project": "project_id", "iid": "work_items_ids[]", "group": "group_id"}],
     }
@@ -134,9 +134,10 @@ def test_numeric_project_is_unreadable_with_the_hint(gitlab):
     for project in ("90257082", 90257082):
         assert c("save_note", project_id=project, work_item_iid=5, body="x") == {
             "kind": "write", "keys": [], "server": "gitlab-mcp", "unreadable": True, "hint": HINT}, project
+    # an iid that is not a number is unreadable, and the project hint does not apply
     for iid in (True, 5.5, "five", {"x": 1}):
-        found = c("save_note", project_id="acme/notes", work_item_iid=iid)
-        assert found["kind"] == "write" and found.get("unreadable") is True, iid
+        assert c("save_note", project_id="acme/notes", work_item_iid=iid) == {
+            "kind": "write", "keys": [], "server": "gitlab-mcp", "unreadable": True}, iid
 
 
 def test_group_level_item_is_a_keyless_write(gitlab):
@@ -177,8 +178,8 @@ def test_url_argument_forms(gitlab):
 def test_url_argument_unknown_shape_is_unreadable(gitlab):
     for url in ("https://other.example/acme/notes/-/issues/5", "https://gitlab.com/acme/notes/issues/5",
                 "not a url", 5.5):
-        assert c("save_note", url=url, body="x") == {
-            "kind": "write", "keys": [], "server": "gitlab-mcp", "unreadable": True, "hint": HINT}, url
+        assert c("save_note", url=url, body="x") == {  # no project hint: the URL is the fault
+            "kind": "write", "keys": [], "server": "gitlab-mcp", "unreadable": True}, url
 
 
 def test_scope_tool_with_a_key_is_a_write(gitlab):
@@ -218,7 +219,34 @@ def test_link_targets_are_keys_and_global_ids_unreadable(gitlab):
     assert found == {"kind": "write", "keys": ["acme/notes#5", "acme/notes#7", "acme/notes#8"],
                      "server": "gitlab-mcp"}
     found = c("link_work_items", project_id="acme/notes", work_item_iid=5, work_items_ids=["gid://gitlab/WorkItem/9"])
-    assert found["keys"] == ["acme/notes#5"] and found["unreadable"] is True and found["hint"] == HINT
+    assert found["keys"] == ["acme/notes#5"] and found["unreadable"] is True and "hint" not in found
+
+
+def test_parent_work_item_is_an_unreadable_write(gitlab):
+    """Setting a parent changes the parent work item; parent_id is a global ID, never a group/project#n key."""
+    for parent in (9, "gid://gitlab/WorkItem/9"):
+        assert c("save_work_item", project_id="acme/notes", title="t", parent_id=parent) == {
+            "kind": "write", "keys": [], "server": "gitlab-mcp", "unreadable": True}, parent
+        assert c("save_work_item", project_id="acme/notes", work_item_iid=5, parent_id=parent) == {
+            "kind": "write", "keys": ["acme/notes#5"], "server": "gitlab-mcp", "unreadable": True}, parent
+
+
+def test_project_less_iids_follow_the_url_project(gitlab):
+    # the work items GitLab resolves in the URL's project, never in the default repository
+    assert c("link_work_items", url="https://gitlab.com/other/proj/-/work_items/5", work_items_ids=[7]) == {
+        "kind": "write", "keys": ["other/proj#5", "other/proj#7"], "server": "gitlab-mcp"}
+    # a url value that gives no key leaves a project-less iid unreadable
+    for url in ("https://gitlab.com/other/proj", "https://gitlab.com/other/proj/-/merge_requests/3", "junk"):
+        found = c("save_work_item", url=url, work_item_iid=5)
+        assert found["kind"] == "write" and found["unreadable"] is True and found["keys"] == [], url
+        assert "hint" not in found, url
+    # a project given beside the url wins for its own iid
+    assert c("link_work_items", url="https://gitlab.com/other/proj/-/work_items/5", project_id="acme/notes",
+             work_items_ids=[7])["keys"] == ["other/proj#5", "acme/notes#7"]
+    # unchanged: the URL alone, and an iid alone (no url) in the default repository
+    assert c("save_note", url="https://gitlab.com/acme/notes/-/issues/5") == {
+        "kind": "write", "keys": ["acme/notes#5"], "server": "gitlab-mcp"}
+    assert c("save_note", work_item_iid=5) == {"kind": "write", "keys": ["acme/notes#5"], "server": "gitlab-mcp"}
 
 
 def test_reads_are_reads(gitlab):
@@ -229,11 +257,11 @@ def test_reads_are_reads(gitlab):
 
 def test_unmapped_tool_uses_walk_keys(gitlab):
     """A tool no map names (a custom zereight server's) is a write with the format's walk: a numeric project is
-    unreadable, a project path is a key."""
+    unreadable (no hint: the hint is for a composite entry's project only), a project path is a key."""
     integrations.save_custom("trackers", "gitlab", "zgl", {"fetch_issue": "get_issue"}, read_tools=["get_issue"])
     cls = integrations.tracker_classify
     assert cls("mcp__zgl__create_issue_note", {"project_id": "90257082", "issue_iid": 5}, "gitlab") == {
-        "kind": "write", "keys": [], "server": "zgl", "unreadable": True, "hint": HINT}
+        "kind": "write", "keys": [], "server": "zgl", "unreadable": True}
     assert cls("mcp__zgl__create_issue_note", {"project_id": "acme/notes", "issue_iid": 5, "body": "see other/x#2"},
                "gitlab")["keys"] == ["acme/notes#5", "other/x#2"]
     assert cls("mcp__zgl__get_issue", {"project_id": "1", "issue_iid": 5}, "gitlab")["kind"] == "read"

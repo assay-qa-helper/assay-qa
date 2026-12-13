@@ -5,6 +5,7 @@ map is not available through it."""
 from __future__ import annotations
 
 import copy
+import dataclasses
 import json
 import re
 from functools import lru_cache
@@ -989,31 +990,44 @@ def _present(value) -> bool:
     return value is not None and not (isinstance(value, str) and not value.strip())
 
 
-def _composite_keys(fmt, tool_input: dict, spec: dict, ctx, out: list) -> tuple[bool, bool, bool]:
-    """A {project, iid[, group]} entry: a key per value at `iid`, in the project at `project` (or the default
-    repository when neither project nor group is given). Returns (whether a value was at `iid`, unreadable, whether
-    it is a group's work item: a value at `iid` with a group and no project names a work item but no key)."""
+def _composite_keys(fmt, tool_input: dict, spec: dict, ctx, out: list,
+                    url_projects=None) -> tuple[bool, bool, bool, bool]:
+    """A {project, iid[, group]} entry: a key per value at `iid`, in the project at `project`. Without a project
+    (and without a group): in the project of the key the tool's {url} entry gave (`url_projects`: None when no url
+    value is present; a url value that gave no key, or keys in several projects, leaves the iid unreadable), else in
+    the default repository. Returns (whether a value was at `iid`, unreadable, whether it is a group's work item: a
+    value at `iid` with a group and no project names a work item but no key, whether the unreadable value is the
+    project's fault: a project that is not a project path, or none and no default repository)."""
     iids = _path_values(tool_input, spec["iid"])
     if not iids:
-        return False, False, False
+        return False, False, False, False
     project = tool_input.get(spec["project"])
     group = tool_input.get(spec["group"]) if "group" in spec else None
     if not _present(project) and _present(group):
-        return True, False, True
+        return True, False, True, False
     if _present(project) and not isinstance(project, str):
-        return True, True, False  # a numeric project ID: no key can be read from it
+        return True, True, False, True  # a numeric project ID: no key can be read from it
+    if _present(project):
+        base = project.strip()
+        wrong_project = not _parse_key(fmt, f"{base}#1", ctx)
+    elif url_projects is not None:
+        distinct = list(dict.fromkeys(url_projects))
+        base = distinct[0] if len(distinct) == 1 else None
+        wrong_project = False
+    else:
+        base = ""  # the default repository
+        wrong_project = ctx is None or not getattr(ctx, "default_repo", None)
     unreadable = False
     for iid in iids:
         number = _key_text(iid)
         key = None
-        if number:
-            raw = f"{project.strip()}#{number}" if _present(project) else f"#{number}"
-            key = _parse_key(fmt, raw, ctx)
+        if number and base is not None:
+            key = _parse_key(fmt, f"{base}#{number}" if base else f"#{number}", ctx)
         if key:
             out.append(key)
         else:
             unreadable = True
-    return True, unreadable, False
+    return True, unreadable, False, unreadable and wrong_project
 
 
 def _url_keys(fmt, tool_input: dict, spec: dict, ctx, out: list) -> tuple[bool, bool]:
@@ -1037,10 +1051,13 @@ def _url_keys(fmt, tool_input: dict, spec: dict, ctx, out: list) -> tuple[bool, 
     return bool(values), unreadable
 
 
-def _entry_keys(entry: dict, bare: str, tool_input: dict, fmt, ctx=None) -> tuple[list[str], bool, bool]:
+def _entry_keys(entry: dict, bare: str, tool_input: dict, fmt, ctx=None) -> tuple[list[str], bool, bool, bool]:
     """The keys a server's key_args entries name in the input; whether a value there could not be read as a key (its
-    call then names work items no one can check: the gate refuses it); and whether the key_args entries named a work
-    item (a key, an unreadable value, or a group's work item), which makes a create or a scope tool a key write.
+    call then names work items no one can check: the gate refuses it); whether the key_args entries named a work
+    item (a key, an unreadable value, or a group's work item), which makes a create or a scope tool a key write; and
+    whether an unreadable value is a composite entry's project's fault (the format's hint then applies).
+    {url} entries are read first: a project-less iid of a composite entry follows the URL's project. A plain key
+    path is read without the default repository (it names a whole key; a bare number there is no key).
     Without key_args for the tool: the walk (the format's walk_keys when it has one), naming nothing. When the
     key_args entries find no value at all (an argument renamed in a server version the map was not verified for):
     the format's walk_keys without text (its iid arguments with their project), or else the bare ids under
@@ -1048,20 +1065,38 @@ def _entry_keys(entry: dict, bare: str, tool_input: dict, fmt, ctx=None) -> tupl
     paths = (entry.get("key_args") or {}).get(bare)
     out: list[str] = []
     if paths is None:
-        return out, _format_walk(fmt, tool_input, ctx, out), False
-    unreadable, seen, group_item = False, False, False
+        return out, _format_walk(fmt, tool_input, ctx, out), False, False
+    unreadable, seen, group_item, wrong_project = False, False, False, False
+    url_projects = None  # the projects of the keys the {url} entries gave; None: no url value present
+    key_project = getattr(fmt, "key_project", None)
+    for path in paths:
+        if isinstance(path, dict) and "url" in path:
+            url_keys: list[str] = []
+            found, bad = _url_keys(fmt, tool_input, path, ctx, url_keys)
+            out.extend(url_keys)
+            seen, unreadable = seen or found, unreadable or bad
+            if found:
+                url_projects = list(url_projects or [])
+                for key in url_keys:
+                    try:
+                        url_projects.append(key_project(key) if key_project else None)
+                    except Exception:  # noqa: BLE001
+                        url_projects.append(None)
+    if url_projects is not None and None in url_projects:
+        url_projects = []  # a project no one can read: a project-less iid stays unreadable
+    plain_ctx = dataclasses.replace(ctx, default_repo=None) if ctx is not None else None
     for path in paths:
         if isinstance(path, dict):
             if "url" in path:
-                found, bad = _url_keys(fmt, tool_input, path, ctx, out)
-            else:
-                found, bad, group = _composite_keys(fmt, tool_input, path, ctx, out)
-                group_item = group_item or group
+                continue
+            found, bad, group, project_fault = _composite_keys(fmt, tool_input, path, ctx, out, url_projects)
+            group_item = group_item or group
+            wrong_project = wrong_project or project_fault
             seen, unreadable = seen or found, unreadable or bad
             continue
         for value in _path_values(tool_input, path):
             seen = True
-            key = None if value is _UNREADABLE else _parse_key(fmt, value, ctx)
+            key = None if value is _UNREADABLE else _parse_key(fmt, value, plain_ctx)
             if key:
                 out.append(key)
             else:
@@ -1069,7 +1104,7 @@ def _entry_keys(entry: dict, bare: str, tool_input: dict, fmt, ctx=None) -> tupl
     if not seen:
         bad = _format_walk(fmt, tool_input, ctx, out, text=False, id_name=_work_item_id_like)
         unreadable = unreadable or bad
-    return out, unreadable, bool(out) or unreadable or group_item
+    return out, unreadable, bool(out) or unreadable or group_item, wrong_project
 
 
 def _entry_kind(entry: dict, bare: str, action) -> str:
@@ -1168,8 +1203,8 @@ def tracker_classify(tool_name: str, tool_input: dict, tracker_type: str, by_nam
     entry decides only the tools it names (with any other match naming them too); other tools are decided by the
     other matches; when several decide, the strictest wins. Keys are the values at the key_args paths of every
     matched server, each read with the tracker's key format; a value there that is not a key (a fraction, a bool, a
-    list, junk text) adds `unreadable: True` (the hook refuses such a write), with the format's `hint` when it has
-    one. Mapping entries ({project, iid[, group]}, {url}) are read with the active project's default repository and
+    list, junk text) adds `unreadable: True` (the hook refuses such a write), with the format's `hint` only when a
+    composite entry's project was the fault (not a project path, or none and no default repository). Mapping entries ({project, iid[, group]}, {url}) are read with the active project's default repository and
     tracker URL (_key_context). Paths that find no value fall back to the format's walk_keys, or else to bare ids
     under work-item id-like argument names; a server with no key_args for the tool gives the keys of a walk over the
     whole input (the format's walk_keys when it has one, its unreadable flag honoured). A create or a scope tool that
@@ -1211,29 +1246,30 @@ def tracker_classify(tool_name: str, tool_input: dict, tracker_type: str, by_nam
     else:
         kind, winner = "write", matched[0][0]
     keys: list[str] = []
-    unreadable, path_named = False, False
+    unreadable, path_named, wrong_project = False, False, False
     for _server_id, entry in matched:
-        entry_keys, bad, named_item = _entry_keys(entry, bare, tool_input, fmt, ctx)
+        entry_keys, bad, named_item, project_fault = _entry_keys(entry, bare, tool_input, fmt, ctx)
         keys.extend(entry_keys)
         unreadable = unreadable or bad
         path_named = path_named or named_item
+        wrong_project = wrong_project or project_fault
     if kind in ("create", "scope") and path_named:
         # a create or a scope tool that also names a work item at a key path (parentId, work_item_iid, an issue URL)
         # writes that work item
         kind = "write"
     if kind == "read":
         return {"kind": kind, "keys": [], "server": winner}
-    return _classified(kind, keys, winner, unreadable, fmt)
+    return _classified(kind, keys, winner, unreadable, fmt, wrong_project)
 
 
-def _classified(kind: str, keys: list, server, unreadable: bool, fmt) -> dict:
-    """tracker_classify's result: `unreadable` only when set, with the format's `hint` (how to name the issue so it
-    can be read) when it has one."""
+def _classified(kind: str, keys: list, server, unreadable: bool, fmt, wrong_project: bool = False) -> dict:
+    """tracker_classify's result: `unreadable` only when set, with the format's `hint` (how to name the project so
+    the issue can be read) only when a composite entry's project was the fault (`wrong_project`)."""
     out = {"kind": kind, "keys": list(dict.fromkeys(keys)), "server": server}
     if unreadable:
         out["unreadable"] = True
         hint = getattr(fmt, "unreadable_hint", None)
-        if hint:
+        if hint and wrong_project:
             out["hint"] = hint
     return out
 
