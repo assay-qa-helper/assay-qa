@@ -339,6 +339,8 @@ def apply(opts: dict, backend_factory, replace: bool = False) -> dict:
         tracker_settings["email"] = opts["tracker_email"]
     if opts.get("tracker_project"):
         tracker_settings["project"] = opts["tracker_project"]  # the Azure DevOps team project
+    if opts.get("tracker_repo"):
+        tracker_settings["default_repo"] = opts["tracker_repo"]  # the GitLab default project, group/project
     svc = backend_factory()
     from assay.errors import NotFound
 
@@ -356,7 +358,7 @@ def apply(opts: dict, backend_factory, replace: bool = False) -> dict:
         merged = dict(saved_tracker)
         type_differs = False
         for name, field in (("type", "tracker"), ("base_url", "tracker_url"), ("email", "tracker_email"),
-                            ("project", "tracker_project")):
+                            ("project", "tracker_project"), ("default_repo", "tracker_repo")):
             if name in tracker_settings:
                 if conflict(field, saved_tracker.get(name), tracker_settings[name], project=key):
                     type_differs = type_differs or name == "type"

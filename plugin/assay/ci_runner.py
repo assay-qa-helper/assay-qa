@@ -235,8 +235,9 @@ def _publish_warnings(result: str) -> list[str]:
         warnings.append(WARN_NOT_POSTED)
     elif data.get("completed") is False:
         warnings.append(WARN_NOT_COMPLETED)
-    if str(data.get("verdict_check") or "").startswith("skipped"):
-        warnings.append(WARN_VERDICT_SKIPPED)
+    check = str(data.get("verdict_check") or "")
+    if check.startswith("skipped"):
+        warnings.append(check if "ASSAY_GITLAB_TOKEN" in check else WARN_VERDICT_SKIPPED)
     return warnings
 
 

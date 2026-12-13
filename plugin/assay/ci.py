@@ -104,6 +104,10 @@ def host_api(host: str, host_url: str | None) -> str | None:
         from assay.vendors.azure import org_url
 
         return org_url(host_url.strip())
+    if host == "gitlab":
+        from assay.vendors.gitlab import instance_url
+
+        return instance_url(host_url)
     return host_url.strip().rstrip("/")
 
 
@@ -186,6 +190,8 @@ def _prepare(env: Mapping[str, str], workspace: Path, repo: str, pr: int, head_s
     if same_vendor:
         if host_url and not opts.get("tracker_url"):
             opts["tracker_url"] = host_url
+        if host == "gitlab" and not opts.get("tracker_repo"):
+            opts["tracker_repo"] = unquote(repo)  # the merge request's project is where the issues live
         if not opts.get("tracker_token"):
             pipeline_token, bearer = host_token(host, env)
     try:
@@ -267,6 +273,12 @@ def _prepare(env: Mapping[str, str], workspace: Path, repo: str, pr: int, head_s
         state["host"] = host
         if host_url:
             state["host_url"] = host_url
+    if host == "gitlab":
+        if (env.get("ASSAY_VERDICT_STATUS") or "").strip().lower() == "on":
+            state["verdict_status"] = "on"  # the verdict commit status is opt-in on GitLab
+        pipeline = (env.get("CI_PIPELINE_ID") or "").strip()
+        if pipeline.isdigit():
+            state["pipeline_id"] = int(pipeline)
     if notes:
         state["notes"] = notes
     _write_state(state)
@@ -548,15 +560,25 @@ def publish(svc, state: dict, token: str, out_dir: Path, failure: str | None = N
     extra = {"bearer": bearer} if name == "azure" else {}
     made = host.make(token=token, api=state.get("host_url"), transport=transport, **extra)
     client = made.comment_client(state["repo"])
+    if name == "gitlab":
+        client.pipeline_id = state.get("pipeline_id")
     try:
         return post_review(client, svc, version, state, out_dir, failure)
     except Unavailable as exc:
-        if name == "azure" and _REFUSED.match(getattr(exc, "message", None) or str(exc)):
+        message = getattr(exc, "message", None) or str(exc)
+        if name == "azure" and _REFUSED.match(message):
             raise Unavailable(AZURE_POST_REFUSED.replace("<Project>", unquote(state["repo"].split("/")[0]))) from None
+        if name == "gitlab" and _GITLAB_REFUSED.match(message):
+            raise Unavailable(GITLAB_POST_REFUSED) from None
         raise
 
 
 _REFUSED = re.compile(r"Azure DevOps refused the request \((401|403)\)")
+_GITLAB_REFUSED = re.compile(r"GitLab refused the request \((401|403)\)")
+GITLAB_POST_REFUSED = ("could not post: ASSAY_GITLAB_TOKEN needs the api scope and at least the Reporter role on the "
+                       "project")
+GITLAB_STATUS_OFF = 'off: set the CI variable ASSAY_VERDICT_STATUS to "on" to post it'
+GITLAB_STATUS_REFUSED = "skipped: ASSAY_GITLAB_TOKEN needs at least the Developer role to set a commit status"
 AZURE_POST_REFUSED = ("could not post: the pipeline identity needs \"Contribute to pull requests\" on the repository "
                       "(Project Settings › Repositories › Security › <Project> Build Service)")
 
@@ -751,8 +773,11 @@ def _verdict_check(client, state: dict, version, url: str, skipped: str = CHECK_
     if not found:
         return None
     status, description = found
+    gitlab = state.get("host") == "gitlab"
+    if gitlab and state.get("verdict_status") != "on":
+        return GITLAB_STATUS_OFF
     if not client.commit_status(state["head_sha"], status, VERDICT_CHECK, description, url):
-        return skipped
+        return GITLAB_STATUS_REFUSED if gitlab else skipped
     return status
 
 
