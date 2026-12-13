@@ -86,6 +86,19 @@ def test_command_of_windows_uses_cim(windows):
     assert seen[0][0] == "powershell" and "ProcessId=42" in seen[0][-1]
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX ps")
+def test_command_of_posix_is_never_cut_short():
+    """Linux ps cuts the line to 80 columns without a terminal; the app path must still be in it, or close_session
+    takes the app for another program and leaves it running."""
+    long_arg = "x" * 300
+    proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)", long_arg])
+    try:
+        assert long_arg in procs.command_of(proc.pid)
+    finally:
+        proc.kill()
+        proc.wait()
+
+
 def test_command_of_failure_is_empty(windows):
     def boom(argv, **k):
         raise OSError("no powershell")
