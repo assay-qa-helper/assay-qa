@@ -107,6 +107,14 @@ def _filters(query: dict) -> dict:
 
 # ---- reads ----
 
+def _tm_links(svc, project: str, kind: str, key: str) -> list[dict]:
+    """Where an item was published: tool, the tool's key and (tests) the newest version the tool holds."""
+    links = svc.tm_links(project, kind=kind, assay_key=key)
+    return sorted(({"tool": l["tool"], "tool_key": l["tool_key"],
+                    "published_version": max((v["version"] for v in l.get("versions") or ()), default=None)}
+                   for l in links), key=lambda l: (l["tool"], l["tool_key"]))
+
+
 def _test_detail(svc, key: str) -> dict:
     with svc.db.connect() as conn:
         redirect = queries.alias_redirect(conn, "test", key)
@@ -127,7 +135,7 @@ def _test_detail(svc, key: str) -> dict:
     test = latest.to_dict()
     test["open_marks"] = queries.mark_badges(svc, "test", test.get("open_marks") or [])
     return {"test": test, "test_id": str(tid), "versions": sorted(versions, key=lambda v: v["version"]),
-            "sets": sets, "plans": plans,
+            "sets": sets, "plans": plans, "tm_links": _tm_links(svc, latest.project_key, "test", latest.key),
             "marks": test.get("marks"), "areas": areas, "area_changes": area_changes,
             "knowledge": [_plain(dict(k)) for k in knowledge]}
 
@@ -186,7 +194,8 @@ def _execution(svc, key: str) -> dict:
         evidence.setdefault(str(r["run_id"]), []).append(_plain({k: r[k] for k in ("id", "label", "media_type",
                                                                                    "size_bytes")}))
     return {"execution": execution.to_dict(), "reruns": [e.to_dict() for e in reruns], "titles": titles,
-            "evidence": evidence, "bugs": bugs, "run_summaries": summaries}
+            "evidence": evidence, "bugs": bugs, "run_summaries": summaries,
+            "tm_links": _tm_links(svc, execution.project_key, "execution", execution.key)}
 
 
 def _search(svc, project, q):

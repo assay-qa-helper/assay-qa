@@ -425,6 +425,8 @@ export function TestDetailPage({ project, testKey }) {
       Sets: ${named(d.sets, sets.data && sets.data.sets)} ·
       Plans: ${named(d.plans, plans.data && plans.data.plans)} · Story: ${t.story_ref || "—"}
     </div>
+    ${(d.tm_links || []).length ? html`<div class="muted line">Published to ${d.tm_links.map((l) =>
+      `${l.tool} as ${l.tool_key}${l.published_version ? ` (v${l.published_version})` : ""}`).join(" · ")}</div>` : null}
     ${marks.obsolete || marks.needs_change ? html`<div class="marks-line"><${Marks} marks=${marks} />
       ${marks.needs_change ? html` <span class="muted">· marked by ${marks.needs_change.by || "someone"}
         ${when(marks.needs_change.at)}</span>` : null}</div>` : null}
