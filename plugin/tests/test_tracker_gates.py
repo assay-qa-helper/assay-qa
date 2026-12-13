@@ -206,7 +206,16 @@ def test_shipped_policy_has_no_bash_rules_yet():
         assert all(not r["bash"] for r in block["require"])
 
 
+@pytest.mark.skip(reason="superseded by test_shipped_bash_rules_are_scoped_to_one_tracker (GitLab plan)")
 def test_shipped_bash_rules_are_scoped_to_azure():
+    """The shipped vendor-CLI rules (the Azure CLI's) never apply to a Jira or YouTrack project: each names its
+    tracker, and none names tools, so the glob rules are unchanged."""
+    rules = [r for block in hooks.load_policy()["profiles"].values() for r in block["require"] if r["bash"]]
+    assert len(rules) == 2
+    assert all(r.get("trackers") == ["azure"] and not r["tools"] for r in rules)
+
+
+def test_shipped_bash_rules_are_scoped_to_one_tracker():
     """The shipped vendor-CLI rules (the Azure CLI's and GitLab's) never apply to a Jira or YouTrack project: each
     names its tracker, and none names tools, so the glob rules are unchanged."""
     rules = [r for block in hooks.load_policy()["profiles"].values() for r in block["require"] if r["bash"]]
