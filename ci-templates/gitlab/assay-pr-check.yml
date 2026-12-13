@@ -1,0 +1,90 @@
+# Assay PR check for GitLab merge requests.
+#
+# Use 1 (copy this file): paste it into your .gitlab-ci.yml, or save it as a file and add `include: local:`.
+#
+# Use 2 (include it from GitHub): pin a tag or a commit, and pin the file's hash too. Compute the hash with
+#   curl -sL <raw url> | openssl dgst -sha256 -binary | openssl base64 -A
+#
+#   include:
+#     - remote: https://raw.githubusercontent.com/assay-qa-helper/assay-qa/<tag or commit>/ci-templates/gitlab/assay-pr-check.yml
+#       integrity: sha256-<the hash from the command above>
+#
+# Set the variables as plain CI/CD variables of the project, never in this file (ANTHROPIC_API_KEY,
+# ASSAY_GITLAB_TOKEN, ASSAY_DATABASE_URL, CLAUDE_PLUGIN_OPTION_*, ASSAY_ON_REPLY, ASSAY_ACCEPT_FROM,
+# ASSAY_VERDICT_STATUS). Masking, token and permissions: docs/pr-check.md, "GitLab CI PR check".
+variables:
+  ASSAY_REF: "main"   # the Assay branch or tag to run
+  GIT_DEPTH: 0        # the review needs the full history
+
+.assay-pr-check:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+  interruptible: true
+  allow_failure: true   # the Assay job never fails the pipeline
+  artifacts:
+    paths: [assay-out/]
+    when: always
+    expire_in: 1 week
+
+assay-pr-check:
+  extends: .assay-pr-check
+  image: python:3.12
+  script:
+    - |
+      if [ -z "$ANTHROPIC_API_KEY" ]; then
+        echo "Assay PR check skipped: ANTHROPIC_API_KEY is not set."; exit 0
+      elif [ "$CI_MERGE_REQUEST_SOURCE_PROJECT_PATH" != "$CI_MERGE_REQUEST_PROJECT_PATH" ]; then
+        echo "Assay PR check skipped: the merge request comes from a fork."; exit 0
+      elif [ "$CI_MERGE_REQUEST_DRAFT" = "true" ]; then
+        echo "Assay PR check skipped: the merge request is a draft."; exit 0
+      fi
+    # Debian bookworm's Node is 18, enough for Claude Code.
+    - apt-get update && apt-get install -y --no-install-recommends nodejs npm
+    - rm -rf "$CI_BUILDS_DIR/.assay"
+    - git clone --depth 1 --branch "$ASSAY_REF" https://github.com/assay-qa-helper/assay-qa "$CI_BUILDS_DIR/.assay"
+    - |
+      python -P "$CI_BUILDS_DIR/.assay/plugin/assay/ci_runner.py" all \
+        --assay-src "$CI_BUILDS_DIR/.assay/plugin" \
+        --workspace "$CI_PROJECT_DIR" \
+        --host gitlab \
+        --host-url "$CI_SERVER_URL" \
+        --repo "$CI_MERGE_REQUEST_PROJECT_PATH" \
+        --pr "$CI_MERGE_REQUEST_IID" \
+        --head-sha "$CI_COMMIT_SHA" \
+        --prompt-file "$CI_BUILDS_DIR/.assay/.github/actions/pr-check/prompt.md" \
+        --out "$CI_PROJECT_DIR/assay-out"
+
+# The same check on a Windows runner (GitLab.com's Windows runners, or your own tagged runner).
+# It is off: delete the `rules:` block below to turn it on. It needs Git and Chocolatey on the runner
+# (GitLab.com's Windows runners have both).
+assay-pr-check-windows:
+  extends: .assay-pr-check
+  tags: [saas-windows-medium-amd64]
+  rules:
+    - when: never
+  script:
+    - |
+      if ([string]::IsNullOrWhiteSpace($env:ANTHROPIC_API_KEY)) {
+        Write-Host "Assay PR check skipped: ANTHROPIC_API_KEY is not set."; exit 0
+      } elseif ($env:CI_MERGE_REQUEST_SOURCE_PROJECT_PATH -ne $env:CI_MERGE_REQUEST_PROJECT_PATH) {
+        Write-Host "Assay PR check skipped: the merge request comes from a fork."; exit 0
+      } elseif ($env:CI_MERGE_REQUEST_DRAFT -eq "true") {
+        Write-Host "Assay PR check skipped: the merge request is a draft."; exit 0
+      }
+    - |
+      choco install -y python312 nodejs-lts
+      $env:Path = [Environment]::GetEnvironmentVariable("Path", "Machine") + ";" + [Environment]::GetEnvironmentVariable("Path", "User")
+    - |
+      if (Test-Path "$env:CI_BUILDS_DIR/.assay") { Remove-Item -Recurse -Force "$env:CI_BUILDS_DIR/.assay" }
+      git clone --depth 1 --branch "$env:ASSAY_REF" https://github.com/assay-qa-helper/assay-qa "$env:CI_BUILDS_DIR/.assay"
+    - |
+      python -P "$env:CI_BUILDS_DIR/.assay/plugin/assay/ci_runner.py" all `
+        --assay-src "$env:CI_BUILDS_DIR/.assay/plugin" `
+        --workspace "$env:CI_PROJECT_DIR" `
+        --host gitlab `
+        --host-url "$env:CI_SERVER_URL" `
+        --repo "$env:CI_MERGE_REQUEST_PROJECT_PATH" `
+        --pr "$env:CI_MERGE_REQUEST_IID" `
+        --head-sha "$env:CI_COMMIT_SHA" `
+        --prompt-file "$env:CI_BUILDS_DIR/.assay/.github/actions/pr-check/prompt.md" `
+        --out "$env:CI_PROJECT_DIR/assay-out"

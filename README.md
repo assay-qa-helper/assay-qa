@@ -82,6 +82,12 @@ Repositories on Azure Repos go in `code.repos` with `host: azure` and `remote` s
 On Azure Repos, copy [`ci-templates/azure-pipelines/assay-pr-check.yml`](ci-templates/azure-pipelines/assay-pr-check.yml)
 and create a pipeline from it. Setup, variables and permissions: [PR check in CI](docs/pr-check.md#azure-pipelines-pr-check).
 
+## GitLab CI PR check
+
+On GitLab, copy [`ci-templates/gitlab/assay-pr-check.yml`](ci-templates/gitlab/assay-pr-check.yml) into your
+`.gitlab-ci.yml`, or include it from its raw GitHub URL with an `integrity` hash. It runs on merge request pipelines.
+Variables, the token and the verdict status: [PR check in CI](docs/pr-check.md#gitlab-ci-pr-check).
+
 ## Read more
 
 - [How knowledge grows](docs/how-knowledge-grows.md) — where Assay's knowledge comes from and how it stays current
