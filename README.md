@@ -61,7 +61,8 @@ Tokens never go into the chat: you store them yourself in a terminal with `assay
 Linux, Assay installs that command as `~/.local/bin/assay` (after `/plugin update` it runs the new version at once, no
 restart needed); if
 `~/.local/bin` is not on your `PATH`, `/assay:setup` tells you the line to add. On Windows (Claude Code with Git for Windows) it is
-`%USERPROFILE%\.local\bin\assay.cmd`, for PowerShell and cmd.
+`%USERPROFILE%\.local\bin\assay.cmd`, for PowerShell and cmd; Assay puts that folder on your user Path itself, so
+it works in any PowerShell or cmd window opened after the first Claude Code start.
 
 ## Azure Boards
 

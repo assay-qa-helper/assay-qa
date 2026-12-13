@@ -5,7 +5,8 @@ plugin's `bin/assay`. The plugin lives in a versioned folder that changes on eve
 whenever its target differs. A file at that path that Assay did not write is never replaced. On Windows the file is
 `assay.cmd`, running the plugin's `bin\\assay.cmd`, for PowerShell and cmd. Skipped in CI and when the plugin runs
 from a source checkout. Nothing here edits
-the user's shell files: `hint()` says which line to add when the folder is not on PATH.
+the user's shell files: `hint()` says which line to add when the folder is not on PATH. On Windows the folder is put on
+the user's own Path (HKCU\\Environment), as installers do.
 """
 from __future__ import annotations
 
@@ -100,6 +101,78 @@ def _skip(root: Path, platform: str) -> str | None:
     return None
 
 
+_REG_EXPAND_SZ = 2
+
+
+def _read_user_path() -> tuple[str, int | None] | None:
+    """The user's own Path (HKCU\\Environment) and its registry type: ("", None) when it is not set, None when there is
+    no registry here (not Windows) or it cannot be read."""
+    try:
+        import winreg
+    except ImportError:
+        return None
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment") as key:
+            try:
+                value, kind = winreg.QueryValueEx(key, "Path")
+            except FileNotFoundError:
+                return "", None
+    except OSError:
+        return None
+    return str(value or ""), kind
+
+
+def _write_user_path(value: str, kind: int) -> None:
+    import winreg
+
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment", 0, winreg.KEY_SET_VALUE) as key:
+        winreg.SetValueEx(key, "Path", 0, kind, value)
+
+
+def _broadcast_env_change() -> None:
+    """Tell Explorer the environment changed, so windows opened from now on see the new Path."""
+    import ctypes
+    from ctypes import wintypes
+
+    result = wintypes.DWORD()
+    ctypes.windll.user32.SendMessageTimeoutW(0xFFFF, 0x001A, 0, "Environment", 0x0002, 5000, ctypes.byref(result))
+
+
+def _same_folder(entry: str, folder: str) -> bool:
+    import re
+
+    def norm(p: str) -> str:
+        p = re.sub(r"%([^%]+)%", lambda m: os.environ.get(m.group(1), m.group(0)), p.strip().strip('"'))
+        return p.replace("/", "\\").rstrip("\\").lower()
+
+    return bool(entry.strip()) and norm(entry) == norm(folder)
+
+
+def _on_user_path(folder: str) -> bool:
+    current = _read_user_path()
+    return bool(current) and any(_same_folder(e, folder) for e in current[0].split(";"))
+
+
+def ensure_on_user_path(folder) -> str:
+    """Put `folder` on the user's own Path, as installers do: present | added | unavailable | failed. Never raises."""
+    folder = str(folder)
+    try:
+        current = _read_user_path()
+        if current is None:
+            return "unavailable"
+        value, kind = current
+        if any(_same_folder(e, folder) for e in value.split(";")):
+            return "present"
+        _write_user_path(f"{value.rstrip(';')};{folder}" if value.strip(";") else folder, kind or _REG_EXPAND_SZ)
+        try:
+            _broadcast_env_change()
+        except Exception:
+            pass  # new windows still read the registry; only already-open Explorer windows miss it
+        return "added"
+    except Exception:
+        return "failed"
+
+
 def refresh(root: Path | None = None, platform: str | None = None) -> dict:
     """Write or update the launcher. {state: written | current | foreign | skipped, path, reason?}."""
     root = Path(root) if root is not None else plugin_root()
@@ -119,13 +192,19 @@ def refresh(root: Path | None = None, platform: str | None = None) -> dict:
         if mark not in have:
             return {"state": "foreign", "path": str(path)}
         if have == want:
-            return {"state": "current", "path": str(path)}
+            return _with_user_path({"state": "current", "path": str(path)}, win)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(".assay.tmp")
     tmp.write_bytes(want.encode())  # bytes: the .cmd keeps its \r\n line ends
     tmp.chmod(0o755)
     os.replace(tmp, path)
-    return {"state": "written", "path": str(path)}
+    return _with_user_path({"state": "written", "path": str(path)}, win)
+
+
+def _with_user_path(out: dict, win: bool) -> dict:
+    if win:  # Windows: the folder goes on the user's Path by itself; macOS and Linux shell files are never edited
+        out["user_path"] = ensure_on_user_path(Path(out["path"]).parent)
+    return out
 
 
 def _on_path(folder: Path) -> bool:
@@ -153,6 +232,9 @@ def hint(platform: str | None = None) -> str | None:
                 f"run Assay by its full path ({plugin_root() / 'bin' / ('assay.cmd' if win else 'assay')})")
     if _on_path(folder):
         return None
+    if win and _on_user_path(str(folder)):
+        return (f"assay command: {folder} is on your user Path now; open a new PowerShell or cmd window (this one "
+                "started before) and `assay` is found")
     if win:
         return (f"assay command: {folder} is not on PATH; add it to your user Path (Settings › System › About › "
                 "Advanced system settings › Environment Variables) and open a new terminal, so `assay secret set "
