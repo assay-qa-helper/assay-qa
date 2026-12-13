@@ -24,6 +24,7 @@ from assay.service.runs import RunsMixin
 from assay.service.sets import SetsPlansMixin
 from assay.service.sessions import SessionsMixin
 from assay.service.sources import SourcesMixin
+from assay.service.test_reviews import TestReviewsMixin
 from assay.service.tests import TestsMixin
 from assay.service.tm_links import TmLinksMixin
 from assay.service.trials import TrialsMixin
@@ -34,7 +35,7 @@ class Service(ProjectsMixin, SourcesMixin, KnowledgeMixin, QuestionsMixin, Tests
               AreasMixin, AgentRunsMixin, ExplorationMixin, FrontierMixin, ReviewMixin, CoverageMixin,
               SetsPlansMixin, ExecutionsMixin, ResetMixin, BugsMixin, TrialsMixin, RefsMixin,
               CredentialsMixin, ArtifactsMixin, KbCheckMixin, FlagsMixin, PairMarksMixin,
-              TmLinksMixin):
+              TmLinksMixin, TestReviewsMixin):
     @classmethod
     def for_local_user(cls, db: Database, name: str, email: str | None = None) -> "Service":
         with db.connect() as conn:
