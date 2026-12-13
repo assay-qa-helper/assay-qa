@@ -843,6 +843,13 @@ def session_start(env=None) -> str:
             plugin_config.save_options(opts)
         except Exception:  # never block the session over it
             pass
+    if not in_ci:  # the `assay` command in the user's terminal; never block the session over it
+        try:
+            from assay import launcher
+
+            launcher.refresh(launcher.plugin_root(env))
+        except Exception:
+            pass
     if plugin_config.bootstrap_needed():
         failure = plugin_config.last_failure()
         if failure and not plugin_config.setup_running():

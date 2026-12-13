@@ -110,8 +110,11 @@ settings already saved (see step 0).
    If stories have fields where people put the branch name or pull request links, set
    `tracker.fields.branch` / `tracker.fields.pull_request` to those fields' names as the tracker
    shows them. Then ask the user to create the token and store it **themselves** so it never enters
-   the chat: tell them to type `! "${CLAUDE_PLUGIN_ROOT}/bin/assay" secret set <alias>`
-   (`youtrack`, `jira` or `azure`) and paste the token. Never ask them to paste a token into the conversation.
+   the chat: tell them to run `assay secret set <alias>` (`youtrack`, `jira` or `azure`) in their own terminal, not
+   in this chat, and paste the token there. Assay installs that `assay` command at `~/.local/bin/assay` on macOS
+   and Linux; when `assay setup check` has an `assay command:` hint, pass on its line. If the command is not found,
+   give them the full path instead: `"<plugin root>/bin/assay" secret set <alias>`, with the plugin root written
+   out (run `echo "${CLAUDE_PLUGIN_ROOT}"` to get it). Never ask them to paste a token into the conversation.
 5. **Browser driver.** Explain that Assay drives the browser through either the Playwright MCP
    plugin or the Playwright CLI, and that companies approve different tools. Ask which one their
    company allows. Set it for the project with `assay project set KEY browser_driver mcp|cli
