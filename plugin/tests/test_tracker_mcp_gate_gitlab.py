@@ -1,0 +1,206 @@
+"""The tracker MCP gate for GitLab's MCP server, and the glab command-line rules: a key write needs the story's
+tracker_write gate, creates and scope writes pass in the main session and never for a subagent, and a write whose
+issue cannot be read is refused with the fix."""
+import pytest
+
+from assay import agent_bindings, config, hooks
+from assay.errors import Unavailable
+from assay.trackers import active
+
+POLICY = hooks.load_policy()
+SUB = {"agent_id": "a1", "agent_type": "general-purpose"}
+SERVER = "mcp__GitLab__"
+LABEL_DENY = "writing to GitLab is reserved for the main session: return the request to it"
+KEY = "acme/notes#5"
+APPROVE = "assay gate approve acme/notes#5 tracker_write"
+MR_URL = "https://gitlab.com/acme/notes/-/merge_requests/7"
+ISSUE_URL = "https://gitlab.com/acme/notes/-/issues/5"
+
+
+def mcp(tool, **tool_input):
+    return {"tool_name": SERVER + tool, "tool_input": tool_input}
+
+
+def bash(cmd, **extra):
+    return {"tool_name": "Bash", "tool_input": {"command": cmd}, **extra}
+
+
+def decide(payload, svc=None, unavailable=False):
+    def factory():
+        if unavailable:
+            raise Unavailable("local database could not start")
+        if svc is None:
+            raise AssertionError("this call needs no database")
+        return svc
+    return hooks.pre_tool_use(payload, POLICY, factory)
+
+
+@pytest.fixture
+def gitlab(qa_home):
+    config.set_value("active_project", "ACME")
+    active.remember("ACME", "gitlab", "acme/notes")
+
+
+def test_save_note_on_an_issue_needs_the_gate(gitlab, svc, project):
+    svc.open_session("ACME", KEY, "A", "analysis")
+    call = mcp("save_note", project_id="acme/notes", work_item_iid=5, body="hi")
+    d = decide(call, svc)
+    assert not d.allow and APPROVE in d.message
+    svc.approve_gate(KEY, "tracker_write")
+    assert decide(call, svc).allow
+
+
+def test_numeric_project_id_is_refused_with_the_fix(gitlab):
+    d = decide(mcp("save_note", project_id="90257082", work_item_iid=5, body="hi"), unavailable=True)
+    assert not d.allow
+    assert ("could not read the issue in mcp__GitLab__save_note: pass project_id as the project path (group/project), "
+            "not its numeric ID") in d.message
+
+
+def test_project_path_in_any_case_is_gated_on_the_key(gitlab, svc, project):
+    svc.open_session("ACME", KEY, "A", "analysis")
+    d = decide(mcp("save_note", project_id="Acme/Notes", work_item_iid=5, body="hi"), svc)
+    assert not d.allow and APPROVE in d.message
+
+
+def test_save_note_on_a_merge_request_is_a_scope_write(gitlab):
+    for call in (mcp("save_note", project_id="acme/notes", merge_request_iid=7, body="hi"),
+                 mcp("save_note", url=MR_URL, body="hi")):
+        assert decide(call).allow  # a scope write needs no database
+        d = decide({**call, **SUB})
+        assert not d.allow and LABEL_DENY in d.message
+
+
+def test_an_issue_url_beside_a_merge_request_url_needs_the_gate(gitlab, svc, project):
+    svc.open_session("ACME", KEY, "A", "analysis")
+    d = decide(mcp("save_note", url=ISSUE_URL, body="hi"), svc)
+    assert not d.allow and APPROVE in d.message
+
+
+def test_save_work_item_create_by_project_url(gitlab):
+    call = mcp("save_work_item", url="https://gitlab.com/acme/notes", title="Bug", type_name="Issue")
+    assert decide(call).allow  # a create: no database, never "unreadable"
+    d = decide({**call, **SUB})
+    assert not d.allow and LABEL_DENY in d.message
+
+
+def test_save_work_item_update_needs_the_gate(gitlab, svc, project):
+    svc.open_session("ACME", KEY, "A", "analysis")
+    for call in (mcp("save_work_item", project_id="acme/notes", work_item_iid=5, state="close"),
+                 mcp("save_work_item", url=ISSUE_URL, title="New title")):
+        d = decide(call, svc)
+        assert not d.allow and APPROVE in d.message, call
+    svc.approve_gate(KEY, "tracker_write")
+    assert decide(mcp("save_work_item", project_id="acme/notes", work_item_iid=5, state="close"), svc).allow
+
+
+def test_every_linked_issue_is_gated(gitlab, svc, project):
+    svc.open_session("ACME", "acme/notes#7", "A", "analysis")
+    call = mcp("link_work_items", project_id="acme/notes", work_item_iid=5, work_items_ids=[7], link_type="relates_to")
+    d = decide(call, svc)
+    assert not d.allow and "assay gate approve acme/notes#7 tracker_write" in d.message
+
+
+def test_group_level_write_main_ok_subagent_denied(gitlab):
+    call = mcp("save_note", group_id="acme", work_item_iid=5, body="hi")
+    assert decide(call).allow
+    d = decide({**call, **SUB})
+    assert not d.allow and LABEL_DENY in d.message
+
+
+def test_reads_pass(gitlab):
+    """No database call, and no glob rule denies a GitLab read: the glob rules read keys with no GitLab context."""
+    for tool in ("get_work_item", "list_work_items", "search"):
+        call = mcp(tool, project_id="acme/notes", work_item_iid=5, query="acme/notes#5")
+        assert decide(call).allow, tool
+        assert decide({**call, **SUB}).allow, tool
+
+
+def test_the_mcp_gate_decides_not_the_glob_rules(gitlab, svc, project):
+    """hooks.issue_key (the glob-rule path) finds keys with no context. For a GitLab write the MCP gate refuses
+    first, with its own message: a session for another issue does not gate this call, and a gated one is not
+    reported by a glob rule."""
+    svc.open_session("ACME", "acme/notes#9", "A", "analysis")
+    assert decide(mcp("save_note", project_id="acme/notes", work_item_iid=5, body="see acme/notes#9"), svc).allow
+    svc.open_session("ACME", KEY, "A", "analysis")
+    d = decide(mcp("save_note", project_id="acme/notes", work_item_iid=5, body="see acme/notes#9"), svc)
+    assert not d.allow and APPROVE in d.message and "acme/notes#9" not in d.message.replace(APPROVE, "")
+
+
+def test_key_case_is_one_story(gitlab, svc, project):
+    svc.open_session("ACME", KEY, "A", "analysis")
+    d = decide(mcp("save_note", project_id="Acme/Notes", work_item_iid=5, body="hi"), svc)
+    assert not d.allow and APPROVE in d.message
+    svc.approve_gate(KEY, "tracker_write")
+    assert decide(mcp("save_note", project_id="Acme/Notes", work_item_iid=5, body="hi"), svc).allow
+
+
+def test_superseded_create_issue_is_a_create(gitlab, svc, project):
+    """create_issue is also a tracker_write glob (the older rule): it reads the database to look for a key, finds
+    none in a create, and passes in main."""
+    call = mcp("create_issue", id="acme/notes", title="Bug")
+    assert decide(call, svc).allow
+    assert not decide({**call, **SUB}).allow  # denied by the glob group's own message
+
+
+def test_database_down_blocks_gitlab_writes(gitlab):
+    call = mcp("save_note", project_id="acme/notes", work_item_iid=5, body="hi")
+    d = decide(call, unavailable=True)
+    assert not d.allow and "local database could not start" in d.message
+    # a read and a create need no database
+    assert decide(mcp("get_work_item", project_id="acme/notes", work_item_iid=5), unavailable=True).allow
+    assert decide(mcp("save_work_item", project_id="acme/notes", title="t"), unavailable=True).allow
+
+
+def test_jira_and_azure_projects_unchanged(qa_home):
+    """A project whose tracker is not GitLab: a GitLab server's save_note is not a tracker write for main (no map
+    applies to the project's type), and a subagent is still refused."""
+    config.set_value("active_project", "ACME")
+    for ttype in ("jira", "azure"):
+        active.remember("ACME", ttype)
+        call = mcp("save_note", project_id="acme/notes", work_item_iid=5, body="hi")
+        assert decide(call).allow, ttype
+        assert not decide({**call, **SUB}).allow, ttype
+
+
+def test_glab_cli_rules(gitlab, svc, project):
+    svc.open_session("ACME", KEY, "A", "analysis")
+    d = decide(bash("glab issue note 5 -R acme/notes -m hi"), svc)
+    assert not d.allow and APPROVE in d.message
+    svc.approve_gate(KEY, "tracker_write")
+    assert decide(bash("glab issue note 5 -R acme/notes -m hi"), svc).allow
+    # a create goes through bug triage, before any database call
+    d = decide(bash("glab issue create -t Bug -R acme/notes"))
+    assert not d.allow and "Create issues through bug triage" in d.message
+    # reads are untouched, for main and for a subagent
+    assert decide(bash("glab mr view 7")).allow
+    assert decide(bash("glab issue view 5 -R acme/notes", **SUB)).allow
+    # a subagent never writes
+    assert not decide(bash("glab issue close 5 -R acme/notes", **SUB)).allow
+    assert not decide(bash("glab issue create -t x", **SUB)).allow
+    agent_bindings.write("ta1", {"agent_run_id": "r-" + "0" * 34, "agent": "tech-analyst", "item": "ACME-12",
+                                 "mode": None, "project": "ACME"})
+    ta = {"agent_id": "ta1", "agent_type": "assay:tech-analyst"}
+    assert not decide(bash("glab mr create --title x", **ta)).allow
+    assert decide(bash("glab mr view 7", **ta)).allow
+    assert decide(bash("glab ci list", **ta)).allow
+
+
+def test_glab_cli_rules_in_a_jira_project(qa_home):
+    config.set_value("active_project", "ACME")
+    active.remember("ACME", "jira")
+    assert decide(bash("glab issue create -t Bug")).allow
+    assert decide(bash("glab issue note 5 -R acme/notes -m hi")).allow
+
+
+def test_glab_close_without_a_repo_is_keyed_to_the_default_repo(gitlab, svc, project):
+    """Known limit: with no -R the issue is taken to be in the project's default repository."""
+    svc.open_session("ACME", KEY, "A", "analysis")
+    d = decide(bash("glab issue close 5"), svc)
+    assert not d.allow and APPROVE in d.message
+
+
+def test_ci_profile_denies_glab_writes(gitlab, monkeypatch):
+    monkeypatch.setenv("ASSAY_CI", "1")
+    assert not decide(bash("glab mr note 7 -m hi")).allow
+    assert decide(bash("glab mr view 7")).allow
