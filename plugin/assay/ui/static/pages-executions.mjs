@@ -105,6 +105,10 @@ export function ExecutionsPage({ project }) {
 
 // Trial runs: drafts tried before approval ("explore and test"). They are not executions and count for no result;
 // each has a summary row linking to its run page.
+// Whether a draft was looked at before it was tried: by the test reviewer, or not at all because the user said to
+// skip the review. Rounds from before reviews were recorded do not know.
+const REVIEW_WORDS = { reviewed: "reviewed", skipped: "review skipped", unknown: "review: unknown" };
+
 function TrialRow({ project, r, showTest, select }) {
   const [open, setOpen] = useState(false);
   const verdict = r.verdict || r.status;
@@ -112,7 +116,8 @@ function TrialRow({ project, r, showTest, select }) {
   return html`
       <tr class=${r.voided ? "void" : ""}>
         ${select ? html`<td>${r.voided ? null : select.box(r.test_key)}</td>` : null}
-        ${showTest ? html`<td><a href=${`#/p/${enc(project)}/tests/${enc(r.test_key)}`}>${r.test_key}</a></td>
+        ${showTest ? html`<td><a href=${`#/p/${enc(project)}/tests/${enc(r.test_key)}`}>${r.test_key}</a>${r.review
+          && !r.voided ? html`<div class="muted small">${REVIEW_WORDS[r.review]}</div>` : null}</td>
           <td>${r.title}</td>` : null}
         <td>v${r.test_version}</td><td>${r.voided ? html`<span class="pill grey">void</span> ` : null}<${DiffersMarker} verdict=${verdict} /><${VerdictText} verdict=${verdict} />${r.tries > 1
           ? html` <span class="muted small">· tried ${r.tries}×</span>` : null}<${BugChips} project=${project}
@@ -179,12 +184,14 @@ export function TrialRoundPage({ project, roundId }) {
   const d = state.data;
   if (!d) return html`<${Loading} state=${state} />`;
   const r = d.round;
+  const skipped = Object.values(r.reviews || {}).filter((s) => s === "skipped").length;
   return html`<div class="detail">
     <div class="muted crumbs"><a href=${`#/p/${enc(project)}/executions`}>Executions</a> › Trial round</div>
     <div class="headline"><h1>${r.goal || `Trial · ${when(r.started_at)}`}</h1>
       <span class="muted">${roundLabel(r)} · ${r.environment} · ${when(r.started_at)}${r.status === "open" ? " · open"
         : ` – ${when(r.finished_at)}`}</span></div>
-    <p><${TrialCounts} verdicts=${r.verdicts} /> <span class="muted">· ${plural(r.tests, "test")}</span></p>
+    <p><${TrialCounts} verdicts=${r.verdicts} /> <span class="muted">· ${plural(r.tests, "test")}${skipped
+      ? ` · review skipped for ${skipped}` : ""}</span></p>
     <p class="muted small">${TRIAL_LEGEND}</p>
     <${ApproveRuns} project=${project} source=${r.id} rows=${d.runs.filter((x) => !x.voided).map((x) => ({
       key: x.test_key, passed: x.verdict === "runnable" }))}>${(select) => html`<${TrialRunList} project=${project}

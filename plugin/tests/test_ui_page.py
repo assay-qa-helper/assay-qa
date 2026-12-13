@@ -2113,3 +2113,21 @@ def test_test_page_shows_and_keeps_step_apps(seeded, svc):
     assert "[client] Create notebook" in result["steps"][0]["text"]
     steps = result["posts"][0]["body"]["steps"]
     assert [s.get("app") for s in steps] == ["client", "web"]
+
+
+def test_trial_round_page_shows_each_drafts_review_state(seeded, svc):
+    a = svc.draft_test("ACME", "Reviewed one", "", [Step("Do", "Done")]).key
+    b = svc.draft_test("ACME", "Skipped one", "", [Step("Do", "Done")]).key
+    run = svc.start_agent_run("ACME", "test-reviewer", "ACME", None, None, None)
+    svc.record_test_reviews([a], str(run.id))
+    svc.finish_agent_run(run.id, "done")
+    svc.skip_test_reviews([b])
+    rnd = svc.start_trial_round("ACME", "staging", [a, b])["key"]
+    (page,) = _render(seeded, [{"hash": f"#/p/ACME/executions/trial/{rnd}"}])["steps"]
+    assert "review skipped for 1" in page["text"]
+    assert page["text"].count("review skipped") == 2 and "reviewed" in page["text"]
+    assert "review: unknown" not in page["text"]
+    with svc.db.connect() as conn:  # a round from before the review records
+        conn.execute("delete from test_reviews")
+    (page,) = _render(seeded, [{"hash": f"#/p/ACME/executions/trial/{rnd}"}])["steps"]
+    assert page["text"].count("review: unknown") == 2 and "review skipped" not in page["text"]

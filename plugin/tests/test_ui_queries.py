@@ -1304,3 +1304,21 @@ def test_projects_archived_toggle(svc, world):
     shown = q.projects_overview(svc, include_archived=True)
     assert [(p["key"], p["archived"]) for p in shown] == [("ACME", False), ("OLD", True)]
     assert shown[1]["archive_note"] == "shipped and done"
+
+
+def test_trial_round_page_carries_review_states(svc, project):
+    a = svc.draft_test("ACME", "A", "", [Step("a", "b")]).key
+    b = svc.draft_test("ACME", "B", "", [Step("a", "b")]).key
+    run = svc.start_agent_run("ACME", "test-reviewer", "ACME", None, None, None)
+    svc.record_test_reviews([a], str(run.id))
+    svc.finish_agent_run(run.id, "done")
+    svc.skip_test_reviews([b])
+    rnd = svc.start_trial_round("ACME", "staging", [a, b], goal="reviews")
+    d = q.trial_round(svc, "ACME", rnd["key"])
+    assert d["round"]["reviews"] == {a: "reviewed", b: "skipped"}
+    assert {r["test_key"]: r["review"] for r in d["runs"]} == {a: "reviewed", b: "skipped"}
+    with svc.db.connect() as conn:  # a round from before the review records
+        conn.execute("delete from test_reviews")
+    d = q.trial_round(svc, "ACME", rnd["key"])
+    assert d["round"]["reviews"] == {a: "unknown", b: "unknown"}
+    assert {r["review"] for r in d["runs"]} == {"unknown"}
