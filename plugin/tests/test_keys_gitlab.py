@@ -172,6 +172,14 @@ def test_cli_key_reads_the_line_as_the_shell_does():
         assert K.cli_key(cmd, CTX) is None, cmd
 
 
+def test_cli_key_drops_redirections_and_reads_w():
+    for cmd in ("glab issue close 12 2>&1", "glab issue note 12 -m hi 2>/dev/null", "glab issue close 12 >/dev/null 2>&1",
+                "glab issue close 12 >> log.txt", "glab issue close 12 &>out", "glab issue close 12 < /dev/null",
+                'glab issue note 12 -m "a > 3"', "glab issue update -w 5 12", 'glab issue -m "x\ny" note 12'):
+        assert K.cli_key(cmd, CTX) == "acme/notes#12", cmd
+    assert K.cli_key("glab issue close 12>out", CTX) is None          # the shell reads 12> as a file descriptor
+
+
 def test_cli_key_reads_git_url_repo_values():
     for repo in ("git@gitlab.com:acme/notes.git", "https://gitlab.com/acme/notes.git", "https://gitlab.com/acme/notes",
                  "ssh://git@gitlab.com/acme/notes.git"):

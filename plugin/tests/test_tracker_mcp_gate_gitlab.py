@@ -434,6 +434,32 @@ def test_mentions_inside_other_commands(gitlab, svc, project):
     assert not d.allow and NEED_KEY in d.message
 
 
+QUOTED_SEPARATORS = {'glab issue -m "a;b" note 12': KEY12, 'glab issue -l "x|y" update 12': KEY12,
+                     'glab issue --message="a;b" note 12': KEY12, 'glab issue -m "a & b" note 12': KEY12,
+                     'glab -R a/b issue -m "a&b" note 12': "a/b#12", 'glab issue -m "x\ny" note 12': KEY12,
+                     "glab issue close 12 2>&1": KEY12, "glab issue note 12 -m hi 2>/dev/null": KEY12,
+                     "glab issue close 12 >/dev/null 2>&1": KEY12, "glab issue update -w 5 12": KEY12}
+
+
+def test_separators_inside_quotes_and_redirections_are_read(gitlab, svc, project):
+    for key in set(QUOTED_SEPARATORS.values()):
+        svc.open_session("ACME", key, "A", "analysis")
+    for cmd, key in QUOTED_SEPARATORS.items():
+        d = decide(bash(cmd), svc)
+        assert not d.allow and f"assay gate approve {key} tracker_write" in d.message, cmd
+    d = decide(bash('glab issue -t "a;b" create'))
+    assert not d.allow and "Create issues through bug triage" in d.message
+
+
+def test_a_read_alone_still_passes_and_an_unrelated_verb_elsewhere_is_gated(gitlab, svc, project):
+    assert decide(bash("glab issue view 12")).allow
+    assert decide(bash("glab issue view 12 | head -5")).allow
+    # accepted over-match: a write verb elsewhere in the line brings the rule in; the parser reads the view's issue
+    svc.open_session("ACME", KEY12, "A", "analysis")
+    d = decide(bash("glab issue view 12; echo close it"), svc)
+    assert not d.allow and APPROVE12 in d.message
+
+
 def test_main_glab_rules_do_not_apply_to_jira_or_azure(qa_home, monkeypatch):
     config.set_value("active_project", "ACME")
     for ttype in ("jira", "azure"):

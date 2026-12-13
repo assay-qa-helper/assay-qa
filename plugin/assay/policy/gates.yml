@@ -124,14 +124,15 @@ profiles:
         predicate: deny
         message: "Create work items through bug triage: it files the approved draft (assay bug create with API access, the MCP create tool with MCP access)."
       # Coarse on purpose (no flag grammar): a glab run that mentions issue/incident and then a write verb. The key
-      # format's cli_key reads the line as the shell would; what it cannot read is refused (need_key).
-      - bash: ['\bglab\b[^|;&\n]*\b(?:issue|incident)\b[^|;&\n]*\b(?:note|comment|update|close|reopen|open|delete|del)\b']
+      # format's cli_key reads the line as the shell would; what it cannot read is refused (need_key). `(?s)` and `.*`:
+      # a separator or newline inside a quoted value must not hide the verb.
+      - bash: ['(?s)\bglab\b.*\b(?:issue|incident)\b.*\b(?:note|comment|update|close|reopen|open|delete|del)\b']
         trackers: [gitlab]
         predicate: gate_present
         gate: tracker_write
         need_key: true
         message: "Writing to {key} in the tracker needs the user's approval first: assay gate approve {key} tracker_write"
-      - bash: ['\bglab\b[^|;&\n]*\bissue\b[^|;&\n]*\b(?:create|new)\b']
+      - bash: ['(?s)\bglab\b.*\bissue\b.*\b(?:create|new)\b']
         trackers: [gitlab]
         predicate: deny
         message: "Create issues through bug triage: it files the approved draft (assay bug create with API access, the MCP create tool with MCP access)."

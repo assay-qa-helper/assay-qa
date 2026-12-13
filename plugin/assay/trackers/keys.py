@@ -196,15 +196,53 @@ _GL_GROUP_ITEM_RE = re.compile(rf"/groups/{_GL_SEG}(?:/{_GL_SEG})*/-/work_items/
 _GL_WRITE_VERBS = frozenset(("note", "comment", "update", "close", "reopen", "open", "delete", "del"))
 # the glab issue flags that take a value (-m is --message on note, --milestone on update: a value either way)
 _GL_CLI_VALUE_FLAGS = frozenset(("-m", "--message", "-t", "--title", "-d", "--description", "-l", "--label", "-u",
-                                 "--unlabel", "-a", "--assignee", "--milestone", "--weight", "--due-date"))
+                                 "--unlabel", "-a", "--assignee", "--milestone", "-w", "--weight", "--due-date"))
 _GL_ENV_ASSIGN_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
+# a redirection (`2>&1`, `>/dev/null`, `>>log`, `<in`, `&>out`) and its target, where a word may start
+_GL_REDIRECT_RE = re.compile(r"\d*(?:&>>|&>|>>|>&|<&|>\||<>|>|<)[ \t]*(?:[^\s;&|()<>'\"]+)?")
+
+
+def _gl_strip_redirections(command: str) -> str:
+    """The line with its redirections outside quotes blanked, so `close 12 2>&1` names issue 12 only (as the shell
+    reads `12>x`, the digits right before the operator are a file descriptor, not a word)."""
+    out, i, quote = [], 0, None
+    while i < len(command):
+        ch = command[i]
+        if quote:
+            if ch == "\\" and quote == '"' and i + 1 < len(command):
+                out.append(command[i:i + 2])
+                i += 2
+                continue
+            if ch == quote:
+                quote = None
+            out.append(ch)
+            i += 1
+            continue
+        if ch == "\\" and i + 1 < len(command):
+            out.append(command[i:i + 2])
+            i += 2
+            continue
+        if ch in "'\"":
+            quote = ch
+            out.append(ch)
+            i += 1
+            continue
+        at_word_start = i == 0 or command[i - 1] in " \t\n;&|()"
+        m = _GL_REDIRECT_RE.match(command, i) if at_word_start else None
+        if m and m.group() and not re.fullmatch(r"\d+", m.group()) and not re.fullmatch(r"&&?", m.group()):
+            out.append(" ")
+            i = m.end()
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
 
 
 def _gl_segments(command: str):
     """The glab invocations of a shell line, each as its words after `glab` (split as the shell would, at `;`, `&`,
     `|` and newlines outside quotes); None when the line cannot be split (an unbalanced quote). A glab run after an
     environment assignment (`GITLAB_REPO=x glab …`) is given as None in the list: its project cannot be read."""
-    lex = shlex.shlex(command.replace("\n", ";"), posix=True, punctuation_chars=";&|()<>")
+    lex = shlex.shlex(_gl_strip_redirections(command).replace("\n", ";"), posix=True, punctuation_chars=";&|()<>")
     lex.whitespace_split = True
     lex.commenters = ""
     try:
