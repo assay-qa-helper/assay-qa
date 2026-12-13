@@ -30,12 +30,58 @@ def plugin_root(env=None) -> Path:
 
 
 def script(target: Path) -> str:
-    return HEADER + f'exec {shlex.quote(str(target))} "$@"\n'
+    return HEADER + f'ASSAY_VIA_LAUNCHER=1 exec {shlex.quote(str(target))} "$@"\n'
 
 
 def win_script(target: Path) -> str:
-    return ("@echo off\r\n" + WIN_MARK + " rewritten at each Claude Code start so it follows plugin updates.\r\n"
-            + f'"{target}" %*\r\n')
+    return ("@echo off\r\nsetlocal\r\n" + WIN_MARK + " rewritten at each Claude Code start so it follows plugin "
+            "updates.\r\n" + 'set "ASSAY_VIA_LAUNCHER=1"\r\n' + f'"{target}" %*\r\n')
+
+
+def _installed_file() -> Path:
+    config = os.environ.get("CLAUDE_CONFIG_DIR")
+    return (Path(config) if config else Path.home() / ".claude") / "plugins" / "installed_plugins.json"
+
+
+def installed_root() -> Path | None:
+    """The Assay folder Claude Code installed most recently (any scope), from its list of installed plugins, or None
+    when the list cannot be read. /plugin update changes the list at once, before any new session starts."""
+    import json
+
+    try:
+        data = json.loads(_installed_file().read_text(encoding="utf-8"))
+        plugins = data.get("plugins", {})
+        entries = [e for key, value in plugins.items() if str(key).startswith("assay@") for e in value
+                   if isinstance(e, dict) and e.get("installPath")]
+    except (OSError, ValueError, AttributeError, TypeError):
+        return None
+    usable = [e for e in entries if (Path(e["installPath"]) / "assay" / "__main__.py").is_file()]
+    if not usable:
+        return None
+    return Path(max(usable, key=lambda e: str(e.get("lastUpdated") or ""))["installPath"])
+
+
+def follow(argv: list[str], env=None, mine: Path | None = None) -> int | None:
+    """When the user's `assay` command (the launcher) started this run and Claude Code has installed a newer Assay
+    since the launcher was written, run that version instead and point the launcher at it. Returns its exit code, or
+    None when this version is the one to run."""
+    import subprocess
+
+    env = dict(os.environ if env is None else env)
+    if env.pop("ASSAY_VIA_LAUNCHER", None) != "1":
+        return None
+    mine = Path(mine) if mine is not None else Path(__file__).resolve().parents[1]
+    root = installed_root()
+    if root is None or root.resolve() == mine.resolve():
+        return None
+    try:
+        refresh(root)
+    except OSError:
+        pass  # the run still uses the new version; the launcher is rewritten at the next session start
+    rest = [p for p in env.get("PYTHONPATH", "").split(os.pathsep) if p and Path(p).resolve() != mine.resolve()]
+    env["PYTHONPATH"] = os.pathsep.join([str(root), *rest])
+    no_cwd = ["-P"] if sys.version_info >= (3, 11) else []  # never an `assay` folder in the user's current folder
+    return subprocess.run([sys.executable, *no_cwd, "-m", "assay", *argv], env=env).returncode
 
 
 def _windows(platform: str) -> bool:

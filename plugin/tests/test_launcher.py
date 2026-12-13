@@ -64,10 +64,10 @@ def test_path_with_spaces_and_quotes_is_quoted(tmp_path, bin_dir):
     (root / "bin" / "assay").write_text("#!/bin/sh\n")
     launcher.refresh(root, platform="darwin")
     line = (bin_dir / "assay").read_text().splitlines()[-1]
-    assert line.startswith("exec ") and line.endswith(' "$@"')
+    assert line.startswith("ASSAY_VIA_LAUNCHER=1 exec ") and line.endswith(' "$@"')
     import shlex
 
-    assert shlex.split(line)[1] == str(root / "bin" / "assay")
+    assert shlex.split(line)[2] == str(root / "bin" / "assay")
 
 
 @pytest.mark.parametrize("why, kwargs, env", [
