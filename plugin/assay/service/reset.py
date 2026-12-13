@@ -52,6 +52,7 @@ class ResetMixin(ServiceBase):
             conn.execute("delete from bug_runs where run_id in (select id from r_runs)")
             conn.execute("delete from bug_tests where test_id in (select id from r_tests)")
             conn.execute("delete from trial_round_tests where test_id in (select id from r_tests)")
+            conn.execute("delete from test_reviews where test_id in (select id from r_tests)")
             run("evidence", "delete from evidence where run_id in (select id from r_runs)")
             conn.execute("delete from run_steps where run_id in (select id from r_runs)")
             # a flag state keeps its history; one observed in a run that goes away becomes a declared one

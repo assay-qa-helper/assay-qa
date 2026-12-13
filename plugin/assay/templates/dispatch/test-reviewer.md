@@ -3,7 +3,7 @@ subagent_type: assay:test-reviewer
 model: sonnet
 description: "Review draft tests for {key}"
 required_params: []
-next_line: "Show the reviewer's findings to the user verbatim, then ask which fixes to apply."
+next_line: "Show the reviewer's findings to the user verbatim, then, if there are findings, ask which fixes to apply."
 ---
 Your first action, before anything else: run `assay dispatch bind {agent_run_id}` (Bash). Other tools are blocked until you do.
 

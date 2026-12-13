@@ -612,3 +612,20 @@ def test_exploration_goes_on_to_reviewed_drafts_unless_explore_only():
     assert "continue as `design_from_exploration`" in survey and "draft nothing and say so" in survey
     assert "trial runs happen when the user asks" in survey
     assert "continue as `design_tests`" in explore and "tests need the analysis first" in explore
+
+
+def test_reviewer_agent_file_allows_recording_the_review():
+    agent = (PLUGIN / "agents" / "test-reviewer.md").read_text(encoding="utf-8")
+    assert "assay test reviewed" in agent
+    assert "nothing else" not in agent.split("---")[1]  # the description no longer rules the record out
+
+
+def test_review_of_drafts_covers_new_tests_sessions_and_no_findings():
+    text = _skill("orchestrator")
+    block = " ".join(_orchestrator_block(text, "Review of drafts").split())
+    assert "A test added as a fix" in block and "ask once" in block  # a new draft from a finding has no review yet
+    assert "only the new drafts" in block
+    assert "--session KEY" in block  # the skip says in which session it was said
+    tpl = (PLUGIN / "assay/templates/dispatch/test-reviewer.md").read_text(encoding="utf-8")
+    assert "if there are findings, ask which fixes to apply" in tpl
+    assert "draft nothing and say so" in _orchestrator_row(text, "explore")

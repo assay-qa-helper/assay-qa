@@ -111,3 +111,17 @@ def test_reset_keeps_flag_history_without_the_forgotten_run(svc, explored):
     [flag] = svc.flag_states("DEMO", "f")
     assert (flag["state"], flag["basis"], flag["evidence_run"]) == ("on", "declared", None)
     assert flag["note"] == "seen; evidence run forgotten by reset"
+
+
+def test_reset_removes_review_records_of_exploration_tests_only(svc, explored):
+    run = svc.start_agent_run("DEMO", "test-reviewer", "DEMO", None, None, None)
+    svc.record_test_reviews([explored["area_test"], explored["story_test"]], str(run.id))
+    svc.finish_agent_run(run.id, "done")
+    svc.skip_test_reviews([explored["area_test"], explored["story_test"]])
+    assert svc.reset_project_exploration("DEMO", confirm=False)["deleted"] is False  # the dry run runs the deletes too
+    assert svc.reset_project_exploration("DEMO", confirm=True)["deleted"] is True
+    with svc.db.connect() as conn:
+        left = conn.execute("""select t.key, r.state from test_reviews r join tests t on t.id = r.test_id
+                               order by r.state""").fetchall()
+    assert [(r["key"], r["state"]) for r in left] == [(explored["story_test"], "reviewed"),
+                                                     (explored["story_test"], "skipped")]

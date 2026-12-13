@@ -27,7 +27,7 @@ class TestReviewsMixin(ServiceBase):
             run = self._agent_run_row(conn, agent_run_id, lock=True)
             if run["agent"] != "test-reviewer" or run["mode"] == "pairs":
                 raise Invalid("only a test-reviewer run that reviews tests records a review "
-                              f"(agent run {run['id']} is {run['agent']}{' in pairs mode' if run['mode'] else ''})")
+                              f"(agent run {run['id']} is {run['agent']}{' in pairs mode' if run['mode'] == 'pairs' else ''})")
             if run["status"] != "running":
                 raise Invalid(f"agent run {run['id']} is {run['status']}, not running")
             tests = [self._resolve_key(conn, "test", k, run["project_id"],

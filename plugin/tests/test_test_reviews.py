@@ -114,3 +114,13 @@ def test_cli(run_cli, db, tmp_path):
     run_id = str(_reviewer_run(Service.for_local_user(db, "tester")).id)
     (row,) = run_cli("test", "reviewed", key, "--agent-run", run_id)["reviews"]
     assert (row["test_key"], row["state"], row["agent_run_id"]) == (key, "reviewed", run_id)
+
+
+def test_refusal_names_the_agent_and_pairs_mode_only_when_it_is_pairs(svc, proj):
+    a = _draft(svc, "A")
+    with pytest.raises(Invalid) as e:
+        svc.record_test_reviews([a], str(_run(svc, "explorer", mode="survey").id))
+    assert "is explorer" in e.value.message and "pairs" not in e.value.message
+    with pytest.raises(Invalid) as e:
+        svc.record_test_reviews([a], str(_reviewer_run(svc, mode="pairs").id))
+    assert "in pairs mode" in e.value.message
