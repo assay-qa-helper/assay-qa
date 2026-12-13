@@ -190,8 +190,10 @@ _GL_BARE_RE = re.compile(r"#?([0-9]{1,9})")
 _GL_PROMPT_RE = re.compile(r"(?:(?:story|issue|bug|item|analy[sz]e|groom|test|review)\s+)?#?([0-9]{1,9})", re.I)
 _GL_ISSUE_PATH_RE = re.compile(rf"/({_GL_PATH})/-/(?:issues|work_items)/([0-9]{{1,9}})/?")
 _GL_FOREIGN_PATH_RE = re.compile(rf"/{_GL_PATH}/-/(?:merge_requests|epics)/[0-9]+/?")
+_GL_GROUP_ITEM_RE = re.compile(rf"/groups/{_GL_SEG}(?:/{_GL_SEG})*/-/work_items/[0-9]+/?")
 _GL_CLI_RE = re.compile(r"\bglab\s+issue\s+(?:note|update|close|reopen|delete|view)\b([^|;&\n]*)")
-_GL_CLI_REPO_RE = re.compile(r"(?:^|\s)(?:-R|--repo)(?:=|\s+)[\"']?([^\s\"']*)[\"']?")
+# -R value, -R=value, -Rvalue (pflag's glued shorthand), --repo value, --repo=value
+_GL_CLI_REPO_RE = re.compile(r"(?:^|\s)(?:-R(?:=|\s+)?|--repo(?:=|\s+))[\"']?([^\s\"']*)[\"']?")
 _GL_IID_FIELDS = ("iid", "issue_iid", "work_item_iid", "noteable_iid")
 _GL_PROJECT_FIELDS = ("project_id", "id", "project", "project_path")
 _NEVER = re.compile(r"(?!)")
@@ -209,6 +211,22 @@ def _gl_key(path: str | None, number: str) -> str | None:
     if not path or not _GL_PATH_RE.fullmatch(path):
         return None
     return path.lower() + "#" + str(int(number))
+
+
+def _gl_cli_repo(value: str) -> str | None:
+    """A glab `-R` value as a project path: `group/project`, `HOST/group/project` (a dotted first segment of three or
+    more is the host) or `https://host/group/project`; None when it is none of these."""
+    if re.match(r"https?://", value, re.I):
+        try:
+            value = urlsplit(value).path
+        except ValueError:
+            return None
+        value = value.strip("/")
+    else:
+        segments = value.split("/")
+        if len(segments) >= 3 and "." in segments[0]:
+            value = "/".join(segments[1:])
+    return value if _GL_PATH_RE.fullmatch(value) else None
 
 
 def _gl_rest(url: str, ctx: KeyContext) -> str | None:
@@ -297,7 +315,9 @@ class GitLabKeys:
         """An issue or work item URL on the tracker's instance -> its key; anything else (another host, a merge
         request, the pre-`/-/` form) -> None."""
         rest = _gl_rest(url, ctx)
-        m = _GL_ISSUE_PATH_RE.fullmatch(rest) if rest else None
+        if not rest or rest.split("/")[1].lower() == "groups":  # /groups/... is a group's page (its work items are epics)
+            return None
+        m = _GL_ISSUE_PATH_RE.fullmatch(rest)
         return _gl_key(m.group(1), m.group(2)) if m else None
 
     def foreign_url(self, url: str, ctx: KeyContext = KeyContext()) -> bool:
@@ -306,9 +326,9 @@ class GitLabKeys:
         rest = _gl_rest(url, ctx)
         if not rest:
             return False
-        if _GL_FOREIGN_PATH_RE.fullmatch(rest):
+        if _GL_FOREIGN_PATH_RE.fullmatch(rest) or _GL_GROUP_ITEM_RE.fullmatch(rest):
             return True
-        segments = [s for s in rest.split("/") if s]
+        segments = [s.lower() for s in rest.split("/") if s]
         return bool(segments) and not {"-", "issues", "work_items"} & set(segments)
 
     def in_repo(self, key: str, remote: str) -> bool:
@@ -339,7 +359,7 @@ class GitLabKeys:
         if not m:
             return None
         args = m.group(1)
-        repo_flag = _GL_CLI_REPO_RE.search(args)
+        repo_flags = _GL_CLI_REPO_RE.findall(args)
         rest = _GL_CLI_REPO_RE.sub(" ", args).split()
         if not rest:
             return None
@@ -348,7 +368,9 @@ class GitLabKeys:
         number = _GL_BARE_RE.fullmatch(rest[0])
         if not number:
             return None
-        return _gl_key(repo_flag.group(1) if repo_flag else ctx.default_repo, number.group(1))
+        # a repo flag that cannot be read names no key: never the default repository in its place (the last one wins)
+        repo = _gl_cli_repo(repo_flags[-1]) if repo_flags else ctx.default_repo
+        return _gl_key(repo, number.group(1))
 
     def walk_keys(self, tool_input: dict, ctx: KeyContext = KeyContext()) -> tuple[list[str], bool]:
         """The keys a tool input names (for tools no map describes) and whether it names an issue it cannot read: an

@@ -175,8 +175,17 @@ def test_bug_link_reads_a_gitlab_issue_url():
     assert parse_bug_link("#5", keys, ctx) == ("tracker", "acme/notes#5")
     with pytest.raises(Invalid, match="not a tracker link or key"):
         parse_bug_link("https://evil.test/acme/notes/-/issues/5", keys, ctx)
-    # Jira still reads a browse URL with a query string (the whole URL first, then its path)
+    # Jira still reads a browse URL by its path alone, as before
     assert parse_bug_link("https://x.atlassian.net/browse/ACME-12?focusedCommentId=1") == ("tracker", "ACME-12")
+
+
+def test_bug_link_on_other_trackers_reads_the_path_alone():
+    from assay.service.bugs import parse_bug_link
+    from assay.trackers import context_for_settings, keys_for_settings
+
+    settings = {"tracker": {"type": "jira", "base_url": "https://x"}}
+    with pytest.raises(Invalid, match="not a tracker link or key"):
+        parse_bug_link("https://x/r?next=/browse/ACME-12/", keys_for_settings(settings), context_for_settings(settings))
 
 
 def test_gitlab_registration():

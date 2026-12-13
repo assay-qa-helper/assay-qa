@@ -27,8 +27,12 @@ def parse_bug_link(text: str, keys: KeyFormat = DEFAULT_KEYS, ctx: KeyContext = 
     try:
         if (key := keys.parse(s, ctx)):
             return "tracker", key
-        if re.match(r"https?://", s):  # the whole URL (a host-checking format), then its path (as before)
-            if (key := keys.from_url(s, ctx) or keys.from_url(urlparse(s).path, ctx)):
+        if re.match(r"https?://", s):
+            if getattr(keys, "path_keys", False):  # a format that checks the host reads the whole URL
+                key = keys.from_url(s, ctx)
+            else:  # every other format reads the path alone, as before
+                key = keys.from_url(urlparse(s).path)
+            if key:
                 return "tracker", key
     except Exception:  # a format that raises on pasted text reads it as unparsed
         pass

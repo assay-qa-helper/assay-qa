@@ -76,6 +76,16 @@ def test_foreign_url_is_narrow():
     assert not K.foreign_url("https://evil.test/acme/notes/-/merge_requests/7", CTX)
     assert not K.foreign_url("https://gitlab.com/acme/notes/-/issues/5", CTX)
     assert not K.foreign_url("https://gitlab.com/acme/notes/-/pipelines/5", CTX)
+    assert not K.foreign_url("https://gitlab.com/acme/notes/Issues/5", CTX)         # segments compared lower-cased
+    assert not K.foreign_url("https://gitlab.com/acme/notes/WORK_ITEMS/5", CTX)
+
+
+def test_group_work_items_are_not_project_issues():
+    for url in ("https://gitlab.com/groups/acme/-/work_items/5", "https://gitlab.com/groups/acme/sub/-/work_items/5/"):
+        assert K.from_url(url, CTX) is None and K.parse(url, CTX) is None
+        assert K.foreign_url(url, CTX)
+    assert K.from_url("https://gitlab.com/Groups/acme/-/issues/5", CTX) is None
+    assert K.find("see https://gitlab.com/groups/acme/-/work_items/5", CTX) == []
 
 
 def test_url_and_gitlab_quoting():
@@ -105,6 +115,17 @@ def test_cli_key():
     assert K.cli_key("glab issue close 12", KeyContext()) is None and K.cli_key("glab mr note 12 -m x", CTX) is None
     assert K.cli_key("glab issue update 12 --repo=acme/web --label x", CTX) == "acme/web#12"
     assert K.cli_key("glab issue view 12 --repo acme/web", CTX) == "acme/web#12"
+
+
+def test_cli_key_repo_flag_forms():
+    for cmd in ("glab issue close 12 -Racme/web", "glab issue close 12 -R=acme/web",
+                "glab issue close 12 -R gitlab.example.com/acme/web", "glab issue close -R https://gitlab.com/acme/web 12",
+                "glab issue close 12 --repo 'Acme/Web'"):
+        assert K.cli_key(cmd, CTX) == "acme/web#12", cmd
+    assert K.cli_key("glab issue close 12 -R gitlab.example.com/acme/sub/web", CTX) == "acme/sub/web#12"
+    for cmd in ("glab issue close 12 -R web", "glab issue close 12 -R", "glab issue close 12 --repo=",
+                "glab issue close 12 -R https://gitlab.com/web", "glab issue close 12 -R a$b/c"):
+        assert K.cli_key(cmd, CTX) is None, cmd                       # a repo flag never falls back to default_repo
 
 
 def test_walk_keys():
