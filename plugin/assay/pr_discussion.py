@@ -174,11 +174,13 @@ class AzureDiscussion:
 # A GitLab project or group access-token user: `project_<id>_bot…`, `group_<id>_bot…`.
 _GITLAB_BOT = re.compile(r"^(project|group)_\d+_bot")
 _GITLAB_LEVELS = ((50, "admin"), (40, "maintain"), (30, "write"))
+_GITLAB_REPORTER = 20  # the lowest role whose comment text --authors collaborators shows
 
 
 class GitLabDiscussion:
     """GitLab merge request discussions as a DiscussionSource. Authors are usernames; the project role comes from the
-    members API (Developer or higher is `write` or above, so plain on-reply accept trusts them). REST does not say
+    members API, one lookup per user (Reporter or higher is a MEMBER, whose text --authors collaborators shows;
+    Developer or higher is `write` or above, so plain on-reply accept trusts them). REST does not say
     who edited a note, so an edited note has no known editor and is untrusted; there is no team lookup."""
 
     label = "GitLab"
@@ -190,6 +192,7 @@ class GitLabDiscussion:
         self.warnings: list[str] = []  # lookups that failed; `collect` adds them to its own
         self._user_ids: dict[str, object] = {}  # username -> user id, as seen on the notes
         self._editors: dict[str, str] = {}  # node id -> author, for notes never edited
+        self._levels: dict[object, int | None] = {}  # user id -> project access level (None: no role or no answer)
 
     @staticmethod
     def _bot(who: dict) -> bool:
@@ -212,21 +215,30 @@ class GitLabDiscussion:
                 position = n.get("position") or {}
                 path = position.get("new_path") or position.get("old_path") if position else None
                 line = (position.get("new_line") or position.get("old_line")) if path else None
-                user = {"login": login, "type": "Bot" if self._bot(who) else "User"}
+                bot = self._bot(who)
+                user = {"login": login, "type": "Bot" if bot else "User"}
+                # anyone signed in may comment on a public or internal project: a member is Reporter or higher
+                level = None if bot else self._level(who.get("id"))
                 raw = {"id": nid, "node_id": f"gitlab:{nid}", "user": user,
                        "created_at": n.get("created_at"), "updated_at": n.get("updated_at") or n.get("created_at"),
                        "html_url": self.notes.url(pr, nid), "path": path, "line": line,
                        "in_reply_to_id": first if nid != first else None, "body": n.get("body"),
-                       # commenting on a merge request needs project access
-                       "author_association": "MEMBER"}
+                       "author_association": "MEMBER" if level is not None and level >= _GITLAB_REPORTER else "NONE"}
                 if n.get("updated_at") in (None, n.get("created_at")):
                     self._editors[raw["node_id"]] = login or GHOST
                 out.append(_normalize(raw, "inline" if path else "conversation"))
         return out
 
+    def _level(self, user_id) -> int | None:
+        """The user's access level on the project, looked up once per user; None when unknown or refused."""
+        if user_id is None:
+            return None
+        if user_id not in self._levels:
+            self._levels[user_id] = self.notes.member_level(user_id)
+        return self._levels[user_id]
+
     def permission(self, login: str) -> str | None:
-        user_id = self._user_ids.get(login)
-        level = self.notes.member_level(user_id) if user_id is not None else None
+        level = self._level(self._user_ids.get(login))
         if level is None:
             note = f"GitLab: could not read {login}'s role; not trusted"
             if note not in self.warnings:
