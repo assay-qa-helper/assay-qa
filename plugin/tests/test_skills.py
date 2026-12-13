@@ -576,3 +576,39 @@ def test_reviewer_records_the_tests_it_reviewed():
     assert "Never in pairs mode" in skill
     assert "assay test reviewed" in tpl and "{agent_run_id}" in tpl
     assert "assay test reviewed" not in pairs
+
+
+def _orchestrator_row(text, route):
+    (row,) = [line for line in text.splitlines() if line.startswith(f"| `{route}` |")]
+    return row
+
+
+def _orchestrator_block(text, title):
+    start = text.index(f"**{title}.**")
+    return text[start:text.index("\n\n", start)]
+
+
+def test_orchestrator_reviews_before_trial_and_only_the_user_skips():
+    text = _skill("orchestrator")
+    block = " ".join(_orchestrator_block(text, "Review of drafts").split())
+    assert "wait for it" in block and "go on without a question" in block
+    assert "do not dispatch the reviewer" in block and "assay test review-skip" in block
+    assert "assay dispatch abort" in block and "do not show a report that arrives later" in block
+    assert "Only the user's words skip a review" in block and "review_pending" in block
+    for route in ("design_tests", "design_from_exploration", "explore_and_test"):
+        assert "Review of drafts" in _orchestrator_row(text, route), route
+    row = _orchestrator_row(text, "explore_and_test")
+    assert row.index("Review of drafts") < row.index("assay trial start")
+    assert "then dispatch the reviewer" not in text.lower()  # every design route goes through the one block
+    flat = " ".join(text.split())
+    assert "A trial round never starts before Review of drafts is done or skipped by the user." in flat
+
+
+def test_exploration_goes_on_to_reviewed_drafts_unless_explore_only():
+    text = _skill("orchestrator")
+    survey, explore = _orchestrator_row(text, "survey"), _orchestrator_row(text, "explore")
+    for row in (survey, explore):
+        assert "explore only" in row
+    assert "continue as `design_from_exploration`" in survey and "draft nothing and say so" in survey
+    assert "trial runs happen when the user asks" in survey
+    assert "continue as `design_tests`" in explore and "tests need the analysis first" in explore

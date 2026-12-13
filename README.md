@@ -18,8 +18,9 @@ sharper its test design and its pull-request reviews get.
 
 1. **Learn** — "analyse ACME-12", "load docs from ./specs", "explore the sharing dialog". Assay reads, explores and
    proposes knowledge; you confirm it.
-2. **Test** — it designs test cases from what it knows, you approve them, it runs them in the browser with a
-   screenshot per step, video, console and network evidence.
+2. **Test** — it designs test cases from what it knows and reviews them, you approve them, it runs them in the
+   browser with a screenshot per step, video, console and network evidence. An exploration ends in drafted, reviewed
+   tests unless you say "explore only"; drafts are not tried before the review is done or you skip it.
 3. **Check pull requests** — "check PR 45", or automatically in CI: is this change safe to merge without manual QA?
 4. **Keep current** — answers, shipped stories and new findings update what Assay knows, with every revision kept.
 

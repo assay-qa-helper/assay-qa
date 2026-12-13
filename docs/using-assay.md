@@ -12,7 +12,8 @@ installs its own x64 Python 3.12 on the first start (see the setup skill's Windo
   risks, and saves an analysis with open questions.
 - "create tests for ACME-12" — designs test cases from the analysis and the knowledge base, scoped against existing
   tests; you approve them.
-- "explore the sharing dialog for ACME-12" — explores the app around the story.
+- "explore the sharing dialog for ACME-12" — explores the app around the story, then drafts tests for it and has
+  them reviewed when the story's analysis is approved. Say "explore only" to stop after the exploration.
 - "impact analysis ACME-12" — reads your code repositories to say what the change touches.
 - "Are the ACs of ACME-12 met in the branch?" — a per-criterion verdict from the code.
 - "automate ACME-T1" — writes a tool-neutral scenario spec your automation engineers (or agents) can implement.
@@ -132,11 +133,18 @@ How this knowledge is kept honest over time: [How knowledge grows](how-knowledge
 
 "explore the app" or "learn how sharing works" builds a map of your app — pages, roles, workflows and business
 objects, each quoting what was on screen — and opens questions where the app and your docs disagree. The app is
-mapped into areas (parts of the app such as Cart or Checkout), and you confirm an area in one review.
+mapped into areas (parts of the app such as Cart or Checkout), and you confirm an area in one review. An exploration
+then goes on to draft tests for what it found and has them reviewed; nothing runs. Say "explore only" (or "just look
+around", "no tests") to stop after the exploration.
 
 - "create tests for the sharing feature" — explores if needed, reviews the rules, drafts tests for your approval;
   nothing runs.
 - "test the sharing feature" — also trial-runs the drafts and shows the results before you approve.
+
+Drafts are reviewed before they are tried: you see the reviewer's findings and say which fixes to apply, and only then
+does the trial run start. "Skip the review" skips it entirely — the reviewer is not started — and the trial round's
+page says which drafts were not reviewed. Assay refuses a trial round for a draft that was neither reviewed nor
+skipped by you.
 
 Each expected result says whether it rests on a documented rule or only describes what the app does today. Official
 runs happen only when you ask.
