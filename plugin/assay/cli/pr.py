@@ -68,6 +68,36 @@ def _azure_discussion_host(host_url):
     return host_type.make(**ci.with_run_host("azure", {"api": org_url(host_url.rstrip("/"))}))
 
 
+def _gitlab_discussion_host(host_url):
+    """The GitLab client for `pr discussion`: --host-url (with the CI run's token) when given, else the project's
+    settings or this CI run's host. The token is the secret stored under the settings' alias, else ASSAY_GITLAB_TOKEN
+    (CI only); GitLab's client takes no bearer flag."""
+    from assay import ci, code_hosts, config
+    from assay.cli._common import backend
+    from assay.errors import Invalid, NotFound
+    from assay.trackers import active
+    from assay.vendors.gitlab import instance_url
+
+    host_type = code_hosts.get("gitlab")
+    if host_url:
+        conn = {"api": instance_url(host_url)}
+    else:
+        key = config.load().get("active_project")
+        settings = {}
+        if key:
+            try:
+                settings = active.with_local(key, backend().get_project(key).settings)
+            except NotFound:
+                pass
+        conn = code_hosts.host_connection("gitlab", settings)
+    conn = ci.with_run_host("gitlab", conn)
+    conn.pop("bearer", None)
+    if not conn.get("api"):
+        raise Invalid("set the GitLab URL: tracker.base_url (GitLab tracker) or code_hosts.gitlab.base_url, or give "
+                      "--host-url")
+    return host_type.make(**conn)
+
+
 def _host_and_target(args):
     """The code host client and (repo, number) a `pr view|diff` call names. The GitHub token comes from
     GITHUB_TOKEN, GH_TOKEN, else `gh auth token`, and goes only to github.com or the project's configured host."""
@@ -147,11 +177,14 @@ def post(args):
                arg("--authors", default="collaborators", choices=["collaborators", "all"],
                    help="whose comment text is shown: collaborators (OWNER, MEMBER, COLLABORATOR; anyone else's "
                         "body is withheld, the header kept) or all"),
-               arg("--host", default="github", choices=["github", "azure"],
+               arg("--host", default="github", choices=["github", "azure", "gitlab"],
                    help="the code host (default: github). Azure Repos: --repo is PROJECT/REPO; the organization "
                         "URL is --host-url, else the project's settings or this CI run's; the token is "
-                        "SYSTEM_ACCESSTOKEN or ASSAY_AZURE_TOKEN in CI, else the configured alias"),
-               arg("--host-url", help="the Azure DevOps organization or collection URL")])
+                        "SYSTEM_ACCESSTOKEN or ASSAY_AZURE_TOKEN in CI, else the configured alias. GitLab: --repo "
+                        "is the project path (group/project); the instance URL is --host-url, else the project's "
+                        "settings or this CI run's; the token is ASSAY_GITLAB_TOKEN in CI, else the configured "
+                        "alias"),
+               arg("--host-url", help="the Azure DevOps organization or collection URL, or the GitLab instance URL")])
 def discussion(args):
     from assay import ci, pr_discussion
 
@@ -159,6 +192,9 @@ def discussion(args):
     if getattr(args, "host", "github") == "azure":
         source = pr_discussion.AzureDiscussion(_azure_discussion_host(getattr(args, "host_url", None))
                                                .comment_client(args.repo))
+    elif getattr(args, "host", "github") == "gitlab":
+        source = pr_discussion.GitLabDiscussion(_gitlab_discussion_host(getattr(args, "host_url", None))
+                                                .comment_client(args.repo))
     else:
         from assay.connectors.github_pr import GitHubPR
 
