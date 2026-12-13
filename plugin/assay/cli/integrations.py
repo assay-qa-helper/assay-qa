@@ -71,7 +71,7 @@ def compare(args):
 @command("integrations", "save-custom",
          help="Save an approved Other-server mapping in the local Assay config (never in the shared project)",
          args=[CATEGORY, arg("--tool", required=True,
-                             help="the catalog tool it serves: xray-cloud, testrail or allure-testops; for trackers "
+                             help="the tool it serves: xray-cloud, testrail, allure-testops or a tool outside the catalog (qase); for trackers "
                                   "azure (the trackers with a catalog map; Jira and YouTrack keep their own rules)"),
                arg("--server", required=True), arg("--mapping", required=True, help="JSON {operation: tool name}"),
                arg("--read-tools", default="[]", help="JSON list of tools that only read"),

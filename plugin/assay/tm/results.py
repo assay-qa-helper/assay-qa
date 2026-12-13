@@ -274,13 +274,14 @@ def write_generic(items, out: Path, limit_bytes: int, statuses: dict, *, tool: s
     sendable, not_sent = [], []
     for i in items:
         if not i.tool_key:
-            not_sent.append({"assay_key": i.test_key, "reason": "test not published"})
+            not_sent.append({"test_key": i.test_key, "reason": "test not published"})
         elif i.verdict not in names or not names[i.verdict]:
-            not_sent.append({"assay_key": i.test_key, "reason": "not run"})
+            not_sent.append({"test_key": i.test_key, "reason": "not run"})
         else:
             sendable.append(i)
     left_out = _fit(sendable, limit_bytes, lambda: _attachment_bytes(sendable))
     doc = {"execution": items[0].execution_key if items else None, "tool": tool,
+           "execution_tool_key": items[0].execution_tool_key if items else None,
            "items": [{"assay_key": i.test_key, "version": i.version, "tool_key": i.tool_key, "verdict": i.verdict,
                       "status": names[i.verdict], "comment": _comment(i),
                       "evidence": [str(e.path.resolve()) for e in _kept(i)]} for i in sendable],

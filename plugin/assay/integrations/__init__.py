@@ -149,6 +149,8 @@ def tools(category: str) -> dict[str, dict]:
 
 
 _TOOL_NAME = re.compile(r"^[a-z][a-z0-9-]{1,39}$")
+# words that mean a catalog tool inside an Other name (default: the key's first part)
+_NEAR_MISS = {"allure-testops": ("allure", "testops", "tcm")}
 
 
 def is_catalog_tool(name) -> bool:
@@ -169,8 +171,7 @@ def check_tool_name(name) -> str:
     if name in _category("trackers"):
         raise Invalid(f"'{name}' is a tracker, not a test-management tool")
     for key in _category("test_management"):
-        stem = key.split("-")[0]
-        if stem in name:
+        if any(stem in name for stem in _NEAR_MISS.get(key, (key.split("-")[0],))):
             raise Invalid(f"'{name}' looks like {key}: use the tool name '{key}'")
     return name
 
@@ -1046,7 +1047,14 @@ def status_line(setting: dict, category: str = "test_management") -> str:
         return f"{label} via {wanted or 'no server chosen'}: not detected in Claude Code"
     tool = setting.get("tool") or "?"
     wanted = setting.get("server")
+    note = ""
+    if tool != "?" and not is_catalog_tool(tool):  # Assay knows no status names for a tool outside the catalog
+        statuses = setting.get("statuses") if isinstance(setting.get("statuses"), dict) else {}
+        missing = [k for k in ("pass", "fail", "blocked") if not statuses.get(k)]
+        if missing:
+            note = f"; statuses missing: {', '.join(missing)} (run /assay:setup test-management)"
     for found in detect("test_management"):
         if found["tool"] == tool and wanted in (None, found["server_id"], found["server"]):
-            return f"{tool} via {found['server']} ({found['report']})"
-    return f"{tool} via {wanted or 'no server chosen'} (not detected in Claude Code: run /assay:setup test-management)"
+            return f"{tool} via {found['server']} ({found['report']}){note}"
+    return (f"{tool} via {wanted or 'no server chosen'} (not detected in Claude Code: run /assay:setup "
+            f"test-management){note}")
