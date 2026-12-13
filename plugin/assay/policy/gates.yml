@@ -118,7 +118,7 @@ profiles:
         trackers: [azure]
         predicate: deny
         message: "Create work items through bug triage: it files the approved draft (assay bug create with API access, the MCP create tool with MCP access)."
-      - bash: ['\bglab\s+issue\s+(note|comment|update|close|reopen|delete|del)\b']
+      - bash: ['\bglab\s+(?:issue|incident)\s+(note|comment|update|close|reopen|open|delete|del)\b']
         trackers: [gitlab]
         predicate: gate_present
         gate: tracker_write
@@ -142,7 +142,8 @@ profiles:
       - $tracker_write
       - '\baz\s+boards\s+work-item\s+(update|create|delete)\b'
       - $az_write
-      - '\bglab\s+issue\s+(note|comment|update|close|reopen|delete|del|create|new)\b'
+      - '\bglab\s+issue\s+(note|comment|update|close|reopen|open|delete|del|create|new)\b'
+      - '\bglab\s+incident\s+(note|comment|update|close|reopen|open|delete|del)\b'
       - '\bassay["'']?\s+area\s+(retire|merge|accept|dismiss|revise)\b'
       - '\bassay["'']?\s+test\s+area-(add|remove|move)\b'
       - '\bassay["'']?\s+(dispatch\s+(?!bind\b)|session\s+(init|set|close|cancel))'

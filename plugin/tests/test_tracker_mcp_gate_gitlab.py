@@ -203,6 +203,22 @@ def test_glab_aliases_are_gated(gitlab, svc, project):
         assert not decide(bash(cmd, **SUB)).allow, cmd
 
 
+def test_glab_open_alias_and_incident_commands_are_gated(gitlab, svc, project):
+    svc.open_session("ACME", KEY, "A", "analysis")
+    for cmd in ("glab issue open 5 -R acme/notes", "glab incident close 5 -R acme/notes",
+                "glab incident open 5 -R acme/notes", "glab incident del 5 -R acme/notes"):
+        d = decide(bash(cmd), svc)
+        assert not d.allow and APPROVE in d.message, cmd
+        assert not decide(bash(cmd, **SUB)).allow, cmd
+    svc.approve_gate(KEY, "tracker_write")
+    assert decide(bash("glab incident comment 5 -R acme/notes -m hi"), svc).allow
+    # incident reads are not on the read list: tech-analyst and CI stay denied
+    agent_bindings.write("ta1", {"agent_run_id": "r-" + "0" * 34, "agent": "tech-analyst", "item": "ACME-12",
+                                 "mode": None, "project": "ACME"})
+    ta = {"agent_id": "ta1", "agent_type": "assay:tech-analyst"}
+    assert not decide(bash("glab incident view 5", **ta)).allow
+
+
 def test_glab_repo_flag_decides_the_issue(gitlab, svc, project):
     """The default repo is acme/notes, but `-R other/repo` names another project's issue 5."""
     svc.open_session("ACME", "other/repo#5", "A", "analysis")

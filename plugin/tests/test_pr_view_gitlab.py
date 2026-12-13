@@ -71,6 +71,16 @@ def test_view_by_bang_ref_and_by_repo_number(run_cli, svc, seen):
     assert by_ref["number"] == by_flags["number"] == 7 and by_ref == by_flags
 
 
+@pytest.mark.parametrize("netloc", ["gitlab.example.com@evil.test", "evil.test@gitlab.example.com",
+                                    "gitlab.example.com:8443"])
+def test_tricky_hosts_are_refused_without_a_request(run_cli, svc, seen, netloc):
+    _configure(svc)
+    for cmd in ("view", "diff"):
+        out = run_cli("pr", cmd, f"https://{netloc}/acme/notes/-/merge_requests/7", ok=False)
+        assert out["error"]["code"] == "invalid", netloc
+    assert seen == []
+
+
 def test_nothing_configured_means_gitlab_com(run_cli, seen):
     out = run_cli("pr", "view", "acme/sub/notes!7", "--host", "gitlab")
     assert out["number"] == 7 and {r.url.host for r in seen} == {"gitlab.com"}

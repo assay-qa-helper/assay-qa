@@ -121,6 +121,17 @@ def test_cli_key_reads_alias_verbs():
     assert K.cli_key("glab issue comment 12 -R Acme/Notes -m hi", KeyContext()) == "acme/notes#12"
     assert K.cli_key("glab issue del 12", CTX) == "acme/notes#12"
     assert K.cli_key("glab issue del 12 --repo acme/web", CTX) == "acme/web#12"
+    assert K.cli_key("glab issue open 12 -R acme/web", CTX) == "acme/web#12"
+    assert K.cli_key("glab incident close 5 -R acme/notes", KeyContext()) == "acme/notes#5"
+    assert K.cli_key("glab incident del 5", CTX) == "acme/notes#5"
+
+
+def test_cli_key_reads_git_url_repo_values():
+    for repo in ("git@gitlab.com:acme/notes.git", "https://gitlab.com/acme/notes.git", "https://gitlab.com/acme/notes",
+                 "ssh://git@gitlab.com/acme/notes.git"):
+        assert K.cli_key(f"glab issue close 5 -R {repo}", CTX) == "acme/notes#5", repo
+    assert K.cli_key("glab issue close 5 -R git@gitlab.com:acme/sub/notes.git", CTX) == "acme/sub/notes#5"
+    assert K.cli_key("glab issue close 5 -R git@gitlab.com:", CTX) is None
 
 
 def test_cli_key_repo_flag_forms():
