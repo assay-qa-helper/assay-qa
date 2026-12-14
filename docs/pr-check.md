@@ -4,6 +4,12 @@ A GitHub Action runs Assay's pull-request check on a pull request and posts the 
 edits in place instead of adding a new one. The check is advisory: it never blocks a merge. The action runs on
 `ubuntu-*` and `windows-*` runners.
 
+The check also looks at the change for security risks (a missing permission check, unescaped input, secrets in
+logs) and performance risks (a query in a loop, a list without a limit), each with its file and line and what a tester
+should try or measure. A security risk that is certain from the code and that no test in the pull request catches makes
+the verdict "Needs QA or changes"; other security risks and all performance risks rule out "Ready — no QA needed".
+It reads only the changed code and what calls it: it is not a security audit.
+
 The review comment is compact and exception-based: a headline (`✅|⚪|❌ <verdict> — <KEY>`) and one tally line, then
 only the problem sections, as short lists — findings are named and numbered (**Defect #2**, **Criterion #3**) and
 links sit on words, never bare URLs. Everything else sits in a collapsed "Full review"; when all is clear the comment

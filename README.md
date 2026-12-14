@@ -20,7 +20,9 @@ sharper its test design and its pull-request reviews get.
    proposes knowledge; you confirm it.
 2. **Test** — it designs test cases from what it knows and reviews them, you approve them, it runs them in the
    browser with a screenshot per step, video, console and network evidence. An exploration ends in drafted, reviewed
-   tests unless you say "explore only"; drafts are not tried before the review is done or you skip it.
+   tests unless you say "explore only"; drafts are not tried before the review is done or you skip it. While
+   exploring it also notes what looks odd — errors, slow pages, signs of a security problem — as anomalies you
+   dismiss or turn into bugs.
 3. **Check pull requests** — "check PR 45", or automatically in CI: is this change safe to merge without manual QA?
 4. **Keep current** — answers, shipped stories and new findings update what Assay knows, with every revision kept.
 
