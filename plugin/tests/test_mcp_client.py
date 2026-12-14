@@ -167,3 +167,11 @@ def test_what_a_failing_server_prints_is_masked(fixtures):
         with McpClient.stdio(cmd(fixtures, "--exit-after-init", "--stderr", "Authorization: Bearer abcdef123456")) as c:
             c.list_tools()
     assert "abcdef123456" not in e.value.message and "Authorization" in e.value.message
+
+
+def test_structured_content_is_read_when_a_server_sends_no_text(tmp_path):
+    f = tmp_path / "s.json"
+    f.write_text(json.dumps({"tools": [], "answers": {"t": [{"when": {}, "structured": {"total": 2, "items": [1, 2]}}]}}))
+    with McpClient.stdio([sys.executable, str(FAKE), str(f)]) as c:
+        r = c.call("t", {})
+        assert r.json() == {"total": 2, "items": [1, 2]} and r.text == ""

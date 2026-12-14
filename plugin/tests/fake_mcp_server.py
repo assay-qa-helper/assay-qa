@@ -75,7 +75,10 @@ def main() -> int:
                 continue
             for answer in fixtures.get("answers", {}).get(name, []):
                 if all(arguments.get(k) == v for k, v in (answer.get("when") or {}).items()):
-                    reply({"content": [{"type": "text", "text": answer["text"]}]})
+                    if "structured" in answer:  # some servers answer with structured content and no text
+                        reply({"content": [], "structuredContent": answer["structured"]})
+                    else:
+                        reply({"content": [{"type": "text", "text": answer["text"]}]})
                     break
             else:
                 reply(error={"code": -32602, "message": f"no canned answer for {name} {arguments}"})

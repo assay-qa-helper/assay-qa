@@ -44,6 +44,9 @@ class McpResult:
         return "\n".join(c.get("text", "") for c in self.raw.get("content") or [] if c.get("type") == "text")
 
     def json(self):
+        """The answer as data: the server's structured content when it sends that, else its text read as JSON."""
+        if self.raw.get("structuredContent") is not None:
+            return self.raw["structuredContent"]
         try:
             return json.loads(self.text)
         except ValueError:

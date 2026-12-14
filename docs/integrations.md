@@ -88,8 +88,8 @@ for how publishing works.
 ### Importing existing tests
 
 Assay reads the tool's manual tests through the same MCP server and imports them, linked to their keys in the tool.
-Readers exist for Xray Cloud (the xray-cloud plugin) and TestRail (uarlouski's server); Allure TestOps and other
-tools follow once their read tools are confirmed. `assay tm reach` says whether Assay can start the server itself
+Readers exist for Xray Cloud (the xray-cloud plugin), TestRail (uarlouski's server) and Allure TestOps (lucius-mcp);
+other servers and tools follow once their read tools are confirmed. `assay tm reach` says whether Assay can start the server itself
 (direct) or Claude carries the answers (carried); neither needs a token. See
 [Using Assay](using-assay.md#importing-tests-from-your-test-management-tool).
 

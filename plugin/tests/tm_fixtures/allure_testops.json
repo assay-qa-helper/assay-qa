@@ -1,0 +1,299 @@
+{
+ "tools": [
+  {
+   "name": "list_test_cases",
+   "description": "list_test_cases",
+   "inputSchema": {
+    "type": "object"
+   }
+  },
+  {
+   "name": "get_test_case_details",
+   "description": "get_test_case_details",
+   "inputSchema": {
+    "type": "object"
+   }
+  },
+  {
+   "name": "list_test_suites",
+   "description": "list_test_suites",
+   "inputSchema": {
+    "type": "object"
+   }
+  },
+  {
+   "name": "get_test_suite_contents",
+   "description": "get_test_suite_contents",
+   "inputSchema": {
+    "type": "object"
+   }
+  },
+  {
+   "name": "create_test_case",
+   "description": "create_test_case",
+   "inputSchema": {
+    "type": "object"
+   }
+  }
+ ],
+ "answers": {
+  "list_test_cases": [
+   {
+    "when": {
+     "page": 0,
+     "project_id": 7
+    },
+    "structured": {
+     "total": 4,
+     "page": 0,
+     "size": 2,
+     "total_pages": 2,
+     "items": [
+      {
+       "id": 1,
+       "name": "Pay with a saved card",
+       "status": "Active",
+       "url": "https://allure.invalid/project/7/test-cases/1",
+       "tags": [
+        "smoke"
+       ]
+      },
+      {
+       "id": 2,
+       "name": "Refund an order",
+       "status": "Draft",
+       "url": "https://allure.invalid/project/7/test-cases/2",
+       "tags": []
+      }
+     ]
+    }
+   },
+   {
+    "when": {
+     "page": 1,
+     "project_id": 7
+    },
+    "structured": {
+     "total": 4,
+     "page": 1,
+     "size": 2,
+     "total_pages": 2,
+     "items": [
+      {
+       "id": 3,
+       "name": "Old checkout",
+       "status": "Outdated",
+       "url": "https://allure.invalid/project/7/test-cases/3",
+       "tags": []
+      },
+      {
+       "id": 4,
+       "name": "Empty one",
+       "status": "Draft",
+       "url": "https://allure.invalid/project/7/test-cases/4",
+       "tags": []
+      }
+     ]
+    }
+   }
+  ],
+  "get_test_case_details": [
+   {
+    "when": {
+     "test_case_id": 1,
+     "project_id": 7
+    },
+    "structured": {
+     "id": 1,
+     "name": "Pay with a saved card",
+     "status": "Active",
+     "description": "",
+     "precondition": "A user with one saved card.",
+     "tags": [
+      "smoke"
+     ],
+     "custom_fields": [],
+     "attachments": [],
+     "steps": [
+      {
+       "index": 1,
+       "action": "Open the cart",
+       "expected": "The cart shows 1 item"
+      },
+      {
+       "index": 2,
+       "action": "Pay",
+       "expected": "",
+       "steps": [
+        {
+         "index": 1,
+         "action": "Press Pay",
+         "expected": "A spinner shows"
+        },
+        {
+         "index": 2,
+         "action": "Wait",
+         "expected": "The order is confirmed"
+        }
+       ]
+      }
+     ],
+     "steps_source": "scenario",
+     "url": "https://allure.invalid/project/7/test-cases/1"
+    }
+   },
+   {
+    "when": {
+     "test_case_id": 2,
+     "project_id": 7
+    },
+    "structured": {
+     "id": 2,
+     "name": "Refund an order",
+     "status": "Draft",
+     "description": "",
+     "precondition": null,
+     "tags": [],
+     "custom_fields": [],
+     "attachments": [],
+     "steps": [
+      {
+       "index": 1,
+       "action": "Open the order and press Refund",
+       "expected": "The refund is listed"
+      }
+     ],
+     "steps_source": "scenario",
+     "url": "https://allure.invalid/project/7/test-cases/2"
+    }
+   },
+   {
+    "when": {
+     "test_case_id": 3,
+     "project_id": 7
+    },
+    "structured": {
+     "id": 3,
+     "name": "Old checkout",
+     "status": "Outdated",
+     "description": "",
+     "precondition": null,
+     "tags": [],
+     "custom_fields": [],
+     "attachments": [],
+     "steps": [
+      {
+       "index": 1,
+       "action": "Use the old page",
+       "expected": "It works"
+      }
+     ],
+     "steps_source": "scenario",
+     "url": "https://allure.invalid/project/7/test-cases/3"
+    }
+   },
+   {
+    "when": {
+     "test_case_id": 4,
+     "project_id": 7
+    },
+    "structured": {
+     "id": 4,
+     "name": "Empty one",
+     "status": "Draft",
+     "description": "",
+     "precondition": null,
+     "tags": [],
+     "custom_fields": [],
+     "attachments": [],
+     "steps": [],
+     "steps_source": "scenario",
+     "url": "https://allure.invalid/project/7/test-cases/4"
+    }
+   }
+  ],
+  "list_test_suites": [
+   {
+    "when": {
+     "project_id": 7
+    },
+    "structured": {
+     "tree": {
+      "id": 90,
+      "name": "Features"
+     },
+     "total": 2,
+     "items": [
+      {
+       "id": 11,
+       "name": "Checkout",
+       "children": [
+        {
+         "id": 12,
+         "name": "Refunds",
+         "children": []
+        }
+       ]
+      },
+      {
+       "id": 13,
+       "name": "Legacy"
+      }
+     ]
+    }
+   }
+  ],
+  "get_test_suite_contents": [
+   {
+    "when": {
+     "suite_id": 11,
+     "project_id": 7
+    },
+    "structured": {
+     "suite_id": 11,
+     "tree_id": 90,
+     "test_case_ids": [
+      1
+     ],
+     "assigned_count": 1
+    }
+   },
+   {
+    "when": {
+     "suite_id": 12,
+     "project_id": 7
+    },
+    "structured": {
+     "suite_id": 12,
+     "tree_id": 90,
+     "test_case_ids": [
+      2
+     ],
+     "assigned_count": 1
+    }
+   },
+   {
+    "when": {
+     "suite_id": 13,
+     "project_id": 7
+    },
+    "structured": {
+     "suite_id": 13,
+     "tree_id": 90,
+     "test_case_ids": [
+      3
+     ],
+     "assigned_count": 1
+    }
+   }
+  ],
+  "create_test_case": [
+   {
+    "when": {},
+    "structured": {
+     "id": 99
+    }
+   }
+  ]
+ }
+}

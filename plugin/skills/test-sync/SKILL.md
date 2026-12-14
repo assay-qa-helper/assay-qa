@@ -1,6 +1,6 @@
 ---
 name: test-sync
-description: Use (inline, from assay:orchestrator) to set up sync with the project's test-management tool (Xray, TestRail) and to import its tests into Assay — the user decides direction, source of truth, statuses, folders and matches; Assay's commands read the tool and create the tests, linked and word for word.
+description: Use (inline, from assay:orchestrator) to set up sync with the project's test-management tool (Xray, TestRail, Allure TestOps) and to import its tests into Assay — the user decides direction, source of truth, statuses, folders and matches; Assay's commands read the tool and create the tests, linked and word for word.
 ---
 
 # Test sync
@@ -52,8 +52,8 @@ take long, and offer to go folder by folder.
 
 Limits of the carried way in this version, to tell the user plainly: what you carry is not checked by a second read
 in this version, so the import is as exact as your copying; and a read tool the publish gate keeps closed to agents
-(TestRail's case listing, which can also write a file) cannot be carried at all — such a server must be reachable
-directly.
+(TestRail's case listing, which can also write a file; every tool of Allure TestOps' lucius-mcp) cannot be carried
+at all — such a server must be reachable directly.
 
 **A large read takes time.** Xray is read one test at a time: for more than a few hundred tests, run the plan
 command in the background and say so, or go folder by folder.

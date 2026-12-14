@@ -125,7 +125,7 @@ def test_saved_answers_refuse_a_write_tool_and_a_broken_file(tmp_path):
 
 def test_reader_for():
     assert isinstance(readers.reader_for("uarlouski-testrail-mcp-server"), TestRailReader)
-    assert readers.reader_for("lucius-mcp") is None
+    assert readers.reader_for("pestrail") is None
 
 
 # ---- Xray Cloud (the xray-cloud plugin's server) ----
@@ -225,3 +225,57 @@ def test_xray_follows_an_incomplete_folder_listing_and_lists_a_test_once(tmp_pat
             _xray_reader().read_scope(c, "SHOP", Scope())
         tests = _xray_reader().read_scope(c, "SHOP", Scope(("/A", "/B")))
     assert [(t.key, t.folder) for t in tests] == [("SHOP-1", "/A"), ("SHOP-2", "/B"), ("SHOP-3", "/B/Deep")]
+
+
+# ---- Allure TestOps (lucius-mcp) ----
+
+ALLURE = Path(__file__).parent / "tm_fixtures" / "allure_testops.json"
+
+
+@pytest.fixture
+def allure():
+    with McpClient.stdio([sys.executable, str(FAKE), str(ALLURE)]) as c:
+        yield c
+
+
+def _allure_reader():
+    from assay.tm.readers.allure_testops import AllureTestOpsReader
+
+    return AllureTestOpsReader()
+
+
+def test_allure_reads_pages_suites_and_nested_steps(allure):
+    tests = by_key(_allure_reader().read_scope(allure, "7", Scope()))
+    assert sorted(tests) == ["1", "2", "3", "4"]
+    t = tests["1"]
+    assert (t.title, t.status, t.folder, t.preconditions, t.labels) == (
+        "Pay with a saved card", "Active", "/Checkout", "A user with one saved card.", ["smoke"])
+    assert t.steps == [{"action": "Open the cart", "data": "", "expected": "The cart shows 1 item"},
+                       {"action": "Pay", "data": "", "expected": ""},
+                       {"action": "Press Pay", "data": "", "expected": "A spinner shows"},
+                       {"action": "Wait", "data": "", "expected": "The order is confirmed"}]
+    assert t.url == "https://allure.invalid/project/7/test-cases/1" and t.kind == "manual"
+    assert (tests["2"].folder, tests["3"].folder, tests["4"].folder) == ("/Checkout/Refunds", "/Legacy", "/")
+    assert (tests["3"].status, tests["4"].kind, tests["4"].steps) == ("Outdated", "unknown", [])
+
+
+def test_allure_scope_listing_and_saved_answers(allure, tmp_path):
+    reader = _allure_reader()
+    assert [t.key for t in reader.read_scope(allure, "7", Scope(("/Checkout",)))] == ["1", "2"]
+    assert sorted((r.key, r.folder) for r in reader.list_scope(allure, "7", Scope())) == [
+        ("1", "/Checkout"), ("2", "/Checkout/Refunds"), ("3", "/Legacy"), ("4", "/")]
+    direct = reader.read_scope(allure, "7", Scope())
+    answers = json.loads(ALLURE.read_text())["answers"]
+    allowed = ["list_test_cases", "get_test_case_details", "list_test_suites", "get_test_suite_contents"]
+    for rounds in range(1, 10):
+        files = AnswerFiles(tmp_path, allowed)
+        try:
+            carried = readers.read_all(_allure_reader(), files, "7", Scope())
+            break
+        except NeedAnswers as need:
+            for call in need.calls:
+                obj = next(x["structured"] for x in answers[call["tool"]]
+                           if all(call["arguments"].get(k) == v for k, v in x["when"].items()))
+                (tmp_path / call["file"]).write_text(json.dumps(obj))
+    assert carried == direct and rounds <= 5
+    assert isinstance(readers.reader_for("lucius-mcp"), type(_allure_reader()))

@@ -115,8 +115,8 @@ def test_read_only_client_refuses_a_write_tool_before_calling(home, fixtures, tm
 
 
 def test_a_server_without_a_reader_says_so(home, fixtures):
-    settings = {"test_management": {"tool": "allure-testops", "server": "lucius-mcp", "project": "1"}}
-    claude_json(home, {"lucius-mcp": entry(fixtures)})
+    settings = {"test_management": {"tool": "testrail", "server": "pestrail", "project": "1"}}
+    claude_json(home, {"pestrail": entry(fixtures)})
     out = reach.reach(settings)
     assert out["reader"] is None and "no reader for this server yet" in out["reason"]
 

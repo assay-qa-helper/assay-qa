@@ -170,7 +170,8 @@ def read_all(reader: Reader, client, project: str, scope: Scope) -> list[ToolTes
 
 
 def reader_for(server_id: str) -> Reader | None:
-    from assay.tm.readers import testrail, xray_cloud
+    from assay.tm.readers import allure_testops, testrail, xray_cloud
 
     return {"uarlouski-testrail-mcp-server": testrail.TestRailReader,
-            "xray-cloud-plugin": xray_cloud.XrayCloudReader}.get(server_id, lambda: None)()
+            "xray-cloud-plugin": xray_cloud.XrayCloudReader,
+            "lucius-mcp": allure_testops.AllureTestOpsReader}.get(server_id, lambda: None)()

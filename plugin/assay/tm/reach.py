@@ -22,10 +22,15 @@ from assay.mcp_client import McpClient, McpResult
 
 CATEGORY = "test_management"
 # The servers Assay has a reader for (assay.tm.readers): server id -> reader name.
-READER_SERVERS = {"xray-cloud-plugin": "xray-cloud", "uarlouski-testrail-mcp-server": "testrail"}
+READER_SERVERS = {"xray-cloud-plugin": "xray-cloud", "uarlouski-testrail-mcp-server": "testrail",
+                  "lucius-mcp": "allure-testops"}
 # Tools the catalog keeps gated for agents because one of their arguments makes them write (TestRail's get_cases can
 # write an output_file). Assay's own reader may call them, never with those arguments: {server: {tool: (argument…)}}.
 READER_ONLY_TOOLS = {"uarlouski-testrail-mcp-server": {"get_cases": ("output_file",)}}
+# Read tools of a server the catalog has not confirmed for agents (level "known": every tool of it stays gated for
+# them). Assay's own reader calls exactly these, seen in the server's tools/list and tried on 2026-12-14.
+READER_TOOLS = {"lucius-mcp": ("list_test_cases", "get_test_case_details", "list_test_suites",
+                               "get_test_suite_contents")}
 _VAR = re.compile(r"\$\{([^}]+)\}")
 
 
@@ -45,7 +50,7 @@ def read_tools(server_id: str) -> list[str]:
     """The tools Assay may call on this server: the catalog's (or the saved custom mapping's) read allow-list."""
     s = _catalog_server(server_id)
     if s:
-        return list(s.get("read_tools") or [])
+        return list(dict.fromkeys([*(s.get("read_tools") or []), *READER_TOOLS.get(server_id, ())]))
     entry = integrations.custom(CATEGORY).get(server_id) or {}
     return list(entry.get("read_tools") or [])
 

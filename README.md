@@ -37,7 +37,7 @@ What makes it different from asking a chatbot to "write some tests":
 | "impact analysis ACME-12" | Reads your repositories and says what the change touches, with file and line for every claim |
 | "automate ACME-T1" | Writes a tool-neutral scenario spec an automation engineer (or agent) can implement |
 | "publish ACME-T1 to Xray" | Sends approved tests and results to Xray, TestRail or Allure TestOps |
-| "import the tests from TestRail" | Brings your existing tests in from Xray or TestRail, linked and word for word; you map the tool's statuses and folders once |
+| "import the tests from TestRail" | Brings your existing tests in from Xray, TestRail or Allure TestOps, linked and word for word; you map the tool's statuses and folders once |
 
 More: [Using Assay](docs/using-assay.md).
 

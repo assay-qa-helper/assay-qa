@@ -739,7 +739,7 @@ def test_test_sync_skill_flow():
                    "run the plan command in the background", "`started` names the server it starts"):
         assert phrase in flat, phrase
     assert "inline in the main session" in flat and "never a subagent" in flat
-    for ref in ("testrail.md", "xray-cloud-plugin.md"):
+    for ref in ("testrail.md", "xray-cloud-plugin.md", "allure-testops.md"):
         reading = _section((PLUGIN / "skills/test-publisher/references" / ref).read_text(encoding="utf-8"),
                            "Reading tests (import and sync)")
         assert "read" in reading.lower() and "unchanged" in reading

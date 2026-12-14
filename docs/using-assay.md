@@ -125,7 +125,7 @@ MCP server. Which servers are recommended or known: [Integrations](integrations.
 
 ## Importing tests from your test-management tool
 
-If your team already keeps tests in Xray or TestRail, bring them into Assay instead of starting empty:
+If your team already keeps tests in Xray, TestRail or Allure TestOps, bring them into Assay instead of starting empty:
 
 - "set up sync with TestRail" — asks once which way things flow (from the tool, to the tool, or both), who is right
   when a test changed on both sides (the tool, Assay, or ask you), and whether background sync is on. You can say
