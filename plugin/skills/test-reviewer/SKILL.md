@@ -30,7 +30,9 @@ Once bound, log the phase (an activity signal, not a data write): `assay session
 ## Checks
 
 1. **Scope fit.** Does the test verify exactly what its title claims? Are the preconditions enough
-   to reach step 1? Does each expected result follow from its action?
+   to reach step 1? Does each expected result follow from its action? A title that names test data — a user's
+   name ("olivia"), a record's name, an id, an address, an amount — instead of the role or the kind of record is a
+   finding, with a replacement title: the data belongs in the preconditions and steps.
 2. **Overlap.** Two tests overlap only when they make the same assertion about the same scenario.
    Shared setup (log in, navigate, open a record) is never an overlap. Say which steps carry the
    overlap and whether it is a full duplicate.
