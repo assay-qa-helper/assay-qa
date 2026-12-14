@@ -41,6 +41,15 @@ def test_review_skip_is_main_session_only_and_reviewer_may_record():
     assert decide(bash("assay test reviewed ACME-T1 --agent-run 1234", **SUB)).allow
 
 
+def test_anomaly_decisions_are_main_session_only():
+    for cmd in ("assay anomaly dismiss ACME-N1 --note x", "assay anomaly bug ACME-N1 --bug ACME-B2",
+                "assay anomaly reopen ACME-N1"):
+        assert not decide(bash(cmd, **SUB)).allow, cmd
+        assert decide(bash(cmd)).allow, cmd
+    for cmd in ("assay anomaly record --file a.json --agent-run 1", "assay anomaly list", "assay anomaly show ACME-N1"):
+        assert decide(bash(cmd, **SUB)).allow, cmd
+
+
 def test_tracker_write_needs_gate(svc, project):
     call = {"tool_name": "mcp__youtrack__add_issue_comment", "tool_input": {"issueId": "ACME-12", "text": "hi"}}
     svc.open_session("ACME", "ACME-12", "A", "analysis")

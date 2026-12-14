@@ -209,3 +209,47 @@ class AnomaliesMixin(ServiceBase):
             rows = conn.execute(SELECT + " where " + " and ".join(where) + " order by a.seen_count desc, a.seq",
                                 args).fetchall()
             return [self._anomaly(conn, r) for r in rows]
+
+    # ---- decisions: the user's (main session only, by policy) ----
+
+    def _decide_anomaly(self, conn, row, status: str, note: str | None, bug_id=None) -> Anomaly:
+        conn.execute("""update anomalies set status = %s, decision_note = %s, bug_id = %s, decided_by = %s,
+                                             decided_at = now() where id = %s""",
+                     (status, note, bug_id, self.actor.id, row["id"]))
+        return self._anomaly(conn, self._anomaly_row(conn, row["key"]))
+
+    def dismiss_anomaly(self, key: str, note: str) -> Anomaly:
+        """Not a problem after all: the user's reason is kept and shown if the same cause is seen again."""
+        if not note or not note.strip():
+            raise Invalid("dismissing an anomaly needs the user's reason (--note)")
+        with self.db.connect() as conn:
+            row = self._anomaly_row(conn, key, lock=True)
+            if row["status"] != "open":
+                raise Invalid(f"{row['key']} is {row['status']}; only an open anomaly is dismissed")
+            return self._decide_anomaly(conn, row, "dismissed", note.strip())
+
+    def link_anomaly_bug(self, key: str, bug_key: str) -> Anomaly:
+        """The bug drafted (or filed) from this anomaly; the anomaly is settled as `bug`."""
+        with self.db.connect() as conn:
+            row = self._anomaly_row(conn, key, lock=True)
+            if row["status"] == "dismissed":
+                raise Invalid(f"{row['key']} is dismissed; reopen it first: assay anomaly reopen {row['key']}")
+            bug = self._resolve_in_project(conn, "bug", bug_key, row["project_id"], f"bug {bug_key} does not exist",
+                                           f"bug {bug_key} belongs to another project")
+            return self._decide_anomaly(conn, row, "bug", row["decision_note"], bug["id"])
+
+    def reopen_anomaly(self, key: str) -> Anomaly:
+        """Take a decision back. Refused while the same cause is open again in the same exploration."""
+        with self.db.connect() as conn:
+            row = self._anomaly_row(conn, key, lock=True)
+            if row["status"] == "open":
+                raise Invalid(f"{row['key']} is already open")
+            twin = conn.execute("""select key from anomalies where project_id = %s and exploration_id = %s
+                                   and category = %s and signature = %s and status = 'open'""",
+                                (row["project_id"], row["exploration_id"], row["category"],
+                                 row["signature"])).fetchone() if row["exploration_id"] else None
+            if twin:
+                raise Invalid(f"the same cause is open again as {twin['key']}; decide that one instead")
+            conn.execute("""update anomalies set status = 'open', decision_note = null, bug_id = null,
+                                                 decided_by = null, decided_at = null where id = %s""", (row["id"],))
+            return self._anomaly(conn, self._anomaly_row(conn, row["key"]))

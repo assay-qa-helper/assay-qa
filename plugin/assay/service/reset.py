@@ -95,6 +95,14 @@ class ResetMixin(ServiceBase):
             run("frontier_entries", """with gone as (delete from frontier_sources where entry_id in
                                          (select id from frontier_entries where project_id = %(p)s) returning 1)
                                        delete from frontier_entries where project_id = %(p)s""")
+            # Anomalies found while exploring, or filed in an area, go with them (a bug drafted from one stays); one
+            # recorded outside any exploration and area stays, without the observation that goes.
+            conn.execute("""create temp table r_anomalies on commit drop as
+                select id from anomalies where project_id = %(p)s
+                  and (exploration_id is not null or area_id is not null)""", p)
+            conn.execute("delete from anomaly_evidence where anomaly_id in (select id from r_anomalies)")
+            run("anomalies", "delete from anomalies where id in (select id from r_anomalies)")
+            conn.execute("update anomalies set source_id = null where source_id in (select id from r_sources)")
             run("sources", "delete from sources where id in (select id from r_sources)")
             run("gate_approvals", """delete from gate_approvals where exploration_id in
                                      (select id from explorations where project_id = %(p)s)""")

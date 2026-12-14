@@ -125,3 +125,26 @@ def test_reset_removes_review_records_of_exploration_tests_only(svc, explored):
                                order by r.state""").fetchall()
     assert [(r["key"], r["state"]) for r in left] == [(explored["story_test"], "reviewed"),
                                                      (explored["story_test"], "skipped")]
+
+
+def test_reset_removes_anomalies(svc, explored, tmp_path):
+    from conftest import PNG_1X1
+
+    with svc.db.connect() as conn:
+        exploration = str(conn.execute("select id from explorations").fetchone()["id"])
+        observation = str(conn.execute("select id from sources where kind = 'observation'").fetchone()["id"])
+    shot = tmp_path / "shot.png"
+    shot.write_bytes(PNG_1X1)
+    ev = str(svc.add_loose_evidence("DEMO", shot, "console").id)
+    svc.record_anomaly("DEMO", "error", "Console error", "", "/checkout", "TypeError", exploration_id=exploration,
+                       source_id=observation, evidence_ids=[ev])
+    svc.record_anomaly("DEMO", "other", "In an area", "", "/checkout", "x", area="DEMO-A1")
+    bug = svc.draft_bug("DEMO", "Console error on checkout")
+    svc.record_anomaly("DEMO", "error", "Became a bug", "", "/pay", "boom", exploration_id=exploration)
+    svc.link_anomaly_bug("DEMO-N3", bug.key)
+    svc.record_anomaly("DEMO", "other", "Reported by hand", "", "/help", "odd", source_id=observation)
+    out = svc.reset_project_exploration("DEMO", confirm=False)  # the dry run runs the deletes too
+    assert out["deleted"] is False and out["counts"]["anomalies"] == 3
+    assert svc.reset_project_exploration("DEMO", confirm=True)["deleted"] is True
+    assert [a.key for a in svc.list_anomalies("DEMO", status=None)] == ["DEMO-N4"]
+    assert svc.get_bug(bug.key).status == "draft"  # the bug stays

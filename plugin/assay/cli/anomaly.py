@@ -40,3 +40,21 @@ def list_(args):
          args=[arg("key")])
 def show(args):
     return {"anomaly": backend().get_anomaly(args.key).to_dict()}
+
+
+@command("anomaly", "dismiss", help="Dismiss an anomaly with the user's reason (user decision; main session only)",
+         args=[arg("key"), arg("--note", required=True, help="the user's reason")])
+def dismiss(args):
+    return {"anomaly": backend().dismiss_anomaly(args.key, args.note).to_dict()}
+
+
+@command("anomaly", "bug", help="Link an anomaly to the bug drafted or filed from it (user decision; main session only)",
+         args=[arg("key"), arg("--bug", required=True, help="the Assay bug key, e.g. ACME-B3")])
+def bug(args):
+    return {"anomaly": backend().link_anomaly_bug(args.key, args.bug).to_dict()}
+
+
+@command("anomaly", "reopen", help="Take back a decision on an anomaly (user decision; main session only)",
+         args=[arg("key")])
+def reopen(args):
+    return {"anomaly": backend().reopen_anomaly(args.key).to_dict()}

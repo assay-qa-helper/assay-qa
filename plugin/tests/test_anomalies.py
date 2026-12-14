@@ -150,3 +150,61 @@ def test_cli_record_list_show(run_cli, tmp_path):
     bad = tmp_path / "b.json"
     bad.write_text("[]")
     assert run_cli("anomaly", "record", "--file", bad, "--project", "ACME", ok=False)["error"]["code"] == "invalid"
+
+
+# ---- decisions: the user's, main session only ----
+
+def test_dismiss_needs_a_reason_and_records_who_and_when(svc, proj):
+    _error(svc)
+    with pytest.raises(Invalid, match="reason"):
+        svc.dismiss_anomaly("ACME-N1", "  ")
+    a = svc.dismiss_anomaly("ACME-N1", "third-party widget, known").to_dict()
+    assert (a["status"], a["decision_note"], a["decided_by"]) == ("dismissed", "third-party widget, known", "tester")
+    assert a["decided_at"]
+    with pytest.raises(Invalid, match="dismissed"):
+        svc.dismiss_anomaly("ACME-N1", "again")
+
+
+def test_bug_link_sets_status_and_shows_the_bug_key(svc, proj):
+    svc.create_project("BETA", "Beta", {})
+    _error(svc)
+    bug = svc.draft_bug("ACME", "TypeError on the order page")
+    foreign = svc.draft_bug("BETA", "Elsewhere")
+    with pytest.raises(Invalid, match="another project"):
+        svc.link_anomaly_bug("ACME-N1", foreign.key)
+    a = svc.link_anomaly_bug("ACME-N1", bug.key).to_dict()
+    assert (a["status"], a["bug_key"], a["decided_by"]) == ("bug", bug.key, "tester")
+
+
+def test_reopen_after_a_decision(svc, proj, exploration):
+    _error(svc, exploration_id=exploration)
+    with pytest.raises(Invalid, match="open"):
+        svc.reopen_anomaly("ACME-N1")
+    svc.dismiss_anomaly("ACME-N1", "not a problem")
+    a = svc.reopen_anomaly("ACME-N1").to_dict()
+    assert (a["status"], a["decision_note"], a["decided_by"], a["bug_key"]) == ("open", None, None, None)
+
+
+def test_a_decided_anomaly_seen_again_is_a_new_record(svc, proj, exploration):
+    _error(svc, exploration_id=exploration)
+    svc.dismiss_anomaly("ACME-N1", "known")
+    out = _error(svc, 2, exploration_id=exploration)
+    assert out["created"] is True and out["anomaly"]["key"] == "ACME-N2"
+    assert out["anomaly"]["seen_before"] == "ACME-N1" and out["anomaly"]["seen_before_note"] == "known"
+    with pytest.raises(Invalid, match="ACME-N2"):  # the same cause is open again: reopening would make two
+        svc.reopen_anomaly("ACME-N1")
+
+
+def test_cli_decisions(run_cli, tmp_path):
+    run_cli("project", "create", "ACME", "--name", "Acme")
+    f = tmp_path / "a.json"
+    f.write_text(json.dumps({"category": "other", "title": "Totals differ", "url": "/cart", "message": "12 vs 13"}))
+    run_cli("anomaly", "record", "--file", f, "--project", "ACME")
+    assert run_cli("anomaly", "dismiss", "ACME-N1", "--note", "rounding, agreed")["anomaly"]["status"] == "dismissed"
+    assert run_cli("anomaly", "reopen", "ACME-N1")["anomaly"]["status"] == "open"
+    b = tmp_path / "b.json"
+    b.write_text(json.dumps({"summary": "Totals differ"}))
+    bug = run_cli("bug", "draft", "--file", b, "--project", "ACME")["bug"]["key"]
+    assert run_cli("anomaly", "bug", "ACME-N1", "--bug", bug)["anomaly"]["bug_key"] == bug
+    assert run_cli("anomaly", "list", "--project", "ACME")["anomalies"] == []
+    assert len(run_cli("anomaly", "list", "--project", "ACME", "--status", "all")["anomalies"]) == 1
