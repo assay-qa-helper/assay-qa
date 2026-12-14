@@ -126,3 +126,72 @@ def test_saved_answers_refuse_a_write_tool_and_a_broken_file(tmp_path):
 def test_reader_for():
     assert isinstance(readers.reader_for("uarlouski-testrail-mcp-server"), TestRailReader)
     assert readers.reader_for("lucius-mcp") is None
+
+
+# ---- Xray Cloud (the xray-cloud plugin's server) ----
+
+XRAY = Path(__file__).parent / "tm_fixtures" / "xray_cloud.json"
+
+
+@pytest.fixture
+def xray():
+    with McpClient.stdio([sys.executable, str(FAKE), str(XRAY)]) as c:
+        yield c
+
+
+def _xray_reader():
+    from assay.tm.readers.xray_cloud import XrayCloudReader
+
+    reader = XrayCloudReader()
+    reader.site_url = "https://shop.atlassian.invalid/"
+    return reader
+
+
+def test_xray_reads_folders_pages_and_tests(xray):
+    tests = by_key(_xray_reader().read_scope(xray, "SHOP", Scope()))
+    assert len(tests) == 122  # 1 at the root, 120 in /Checkout over two pages, 1 in /Checkout/Refunds
+    t = tests["SHOP-1"]
+    assert (t.title, t.folder, t.status, t.kind, t.preconditions) == ("Search by name", "/", "Ready", "manual", "")
+    assert t.steps == [{"action": "Type a name", "data": "", "expected": "Matches are listed"}]
+    assert t.url == "https://shop.atlassian.invalid/browse/SHOP-1"
+    assert tests["SHOP-219"].folder == "/Checkout" and tests["SHOP-219"].status == "In Review"
+
+
+def test_xray_called_test_steps_are_written_out(xray):
+    t = by_key(_xray_reader().read_scope(xray, "SHOP", Scope(("/Checkout/Refunds",))))["SHOP-300"]
+    assert (t.status, t.labels, t.preconditions) == ("Deprecated", ["regression"], "An order that was paid.")
+    assert t.steps == [{"action": "Open the order", "data": "order: 1001", "expected": "The order page opens"},
+                       {"action": "Type a name", "data": "", "expected": "Matches are listed"}]
+    assert t.updated_at == "2026-12-01T10:00:00.000+0000"
+
+
+def test_xray_automated_and_stepless_tests_are_marked(xray):
+    tests = by_key(_xray_reader().read_scope(xray, "SHOP", Scope(("/Checkout",))))
+    assert (tests["SHOP-101"].kind, tests["SHOP-102"].kind) == ("automated", "automated")
+    assert (tests["SHOP-103"].kind, tests["SHOP-103"].steps) == ("unknown", [])
+    assert tests["SHOP-104"].kind == "manual"
+
+
+def test_xray_scope_and_listing(xray):
+    reader = _xray_reader()
+    assert [t.key for t in reader.read_scope(xray, "SHOP", Scope(("/Sprint 12",)))] == []
+    refs = reader.list_scope(xray, "SHOP", Scope(("/Checkout",)))
+    assert len(refs) == 121 and {r.folder for r in refs} == {"/Checkout", "/Checkout/Refunds"}
+
+
+def test_xray_saved_answers_give_the_same_tests(xray, tmp_path):
+    direct = _xray_reader().read_scope(xray, "SHOP", Scope(("/Checkout/Refunds", "/Sprint 12")))
+    answers = json.loads(XRAY.read_text())["answers"]
+    allowed = ["list_folders", "get_tests_in_folder", "get_test", "get_test_steps"]
+    for rounds in range(1, 10):
+        files = AnswerFiles(tmp_path, allowed)
+        try:
+            carried = readers.read_all(_xray_reader(), files, "SHOP", Scope(("/Checkout/Refunds", "/Sprint 12")))
+            break
+        except NeedAnswers as need:
+            for call in need.calls:
+                text = next(x["text"] for x in answers[call["tool"]]
+                            if all(call["arguments"].get(k) == v for k, v in x["when"].items()))
+                (tmp_path / call["file"]).write_text(text)
+    assert carried == direct and rounds <= 5
+    assert isinstance(readers.reader_for("xray-cloud-plugin"), type(_xray_reader()))
