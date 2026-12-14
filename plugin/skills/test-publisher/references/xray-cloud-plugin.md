@@ -58,3 +58,17 @@ is on another site, or the tracker MCP has no link operation: no link; descripti
   `search_*`, `get_*`, `list_*` are read.
 - Step edits through `add_test_steps` before existing steps re-create later steps; replace in full as above.
 - Tests are Manual; Assay's expected result goes into `result`.
+
+## Reading tests (import and sync)
+
+Assay's own code makes these read calls (assay:test-sync); in the carried way you make exactly the calls it names
+and save each answer unchanged.
+
+- `list_folders {projectKey, path: "/"}` → the folder tree (`name`, `path`, `testsCount`, `children`).
+- `get_tests_in_folder {projectKey, path, limit: 100, start}` → the tests directly in that folder, a page at a time
+  (`total` says when to stop). A test in no folder is in `/`.
+- `get_test {projectKey, testKey, detail: true}` → summary, `status` (the Jira status), `testType`, labels,
+  `description` (the preconditions) and `steps` (`action`, `data`, `result`).
+- `get_test_steps {projectKey, testKey}` → asked only for a test with a step that calls another test: the called
+  test's steps are written out in its place.
+- Cucumber and Generic tests are automated: they are listed as skipped, not imported.
