@@ -76,6 +76,10 @@ def set_(args):
 
         agent_models.check_setting(args.path, coerce(args.value))
     value = coerce(args.value)
+    if args.path == "exploration" or args.path.startswith("exploration."):
+        from assay.service.exploration import check_slow_setting
+
+        check_slow_setting(args.path, value)
     if args.path == "test_management" or args.path.startswith("test_management."):
         from assay.tm import settings as tm_settings
 
