@@ -7,7 +7,7 @@ Rules:
 - **Never write `#` followed by a number.** GitHub turns `#1` into a link to issue or pull request 1. Write
   `Defect 2`, `Question 1`, `**1.**` — never `Defect #2`, `#1`. A tracker item is the one exception, and only as
   a link `[display](url)` with both values from `assay story keys`: link text is never turned into another link.
-- **Names, not codes.** Findings are shown by name and number: Criterion n, Defect n, Risk n, Flag gap n,
+- **Names, not codes.** Findings are shown by name and number: Criterion n, Defect n, Risk n, Security risk n, Performance risk n, Flag gap n,
   Test n, Root cause n, Question n — the number is the number of the finding's ID (`AC3` → Criterion 3,
   `D2` → Defect 2; see the skill's ID rules). Under a section heading a line starts with the bold number only:
   `**2.** …`. Write the number as bold text, never as a Markdown numbered list (`2. …`): GitHub renumbers those,
@@ -65,6 +65,14 @@ what a user would see and how to trigger it:}
 {only `medium` and `high` risks, highest first; `low` ones go into Full review. One line each:}
 **{n}.** {risk} — noticed by {who} ({level})
 
+### Security risks
+{only `certain` and `likely` ones; `possible` ones go into Full review. One line each:}
+**{n}.** {risk} (`{file:line}`) · {certain | likely} — try: {what a tester should try}
+
+### Performance risks
+{only `certain` and `likely` ones; `possible` ones go into Full review. One line each:}
+**{n}.** {risk} (`{file:line}`) · {certain | likely} — measure: {what a tester should measure}
+
 ### Feature flag
 {only when there are gaps: one sentence naming the flag and its default, then one line per ungated user-visible
 change:}
@@ -105,6 +113,11 @@ name) or "—"; gap "**missing**", "partial: {what is not asserted}" or nothing:
 #### Regression risk
 {every risk, low ones too; leave this heading out when there are none. One line each:}
 **{n}.** {risk} — noticed by {who} ({level})
+
+#### Security and performance risks
+{every `S<n>` and `P<n>`, `possible` ones too. When none were found, one line: "None found in what was read:
+{files and searches}". One line each:}
+**{Security risk n | Performance risk n}.** {risk} (`{file:line}`) · {certain | likely | possible} — {what to try or measure}
 
 #### Feature flag
 {one sentence: "No flag: ships to everyone on merge." or "Flag `X` (default …) gates the change: every

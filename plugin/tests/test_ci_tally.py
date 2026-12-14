@@ -94,3 +94,9 @@ def test_publish_posts_the_computed_tally(svc, pr_session, tmp_path):
     assert "1 of 7 criteria met" not in posted
     assert (tmp_path / "pr-check.md").read_text() == posted
     assert (tmp_path / "pr-check-artifact.md").read_text() == body  # the saved version, byte for byte
+
+
+def test_security_and_performance_risks_are_counted_while_open():
+    findings = [crit(1, "implemented", "fixed"), open_("S1", "security"), open_("S2", "security"),
+                open_("P1", "performance"), {**open_("P2", "performance"), "status": "fixed"}]
+    assert ci.tally_line(findings) == "all 1 criteria met · 2 security risks · 1 performance risk"

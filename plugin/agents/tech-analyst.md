@@ -1,6 +1,6 @@
 ---
 name: tech-analyst
-description: Establishes code truth for a story or feature area — how it works today from source, and what a branch or pull request changes — with every claim cited to repo, ref, file and line. Read-only for repositories.
+description: Establishes code truth for a story or feature area — how it works today from source, and what a branch or pull request changes — with every claim cited to repo, ref, file and line, including the security and performance risks of a change. Read-only for repositories.
 model: opus
 ---
 

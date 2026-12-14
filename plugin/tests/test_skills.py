@@ -689,3 +689,22 @@ def test_bug_triage_takes_an_anomaly():
     text = " ".join(_skill("bug-triage").split())
     for phrase in ("`anomaly`", "assay anomaly show", "assay anomaly bug", "attachments", "no run to validate"):
         assert phrase in text, phrase
+
+
+def test_tech_analyst_reports_security_and_performance():
+    text = _skill("tech-analyst")
+    flat = " ".join(text.split())
+    assert text.index("## Regression risk") < text.index("## Security risks") < text.index("## Performance risks")
+    for phrase in ("`S<n>` security risks", "`P<n>` performance risks", "None found in what was read.",
+                   "this is not an audit of the repository", "looked up by id without checking its owner",
+                   "inside a loop", "without an index", "without a limit or paging", "`security`", "`performance`",
+                   "what a tester should try or measure"):
+        assert phrase in flat, phrase
+    assert "A `certain` security finding that no test in the pull request catches" in flat  # weighs on the verdict
+    assert "every performance finding" in flat
+    assert "never says the change is secure or fast" in flat
+    tpl = (PLUGIN / "skills/tech-analyst/templates/pr-check.md").read_text(encoding="utf-8")
+    assert "### Security risks" in tpl and "### Performance risks" in tpl
+    assert "Security risk n" in tpl and "Performance risk n" in tpl
+    agent = (PLUGIN / "agents/tech-analyst.md").read_text(encoding="utf-8")
+    assert "security and performance risks" in agent

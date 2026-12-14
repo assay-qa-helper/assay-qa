@@ -211,6 +211,21 @@ Fill **Searched** for every question that involved a search, even one with no hi
 4d. **Removed flags.** When the diff removes a feature flag (its check and the old branch are gone), write the
    line `flag removed: NAME` (the flag's exact name) in the analysis, with the file and line. `assay kb check`
    reads it as the signal that planned knowledge behind that flag is ready to become current.
+4e. **Security and performance risks** of the change. Only the changed code and what calls it directly; this is not
+   an audit of the repository.
+   - *Security* — look for: a new or changed endpoint or action without an authentication or permission check; an
+     object looked up by id without checking its owner; input reaching a query, a command, a file path, a template
+     or HTML output unescaped; secrets or personal data in code, logs or responses; changes to CORS, CSRF, cookies,
+     sessions or crypto; file upload and deserialisation; mass assignment; a new dependency; a removed check or
+     rate limit.
+   - *Performance* — look for: a query or a remote call inside a loop; a new filter or sort on a column without an
+     index; a list without a limit or paging; work added to every request; caching removed or bypassed; a wider
+     transaction or lock; a payload that grew; quadratic work on data the user controls the size of; on the front
+     end, repeated rendering or requests.
+   Each finding gives: the risk; its citation (repo, ref, file and line; none is written without one); why it
+   matters here; how sure, exactly one of `certain`, `likely` or `possible` (to check); and what a tester should
+   try or measure. When nothing is found the section stays and says "None found in what was read.", followed by
+   what was read and searched: it never says the change is secure or fast.
 5. **Assemble** the analysis below, reconcile findings in tension (Rule 12), and save it:
    `assay source add --kind code --title "Impact analysis KEY" --origin code-analysis:KEY --content-file <file>`.
 6. **Propose knowledge** for general mechanisms (type `domain_rule` or `heuristic`), each citing
@@ -254,6 +269,8 @@ Fill **Searched** for every question that involved a search, even one with no hi
 ## Same-flaw sweep
 ## Collateral surface
 ## Regression risk
+## Security risks
+## Performance risks
 ## Dev-side test coverage
 ## Test implications
 ## Searches run
@@ -273,7 +290,8 @@ analysis, Assay question, proposed knowledge or test design comes out of this ch
 
 **Finding IDs.** Every finding and question in the comment gets an ID: `AC<n>` acceptance criteria (assumed
 ones too), `D<n>` likely defects, `R<n>` regression risks, `Q<n>` questions for the author, `F<n>` feature-flag
-gaps (ungated changes), `T<n>` missing or partial tests, `C<n>` root-cause concerns. On a re-review, the same
+gaps (ungated changes), `T<n>` missing or partial tests, `C<n>` root-cause concerns, `S<n>` security risks,
+`P<n>` performance risks. On a re-review, the same
 finding keeps the ID the previous review gave it (the discussion file's "Previous review" table lists them);
 a new finding takes the next free number of its prefix, above every ID used before — IDs never renumber and a
 retired ID is never reused.
@@ -398,6 +416,21 @@ retired ID is never reused.
 8. **Regression risk and side effects.** Callers of changed functions, shared components, data and
    schema changes, API and event contracts, configuration and defaults, permissions, performance on
    hot paths. Each finding cited, with who would notice and how.
+8b. **Security and performance risks** of the pull request (`S<n>`, `P<n>`; kinds `security` and `performance`). Only the changed code and what calls it directly; this is not
+   an audit of the repository.
+   - *Security* — look for: a new or changed endpoint or action without an authentication or permission check; an
+     object looked up by id without checking its owner; input reaching a query, a command, a file path, a template
+     or HTML output unescaped; secrets or personal data in code, logs or responses; changes to CORS, CSRF, cookies,
+     sessions or crypto; file upload and deserialisation; mass assignment; a new dependency; a removed check or
+     rate limit.
+   - *Performance* — look for: a query or a remote call inside a loop; a new filter or sort on a column without an
+     index; a list without a limit or paging; work added to every request; caching removed or bypassed; a wider
+     transaction or lock; a payload that grew; quadratic work on data the user controls the size of; on the front
+     end, repeated rendering or requests.
+   Each finding gives: the risk; its citation (repo, ref, file and line; none is written without one); why it
+   matters here; how sure, exactly one of `certain`, `likely` or `possible` (to check); and what a tester should
+   try or measure. When nothing is found the section stays and says "None found in what was read.", followed by
+   what was read and searched: it never says the change is secure or fast.
 9. **Verdict** — findings that are `fixed`, `resolved by discussion` or `moved out of scope by discussion`
    (and `answered` questions) do not count; every other finding counts as it stands. One of:
    - **Ready — no QA needed**: every criterion `implemented` (or `pre-existing`) with a test, for a bug
@@ -408,7 +441,10 @@ retired ID is never reused.
    - **Needs QA or changes**: any `partial`, `not found` or `differs` criterion, a `certain` or `likely`
      defect (step 7b) that no test in the pull request catches, a symptom-only bug fix,
      an untested risky change, ungated user-visible change behind an otherwise flagged feature, or an
-     `unclear` criterion on changed behaviour.
+     `unclear` criterion on changed behaviour. A `certain` security finding that no test in the pull request
+     catches weighs like such a defect: the verdict is **Needs QA or changes**.
+   A `likely` or `possible` security finding, and every performance finding, is a risk to test: it rules out
+   "Ready — no QA needed" and is named as a follow-up under **Ready with concerns**.
 10. **Save and draft.** Save the full analysis: `assay source add --kind code --title "PR check
    <owner/name>#<n>" --origin pr-check:<owner/name>#<n> --content-file <file>`. Then write the
    **comment draft** to a file of its own for this run — never reuse a name, so two checks (another repo's
@@ -440,7 +476,7 @@ retired ID is never reused.
    (`items`: the tracker keys step 2 found, none when there is no item; a key that has a story session links
    this PR session to it). `findings`: one entry per ID — every criterion, root-cause concern, flag gap,
    defect, test gap, regression risk and question of this run, **plus every previous finding** whatever its
-   status, so no ID is ever reused. `kind`: `criterion`, `root-cause`, `flag`, `defect`, `test`,
+   status, so no ID is ever reused. `kind`: `criterion`, `root-cause`, `flag`, `defect`, `test`, `security`, `performance`,
    `regression` or `question`; a previous finding keeps its kind. `summary`: one line, the wording the next
    review will read back in "Previous review".
    `status`: as in step 2b; a finding new this run is `still open` (a question `open`), a criterion that is

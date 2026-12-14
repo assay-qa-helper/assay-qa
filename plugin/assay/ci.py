@@ -470,7 +470,9 @@ def tally_line(findings) -> str | None:
     if unverified:
         parts.append(f"{_plural(unverified, 'criterion', 'criteria')} not verified")
     for kind, one, many in (("test", "test missing", "tests missing"), ("regression", "regression risk", "regression risks"),
-                            ("flag", "flag gap", "flag gaps"), ("root-cause", "root-cause concern", "root-cause concerns")):
+                            ("flag", "flag gap", "flag gaps"), ("root-cause", "root-cause concern", "root-cause concerns"),
+                            ("security", "security risk", "security risks"),
+                            ("performance", "performance risk", "performance risks")):
         if open_by_kind.get(kind):
             parts.append(_plural(open_by_kind[kind], one, many))
     if not parts:
