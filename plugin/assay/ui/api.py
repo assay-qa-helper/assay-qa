@@ -111,7 +111,11 @@ def _tm_links(svc, project: str, kind: str, key: str) -> list[dict]:
     """Where an item was published: tool, the tool's key and (tests) the newest version the tool holds."""
     links = svc.tm_links(project, kind=kind, assay_key=key)
     return sorted(({"tool": l["tool"], "tool_key": l["tool_key"],
-                    "published_version": max((v["version"] for v in l.get("versions") or ()), default=None)}
+                    "published_version": max((v["version"] for v in l.get("versions") or ()), default=None),
+                    # how the link came about and what the tool said at the last sync (None: not synced yet)
+                    "origin": l.get("origin") or "published", "tool_status": l.get("tool_status"),
+                    "tool_folder": l.get("tool_folder"), "tool_url": l.get("tool_url"),
+                    "synced_at": l.get("synced_at"), "synced_version": l.get("synced_version")}
                    for l in links), key=lambda l: (l["tool"], l["tool_key"]))
 
 

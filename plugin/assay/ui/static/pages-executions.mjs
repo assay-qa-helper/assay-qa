@@ -4,7 +4,7 @@
 import { useState } from "./vendor/htm-preact-standalone.mjs";
 import { query, post } from "./api.mjs";
 import {
-  html, enc, when, plural, useFetch, useProject, useGuard, Loading, copyRunCommand, copyLine, countLine,
+  html, enc, when, plural, useFetch, useProject, useGuard, Loading, copyRunCommand, copyLine, countLine, TmLink,
   verdictClass, openDialog, copyText, ExportButton,
 } from "./components.mjs";
 import { BugChips } from "./pages-bugs.mjs";
@@ -313,8 +313,8 @@ export function ExecutionDetailPage({ project, execKey }) {
       <h1>${e.title} <span class="muted">· ${e.environment}</span></h1>
       <span class=${"pill" + (e.status === "open" ? " warn" : "")}>${e.status}</span>
     </div>
-    ${(d.tm_links || []).length ? html`<div class="muted line">Published to ${d.tm_links.map((l) =>
-      `${l.tool} as ${l.tool_key}`).join(" · ")}</div>` : null}
+    ${(d.tm_links || []).length ? html`<div class="muted line">Published to ${d.tm_links.map((l, i) =>
+      html`${i ? " · " : ""}<${TmLink} key=${l.tool + l.tool_key} link=${l} />`)}</div>` : null}
     <div class="actions">
       <button type="button" class="btn" disabled=${busy || !failures}
         title=${roundData && !failures ? "Nothing in the round failed or was blocked" : ""}

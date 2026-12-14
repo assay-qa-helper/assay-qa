@@ -56,7 +56,9 @@ export function Pagination({ page, size, total, onPage, onSize }) {
 // Columns a TestList can show. Pass `columns` to pick or relabel, e.g. [COLUMNS.key, COLUMNS.title,
 // {...COLUMNS.last, label: "Latest round"}].
 export const COLUMNS = {
-  key: { id: "key", label: "Key", cell: (t, c) => html`<a href=${`#/p/${enc(c.project)}/tests/${enc(t.key)}`}>${t.key}</a>` },
+  key: { id: "key", label: "Key", cell: (t, c) => html`<a href=${`#/p/${enc(c.project)}/tests/${enc(t.key)}`}>${t.key}</a>${
+    (t.tool_keys || []).length ? html`<div class="muted small" title=${t.tool_keys.map((k) => k.folder).filter(Boolean).join(", ")
+      || "in the test-management tool"}>${t.tool_keys.map((k) => k.tool_key).join(" · ")}</div>` : null}` },
   title: { id: "title", label: "Title", cell: (t) => html`${t.title} <span class="muted small">v${t.version} ${t.status}</span>` },
   status: { id: "status", label: "Status", cell: (t) => `${t.status} v${t.version}` },
   areas: { id: "areas", label: "Areas", cell: (t) => html`<${AreaChips} areas=${t.areas} />` },

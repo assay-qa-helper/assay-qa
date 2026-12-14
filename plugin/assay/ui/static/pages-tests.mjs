@@ -3,6 +3,7 @@ import { useEffect, useState } from "./vendor/htm-preact-standalone.mjs";
 import { post } from "./api.mjs";
 import {
   html, enc, when, useFetch, useProject, useAliasRedirect, Loading, Marks, PairMarkBadges, attempt, notify, confirmDialog, copyRunCommand, openDialog,
+  TmLink,
 } from "./components.mjs";
 import { TestList, EMPTY_FILTER, bulk, pickCollection, pickArea, needsChangeNote } from "./testlist.mjs";
 import { TrialRunList } from "./pages-executions.mjs";
@@ -279,6 +280,16 @@ export function listWords(nums) {
   return nums.length === 1 ? `Step ${nums[0]}` : `Steps ${nums.slice(0, -1).join(", ")} and ${nums[nums.length - 1]}`;
 }
 
+// Where a test lives in the test-management tool: imported from it or published to it, and what the tool said at the
+// last sync (its status and folder). A link made before syncing existed has no sync facts yet.
+function TmLinkLine({ link: l }) {
+  const facts = [l.tool_status ? `status ${l.tool_status}` : null, l.tool_folder ? `folder ${l.tool_folder}` : null,
+                 l.published_version ? `published v${l.published_version}` : null,
+                 l.synced_at ? `last synced ${when(l.synced_at)}` : "not synced yet"].filter(Boolean);
+  return html`<div class="muted line">${l.origin === "imported" ? "Imported from" : "Published to"} <${TmLink} link=${l} />
+    · ${facts.join(" · ")}</div>`;
+}
+
 export function TestDetailPage({ project, testKey }) {
   const { environments } = useProject();
   const state = useFetch(`/api/tests/${enc(testKey)}`);
@@ -425,8 +436,7 @@ export function TestDetailPage({ project, testKey }) {
       Sets: ${named(d.sets, sets.data && sets.data.sets)} ·
       Plans: ${named(d.plans, plans.data && plans.data.plans)} · Story: ${t.story_ref || "—"}
     </div>
-    ${(d.tm_links || []).length ? html`<div class="muted line">Published to ${d.tm_links.map((l) =>
-      `${l.tool} as ${l.tool_key}${l.published_version ? ` (v${l.published_version})` : ""}`).join(" · ")}</div>` : null}
+    ${(d.tm_links || []).map((l) => html`<${TmLinkLine} key=${l.tool + l.tool_key} link=${l} />`)}
     ${marks.obsolete || marks.needs_change ? html`<div class="marks-line"><${Marks} marks=${marks} />
       ${marks.needs_change ? html` <span class="muted">· marked by ${marks.needs_change.by || "someone"}
         ${when(marks.needs_change.at)}</span>` : null}</div>` : null}
