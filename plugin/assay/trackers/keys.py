@@ -255,6 +255,30 @@ def _gl_segments(command: str):
     """The glab invocations of a shell line, each as its words after `glab` (split as the shell would, at `;`, `&`,
     `|` and newlines outside quotes); None when the line cannot be split (an unbalanced quote). A glab run after an
     environment assignment (`GITLAB_REPO=x glab …`) is given as None in the list: its project cannot be read."""
+    segments = _gl_split(command)
+    if segments is None:
+        return None
+    out = []
+    for words in segments:
+        at = next((i for i, w in enumerate(words) if cli_name(w) == "glab"), None)  # GLAB, glab.exe, /x/glab too
+        if at is None:
+            continue
+        # an assignment can point glab elsewhere, and xargs adds words from its input: neither can be read
+        unreadable = any(_GL_ENV_ASSIGN_RE.match(w) or cli_name(w) == "xargs" for w in words[:at])
+        out.append(None if unreadable else words[at + 1:])
+    return out
+
+
+def _gl_glab_runs(command: str) -> int:
+    """How many simple commands of the line the splitter sees running glab: glab is their command word (after
+    assignments and wrappers), not an argument (`echo glab …`)."""
+    return sum(any(cli_name(w) == "glab" for w in command_words(shlex.join(words)))
+               for words in _gl_split(command) or [])
+
+
+def _gl_split(command: str):
+    """The simple commands of a shell line, each as its words (split as the shell would); None when the line cannot
+    be split (an unbalanced quote)."""
     lex = shlex.shlex(_gl_strip_redirections(join_continuations(command)).replace("\n", ";"), posix=True,
                       punctuation_chars=";&|()<>")
     lex.whitespace_split = True
@@ -271,15 +295,7 @@ def _gl_segments(command: str):
             current = []
         else:
             current.append(tok)
-    out = []
-    for words in segments:
-        at = next((i for i, w in enumerate(words) if cli_name(w) == "glab"), None)  # GLAB, glab.exe, /x/glab too
-        if at is None:
-            continue
-        # an assignment can point glab elsewhere, and xargs adds words from its input: neither can be read
-        unreadable = any(_GL_ENV_ASSIGN_RE.match(w) or cli_name(w) == "xargs" for w in words[:at])
-        out.append(None if unreadable else words[at + 1:])
-    return out
+    return segments
 
 
 def _gl_mentions_write(words) -> bool:
@@ -567,8 +583,10 @@ class GitLabKeys:
         segments = _gl_segments(command)
         if segments is None:  # an unbalanced quote: never guess
             return None
-        if sum(cli_name(w) == "glab" for w in command_words(command)) > len(segments):
-            return None  # a glab run the splitter cannot see (`gl$'a'b`, a Windows path): never another one's issue
+        if sum(cli_name(w) == "glab" for w in command_words(command)) > _gl_glab_runs(command):
+            # a glab run the splitter cannot see (`gl$'a'b`, a Windows path): never another one's issue, nor a glab
+            # word in another command's arguments (`echo glab issue view 12; gl$'a'b issue close 13`)
+            return None
         writes = []  # ("api", what glab api does) or ("cli", the words of an issue command that may write)
         for s in segments:
             api = _gl_api_write(s)

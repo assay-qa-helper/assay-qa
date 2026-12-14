@@ -537,6 +537,33 @@ def test_other_glab_api_calls_pass_in_the_main_session(gitlab):
         assert decide(bash(cmd)).allow, cmd  # no database call: not a tracker write
 
 
+UNENCODED_API_WRITES = (
+    "glab api -X PUT projects/acme/web/issues/12", "glab api -X PUT projects/acme/notes/issues/1",
+    "glab api -X PUT projects/a/b/c/issues/1", "glab api -X PUT projects/acme%2Fnotes/-/issues/1",
+    "glab api -X PUT https://gitlab.com/api/v4/projects/acme/notes/issues/1",
+    "glab api --input body.json projects/acme/notes/issues/1", "glab api -X POST projects/acme/notes/issues -f title=x",
+    "glab api -X POST projects/a/b/issues -f title=x", "glab api projects/acme/notes/issues -f title=x",
+    "glab api -f title=x projects/acme/notes/issues",
+)
+
+
+def test_glab_api_writes_with_an_unencoded_project_path_are_refused(gitlab, svc, project):
+    """GitLab wants the project path encoded (acme%2Fnotes); a path with slashes cannot be read, so it is refused."""
+    for cmd in UNENCODED_API_WRITES:
+        d = decide(bash(cmd), svc)
+        assert not d.allow and (NEED_KEY in d.message or BUG_TRIAGE in d.message), cmd
+
+
+def test_a_glab_run_hidden_behind_echo_is_not_read_as_the_issue(gitlab, svc, project):
+    svc.open_session("ACME", KEY12, "A", "analysis")
+    svc.approve_gate(KEY12, "tracker_write")
+    for cmd in ("echo glab issue view 12; gl$'a'b issue close 13",
+                "echo glab issue view 12 -R acme/notes; gl$'a'b issue close 13 -R acme/notes"):
+        d = decide(bash(cmd), svc)
+        assert not d.allow, cmd
+        assert NEED_KEY in d.message or "acme/notes#13" in d.message, (cmd, d.message)
+
+
 def test_glab_api_combined_short_flags_are_read(gitlab, svc, project):
     """`-i` (--include) is a boolean: pflag reads `-iX DELETE` and `-if body=x` as -i plus -X / -f."""
     key = "acme/notes#1"

@@ -301,6 +301,12 @@ def test_cli_key_reads_glab_api_issue_writes():
         assert K.cli_key(cmd, CTX) == "acme/web#12", cmd
 
 
+def test_cli_key_does_not_read_a_glab_word_behind_echo_as_the_glab_run():
+    for cmd in ("echo glab issue view 12; gl$'a'b issue close 13",
+                "echo glab issue view 12 -R acme/notes; gl$'a'b issue close 13 -R acme/notes"):
+        assert K.cli_key(cmd, CTX) in (None, "acme/notes#13"), cmd
+
+
 def test_cli_key_reads_combined_short_flags_and_quoted_executables():
     for cmd in ("glab api -iX DELETE projects/acme%2Fweb/issues/12", "glab api -if body=x projects/acme%2Fweb/issues/12/notes",
                 "glab api -iXPUT projects/acme%2Fweb/issues/12", "/usr/bin/env glab issue close 12 -R acme/web",

@@ -107,10 +107,11 @@ bash_patterns:
   # write is -X/--method POST|PUT|PATCH|DELETE, or a field or body flag (-f, -F, --raw-field, --field, --input,
   # --form: glab then sends a POST) without an explicit GET; cli_key reads the issue from the endpoint. A short flag may
   # sit at the end of a cluster (`-iX DELETE`, `-if body=x`). Linear on long input: the lookaheads run once, from the
-  # first glab (`\A(?:(?!X).)*X`; any later glab sees less of the line), and the project is one path segment
-  # (`acme%2Fnotes`), so no part can backtrack over the whole line. The explicit-GET exception holds only for a line
-  # with one glab: with a second glab after the first, the fields alone count (a superset: an over-match is refused).
-  glab_api_issue_write: '(?s)\A(?:(?!\bglab\b).)*\bglab\b(?=.*\bapi\b)(?=.*projects/[^\s/]+/issues\b)(?:(?=.*(?<![\w-])(?:-[A-Za-z]*X|--method)[=\s]*[''"]?(?i:POST|PUT|PATCH|DELETE)\b)|(?=.*(?<![\w-])(?:-[A-Za-z]*[fF]|--(?:raw-field|field|input|form)\b))(?:(?!.*(?<![\w-])(?:-[A-Za-z]*X|--method)[=\s]*[''"]?(?i:GET|HEAD)\b)|(?=.*\bglab\b)))'
+  # first glab (`\A(?:(?!X).)*X`; any later glab sees less of the line). The endpoint test takes the first `projects/`
+  # and then any later `/issues` (one or more path segments, encoded or not, `/-/issues` too; a superset of
+  # `projects/\S+/issues`), again with nothing to retry. The explicit-GET exception holds only for a line with one
+  # glab: with a second glab after the first, the fields alone count (a superset: an over-match is refused).
+  glab_api_issue_write: '(?s)\A(?:(?!\bglab\b).)*\bglab\b(?=.*\bapi\b)(?=(?:(?!projects/).)*projects/.*/issues\b)(?:(?=.*(?<![\w-])(?:-[A-Za-z]*X|--method)[=\s]*[''"]?(?i:POST|PUT|PATCH|DELETE)\b)|(?=.*(?<![\w-])(?:-[A-Za-z]*[fF]|--(?:raw-field|field|input|form)\b))(?:(?!.*(?<![\w-])(?:-[A-Za-z]*X|--method)[=\s]*[''"]?(?i:GET|HEAD)\b)|(?=.*\bglab\b)))'
   # a POST to projects/<project>/issues: a create
   glab_api_issue_create: '(?s)\A(?:(?!\bglab\b).)*\bglab\b(?=.*\bapi\b)(?=.*projects/[^\s''"/]+/issues(?:$|[\s''"?]))(?:(?=.*(?<![\w-])(?:-[A-Za-z]*X|--method)[=\s]*[''"]?(?i:POST)\b)|(?=.*(?<![\w-])(?:-[A-Za-z]*[fF]|--(?:raw-field|field|input|form)\b))(?:(?!.*(?<![\w-])(?:-[A-Za-z]*X|--method)[=\s]*[''"]?(?i:GET|HEAD|PUT|PATCH|DELETE)\b)|(?=.*\bglab\b)))'
   # a GraphQL mutation on work items, issues or notes: the issue cannot be read from it
