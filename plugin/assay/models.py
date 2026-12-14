@@ -436,6 +436,36 @@ class Bug(Record):
 
 
 @dataclass(frozen=True)
+class Anomaly(Record):
+    key: str
+    project_key: str
+    category: str               # error, slow, security, other
+    title: str
+    detail: str
+    url: str | None
+    signature: str              # the cause: category, place pattern and message pattern
+    area_key: str | None
+    role: str | None
+    environment: str | None
+    numbers: dict
+    repro: str | None
+    repeated: bool | None       # true: happened again on repeat; false: seen once; None: not repeated
+    seen_count: int
+    status: str                 # open (waits for the user), dismissed, bug
+    decision_note: str | None
+    bug_key: str | None
+    seen_before: str | None     # the newest earlier dismissed anomaly with the same cause
+    seen_before_note: str | None
+    exploration_id: str | None
+    evidence: list[str]
+    created_by: str
+    created_at: datetime
+    last_seen_at: datetime
+    decided_by: str | None
+    decided_at: datetime | None
+
+
+@dataclass(frozen=True)
 class AgentRun(Record):
     id: UUID
     project_key: str

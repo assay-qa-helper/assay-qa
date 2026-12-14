@@ -81,7 +81,7 @@ _JSON_NO_IDS = {("projects", "settings"), ("test_versions", "steps"), ("runs", "
                 ("sources", "metadata"),
                 ("area_revisions", "exclusions"), ("explorations", "roles"), ("explorations", "safety"),
                 ("explorations", "counts"), ("knowledge_revisions", "structured"),
-                ("execution_items", "needs_change"), ("bugs", "fields"), ("artifact_versions", "data"),
+                ("execution_items", "needs_change"), ("bugs", "fields"), ("anomalies", "numbers"), ("artifact_versions", "data"),
                 ("sessions", "state")}
 # the identity a row is matched by, where it is not the registry key
 _IDENTITY = {"test_area_events": ("uid",)}
@@ -546,7 +546,8 @@ def _areas(conn, staging: Staging, plan: Plan) -> None:
 # table -> (key letter, key_aliases.kind); artifacts have a key and seq but no alias kind
 _KEYED = {"tests": ("T", "test"), "areas": ("A", "area"), "executions": ("E", "execution"),
           "test_sets": ("S", "test_set"), "test_plans": ("P", "test_plan"), "bugs": ("B", "bug"),
-          "trial_rounds": ("R", "trial_round"), "sessions": ("W", "session"), "artifacts": ("D", "artifact")}
+          "trial_rounds": ("R", "trial_round"), "sessions": ("W", "session"), "artifacts": ("D", "artifact"),
+          "anomalies": ("N", "anomaly")}
 
 
 def _keys(conn, staging: Staging, plan: Plan) -> None:

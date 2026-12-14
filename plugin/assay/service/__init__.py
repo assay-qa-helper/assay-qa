@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from assay.models import User
 from assay.service.agent_runs import AgentRunsMixin
+from assay.service.anomalies import AnomaliesMixin
 from assay.service.areas import AreasMixin
 from assay.service.artifacts import ArtifactsMixin
 from assay.service.bugs import BugsMixin
@@ -35,7 +36,7 @@ class Service(ProjectsMixin, SourcesMixin, KnowledgeMixin, QuestionsMixin, Tests
               AreasMixin, AgentRunsMixin, ExplorationMixin, FrontierMixin, ReviewMixin, CoverageMixin,
               SetsPlansMixin, ExecutionsMixin, ResetMixin, BugsMixin, TrialsMixin, RefsMixin,
               CredentialsMixin, ArtifactsMixin, KbCheckMixin, FlagsMixin, PairMarksMixin,
-              TmLinksMixin, TestReviewsMixin):
+              TmLinksMixin, TestReviewsMixin, AnomaliesMixin):
     @classmethod
     def for_local_user(cls, db: Database, name: str, email: str | None = None) -> "Service":
         with db.connect() as conn:

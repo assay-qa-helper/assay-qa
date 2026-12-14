@@ -1,0 +1,211 @@
+"""Anomalies: what the explorer finds odd while it explores — an error, slowness, a passive security sign, anything
+else strange. Any agent may record one; the user decides each (dismiss with a reason, or a bug drafted from it).
+One open record per cause within an exploration: the same cause seen again raises its count. Text is redacted before
+it is stored, so a leaked secret is described, never kept."""
+from __future__ import annotations
+
+import re
+from urllib.parse import urlparse
+
+from psycopg.types.json import Jsonb
+
+from assay import secrets
+from assay.errors import Invalid, NotFound
+from assay.models import Anomaly
+from assay.service.base import ServiceBase
+
+ANOMALY_CATEGORIES = ("error", "slow", "security", "other")
+ANOMALY_STATUSES = ("open", "dismissed", "bug")
+REDACTED = "‹redacted›"
+
+_UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.I)
+_OPAQUE = re.compile(r"(?=[A-Za-z0-9_-]*\d)[A-Za-z0-9_-]{16,}")
+_QUOTED = re.compile(r"\"[^\"\n]*\"|'[^'\n]*'")
+_SECRET_KEY = r"[\w-]*(?:token|key|secret|password|passwd|auth|session|sid|jwt|signature)[\w-]*"
+_JSON_PAIR = re.compile(rf"(\"{_SECRET_KEY}\"\s*:\s*)\"[^\"]*\"", re.I)
+_BEARER = re.compile(r"(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}", re.I)
+_JWT = re.compile(r"eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*")
+_PAIR = re.compile(rf"\b({_SECRET_KEY}=)[^&\s;\"']+", re.I)
+
+
+def _url_pattern(url: str | None) -> str:
+    """The place without what varies: no host, query or fragment; ids in the path become `:id`."""
+    path = urlparse((url or "").strip()).path
+    parts = [":id" if s.isdigit() or _UUID.fullmatch(s) or _OPAQUE.fullmatch(s) else s for s in path.split("/")]
+    return "/".join(parts).rstrip("/").lower()
+
+
+def _message_pattern(message: str | None) -> str:
+    text = _QUOTED.sub('"…"', (message or "").lower())
+    return " ".join(re.sub(r"\d+", "#", text).split())[:200]
+
+
+def anomaly_signature(category: str, url: str | None, message: str | None) -> str:
+    """The cause of an anomaly: two sightings with the same signature are the same anomaly."""
+    return f"{category}|{_url_pattern(url)}|{_message_pattern(message)}"
+
+
+def redact_anomaly_text(text: str | None) -> str | None:
+    """Mask secrets in text about to be stored: the known secret values, bearer tokens, JWT-shaped strings, and the
+    values of keys whose name says they hold a secret (in JSON, a query string or a cookie)."""
+    if text is None:
+        return None
+    out = secrets.scrub(text) or ""
+    out = _JSON_PAIR.sub(rf'\1"{REDACTED}"', out)
+    out = _BEARER.sub(rf"\1{REDACTED}", out)
+    out = _JWT.sub(REDACTED, out)
+    return _PAIR.sub(rf"\1{REDACTED}", out)
+
+
+def _redact(value):
+    if isinstance(value, str):
+        return redact_anomaly_text(value)
+    if isinstance(value, dict):
+        return {k: _redact(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_redact(v) for v in value]
+    return value
+
+
+SELECT = """select a.*, p.key as project_key, ar.key as area_key, b.key as bug_key, u.name as created_by_name,
+                   d.name as decided_by_name
+            from anomalies a join projects p on p.id = a.project_id join users u on u.id = a.created_by
+            left join areas ar on ar.id = a.area_id left join bugs b on b.id = a.bug_id
+            left join users d on d.id = a.decided_by"""
+
+
+class AnomaliesMixin(ServiceBase):
+    def _anomaly(self, conn, row) -> Anomaly:
+        evidence = [str(r["evidence_id"]) for r in conn.execute(
+            """select ae.evidence_id from anomaly_evidence ae join evidence e on e.id = ae.evidence_id
+               where ae.anomaly_id = %s order by e.created_at, e.id""", (row["id"],))]
+        before = conn.execute("""select key, decision_note from anomalies
+                                 where project_id = %s and category = %s and signature = %s and status = 'dismissed'
+                                   and created_at < %s order by created_at desc limit 1""",
+                              (row["project_id"], row["category"], row["signature"], row["created_at"])).fetchone()
+        return Anomaly(row["key"], row["project_key"], row["category"], row["title"], row["detail"], row["url"],
+                       row["signature"], row["area_key"], row["role"], row["environment"],
+                       dict(row["numbers"] or {}), row["repro"], row["repeated"], row["seen_count"], row["status"],
+                       row["decision_note"], row["bug_key"], before["key"] if before else None,
+                       before["decision_note"] if before else None,
+                       str(row["exploration_id"]) if row["exploration_id"] else None, evidence,
+                       row["created_by_name"], row["created_at"], row["last_seen_at"], row["decided_by_name"],
+                       row["decided_at"])
+
+    def _anomaly_row(self, conn, key: str, lock: bool = False):
+        found = self._resolve_key(conn, "anomaly", key, missing=f"anomaly {key} does not exist")
+        return conn.execute(SELECT + " where a.id = %s" + (" for update of a" if lock else ""),
+                            (found["id"],)).fetchone()
+
+    def _link_anomaly_evidence(self, conn, anomaly_id, project_id, evidence_ids) -> None:
+        for eid in evidence_ids or ():
+            ev = conn.execute("select id, project_id from evidence where id = %s",
+                              (self._uuid(eid, "evidence id"),)).fetchone()
+            if not ev or ev["project_id"] != project_id:
+                raise NotFound(f"evidence {eid} does not exist in this project")
+            conn.execute("insert into anomaly_evidence (anomaly_id, evidence_id) values (%s,%s) on conflict do nothing",
+                         (anomaly_id, ev["id"]))
+
+    def record_anomaly(self, project: str, category: str, title: str, detail: str, url: str | None,
+                       message: str | None, *, area: str | None = None, role: str | None = None,
+                       environment: str | None = None, numbers: dict | None = None, repro: str | None = None,
+                       repeated: bool | None = None, exploration_id: str | None = None,
+                       session_ref: str | None = None, source_id: str | None = None, evidence_ids=(),
+                       agent_run_id: str | None = None) -> dict:
+        """Record a sighting. The same cause (category, place and message pattern) still open in the same exploration
+        raises that record's count instead: `created` says which happened."""
+        if category not in ANOMALY_CATEGORIES:
+            raise Invalid(f"an anomaly's category is one of {list(ANOMALY_CATEGORIES)}, not '{category}'")
+        if not isinstance(title, str) or not title.strip():
+            raise Invalid("an anomaly needs a title")
+        if numbers is not None and not isinstance(numbers, dict):
+            raise Invalid("an anomaly's numbers must be an object")
+        numbers = numbers or {}
+        if category == "slow" and not all(isinstance(numbers.get(k), (int, float)) and not isinstance(numbers.get(k), bool)
+                                          for k in ("duration_ms", "threshold_ms")):
+            raise Invalid("a slow anomaly needs numbers.duration_ms and numbers.threshold_ms")
+        if repeated is not None and not isinstance(repeated, bool):
+            raise Invalid("repeated is true, false or left out")
+        # the cause is computed from the redacted text, so what is stored and what is compared are the same
+        signature = anomaly_signature(category, redact_anomaly_text(url), redact_anomaly_text(message))
+        with self.db.connect() as conn:
+            p = self._project_row(conn, project)
+            area_id = None
+            if area:
+                live = self._live_area_key(conn, area, p["id"])
+                area_id = self._resolve_in_project(conn, "area", live, p["id"], f"area {area} does not exist",
+                                                   f"area {area} belongs to another project")["id"]
+            exp_id = None
+            if exploration_id:
+                e = conn.execute("select id, project_id, session_id from explorations where id = %s",
+                                 (self._uuid(exploration_id, "exploration id"),)).fetchone()
+                if not e or e["project_id"] != p["id"]:
+                    raise NotFound(f"exploration {exploration_id} does not exist in {project}")
+                exp_id = e["id"]
+            src_id = None
+            if source_id:
+                s = conn.execute("select id, project_id from sources where id = %s",
+                                 (self._uuid(source_id, "source id"),)).fetchone()
+                if not s or s["project_id"] != p["id"]:
+                    raise NotFound(f"source {source_id} does not exist in {project}")
+                src_id = s["id"]
+            run_ref, session_id = self._provenance(conn, p["id"], agent_run_id)
+            if session_ref:
+                session_id = self._session_row(conn, session_ref, project)["id"]
+            conn.execute("select id from projects where id = %s for update", (p["id"],))
+            same = conn.execute("""select id, key from anomalies where project_id = %s and exploration_id = %s
+                                   and category = %s and signature = %s and status = 'open' for update""",
+                                (p["id"], exp_id, category, signature)).fetchone() if exp_id else None
+            if same:
+                conn.execute("""update anomalies set seen_count = seen_count + 1, last_seen_at = now(),
+                                       repeated = case when %s or repeated then true else coalesce(repeated, %s) end
+                                where id = %s""", (repeated is True, repeated, same["id"]))
+                self._link_anomaly_evidence(conn, same["id"], p["id"], evidence_ids)
+                return {"anomaly": self._anomaly(conn, self._anomaly_row(conn, same["key"])).to_dict(),
+                        "created": False}
+            seq = conn.execute("select coalesce(max(seq), 0) + 1 as n from anomalies where project_id = %s",
+                               (p["id"],)).fetchone()["n"]
+            key = f"{project}-N{seq}"
+            aid = conn.execute(
+                """insert into anomalies (project_id, key, seq, category, title, detail, url, signature, area_id, role,
+                                          environment, numbers, repro, repeated, exploration_id, session_id, source_id,
+                                          agent_run_id, created_by)
+                   values (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) returning id""",
+                (p["id"], key, seq, category, redact_anomaly_text(title.strip()), redact_anomaly_text(detail or ""),
+                 redact_anomaly_text(url), signature, area_id, role, environment,
+                 Jsonb(_redact(numbers)), redact_anomaly_text(repro), repeated, exp_id, session_id, src_id, run_ref,
+                 self.actor.id)).fetchone()["id"]
+            self._link_anomaly_evidence(conn, aid, p["id"], evidence_ids)
+            return {"anomaly": self._anomaly(conn, self._anomaly_row(conn, key)).to_dict(), "created": True}
+
+    def get_anomaly(self, key: str) -> Anomaly:
+        with self.db.connect() as conn:
+            return self._anomaly(conn, self._anomaly_row(conn, key))
+
+    def list_anomalies(self, project: str, status: str | None = "open", category: str | None = None,
+                       area: str | None = None, exploration_id: str | None = None) -> list[Anomaly]:
+        """The project's anomalies, most seen first. `status=None` lists every status."""
+        if status is not None and status not in ANOMALY_STATUSES:
+            raise Invalid(f"an anomaly's status is one of {list(ANOMALY_STATUSES)}")
+        if category is not None and category not in ANOMALY_CATEGORIES:
+            raise Invalid(f"an anomaly's category is one of {list(ANOMALY_CATEGORIES)}")
+        with self.db.connect() as conn:
+            p = self._project_row(conn, project)
+            where, args = ["a.project_id = %s"], [p["id"]]
+            if status:
+                where.append("a.status = %s")
+                args.append(status)
+            if category:
+                where.append("a.category = %s")
+                args.append(category)
+            if area:
+                live = self._live_area_key(conn, area, p["id"])
+                where.append("a.area_id = %s")
+                args.append(self._resolve_in_project(conn, "area", live, p["id"], f"area {area} does not exist",
+                                                     f"area {area} belongs to another project")["id"])
+            if exploration_id:
+                where.append("a.exploration_id = %s")
+                args.append(self._uuid(exploration_id, "exploration id"))
+            rows = conn.execute(SELECT + " where " + " and ".join(where) + " order by a.seen_count desc, a.seq",
+                                args).fetchall()
+            return [self._anomaly(conn, r) for r in rows]

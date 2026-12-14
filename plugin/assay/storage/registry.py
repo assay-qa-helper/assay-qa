@@ -107,6 +107,8 @@ _add("pair_marks", _direct("pair_marks", ("users", "sessions", "agent_runs", "im
 _add("tm_links", _direct("tm_links", ("tests", "test_sets", "test_plans", "executions")))
 # whether a draft was reviewed (by a test-reviewer run) or its review skipped by the user (0040); rows never change
 _add("test_reviews", _direct("test_reviews", ("tests", "agent_runs", "sessions", "users")))
+# what the explorer found odd (0041): one open row per cause within an exploration
+_add("anomalies", _direct("anomalies", ("areas", "bugs", "explorations", "sessions", "sources", "agent_runs", "users")))
 _add("credentials", _direct("credentials", ("users",), ("project_id", "alias")))  # aliases and names, never values
 _add("artifacts", _direct("artifacts", ("sessions",)))
 _add("key_aliases", _direct("key_aliases", ("imports",)))  # old key -> new key after a merge
@@ -148,6 +150,8 @@ _add("trial_round_tests", _via("trial_round_tests", "trial_rounds", "round_id", 
 _add("frontier_sources", _via("frontier_sources", "frontier_entries", "entry_id", "id", "sources",
                               key=("entry_id", "source_id")))
 _add("session_events", _via("session_events", "sessions", "session_id", "id", "users", "agent_runs"))
+_add("anomaly_evidence", _via("anomaly_evidence", "anomalies", "anomaly_id", "id", "evidence",
+                              key=("anomaly_id", "evidence_id")))
 _add("tm_link_versions", _via("tm_link_versions", "tm_links", "link_id", key=("link_id", "version")))
 _add("artifact_versions", _via("artifact_versions", "artifacts", "artifact_id", "id", "users", "agent_runs"))
 _add("artifact_posts", _via("artifact_posts", "artifact_versions", "artifact_version_id", "id", "users"))
@@ -212,6 +216,8 @@ _MERGE: dict[str, tuple[MergePolicy, tuple[str, ...]]] = {
     "tm_links": (_M, ("updated_at",)),
     "tm_link_versions": (_M, ("published_at",)),  # publishing a version again refreshes published_at
     "test_reviews": (_A, ()),
+    "anomalies": (_M, ()),
+    "anomaly_evidence": (_L, ()),
     "credentials": (_M, ()),
     "artifacts": (_A, ()),
     "key_aliases": (_L, ("import_id",)),
