@@ -26,7 +26,7 @@ assay = "assay.cli:main"
 include = ["assay*"]
 
 [tool.setuptools.package-data]
-assay = ["storage/migrations/*.sql", "templates/**/*.md", "policy/*.yml", "integrations/*.yml","_vendor/**/*", "ui/static/**/*"]
+assay = ["storage/migrations/*.sql", "templates/**/*.md", "templates/**/*.js", "policy/*.yml", "integrations/*.yml","_vendor/**/*", "ui/static/**/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

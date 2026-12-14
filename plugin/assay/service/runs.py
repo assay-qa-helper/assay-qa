@@ -666,6 +666,13 @@ class RunsMixin(ServiceBase):
         raise NotFound(f"evidence {eid} has no file here and no copy in the database; "
                        "run assay evidence sync where it was recorded")
 
+    def run_step_times(self, run_id) -> list[tuple]:
+        """[(step, when it was recorded)] of a run, in step order (database time)."""
+        with self.db.connect() as conn:
+            return [(r["step"], r["recorded_at"]) for r in conn.execute(
+                "select step, recorded_at from run_steps where run_id = %s and recorded_at is not null order by step",
+                (str(run_id),)).fetchall()]
+
     def get_run(self, run_id) -> Run:
         with self.db.connect() as conn:
             return self._run(conn, self._run_row(conn, run_id))

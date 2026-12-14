@@ -101,3 +101,24 @@ def test_capture_needs_a_session_and_skipped_steps_capture_nothing(svc, run_cli,
     out = run_cli("run", "step", run.id, 1, "--status", "skipped", "--reason", "not needed",
                   "--capture", "--session", "assay-1")
     assert out["evidence"] == [] and not fake_cli.exists()
+
+
+def test_step_capture_fetches_request_details_while_the_browser_still_has_them(svc, run_cli, fake_cli):
+    """Bodies are fetched with the step, not at the end of the run: a browser drops a response body once the page has
+    moved on. Each request is fetched once."""
+    from assay import capture, network
+    run = _run(svc)
+    run_cli("run", "step", run.id, 1, "--status", "passed", "--actual", "Allow button is shown",
+            "--capture", "--session", "assay-1")
+    calls = fake_cli.read_text().splitlines()
+    net = capture.step_dir(run.id) / "net"
+    assert f"-s=assay-1 request 1 --filename {net / '1.txt'}" in calls
+    assert f"-s=assay-1 response-body 1 --filename {net / '1.response'}" in calls
+    assert not any(" request-body 1 " in c for c in calls)  # a GET sends no body
+    run_cli("run", "step", run.id, 2, "--status", "passed", "--actual", "the prohibition text is no longer shown",
+            "--capture", "--session", "assay-1")
+    (net / "1.txt").write_text("x")  # as the real driver would have written it
+    before = len(fake_cli.read_text().splitlines())
+    network.fetch_with_cli(net, "assay-1")
+    after = fake_cli.read_text().splitlines()[before:]
+    assert not any(" request 1 " in c for c in after)  # already fetched with its step

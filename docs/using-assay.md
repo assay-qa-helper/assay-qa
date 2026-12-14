@@ -49,7 +49,10 @@ server in a VM (`--kind playwright-server --endpoint ws://…`), a browser or ap
 (`--kind docker`). Chromium-based desktop apps — Electron, WebView2 — are driven too (`assay app add client --kind
 desktop --driver cdp`, `assay env app-set dev1 client --build /path/to/App.app`): Assay starts them with a debugging
 port and gets the same snapshots, screenshots, console and network evidence as for a website. One run can go from
-the desktop client to the website; it records each app's driver and machine kind.
+the desktop client to the website. A run says where each app was: its address in that environment (the website's URL,
+the client's build), the system when the app ran on the tester's own computer (macOS, Windows, Linux) or else the kind
+of machine, and the driver — for example `web: https://staging.acme.test · macOS · Playwright CLI`. The run page, the
+report and the Markdown export show it. A machine's own name and address are never recorded.
 
 Native macOS apps are driven through [Peekaboo](https://github.com/openclaw/Peekaboo) (`--driver peekaboo`): Assay
 launches the app (or uses it as you left it, and then never quits it), the agent works on its elements by ID with a

@@ -13,7 +13,7 @@ from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from assay import paths
+from assay import apps, paths
 from assay.export_md import step_action
 from assay.errors import Invalid, NotFound
 
@@ -177,6 +177,7 @@ class _Builder:
         return (f'<div class="run"><div class="row"><b class="{cls}">{_e(label)}</b>{kind}'
                 f'<span>v{run.test_version} · {_e(run.environment)} · {_e(run.driver or run.method)} · '
                 f'{_e(run.author)} · {_when(run.finished_at or run.created_at)}</span></div>'
+                + "".join(f'<div class="muted">{_e(line)}</div>' for line in apps.where_lines(run.apps))
                 + (f"<p><b>Actual:</b> {_e(run.actual)}</p>" if run.actual else "")
                 + (f"<ul>{obs}</ul>" if obs else "")
                 + (f"<ul>{notes}</ul>" if notes else "")

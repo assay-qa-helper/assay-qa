@@ -101,6 +101,10 @@ For each approved row, write a JSON file and save it:
   file `assay area suggest` instead.
 - One test verifies one behaviour. A test with independent assertions is two tests; each repeats
   the setup it needs.
+- A title names the behaviour and, where it matters, the role — never the test data. Not "A notebook olivia
+  cannot see shows notebook not found" but "A notebook the user has no access to shows notebook not found": olivia
+  is one user of that role, and any other would do. The same goes for record names, ids, addresses and amounts.
+  The data a test uses belongs in its preconditions and steps.
 - One action per step, no "and". Expected results name what the user observes ("The list shows
   'Shared with 1 person'"), never "works" or "updates".
 - Cover the refusal paths: wrong role, invalid input, a stale page. Vary test data between tests.

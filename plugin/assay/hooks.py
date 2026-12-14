@@ -433,6 +433,35 @@ def _qa_home_access(tool: str, ti: dict, profile: str = "") -> str | None:
     return None
 
 
+RUN_CODE_TOOL = "mcp__*__browser_run_code*"
+
+
+def _capture_script_call(payload: dict) -> bool:
+    """A Playwright MCP "run code" call that runs one of Assay's own network-capture scripts, unchanged, by file name
+    (no inline code). It is the one run-code call a helper agent may make: the scripts only record the browser's own
+    requests for `assay run network`, and return a count."""
+    import hashlib
+
+    tool = str(payload.get("tool_name") or "")
+    ti = payload.get("tool_input")
+    if not fnmatch.fnmatchcase(tool, RUN_CODE_TOOL) or not isinstance(ti, dict):
+        return False
+    name = ti.get("filename")
+    if ti.get("code") or not isinstance(name, str) or not name.strip():
+        return False
+    from assay import network
+
+    path = Path(name).expanduser()
+    if not path.is_absolute():
+        path = Path(str(payload.get("cwd") or ".")) / path
+    try:
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        shipped = {hashlib.sha256(p.read_bytes()).hexdigest() for p in network.capture_scripts()}
+    except OSError:
+        return False
+    return digest in shipped
+
+
 UI_MSG = "the Assay UI is for the person, not for agents"
 HOST_PORT = re.compile(r"(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9_.-]+):(\d{1,10})(?!\d)")
 
@@ -714,7 +743,7 @@ def pre_tool_use(payload: dict, policy: dict, backend_factory: Callable[[], Any]
         denied = _qa_home_access(tool, _tool_input(payload), profile)
         if denied:
             return deny(denied)
-    if _matches(names, rules["deny_tools"]):
+    if _matches(names, rules["deny_tools"]) and not _capture_script_call(payload):
         return deny(f"this tool is not available to the {profile} agent; return the request to the main session.")
     ttype_cache: list = []  # [(tracker type, refusal)], resolved once and only when a tracker-scoped rule matches
     svc_box: list = []  # the backend, when resolving the tracker type already built it

@@ -22,6 +22,7 @@ SECRET_FIELD = re.compile(r"^(password|passwd|pwd|pass|secret|client_secret|toke
                           r"card_?number|cardnumber|pan|iban|ssn|private_?key)$", re.I)
 SECRET_PARAM = re.compile(r"^(token|access_token|refresh_token|id_token|api[-_]?key|apikey|key|secret|password|sig|"
                           r"signature|session|sid|auth)$", re.I)
+SECRET_FIELD_IN_TEXT = re.compile(r'("(?:' + SECRET_FIELD.pattern[2:-2] + r')"\s*:\s*)"((?:[^"\\]|\\.)*)"?', re.I)
 JWT = re.compile(r"eyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]+")
 # The value must look like a token (a digit, `+`, `/`, `=` or an inner `.` in it, or 24+ characters), so prose such as
 # "Basic setup" is left alone.
@@ -65,8 +66,8 @@ def redact_body(body: str) -> str:
         if "=" in body and "&" in body and "\n" not in body.strip():
             pairs = parse_qsl(body, keep_blank_values=True)
             out = urlencode([(k, _mask(v) if SECRET_FIELD.match(k) else v) for k, v in pairs]) if pairs else body
-        else:
-            out = redact_text(body)
+        else:  # not whole JSON (also: a JSON body that was cut): mask the secret fields that can still be seen
+            out = SECRET_FIELD_IN_TEXT.sub(lambda m: f'{m.group(1)}"{_mask(m.group(2))}"', redact_text(body))
     if len(out) > BODY_LIMIT:
         out = out[:BODY_LIMIT] + f"\n[truncated {len(out) - BODY_LIMIT} chars]"
     return out
@@ -162,8 +163,68 @@ def build(folder: Path, total_steps: int | None = None) -> dict:
             "missing_steps": missing, "requests": requests}
 
 
+CAPTURE_FILE = "capture.json"
+
+
+def capture_scripts() -> list[Path]:
+    """The two fixed scripts of the Playwright MCP capture (start, flush). The gate lets a helper agent run exactly
+    these files with the driver's "run code" tool, and no other code."""
+    return sorted((Path(__file__).resolve().parent / "templates" / "netcapture").glob("net-*.js"))
+
+
+def build_capture(entries: list, step_times: list[tuple], since=None, total_steps: int | None = None) -> dict:
+    """Network evidence from the Playwright MCP capture: the requests the browser finished during the run, each with
+    its headers and textual bodies, recorded as they arrived. A request belongs to the first step recorded at or after
+    it (steps are recorded right after they are verified); one that came after the last recorded step belongs to that
+    step. Requests from before the run started (a browser reused from the last run) are left out. Times compare the
+    browser machine's clock with the database's: the two are one machine, or close enough for steps that take seconds.
+    Bodies are redacted, then trimmed to BODY_LIMIT; a body the browser side had already cut says its full size."""
+    if not isinstance(entries, list):
+        raise Invalid(f"{CAPTURE_FILE} does not hold the capture's list of requests")
+    start = since.timestamp() * 1000 if since is not None else None
+    times = sorted((t.timestamp() * 1000, n) for n, t in step_times)
+    requests = []
+    for e in sorted((e for e in entries if isinstance(e, dict)), key=lambda e: e.get("ts") or 0):
+        ts = e.get("ts") or 0
+        if start is not None and ts < start:
+            continue
+        step = next((n for t, n in times if ts <= t), times[-1][1] if times else 0)
+
+        def body(key):
+            text = e.get(key)
+            if not isinstance(text, str):
+                return None
+            out, size = redact_body(text), e.get(f"{key}_size")
+            if isinstance(size, int) and size > len(text):
+                out += f"\n[cut while capturing: {size} chars in all]"
+            return out
+
+        status = e.get("status") if isinstance(e.get("status"), int) else 0
+        size = e.get("response_body_size")
+        requests.append({
+            "index": len(requests) + 1, "step": step, "method": str(e.get("method") or ""),
+            "url": redact_url(str(e.get("url") or "")), "status": status, "status_text": str(e.get("status_text") or ""),
+            "duration": e.get("duration"), "type": e.get("type"), "mime_type": e.get("mime_type"),
+            "request_headers": redact_headers(e.get("request_headers") or {}),
+            "response_headers": redact_headers(e.get("response_headers") or {}),
+            "request_body": body("request_body"), "response_body": body("response_body"),
+            "response_size": size if isinstance(size, int) else None,
+        })
+        if e.get("response_body_error"):
+            requests[-1]["response_body_error"] = str(e["response_body_error"])[:200]
+    return {"assay_network": 1, "count": len(requests),
+            "failed": sum(1 for r in requests if r["status"] >= 400 or r["status"] == 0),
+            "missing_steps": [], "requests": requests}
+
+
+NO_REQUEST_BODY = {"GET", "HEAD", "OPTIONS"}
+
+
 def fetch_with_cli(folder: Path, session: str) -> int:
-    """Write each listed request's details and bodies with playwright-cli, so no agent handles them."""
+    """Write each listed request's details and bodies with playwright-cli, so no agent handles them. A request whose
+    details file is already there is left alone: step capture fetches a step's requests while the browser still has
+    their bodies (it drops a response body once the page has moved on), and the end of the run fetches only the rest.
+    Returns how many requests were fetched now."""
     import subprocess
 
     from assay import procs
@@ -171,15 +232,25 @@ def fetch_with_cli(folder: Path, session: str) -> int:
     exe = procs.cli("playwright-cli")
     if not exe:
         raise Invalid("playwright-cli is not on PATH; install it (npm install -g @playwright/cli@latest)")
-    lists = sorted(Path(folder).glob("step-*.txt"))
+    folder = Path(folder)
+    lists = sorted(folder.glob("step-*.txt"))
     if not lists:
         raise Invalid(f"no step-NN.txt request lists in {folder}")
-    indexes = sorted({row[0] for f in lists for row in parse_list(f.read_text(encoding="utf-8", errors="replace"))})
-    for i in indexes:
+    methods = {row[0]: row[1] for f in lists for row in parse_list(f.read_text(encoding="utf-8", errors="replace"))}
+    fetched = 0
+    for i in sorted(methods):
+        if (folder / f"{i}.txt").exists():
+            continue
+        fetched += 1
         for command, suffix in (("request", "txt"), ("request-body", "request"), ("response-body", "response")):
-            subprocess.run([*exe, f"-s={session}", command, str(i), "--filename", str(Path(folder) / f"{i}.{suffix}")],
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60, check=False)
-    return len(indexes)
+            if command == "request-body" and methods[i] in NO_REQUEST_BODY:
+                continue
+            try:
+                subprocess.run([*exe, f"-s={session}", command, str(i), "--filename", str(folder / f"{i}.{suffix}")],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60, check=False)
+            except (OSError, subprocess.TimeoutExpired):
+                break  # this request stays without details; the next fetch tries it again
+    return fetched
 
 
 URL_IN_TEXT = re.compile(r"https?://[^\s<>\"')\]]+\?[^\s<>\"')\]]*")

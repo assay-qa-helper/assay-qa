@@ -10,7 +10,7 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
-from assay import paths, procs
+from assay import network, paths, procs
 from assay.errors import Invalid
 
 DRIVER = "playwright-cli"
@@ -75,6 +75,13 @@ def capture_step(run_id, session: str, step: int, status: str, label: str, setti
         # The list is redirected, never printed, and stays raw: `assay run network` redacts and attaches it at the end.
         if not _run(exe, session, ["requests", "--all"], stdout_file=d / "net" / f"step-{nn}.txt"):
             missing.append("network list")
+        else:
+            # Details and bodies of the requests new since the last step, now: a browser drops a response body once
+            # the page has moved on, so the end of the run is too late for most of them. Files stay raw and unread.
+            try:
+                network.fetch_with_cli(d / "net", session)
+            except Invalid:
+                missing.append("network details")
 
     if full:
         html = d / f"step-{nn}.html"

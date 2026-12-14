@@ -29,18 +29,31 @@ def start(args):
 
 
 def _apps_used(svc, test, env: str, driver: str | None) -> dict:
-    """{app: {driver, machine_kind}} for the apps the test's steps act on; never a machine's name or address."""
+    """{app: {driver, machine_kind, …}} for the apps the test's steps act on: where each one was. The app's address
+    in this environment (`url`, or a desktop client's `build` and `server`) is the team's, from the project. `os` is
+    this computer's system, only for an app that ran on it. Never a machine's own name or address: those are
+    personal."""
     from assay import apps, config
+    from assay.cli.env import show_env
+    from assay.cli.flow import _platform
+    from assay.errors import QAError
 
     settings = svc.get_project(test.project_key).settings or {}
     default = apps.default_app(settings)
     used = sorted({s.app or default for s in test.steps})
+    try:
+        addresses = show_env(svc, test.project_key, env)["apps"]
+    except QAError:
+        addresses = {}
     out = {}
     for app in used:
         machine = config.machine_for(test.project_key, env, app)
         kind = "local" if machine == "local" else (config.machines().get(machine) or {}).get("kind", "unknown")
         app_driver = driver if app == default and driver else apps.effective_driver(config.load(), settings, app)
         out[app] = {"driver": app_driver, "machine_kind": kind}
+        if kind == "local":
+            out[app]["os"] = _platform()
+        out[app].update({k: v for k, v in (addresses.get(app) or {}).items() if k in ("url", "build", "server") and v})
     return out
 
 
@@ -123,7 +136,9 @@ def list_(args):
 @command("run", "network", help="Turn the driver's raw network files into redacted network evidence (deletes the raw files)",
          args=[arg("run_id"), arg("--dir", required=True), arg("--keep-raw", action="store_true"),
                arg("--cli-session", help="Playwright CLI session: Assay fetches each request's details itself"),
-               arg("--list-indexes", action="store_true", help="only print the request numbers to fetch (MCP driver)")])
+               arg("--list-indexes", action="store_true", help="only print the request numbers to fetch (MCP driver)"),
+               arg("--scripts", action="store_true",
+                   help="only put the two capture scripts of the Playwright MCP driver into --dir and print their paths")])
 def network_(args):
     import json
     import shutil
@@ -133,6 +148,9 @@ def network_(args):
     from assay import network
 
     folder = Path(args.dir).expanduser()
+    if args.scripts:
+        folder.mkdir(parents=True, exist_ok=True)
+        return {"scripts": [str(shutil.copy(src, folder / src.name)) for src in network.capture_scripts()]}
     if args.list_indexes:
         lists = sorted(folder.glob("step-*.txt"))
         return {"indexes": sorted({row[0] for f in lists
@@ -141,7 +159,18 @@ def network_(args):
         network.fetch_with_cli(folder, args.cli_session)
     svc = backend()
     run = svc.get_run(args.run_id)
-    data = network.build(folder, total_steps=len(svc.get_test(run.test_key, run.test_version).steps))
+    total = len(svc.get_test(run.test_key, run.test_version).steps)
+    capture = folder / network.CAPTURE_FILE
+    if capture.is_file():  # Playwright MCP: the whole run in one file, bodies included
+        try:
+            entries = json.loads(capture.read_text(encoding="utf-8", errors="replace"))
+        except ValueError as exc:
+            from assay.errors import Invalid
+            raise Invalid(f"{capture} is not the capture's JSON: {exc}") from None
+        data = network.build_capture(entries, svc.run_step_times(args.run_id),
+                                     since=run.created_at, total_steps=total)
+    else:
+        data = network.build(folder, total_steps=total)
     label = (f"network: {data['count']} requests, {data['failed']} failed"
              f"{network.missing_label(data['missing_steps'])}")
     with tempfile.TemporaryDirectory() as tmp:

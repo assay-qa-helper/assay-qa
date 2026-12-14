@@ -93,14 +93,24 @@ the rest. Files go to `~/.assay/tmp/<run_id>/`.
   `filename` so the content goes to a file, never into the conversation; never read those files — they
   hold secrets until Assay redacts them. `N` = `~/.assay/tmp/<run_id>/net` (files must be under the MCP's
   allowed roots; if a path is refused, use the folder the error names and pass that to `--dir`).
-  - After each step: the network requests tool with `all: true`, `static: false`,
-    `filename: N/step-<NN>.txt` (NN = 01, 02, …).
-  - After the last step, get the request numbers with `assay run network <run_id> --dir N --list-indexes`
-    (numbers only). For each number: the network request tool with
-    `index: i` and `filename: N/<i>.txt`; again with `part: "request-body"` → `N/<i>.request` and
-    `part: "response-body"` → `N/<i>.response`.
-  - Then `assay run network <run_id> --dir N`: it assigns requests to steps, redacts secrets
-    (authorization, cookies, tokens, passwords, card data — presence is kept), attaches it and deletes N.
+  - **Before step 1:** `assay run network <run_id> --dir N --scripts` puts Assay's two capture scripts into N and
+    prints their paths. Run the first with the run code tool: `filename: N/net-start.js` and nothing else (no
+    `code`). It answers `capturing`. From then on every request is recorded as it finishes, with its headers and
+    its request and response bodies, in the browser server's memory — nothing comes into the conversation. The
+    gate lets you run exactly these two files with that tool, unchanged; any other code is refused.
+  - **After the last step:** the run code tool with `filename: N/net-flush.js` (it answers `<n> requests ready`),
+    then the evaluate tool with `function: "() => { const d = window.__assayNet; delete window.__assayNet; return d; }"`
+    and `filename: N/capture.json`.
+  - Then `assay run network <run_id> --dir N`: it assigns the requests to steps by the time each step was recorded
+    (so record each step right after verifying it), redacts secrets (authorization, cookies, tokens, passwords,
+    card data — presence is kept), trims a very large body and says how large it was, attaches it and deletes N.
+  - **When the server has no run code tool** (it is not in your tool list, or the call is refused by the server
+    itself): after each step, the network requests tool with `all: true`, `static: false`,
+    `filename: N/step-<NN>.txt` (NN = 01, 02, …); right then, for each request new in that list (numbers:
+    `assay run network <run_id> --dir N --list-indexes`), the network request tool with `index: i` and
+    `filename: N/<i>.txt`, again with `part: "request-body"` → `N/<i>.request` and `part: "response-body"` →
+    `N/<i>.response` — a browser drops a response body once the page has moved on, so the end of the run is too
+    late. Then `assay run network <run_id> --dir N`. Say in your report that the capture ran this slower way.
 - **On a failure, mismatch or block** (and for every step when `evidence.video` is `always`): a final
   screenshot; the page snapshot saved as text (`snapshot.txt`); console errors (the console messages
   tool, errors only, into `console.txt`).
