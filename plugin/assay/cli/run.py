@@ -29,18 +29,31 @@ def start(args):
 
 
 def _apps_used(svc, test, env: str, driver: str | None) -> dict:
-    """{app: {driver, machine_kind}} for the apps the test's steps act on; never a machine's name or address."""
+    """{app: {driver, machine_kind, …}} for the apps the test's steps act on: where each one was. The app's address
+    in this environment (`url`, or a desktop client's `build` and `server`) is the team's, from the project. `os` is
+    this computer's system, only for an app that ran on it. Never a machine's own name or address: those are
+    personal."""
     from assay import apps, config
+    from assay.cli.env import show_env
+    from assay.cli.flow import _platform
+    from assay.errors import QAError
 
     settings = svc.get_project(test.project_key).settings or {}
     default = apps.default_app(settings)
     used = sorted({s.app or default for s in test.steps})
+    try:
+        addresses = show_env(svc, test.project_key, env)["apps"]
+    except QAError:
+        addresses = {}
     out = {}
     for app in used:
         machine = config.machine_for(test.project_key, env, app)
         kind = "local" if machine == "local" else (config.machines().get(machine) or {}).get("kind", "unknown")
         app_driver = driver if app == default and driver else apps.effective_driver(config.load(), settings, app)
         out[app] = {"driver": app_driver, "machine_kind": kind}
+        if kind == "local":
+            out[app]["os"] = _platform()
+        out[app].update({k: v for k, v in (addresses.get(app) or {}).items() if k in ("url", "build", "server") and v})
     return out
 
 

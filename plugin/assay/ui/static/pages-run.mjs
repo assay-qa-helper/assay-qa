@@ -343,6 +343,21 @@ export function LinkedBugs({ project, runId, bugs, steps }) {
 
 // ---- the page ----
 
+// Where each app of the run was: its address in the environment, the system (an app on the tester's own computer)
+// or the kind of machine, and the driver. Same wording as assay/apps.py where_lines.
+const OS_NAMES = { macos: "macOS", windows: "Windows", linux: "Linux" };
+const MACHINE_WORDS = { local: "the tester's computer", "playwright-server": "a Playwright server",
+                        cdp: "a browser or app over CDP", docker: "a Docker container" };
+const DRIVER_NAMES = { mcp: "Playwright MCP", cli: "Playwright CLI", cdp: "CDP", peekaboo: "Peekaboo", flaui: "FlaUI" };
+export function whereLines(apps) {
+  return Object.keys(apps || {}).sort().map((app) => {
+    const a = apps[app] || {};
+    const address = a.url || ["build", "server"].filter((k) => a[k]).map((k) => `${k} ${a[k]}`).join(", ");
+    const place = OS_NAMES[a.os] || MACHINE_WORDS[a.machine_kind] || a.machine_kind;
+    return `${app}: ${[address, place, DRIVER_NAMES[a.driver] || a.driver].filter(Boolean).join(" · ")}`;
+  });
+}
+
 function Header({ d, onView }) {
   const run = d.run;
   return html`<div>
@@ -351,6 +366,7 @@ function Header({ d, onView }) {
     <div class="muted">v${run.test_version} · ${run.environment} · ${run.author} · ${when(run.finished_at || run.created_at)}
       ${run.execution_key ? html` · <a href=${`#/p/${enc(d.project)}/executions/${enc(run.execution_key)}`}>${run.execution_key}</a>`
         : ""}${run.kind === "trial" ? " · trial run" : ""}</div>
+    ${whereLines(run.apps).map((line) => html`<div class="muted small">${line}</div>`)}
     ${d.run_level_only ? html`<div class="muted">No step failed: failed on run-level observations.</div>` : null}
     ${run.voided_at ? html`<div class="void-banner" role="note"><b>Void:</b> ${run.void_reason}${run.replaced_by
       ? html` · replaced by <a href=${`#/runs/${enc(run.replaced_by)}`} target="_blank" rel="noopener">run ${String(run.replaced_by).slice(0, 8)} ↗</a>` : null}</div>` : null}
