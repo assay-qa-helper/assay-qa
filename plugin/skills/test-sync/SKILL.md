@@ -32,7 +32,8 @@ change a setting the user did not ask to change.
 ## 2. Reach the tool and build the plan
 
 1. `assay tm reach`.
-   - `way: "direct"` — Assay reads the tool itself.
+   - `way: "direct"` — Assay reads the tool itself. `started` names the server it starts (its name, the file it is
+     configured in, its command): tell the user once which server that is.
    - `way: "carried"` — say so and why (`reason`). You then carry the answers: see **The carried way**.
    - `reader: null` — this server has no reader yet; say so and stop.
    - `way: "none"` — no test-management tool is configured: point to assay:setup.
@@ -41,12 +42,21 @@ change a setting the user did not ask to change.
    the counts (`create`, `linked` already, `skip`), `unmapped_statuses`, `undecided_folders` and `possible_matches`.
    Read the plan file for the details: `statuses`, `folders`, `items`.
 
-**The carried way.** Add `--from-answers <dir>` to the plan command. While it returns `need`, make each listed call
-through the server's MCP tool with exactly those `arguments`, and save the server's answer **unchanged** to the named
-file in `answers_dir` — use the tool's own save-to-file argument when it has one, and otherwise write exactly what
-came back: never retype, shorten or tidy an answer. Then run the same command again. A few rounds are normal (the
-next calls depend on the answers). More than 500 tests this way: say the number and that it will take long, and
-offer to go folder by folder.
+**The carried way.** Add `--from-answers <dir>` to the plan command, with a new, empty folder for every plan (an
+answer saved earlier would be read again as if it were today's). While it returns `need`, make each listed call
+through the server's MCP tool with exactly those `arguments`, and write the server's answer **unchanged** to the
+named file in `answers_dir`: never retype, shorten or tidy an answer, and never add an argument of your own (an
+argument that makes a tool save a file turns the read into a write). Then run the same command again. A few rounds
+are normal (the next calls depend on the answers). More than 500 tests this way: say the number and that it will
+take long, and offer to go folder by folder.
+
+Limits of the carried way in this version, to tell the user plainly: what you carry is not checked by a second read
+in this version, so the import is as exact as your copying; and a read tool the publish gate keeps closed to agents
+(TestRail's case listing, which can also write a file) cannot be carried at all — such a server must be reachable
+directly.
+
+**A large read takes time.** Xray is read one test at a time: for more than a few hundred tests, run the plan
+command in the background and say so, or go folder by folder.
 
 ## 3. Statuses — the user maps them
 
@@ -97,7 +107,8 @@ One screen: how many tests arrive approved, as drafts, obsolete; how many are li
 linked already; the skipped ones with their reasons; the areas that will be created. Then one question.
 
 On yes: `assay tm import --apply <file>`. Report its counts. A refusal names what is still undecided
-(`unmapped_statuses`, `undecided_folders`) or says the plan no longer matches what the tool returned
+(`unmapped_statuses`, `undecided_folders`, or `sync_not_configured`: §1 was skipped) or says the plan no longer
+matches what the tool returned
 (`plan_does_not_match_snapshot`: build the plan again; never repair a plan by hand).
 
 Running the same import again creates nothing twice; an interrupted one continues where it stopped.

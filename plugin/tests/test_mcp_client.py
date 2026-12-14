@@ -147,3 +147,23 @@ def test_http_server_that_is_not_there_is_unreachable():
         with McpClient.http("http://127.0.0.1:9/mcp", timeout=2.0):
             pass
     assert e.value.code == "mcp_unreachable"
+
+
+def test_a_server_that_asks_first_is_answered(fixtures):
+    with McpClient.stdio(cmd(fixtures, "--ping-first")) as c:  # it waits for our reply to its ping
+        assert len(c.list_tools()) == 5
+
+
+def test_a_server_that_only_chatters_still_times_out(fixtures):
+    with pytest.raises(Unavailable) as e:
+        with McpClient.stdio(cmd(fixtures, "--flood"), timeout=1.0) as c:
+            c.list_tools()
+    assert e.value.code == "mcp_unreachable" and "did not answer" in e.value.message
+    assert not _alive(str(fixtures))
+
+
+def test_what_a_failing_server_prints_is_masked(fixtures):
+    with pytest.raises(Unavailable) as e:
+        with McpClient.stdio(cmd(fixtures, "--exit-after-init", "--stderr", "Authorization: Bearer abcdef123456")) as c:
+            c.list_tools()
+    assert "abcdef123456" not in e.value.message and "Authorization" in e.value.message

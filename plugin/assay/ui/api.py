@@ -457,8 +457,8 @@ def _edit_steps(b) -> list[dict]:
         for k in ("action", "expected"):
             if not isinstance(s.get(k), str) or not s[k].strip():
                 raise Invalid(f"step {i} needs an {k}")
-        if s.get("basis", "rule") not in ("rule", "observed"):
-            raise Invalid(f"step {i}: basis must be rule or observed")
+        if s.get("basis", "rule") not in ("rule", "observed", "imported"):
+            raise Invalid(f"step {i}: basis must be rule, observed or imported")
         if s.get("citation") is not None and not isinstance(s["citation"], str):
             raise Invalid(f"step {i}: citation must be text")
         if s.get("app") is not None and not isinstance(s["app"], str):

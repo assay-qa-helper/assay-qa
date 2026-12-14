@@ -195,3 +195,33 @@ def test_xray_saved_answers_give_the_same_tests(xray, tmp_path):
                 (tmp_path / call["file"]).write_text(text)
     assert carried == direct and rounds <= 5
     assert isinstance(readers.reader_for("xray-cloud-plugin"), type(_xray_reader()))
+
+
+def test_xray_follows_an_incomplete_folder_listing_and_lists_a_test_once(tmp_path):
+    def a(when, obj):
+        return {"when": when, "text": json.dumps(obj)}
+
+    node = lambda path, kids=(): {"name": path.rsplit("/", 1)[-1] or "/", "path": path, "testsCount": 1,  # noqa: E731
+                                  "children": list(kids)}
+    one = lambda key: {"key": key, "summary": key, "status": "Ready", "testType": "Manual", "labels": [],  # noqa: E731
+                       "description": "", "steps": [{"action": "Do", "data": "", "result": "Done"}]}
+    page = lambda path, keys: a({"projectKey": "SHOP", "path": path, "start": 0},  # noqa: E731
+                                {"path": path, "total": len(keys), "start": 0,
+                                 "tests": [{"key": k, "summary": k} for k in keys]})
+    fixture = {"tools": [], "answers": {
+        "list_folders": [
+            a({"projectKey": "SHOP", "path": "/"}, {"tree": node("/", [node("/A")]), "complete": False,
+                                                     "pendingPaths": ["/B", "/C"]}),
+            a({"projectKey": "SHOP", "path": "/B"}, {"tree": node("/B", [node("/B/Deep")]), "complete": True}),
+            a({"projectKey": "SHOP", "path": "/C"}, {"tree": node("/C"), "complete": False, "pendingPaths": ["/C"]})],
+        "get_tests_in_folder": [page("/", []), page("/A", ["SHOP-1"]), page("/B", ["SHOP-2", "SHOP-1"]),
+                                page("/B/Deep", ["SHOP-3"]), page("/C", [])],
+        "get_test": [a({"projectKey": "SHOP", "testKey": k, "detail": True}, one(k)) for k in
+                     ("SHOP-1", "SHOP-2", "SHOP-3")]}}
+    f = tmp_path / "x.json"
+    f.write_text(json.dumps(fixture))
+    with McpClient.stdio([sys.executable, str(FAKE), str(f)]) as c:
+        with pytest.raises(Invalid, match="/C"):  # a folder that never completes is said, not dropped
+            _xray_reader().read_scope(c, "SHOP", Scope())
+        tests = _xray_reader().read_scope(c, "SHOP", Scope(("/A", "/B")))
+    assert [(t.key, t.folder) for t in tests] == [("SHOP-1", "/A"), ("SHOP-2", "/B"), ("SHOP-3", "/B/Deep")]

@@ -28,6 +28,7 @@ def main() -> int:
         print("Fake MCP server starting…", flush=True)  # noise on stdout, as some servers print
     if "--hang" in flags:
         time.sleep(600)
+    stderr_text = opt("--stderr", "fatal: credentials missing (token abc123SECRET)")
     for line in sys.stdin:
         line = line.strip()
         if not line:
@@ -46,9 +47,17 @@ def main() -> int:
             reply({"protocolVersion": msg["params"]["protocolVersion"], "capabilities": {"tools": {}},
                    "serverInfo": {"name": "fake", "version": "1"}})
             if "--exit-after-init" in flags:
-                print("fatal: credentials missing (token abc123SECRET)", file=sys.stderr, flush=True)
+                print(stderr_text, file=sys.stderr, flush=True)
                 return 3
         elif method == "tools/list":
+            if "--flood" in flags:  # log notifications for ever, never the answer
+                while True:
+                    print(json.dumps({"jsonrpc": "2.0", "method": "notifications/message", "params": {}}), flush=True)
+                    time.sleep(0.05)
+            if "--ping-first" in flags:  # ask the client something and wait for its reply before answering
+                print(json.dumps({"jsonrpc": "2.0", "id": "srv-1", "method": "ping"}), flush=True)
+                reply_line = json.loads(sys.stdin.readline())
+                assert reply_line.get("id") == "srv-1" and "result" in reply_line, reply_line
             tools = fixtures.get("tools", [])
             start = int((msg.get("params") or {}).get("cursor") or 0)
             if page:

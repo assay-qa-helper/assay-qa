@@ -12,6 +12,7 @@ import queue
 import signal
 import subprocess
 import threading
+import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
@@ -25,7 +26,10 @@ _STDERR_KEPT = 4096
 
 
 def _unreachable(message: str) -> Unavailable:
-    return Unavailable(secrets.scrub(message) or message, code="mcp_unreachable")
+    """What a server printed may hold its login: known secrets are scrubbed and secret shapes masked."""
+    from assay.service.anomalies import redact_anomaly_text
+
+    return Unavailable(redact_anomaly_text(message) or message, code="mcp_unreachable")
 
 
 @dataclass
@@ -153,21 +157,31 @@ class _Stdio:
 
     def request(self, msg: dict, timeout: float) -> dict:
         self._send(msg)
+        deadline = time.monotonic() + timeout  # for the answer, however much else the server says meanwhile
         while True:
             try:
-                raw = self.lines.get(timeout=timeout)
+                raw = self.lines.get(timeout=max(0.0, deadline - time.monotonic()))
             except queue.Empty:
                 raise _unreachable(f"the MCP server did not answer {msg['method']} within {timeout:g} s"
                                    f"{self._said()}") from None
             if raw is None:
-                self.proc.wait(timeout=2)
+                try:
+                    self.proc.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    pass
                 raise _unreachable(f"the MCP server stopped (exit {self.proc.returncode}){self._said()}")
             try:
                 answer = json.loads(raw)
             except ValueError:
                 continue  # a banner or log line on stdout
-            if isinstance(answer, dict) and answer.get("id") == msg["id"]:
-                return answer  # anything else (a notification, a server request) is not ours to handle
+            if not isinstance(answer, dict):
+                continue
+            if answer.get("id") == msg["id"] and "method" not in answer:
+                return answer
+            if "method" in answer and answer.get("id") is not None:  # the server asks us something
+                reply = ({"result": {}} if answer["method"] == "ping" else
+                         {"error": {"code": -32601, "message": "not supported by this client"}})
+                self._send({"jsonrpc": "2.0", "id": answer["id"], **reply})
 
     def close(self) -> None:
         p = self.proc

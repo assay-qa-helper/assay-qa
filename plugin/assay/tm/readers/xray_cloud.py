@@ -13,9 +13,11 @@ A test's status is its Jira status. `description` holds the preconditions (that 
 them). Cucumber and Generic tests are automated; a Manual test without steps has nothing to import."""
 from __future__ import annotations
 
+from assay.errors import Invalid
 from assay.tm.readers import Reader, Scope, ToolRef, ToolTest, gather, norm_folder
 
 PAGE = 100  # Xray's page size limit
+MAX_FOLDER_ROUNDS = 50
 
 
 def _text(value) -> str:
@@ -35,29 +37,55 @@ class XrayCloudReader(Reader):
     site_url: str | None = None  # the Jira site, for links to a test (the tracker's base_url)
 
     def _folders(self, client, project: str, scope: Scope) -> list[str]:
-        tree, = gather(client, [("list_folders", {"projectKey": project, "path": "/"})])
-        paths = []
+        paths: list[str] = []
 
         def walk(node):
             path = norm_folder(node.get("path"))
-            if scope.holds(path):
+            if scope.holds(path) and path not in paths:
                 paths.append(path)
             for child in node.get("children") or []:
                 walk(child)
 
-        walk((tree or {}).get("tree") or {"path": "/"})
-        return paths
+        # The server stops after a number of folders and names the ones it did not reach: each is asked for in turn.
+        pending, asked = ["/"], set()
+        for _ in range(MAX_FOLDER_ROUNDS):
+            asked |= set(pending)
+            answers = gather(client, [("list_folders", {"projectKey": project, "path": p}) for p in pending])
+            following = []
+            for answer in answers:
+                walk((answer or {}).get("tree") or {"path": "/"})
+                if (answer or {}).get("complete") is False:
+                    following += [norm_folder(p) for p in answer.get("pendingPaths") or []]
+            unreachable = sorted({p for p in following if p in asked and self._within(scope, p)})
+            if unreachable:
+                raise Invalid(f"the tool did not list the folder(s) {', '.join(unreachable)} completely (too many "
+                              "folders, or a rate limit); import a smaller folder, or try again later")
+            pending = sorted({p for p in following if p not in asked and self._within(scope, p)})
+            if not pending:
+                return paths
+        raise Invalid("the tool's folder tree is too large to list in one go; import folder by folder")
+
+    @staticmethod
+    def _within(scope: Scope, path: str) -> bool:
+        """Is this folder in the scope, or above a folder of the scope (so it must be walked to get there)?"""
+        if scope.folders is None or scope.holds(path):
+            return True
+        p = norm_folder(path).rstrip("/") + "/"
+        return any(norm_folder(f).startswith(p) for f in scope.folders)
 
     def _refs(self, client, project: str, scope: Scope) -> list[ToolRef]:
         folders = self._folders(client, project, scope)
-        refs, pending = [], [(f, 0) for f in folders]
+        refs, seen, pending = [], set(), [(f, 0) for f in folders]
         while pending:  # one round per page depth: every folder's next page is asked for together
             pages = gather(client, [("get_tests_in_folder", {"projectKey": project, "path": f, "limit": PAGE,
                                                              "start": start}) for f, start in pending])
             following = []
             for (folder, start), page in zip(pending, pages):
                 rows = (page or {}).get("tests") or []
-                refs += [ToolRef(r["key"], folder) for r in rows if r.get("key")]
+                for r in rows:  # a test moved while the pages were read can come back twice: listed once
+                    if r.get("key") and r["key"] not in seen:
+                        seen.add(r["key"])
+                        refs.append(ToolRef(r["key"], folder))
                 if rows and start + len(rows) < int((page or {}).get("total") or 0):
                     following.append((folder, start + len(rows)))
             pending = following

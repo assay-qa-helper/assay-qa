@@ -30,6 +30,11 @@ NO_TITLE = "(no title in the tool)"
 MAX_CANDIDATES = 5
 
 
+def _clean(text) -> str:
+    """The tool's text as Assay can store it: a NUL character cannot be stored and says nothing."""
+    return (text or "").replace("\x00", "")
+
+
 def _norm(text) -> str:
     return " ".join(str(text or "").split()).casefold()
 
@@ -60,9 +65,16 @@ def _snapshot(svc, project: str, tm: dict, tests: list[ToolTest]) -> dict[str, s
         chunk = tests[n * SNAPSHOT_BATCH:(n + 1) * SNAPSHOT_BATCH]
         content = json.dumps({"tool": tm["tool"], "project": tm.get("project"), "tests": [t.to_dict() for t in chunk]},
                              ensure_ascii=False, indent=1)
-        src = svc.add_source(project, "tm_snapshot", f"{tm['tool']} tests as read for an import ({n + 1}/{total})",
-                             content, f"{tm['tool']}:{tm.get('project')}", metadata=dict(SNAPSHOT_MARK))
-        where.update({t.key: str(src.id) for t in chunk})
+        with svc.db.connect() as conn:  # the same answers as an earlier plan: that snapshot is used again
+            same = conn.execute("""select s.id from sources s join projects p on p.id = s.project_id
+                                   where p.key = %s and s.kind = 'tm_snapshot' and md5(s.content) = md5(%s)
+                                     and s.content = %s and s.metadata->>'written_by' = %s
+                                   order by s.created_at limit 1""",
+                                (project, content, content, SNAPSHOT_MARK["written_by"])).fetchone()
+        sid = same["id"] if same else svc.add_source(
+            project, "tm_snapshot", f"{tm['tool']} tests as read for an import ({n + 1}/{total})", content,
+            f"{tm['tool']}:{tm.get('project')}", metadata=dict(SNAPSHOT_MARK)).id
+        where.update({t.key: str(sid) for t in chunk})
     return where
 
 
@@ -129,10 +141,10 @@ def build_plan(svc, project: str, scope: Scope, tests: list[ToolTest], way: str 
 def _step(raw: dict, citation: str) -> Step:
     """An Assay step from the tool's: its words unchanged, its data as a second paragraph of the action. Assay needs
     an action and an expected result; where the tool left one empty, a fixed note says so."""
-    action = raw.get("action") if (raw.get("action") or "").strip() else NO_ACTION
-    if (raw.get("data") or "").strip():
-        action += f"\n\nData: {raw['data']}"
-    expected = raw.get("expected") if (raw.get("expected") or "").strip() else NO_EXPECTED
+    action = _clean(raw.get("action")) if _clean(raw.get("action")).strip() else NO_ACTION
+    if _clean(raw.get("data")).strip():
+        action += f"\n\nData: {_clean(raw['data'])}"
+    expected = _clean(raw.get("expected")) if _clean(raw.get("expected")).strip() else NO_EXPECTED
     return Step(action, expected, "imported", citation)
 
 
@@ -177,15 +189,28 @@ def apply_plan(svc, plan: dict, *, batch: int = 50, progress=None) -> dict:
     tool = tm["tool"]
     if tool != plan.get("tool"):
         raise _mismatch(f"the project's tool is {tool}, the plan's is {plan.get('tool')}")
-    if tm_settings.sync_config({"test_management": tm})["direction"] == "to_tool":
+    sync = tm_settings.sync_config({"test_management": tm})
+    if not sync["configured"]:
+        raise Invalid(f"sync with {tool} is not configured for {project} yet: the user decides the direction and the "
+                      "source of truth first (assay tm sync-set direction from_tool, …; skill assay:test-sync)",
+                      code="sync_not_configured")
+    if sync["direction"] == "to_tool":
         raise Invalid(f"{project} only publishes to the tool (sync direction to_tool); reconfigure sync to import")
     snapshots = _load_snapshots(svc, plan)
     items = plan.get("items") or []
     work = [i for i in items if i.get("action") in ("create", "link")]
+    seen: set = set()
     for item in work:
         got = snapshots.get(item.get("tool_key"))
         if not got or got[1] != item.get("snapshot") or fingerprint(got[0]) != item.get("fingerprint"):
             raise _mismatch(f"{item.get('tool_key')} is not what the tool returned")
+        if item["tool_key"] in seen:
+            raise _mismatch(f"{item['tool_key']} is in the plan twice")
+        seen.add(item["tool_key"])
+    targets = [i.get("link_to") for i in work if i["action"] == "link"]
+    doubled = sorted({k for k in targets if k and targets.count(k) > 1})
+    if doubled:
+        raise Invalid(f"more than one tool test would be linked to {', '.join(doubled)}: a test links to one tool key")
 
     # statuses: every test to create has a group the user gave
     groups, unmapped = {}, set()
@@ -278,6 +303,28 @@ def apply_plan(svc, plan: dict, *, batch: int = 50, progress=None) -> dict:
                where p.key = %s and t.origin = 'imported'
                  and not exists (select 1 from tm_links l where l.kind = 'test' and l.item_id = t.id and l.tool = %s)""",
             (project, tool))}
+    # by tool key, whichever snapshot they cite: a rebuilt plan has new snapshots
+    orphans = {c.split("::", 1)[1]: k for c, k in orphans.items() if c and "::" in c}
+    from assay.trackers import keys_for_settings
+
+    tracker_keys = keys_for_settings(svc.get_project(project).settings)
+
+    def story_of(refs) -> str | None:
+        for ref in refs or []:
+            try:
+                if tracker_keys.parse(ref.strip()) == ref.strip():
+                    return ref.strip()
+            except Exception:  # a key format that raises on free text reads it as no key
+                continue
+        return None
+
+    def finish(key: str, group: str, status) -> None:
+        """What the status group asks for, done only if it is not done yet (a run may have stopped in between)."""
+        test = svc.get_test(key)
+        if group == "ready" and test.status == "draft" and test.version == 1:
+            svc.approve_test_on_import(key, 1, tool, status)
+        elif group == "obsolete" and not (test.marks or {}).get("obsolete"):
+            svc.mark_obsolete(key)
 
     for start in range(0, len(work), batch):
         out["batches"] += 1
@@ -286,36 +333,33 @@ def apply_plan(svc, plan: dict, *, batch: int = 50, progress=None) -> dict:
             fp = item["fingerprint"]
             facts = dict(status=test.status, folder=norm_folder(test.folder), url=test.url, fingerprint=fp,
                          snapshot_source_id=sid)
+            group = groups.get(test.status or NO_STATUS)
             if item["tool_key"] in links:  # done by an earlier run
                 out["already"] += 1
                 continue
             if item["action"] == "link":
-                target = svc.get_test(item["link_to"])
-                svc.tm_link_imported(project, tool, target.key, test.key, version=target.version, **facts)
+                # linked, not compared: no Assay version is claimed to be the tool's text (a later sync compares)
+                svc.tm_link_imported(project, tool, svc.get_test(item["link_to"]).key, test.key, version=None, **facts)
                 out["linked"] += 1
                 continue
-            group = groups[test.status or NO_STATUS]
             if group == "skip":
                 out["skipped"] += 1
                 continue
             citation = f"{sid}::{test.key}"
-            key = orphans.get(citation)
+            key = orphans.get(test.key)
             if not key:
                 steps = [_step(s, citation) for s in test.steps]
                 area = area_of(norm_folder(test.folder))
-                key = svc.draft_test(project, test.title if test.title.strip() else NO_TITLE, test.preconditions or "",
-                                     steps, story_ref=(test.story_refs or [None])[0], areas=[area] if area else [],
+                title = _clean(test.title)
+                key = svc.draft_test(project, title if title.strip() else NO_TITLE, _clean(test.preconditions),
+                                     steps, story_ref=story_of(test.story_refs), areas=[area] if area else [],
                                      origin="imported").key
+            # The link is written last: a run that stops before it leaves a test without a link, which the next run
+            # finds by its tool key and finishes, instead of a linked test that was never approved.
+            finish(key, group, test.status)
             svc.tm_link_imported(project, tool, key, test.key, version=1, **facts)
             out["created"] += 1
-            if group == "ready":
-                svc.approve_test_on_import(key, 1, tool, test.status)
-                out["approved"] += 1
-            elif group == "obsolete":
-                svc.mark_obsolete(key)
-                out["obsolete"] += 1
-            else:
-                out["drafts"] += 1
+            out[{"ready": "approved", "obsolete": "obsolete"}.get(group, "drafts")] += 1
         if progress:
             progress(min(start + batch, len(work)), len(work))
 
@@ -328,8 +372,7 @@ def _save_mappings(svc, plan: dict, groups: dict, created_areas: dict) -> None:
     project = svc.get_project(plan["project"])
     settings = json.loads(json.dumps(project.settings))
     tm = settings["test_management"]
-    sync = {**{k: v for k, v in tm_settings.SYNC_DEFAULTS.items() if k in ("enabled", "direction", "source_of_truth",
-                                                                           "interval_hours")}, **(tm.get("sync") or {})}
+    sync = dict(tm.get("sync") or {})  # the user's configuration: only the mappings decided here are added
     statuses = dict(sync.get("statuses") or {})
     for name, group in groups.items():
         if name == NO_STATUS:
@@ -341,7 +384,7 @@ def _save_mappings(svc, plan: dict, groups: dict, created_areas: dict) -> None:
         if f.get("decided") and not f.get("inherited_from"):
             folders[path] = created_areas.get(path) if f.get("area") == "create" else f.get("area")
     sync.update(statuses=statuses, folders=folders,
-                scopes=sorted({*(sync.get("scopes") or []), *(plan.get("scope") or [])}))
+                scopes=sorted({*(sync.get("scopes") or []), *(plan.get("scope") or ["/"])}))  # None: everything
     if sync.get("no_status") is None:
         sync.pop("no_status", None)
     tm["sync"] = sync

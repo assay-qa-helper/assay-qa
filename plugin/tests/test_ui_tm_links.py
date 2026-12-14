@@ -63,3 +63,25 @@ def test_pages_say_imported_from_and_link_only_with_an_address():
     assert "export function TmLink(" in parts and "tool_url" in parts and 'rel="noopener noreferrer"' in parts
     assert "TmLink" in (static / "pages-executions.mjs").read_text()
     assert "tool_keys" in (static / "testlist.mjs").read_text()
+
+
+def test_an_imported_test_can_be_edited_in_the_ui(ui, svc, world):
+    from test_ui_server import post
+
+    from assay.models import Step
+
+    srv, port = ui
+    cookie = login(srv, port)
+    src = svc.add_source("ACME", "tm_snapshot", "snapshot", "C77", "testrail:1")
+    t = svc.draft_test("ACME", "Imported one", "", [Step("Open", "Shown", "imported", f"{src.id}::C77"),
+                                                     Step("Pay", "Paid", "imported", f"{src.id}::C77")], origin="imported")
+    steps = [{"action": "Open", "expected": "Shown", "basis": "imported", "citation": f"{src.id}::C77"},
+             {"action": "Pay now", "expected": "Paid", "basis": "imported", "citation": f"{src.id}::C77"}]
+    resp, body = post(port, f"/api/tests/{t.key}/edit", {"base_version": 1, "title": "Imported one, renamed",
+                                                           "preconditions": "", "steps": steps, "draft": True}, cookie)
+    assert resp.status == 200, body
+    saved = svc.get_test(t.key)
+    assert [s.basis for s in saved.steps] == ["imported", "rule"]  # the edited step is no longer the tool's text
+    static = __import__("pathlib").Path(__file__).resolve().parent.parent / "assay" / "ui" / "static"
+    page = (static / "pages-tests.mjs").read_text()
+    assert '<option value="imported">' in page and "from the tool" in page

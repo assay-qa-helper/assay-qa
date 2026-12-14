@@ -14,7 +14,8 @@ from assay.tm.readers import Scope, ToolTest, fingerprint
 
 FAKE = Path(__file__).parent / "fake_mcp_server.py"
 FIXTURE = Path(__file__).parent / "tm_fixtures" / "testrail.json"
-TM = {"tool": "testrail", "server": "uarlouski-testrail-mcp-server", "project": "1"}
+TM = {"tool": "testrail", "server": "uarlouski-testrail-mcp-server", "project": "1",
+      "sync": {"direction": "from_tool"}}  # sync is configured: nothing is imported before that
 
 
 @pytest.fixture
@@ -77,7 +78,8 @@ def test_plan_uses_the_saved_mappings(svc, proj):
     p = svc.get_project("ACME")
     svc.create_area("ACME", "Shop")
     svc.update_project_settings("ACME", p.settings_version, {**p.settings, "test_management": {**TM, "sync": {
-        "statuses": {"Ready": "ready"}, "folders": {"/Shop": "ACME-A1"}, "no_status": "needs_work"}}})
+        "direction": "from_tool", "statuses": {"Ready": "ready"}, "folders": {"/Shop": "ACME-A1"},
+        "no_status": "needs_work"}}})
     plan = importer.build_plan(svc, "ACME", Scope(), [tool_test(1), tool_test(2, None), tool_test(3, "New")])
     assert plan["statuses"]["Ready"]["group"] == "ready" and plan["statuses"][importer.NO_STATUS]["group"] == "needs_work"
     assert plan["unmapped_statuses"] == ["New"]
@@ -300,6 +302,122 @@ def test_three_thousand_tests_import_in_batches(svc, proj):
     assert counts(svc)["tm_links"] == 3000
 
 
+# ---- from the whole-branch review ----
+
+def test_nothing_is_imported_before_sync_is_configured(svc):
+    svc.create_project("ACME", "Acme", {"test_management": {k: v for k, v in TM.items() if k != "sync"}})
+    plan = ready_plan(svc, [tool_test(1)])  # a plan is harmless
+    with pytest.raises(Invalid) as e:
+        importer.apply_plan(svc, plan)
+    assert e.value.code == "sync_not_configured" and "assay tm sync-set" in e.value.message
+    assert counts(svc)["tests"] == 0
+
+
+def test_a_plan_with_one_tool_key_twice_or_two_links_to_one_test_is_refused(svc, proj):
+    plan = ready_plan(svc, [tool_test(1), tool_test(2)])
+    twice = json.loads(json.dumps(plan))
+    twice["items"].append(dict(twice["items"][0]))
+    before = counts(svc)
+    with pytest.raises(Invalid) as e:
+        importer.apply_plan(svc, twice)
+    assert e.value.code == "plan_does_not_match_snapshot" and "C1" in e.value.message
+    mine = svc.draft_test("ACME", "Mine", "", [Step("a", "b")]).key
+    both = json.loads(json.dumps(plan))
+    for item in both["items"]:
+        item.update(action="link", link_to=mine)
+    with pytest.raises(Invalid, match="more than one"):
+        importer.apply_plan(svc, both)
+    assert {**counts(svc), "tests": 0, "test_versions": 0} == {**before, "tests": 0, "test_versions": 0}
+    assert svc.tm_links("ACME", tool="testrail") == []
+
+
+def test_a_link_does_not_claim_the_texts_are_in_sync(svc, proj):
+    mine = svc.draft_test("ACME", "Case 1", "", [Step("My own words", "Done")]).key
+    plan = ready_plan(svc, [tool_test(1)])
+    plan["items"][0].update(action="link", link_to=mine)
+    importer.apply_plan(svc, plan)
+    link = svc.tm_link_by_tool_key("ACME", "testrail", "C1")
+    assert link["synced_version"] is None and link["tool_fingerprint"] == plan["items"][0]["fingerprint"]
+    created = ready_plan(svc, [tool_test(2)])
+    importer.apply_plan(svc, created)
+    assert svc.tm_link_by_tool_key("ACME", "testrail", "C2")["synced_version"] == 1
+
+
+def test_an_interruption_between_link_and_approval_is_finished_on_the_next_run(svc, proj, monkeypatch):
+    tests = [tool_test(1), tool_test(2), tool_test(3, "Deprecated")]
+    plan = ready_plan(svc, tests, {"Deprecated": "obsolete"})
+    real, calls = svc.approve_test_on_import, {"n": 0}
+
+    def flaky(*a, **kw):
+        calls["n"] += 1
+        if calls["n"] == 2:
+            raise RuntimeError("connection lost")
+        return real(*a, **kw)
+
+    monkeypatch.setattr(svc, "approve_test_on_import", flaky)
+    with pytest.raises(RuntimeError):
+        importer.apply_plan(svc, plan)
+    monkeypatch.setattr(svc, "approve_test_on_import", real)
+    out = importer.apply_plan(svc, ready_plan(svc, tests, {"Deprecated": "obsolete"}))  # a rebuilt plan
+    status = lambda n: svc.get_test(svc.tm_link_by_tool_key("ACME", "testrail", f"C{n}")["assay_key"])  # noqa: E731
+    assert (status(1).status, status(2).status) == ("approved", "approved") and status(3).marks["obsolete"] is True
+    assert counts(svc)["tests"] == 3 and out["created"] + out["already"] == 3
+
+
+def test_a_rebuilt_plan_does_not_draft_an_unlinked_test_again(svc, proj, monkeypatch):
+    tests = [tool_test(1), tool_test(2)]
+    real, calls = svc.tm_link_imported, {"n": 0}
+
+    def flaky(*a, **kw):
+        calls["n"] += 1
+        if calls["n"] == 2:
+            raise RuntimeError("connection lost")
+        return real(*a, **kw)
+
+    monkeypatch.setattr(svc, "tm_link_imported", flaky)
+    with pytest.raises(RuntimeError):
+        importer.apply_plan(svc, ready_plan(svc, tests))
+    monkeypatch.setattr(svc, "tm_link_imported", real)
+    changed = [tool_test(1), tool_test(2, title="Case 2, renamed in the tool since")]  # a new snapshot is written
+    importer.apply_plan(svc, ready_plan(svc, changed))
+    assert counts(svc)["tests"] == 2 and len(svc.tm_links("ACME", tool="testrail")) == 2
+
+
+def test_story_reference_is_only_a_tracker_key(svc, proj):
+    importer.apply_plan(svc, ready_plan(svc, [
+        tool_test(1, story_refs=["see the wiki", "SHOP-12"]), tool_test(2, story_refs=["https://x.invalid/doc"]),
+        tool_test(3, story_refs=["42"])]))
+    ref = lambda n: svc.get_test(svc.tm_link_by_tool_key("ACME", "testrail", f"C{n}")["assay_key"]).story_ref  # noqa: E731
+    assert (ref(1), ref(2), ref(3)) == ("SHOP-12", None, None)
+
+
+def test_unsafe_addresses_and_nul_characters_do_not_get_in(svc, proj):
+    tests = [tool_test(1, url="javascript:alert(1)", title="Pay\x00 now",
+                       steps=[{"action": "Do\x00 it", "data": "", "expected": "Done\x00"}], preconditions="A\x00B"),
+             tool_test(2, url="https://tr.invalid/cases/view/2")]
+    importer.apply_plan(svc, ready_plan(svc, tests))
+    link = svc.tm_link_by_tool_key("ACME", "testrail", "C1")
+    t = svc.get_test(link["assay_key"])
+    assert link["tool_url"] is None and (t.title, t.preconditions, t.steps[0].action) == ("Pay now", "AB", "Do it")
+    assert svc.tm_link_by_tool_key("ACME", "testrail", "C2")["tool_url"] == "https://tr.invalid/cases/view/2"
+
+
+def test_importing_everything_remembers_that_the_scope_is_everything(svc, proj):
+    plan = ready_plan(svc, [tool_test(1)])
+    assert plan["scope"] is None
+    importer.apply_plan(svc, plan)
+    assert svc.get_project("ACME").settings["test_management"]["sync"]["scopes"] == ["/"]
+
+
+def test_snapshots_stay_out_of_knowledge_search_and_do_not_pile_up(svc, proj):
+    tests = [tool_test(n, title=f"Checkout walkthrough {n}") for n in range(1, 61)]
+    first = importer.build_plan(svc, "ACME", Scope(), tests)
+    before = counts(svc)["sources"]
+    again = importer.build_plan(svc, "ACME", Scope(), tests)
+    assert counts(svc)["sources"] == before and again["snapshots"] == first["snapshots"]  # the same answers: reused
+    assert svc.search("ACME", "walkthrough") == []
+
+
 # ---- the command, both ways ----
 
 @pytest.fixture
@@ -321,6 +439,7 @@ def _cli_project(run_cli):
                         ("test_management.project", "1")):
         version = run_cli("project", "show", "ACME")["project"]["settings_version"]
         run_cli("project", "set", "ACME", path, value, "--base-version", version)
+    run_cli("tm", "sync-set", "direction", "from_tool", "--project", "ACME")
 
 
 def test_cli_plan_and_apply_directly(run_cli, home, tmp_path):

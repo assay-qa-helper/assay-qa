@@ -734,7 +734,9 @@ def test_test_sync_skill_flow():
                    "no areas, just import", "Only on the user's yes", "`(no status)`", "unmapped_statuses",
                    "plan_does_not_match_snapshot", "never repair a plan by hand",
                    "Explore these areas so the drafts can be checked against the app?",
-                   "not active yet in this version", "No API token is needed"):
+                   "not active yet in this version", "No API token is needed", "a new, empty folder",
+                   "sync_not_configured", "not checked by a second read in this version",
+                   "run the plan command in the background", "`started` names the server it starts"):
         assert phrase in flat, phrase
     assert "inline in the main session" in flat and "never a subagent" in flat
     for ref in ("testrail.md", "xray-cloud-plugin.md"):

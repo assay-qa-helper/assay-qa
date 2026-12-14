@@ -145,7 +145,8 @@ If your team already keeps tests in Xray or TestRail, bring them into Assay inst
 - Importing again creates nothing twice, and an interrupted import continues where it stopped.
 - No API token is needed: Assay reads through the MCP server you already set up. Where it can start that server
   itself it reads directly; otherwise Claude makes the read calls and hands the answers over. `assay tm reach` says
-  which.
+  which, and names the server it starts. A server defined in a repository's own `.mcp.json` is started only after
+  you approved it in Claude Code. For Xray, links from a test to its story are not imported.
 - A test's page shows where it was imported from, the tool's status and folder, and when it was last synced.
 
 ## Teaching Assay the product

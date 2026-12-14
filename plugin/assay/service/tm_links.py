@@ -62,7 +62,7 @@ class TmLinksMixin(ServiceBase):
                              (row["id"], version))
             return self._tm_link_dicts(conn, self._tm_link_rows(conn, "l.id = %s", (row["id"],)))[0]
 
-    def tm_link_imported(self, project: str, tool: str, assay_key: str, tool_key: str, *, version: int,
+    def tm_link_imported(self, project: str, tool: str, assay_key: str, tool_key: str, *, version: int | None,
                          status: str | None, folder: str | None, url: str | None, fingerprint: str,
                          snapshot_source_id: str) -> dict:
         """Record that test `assay_key` is the tool's `tool_key` and what the tool said about it at this sync: its
@@ -81,6 +81,13 @@ class TmLinksMixin(ServiceBase):
                                     and tool_key = %s""", (pid, tool, tool_key)).fetchone()
             if taken and taken["item_id"] != item["id"]:
                 raise Invalid(f"{tool} {tool_key} is already linked to another test in {project}")
+            own = conn.execute("""select tool_key from tm_links where project_id = %s and tool = %s and kind = 'test'
+                                  and item_id = %s""", (pid, tool, item["id"])).fetchone()
+            if own and own["tool_key"] != tool_key:
+                raise Invalid(f"{assay_key} is already linked to {tool} {own['tool_key']}; a test links to one "
+                              "tool key (assay tm unlink removes a wrong link)")
+            if not (isinstance(url, str) and url.lower().startswith(("http://", "https://"))):
+                url = None  # only a web address becomes a link
             src = conn.execute("select id, project_id from sources where id = %s",
                                (self._uuid(snapshot_source_id, "source id"),)).fetchone()
             if not src or src["project_id"] != pid:

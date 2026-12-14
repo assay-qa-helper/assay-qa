@@ -112,6 +112,9 @@ function Basis({ step }) {
   if (step.basis === "observed") {
     return html`<span class="pill warn" title="Describes what the app does today; it may include bugs">observed only</span>`;
   }
+  if (step.basis === "imported") {
+    return html`<span class="pill" title="The test-management tool's own text, as imported">from the tool</span>`;
+  }
   const quote = step.citation ? step.citation.split("::").slice(1).join("::") : "";
   return html`<span class="pill" title=${quote || "Backed by knowledge, docs or an answer"}>rule${quote ? " · cited" : ""}</span>`;
 }
@@ -249,7 +252,8 @@ function EditTestBody({ test, close }) {
           ${s.citation ? html`<div class="muted small">cited</div>` : null}</td>
         <td><select aria-label=${`Basis ${i + 1}`} value=${s.basis || "rule"}
           onChange=${(e) => put(i, "basis", e.target.value)}>
-          <option value="rule">rule</option><option value="observed">observed</option></select></td>
+          <option value="rule">rule</option><option value="observed">observed</option>
+          ${s.basis === "imported" ? html`<option value="imported">from the tool</option>` : null}</select></td>
         <td class="nowrap">
           <button type="button" class="btn small" aria-label=${`Move step ${i + 1} up`} disabled=${i === 0}
             onClick=${() => move(i, -1)}>↑</button>
