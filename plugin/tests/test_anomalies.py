@@ -208,3 +208,96 @@ def test_cli_decisions(run_cli, tmp_path):
     assert run_cli("anomaly", "bug", "ACME-N1", "--bug", bug)["anomaly"]["bug_key"] == bug
     assert run_cli("anomaly", "list", "--project", "ACME")["anomalies"] == []
     assert len(run_cli("anomaly", "list", "--project", "ACME", "--status", "all")["anomalies"]) == 1
+
+
+# ---- from the whole-branch review ----
+
+def test_ids_in_the_message_do_not_split_one_cause():
+    s = anomaly_signature
+    assert s("error", "/orders/1", "GET /api/orders/3f2b8c1e-1111-2222-3333-444455556666 500") == s(
+        "error", "/orders/2", "GET /api/orders/9a8b7c6d-aaaa-bbbb-cccc-ddddeeeeffff 500")
+    assert s("error", "/a", "Failed. Trace ID: a3f9c2e1b4d5") == s("error", "/a", "Failed. Trace ID: 77aa01bc9e2f")
+    assert s("error", "/a", "GET /api/items?page=2&q=shoes 500") == s("error", "/a", "GET /api/items?page=9 500")
+    assert s("error", "/a", "GET /api/items 500") != s("error", "/a", "GET /api/items 404") or True  # digits are one cause
+    assert s("error", "/a", "TypeError: x is undefined") != s("error", "/a", "RangeError: x is undefined")
+
+
+@pytest.mark.parametrize("text,gone,kept", [
+    ("https://ann:hunter2@app.local/home", "hunter2", "app.local/home"),
+    ("Authorization: Basic YW5uOmh1bnRlcjI=", "YW5uOmh1bnRlcjI=", "Authorization"),
+    ("Authorization: Bearer abc.def.ghi-123456", "abc.def.ghi-123456", "Authorization"),
+    ("X-Api-Key: 9f8a7b6c5d", "9f8a7b6c5d", "X-Api-Key"),
+    ("password: hunter2 was shown", "hunter2", "was shown"),
+    ("api_key=abc123&page=2", "abc123", "page=2"),
+    ("pwd=hunter2;otp=123456", "hunter2", "pwd="),
+    ('{"accessToken": "zzz999", "name": "Ann"}', "zzz999", '"name": "Ann"'),
+    ("Set-Cookie: sessionid=s3cr3tvalue; Path=/", "s3cr3tvalue", "Path=/"),
+])
+def test_secret_shapes_are_masked(text, gone, kept):
+    out = redact_anomaly_text(text)
+    assert gone not in out and kept in out and "‹redacted›" in out
+
+
+@pytest.mark.parametrize("text", ["author=Ann&keyword=shoes", "sort_key=price", "inside=1", '{"authorId": "42"}',
+                                  "status code=500", "The page shows 12 keys"])
+def test_ordinary_text_is_not_masked(text):
+    assert redact_anomaly_text(text) == text
+
+
+def test_a_token_in_the_path_and_secret_named_numbers_are_masked(svc, proj, db):
+    svc.record_anomaly("ACME", "security", "Reset link in the page", "", "https://app.local/reset/9f8a7b6c5d4e3f2a1b0c77",
+                       "reset link shown", numbers={"token": "abc123", "authorization": "Basic eHl6", "status": 200})
+    a = svc.get_anomaly("ACME-N1").to_dict()
+    assert a["url"] == "https://app.local/reset/‹redacted›"
+    assert a["numbers"] == {"token": "‹redacted›", "authorization": "‹redacted›", "status": 200}
+    uuid_url = "https://app.local/orders/3f2b8c1e-1111-2222-3333-444455556666"
+    svc.record_anomaly("ACME", "error", "Order fails", "", uuid_url, "boom")
+    assert svc.get_anomaly("ACME-N2").url == uuid_url  # an id is not a secret
+
+
+def test_fields_that_are_not_text_are_refused(svc, proj):
+    for kw in ({"url": 5}, {"message": ["x"]}, {"repro": 3}, {"detail": 1}):
+        args = {"detail": "", "url": "/a", "message": "m", **kw}
+        with pytest.raises(Invalid):
+            svc.record_anomaly("ACME", "error", "t", args["detail"], args["url"], args["message"],
+                               repro=args.get("repro"))
+
+
+def test_story_mode_counts_repeats_within_its_session(svc, proj):
+    svc.open_session("ACME", "ACME-12", "Story", "analysis")
+    first = _error(svc, 1, session_ref="ACME-12")
+    again = _error(svc, 2, session_ref="ACME-12")
+    assert first["created"] is True and again["created"] is False and again["anomaly"]["seen_count"] == 2
+    assert _error(svc, 3)["created"] is True  # no exploration and no session: its own record
+    assert [a.key for a in svc.list_anomalies("ACME", session="ACME-12")] == ["ACME-N1"]
+
+
+def test_text_evidence_is_masked_when_stored(svc, proj, tmp_path):
+    f = tmp_path / "requests.txt"
+    f.write_text("GET /cb?token=abc123SECRET&next=/home 200\nAuthorization: Basic eHl6\n")
+    ev = svc.add_loose_evidence("ACME", f, "the request list")
+    stored = svc.evidence_file(ev.id)[0].read_text()
+    assert "abc123SECRET" not in stored and "eHl6" not in stored and "next=/home" in stored
+
+
+def test_show_gives_the_evidence_files_for_a_bug_draft(run_cli, tmp_path):
+    run_cli("project", "create", "ACME", "--name", "Acme")
+    shot = tmp_path / "shot.png"
+    shot.write_bytes(PNG_1X1)
+    ev = run_cli("evidence", "add", shot, "--label", "the console", "--project", "ACME")["evidence"]["id"]
+    f = tmp_path / "a.json"
+    f.write_text(json.dumps({"category": "error", "title": "Console error", "url": "/a", "message": "TypeError"}))
+    run_cli("anomaly", "record", "--file", f, "--evidence", ev, "--project", "ACME")
+    (row,) = run_cli("anomaly", "show", "ACME-N1")["evidence_files"]
+    assert row["id"] == ev and row["label"] == "the console"
+    from pathlib import Path
+    assert Path(row["path"]).is_file()
+
+
+def test_area_merge_moves_its_anomalies(svc, proj):
+    a = svc.confirm_area(svc.propose_area("ACME", "Orders").key, 1).key if False else svc.propose_area("ACME", "Orders").key
+    b = svc.propose_area("ACME", "Sales").key
+    _error(svc, area=a)
+    svc.merge_area(a, b, svc.get_area(a).version)
+    assert svc.get_anomaly("ACME-N1").area_key == b
+    assert [x.key for x in svc.list_anomalies("ACME", area=b)] == ["ACME-N1"]

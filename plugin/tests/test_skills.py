@@ -664,9 +664,12 @@ def test_driver_references_say_how_the_explorer_reads_console_network_and_timing
     text = (PLUGIN / "skills/test-executor/references" / ref).read_text(encoding="utf-8")
     block = " ".join(_section(text, "Console, network and timing after a step (explorer)").split())
     if ref in ("driver-peekaboo.md", "driver-flaui.md"):
-        assert "--unchecked console --unchecked network" in block
+        assert "--unchecked console --unchecked network --unchecked timing" in block
+        assert "nothing is recorded as `slow` here" in block
     else:
         assert "console" in block and "4xx" in block and "performance" in block
+        assert "The time between your own tool calls is never a measurement" in block
+        assert "initiatorType" in block and "grep -E" not in block  # timed in the page; no shell search of Assay's folder
         assert "never read" in block.lower()  # request and response bodies hold secrets
 
 
@@ -708,3 +711,14 @@ def test_tech_analyst_reports_security_and_performance():
     assert "Security risk n" in tpl and "Performance risk n" in tpl
     agent = (PLUGIN / "agents/tech-analyst.md").read_text(encoding="utf-8")
     assert "security and performance risks" in agent
+
+
+def test_story_mode_anomalies_are_counted_and_found_by_session():
+    explorer = " ".join(_section(_skill("explorer"), "Notice what is odd").split())
+    assert "--session <story key>" in explorer and "never from the time between your own tool calls" in explorer
+    block = " ".join(_orchestrator_block(_skill("orchestrator"), "Anomalies").split())
+    assert "assay anomaly list --session <story key>" in block
+    triage = " ".join(_skill("bug-triage").split())
+    assert "`evidence_files`" in triage and "as those paths" in triage
+    tpl = (PLUGIN / "assay/templates/dispatch/explorer.md").read_text(encoding="utf-8")
+    assert "anomalies (with the checks it could not make)" in tpl

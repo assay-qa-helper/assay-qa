@@ -269,6 +269,7 @@ class AreasMixin(ServiceBase):
             conn.execute("update knowledge_items set area_id = %s where area_id = %s", (dst["id"], src["id"]))
             conn.execute("update frontier_entries set area_id = %s where area_id = %s", (dst["id"], src["id"]))
             conn.execute("update test_sets set area_id = %s where area_id = %s", (dst["id"], src["id"]))
+            conn.execute("update anomalies set area_id = %s where area_id = %s", (dst["id"], src["id"]))
             # Merging never loosens safety: the target keeps every exclusion of both and the stricter policy.
             exclusions = list(dict.fromkeys([*(dcur["exclusions"] or []), *(scur["exclusions"] or [])]))
             policy = min(dcur["action_policy"], scur["action_policy"], key=ACTION_POLICIES.index)

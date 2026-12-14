@@ -75,8 +75,7 @@ Details and exact wording: `references/flows.md`.
   `review_pending` from `assay trial start`: that refusal means this step was missed, so do it.
 
 **Anomalies.** After an exploration (survey or story), show what the explorer found odd:
-`assay anomaly list --exploration <id>` (story mode without an exploration id: `assay anomaly list --area <key>` for
-each area it touched), per area, grouped by category, most seen first, each with its numbers and evidence, and with
+`assay anomaly list --exploration <id>` (story mode, which has no exploration id: `assay anomaly list --session <story key>`), per area, grouped by category, most seen first, each with its numbers and evidence, and with
 "dismissed before: <reason>" when it names an earlier one (`seen_before`). Say also the checks the driver could not
 make (`unchecked` in the exploration's counts, or the explorer's return): a check that was not made found nothing,
 which is not the same as clean. For each anomaly the user says: dismiss it

@@ -4,7 +4,7 @@ model: sonnet
 effort: high
 description: "Explore the app for {key}"
 required_params: []
-next_line: "Show the explorer's observations and new questions to the user verbatim."
+next_line: "Show the explorer's observations, new questions and anomalies (with the checks it could not make) to the user verbatim."
 ---
 Your first action, before anything else: run `assay dispatch bind {agent_run_id}` (Bash). Other tools are blocked until you do.
 

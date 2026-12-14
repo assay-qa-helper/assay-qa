@@ -20,12 +20,22 @@ REDACTED = "‹redacted›"
 
 _UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.I)
 _OPAQUE = re.compile(r"(?=[A-Za-z0-9_-]*\d)[A-Za-z0-9_-]{16,}")
+_HEX = re.compile(r"\b(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{8,}\b", re.I)
+_QUERY = re.compile(r"\?[^\s\"']*")
 _QUOTED = re.compile(r"\"[^\"\n]*\"|'[^'\n]*'")
-_SECRET_KEY = r"[\w-]*(?:token|key|secret|password|passwd|auth|session|sid|jwt|signature)[\w-]*"
-_JSON_PAIR = re.compile(rf"(\"{_SECRET_KEY}\"\s*:\s*)\"[^\"]*\"", re.I)
+# A name that says its value is a secret. The secret word is a whole part of the name (api_key, X-Api-Key,
+# sessionid, accessToken), so author, keyword, sort_key or authorId are left alone.
+_WORDS = r"token|secret|password|passwd|pwd|auth|authorization|session|sessionid|sid|jwt|signature|apikey|otp"
+_KEY = r"(?:api|access|secret|private)[_-]?key"
+_SECRET_NAME = (rf"(?:(?:[A-Za-z0-9]+[_-])*(?:{_WORDS}|{_KEY})(?:[_-](?:id|value|hash))?|key"
+                r"|[a-z0-9]+(?:Token|Secret|Password|Passwd|Signature|ApiKey|SessionId))")
+_SECRET_NAME_ONLY = re.compile(rf"^{_SECRET_NAME}$", re.I)
+_AUTH_HEADER = re.compile(r"\b((?:proxy-)?authorization\s*[:=]\s*)(?:[A-Za-z]+\s+)?[^\s,;\"']+", re.I)
+_PAIR = re.compile(rf"(?<![A-Za-z0-9_-])([\"']?)({_SECRET_NAME})\1(\s*[:=]\s*)(\"[^\"\n]*\"|'[^'\n]*'|[^&\s;,\"'}}]+)",
+                   re.I)
+_USERINFO = re.compile(r"(://)[^/\s:@]+:[^/\s@]+@")
 _BEARER = re.compile(r"(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}", re.I)
 _JWT = re.compile(r"eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*")
-_PAIR = re.compile(rf"\b({_SECRET_KEY}=)[^&\s;\"']+", re.I)
 
 
 def _url_pattern(url: str | None) -> str:
@@ -36,7 +46,13 @@ def _url_pattern(url: str | None) -> str:
 
 
 def _message_pattern(message: str | None) -> str:
-    text = _QUOTED.sub('"…"', (message or "").lower())
+    """The message without what varies between sightings of one cause: query strings, ids (UUIDs, hex and opaque
+    runs), quoted values and numbers."""
+    text = _QUERY.sub("", (message or "").lower())
+    text = _QUOTED.sub('"…"', text)
+    text = _UUID.sub(":id", text)
+    text = _HEX.sub(":id", text)
+    text = re.sub(r"(?<![a-z0-9_-])(?=[a-z0-9_-]*\d)[a-z0-9_-]{16,}(?![a-z0-9_-])", ":id", text)
     return " ".join(re.sub(r"\d+", "#", text).split())[:200]
 
 
@@ -50,18 +66,42 @@ def redact_anomaly_text(text: str | None) -> str | None:
     values of keys whose name says they hold a secret (in JSON, a query string or a cookie)."""
     if text is None:
         return None
+    if not isinstance(text, str):
+        raise Invalid("an anomaly's title, detail, url, message and repro are text")
     out = secrets.scrub(text) or ""
-    out = _JSON_PAIR.sub(rf'\1"{REDACTED}"', out)
+    out = _USERINFO.sub(rf"\1{REDACTED}@", out)
+    out = _AUTH_HEADER.sub(rf"\1{REDACTED}", out)
+    out = _PAIR.sub(_mask_pair, out)
     out = _BEARER.sub(rf"\1{REDACTED}", out)
-    out = _JWT.sub(REDACTED, out)
-    return _PAIR.sub(rf"\1{REDACTED}", out)
+    return _JWT.sub(REDACTED, out)
+
+
+def _mask_pair(m) -> str:
+    quote, name, sep, value = m.group(1), m.group(2), m.group(3), m.group(4)
+    if value == REDACTED:
+        return m.group(0)
+    masked = f'{value[0]}{REDACTED}{value[0]}' if value[:1] in "\"'" else REDACTED
+    return f"{quote}{name}{quote}{sep}{masked}"
+
+
+def redact_anomaly_url(url: str | None) -> str | None:
+    """A URL about to be stored: as `redact_anomaly_text`, and a long opaque path segment (a reset or magic-link
+    token) is masked too. An id (digits, a UUID) is not a secret and stays."""
+    out = redact_anomaly_text(url)
+    if not out:
+        return out
+    head, sep, rest = out.partition("?")
+    scheme, mark, path = head.rpartition("://")
+    parts = [REDACTED if _OPAQUE.fullmatch(s) and not _UUID.fullmatch(s) else s for s in path.split("/")]
+    return f"{scheme}{mark}{'/'.join(parts)}{sep}{rest}"
 
 
 def _redact(value):
     if isinstance(value, str):
         return redact_anomaly_text(value)
     if isinstance(value, dict):
-        return {k: _redact(v) for k, v in value.items()}
+        return {k: (REDACTED if isinstance(k, str) and _SECRET_NAME_ONLY.match(k) and not isinstance(v, (dict, list))
+                    else _redact(v)) for k, v in value.items()}
     if isinstance(value, list):
         return [_redact(v) for v in value]
     return value
@@ -127,6 +167,9 @@ class AnomaliesMixin(ServiceBase):
         if repeated is not None and not isinstance(repeated, bool):
             raise Invalid("repeated is true, false or left out")
         # the cause is computed from the redacted text, so what is stored and what is compared are the same
+        for name, text in (("detail", detail), ("url", url), ("message", message), ("repro", repro)):
+            if text is not None and not isinstance(text, str):
+                raise Invalid(f"an anomaly's {name} is text")
         signature = anomaly_signature(category, redact_anomaly_text(url), redact_anomaly_text(message))
         with self.db.connect() as conn:
             p = self._project_row(conn, project)
@@ -153,9 +196,17 @@ class AnomaliesMixin(ServiceBase):
             if session_ref:
                 session_id = self._session_row(conn, session_ref, project)["id"]
             conn.execute("select id from projects where id = %s for update", (p["id"],))
-            same = conn.execute("""select id, key from anomalies where project_id = %s and exploration_id = %s
-                                   and category = %s and signature = %s and status = 'open' for update""",
-                                (p["id"], exp_id, category, signature)).fetchone() if exp_id else None
+            # One open record per cause within an exploration; without one (story mode), within the session.
+            same = None
+            if exp_id:
+                same = conn.execute("""select id, key from anomalies where project_id = %s and exploration_id = %s
+                                       and category = %s and signature = %s and status = 'open' for update""",
+                                    (p["id"], exp_id, category, signature)).fetchone()
+            elif session_id:
+                same = conn.execute("""select id, key from anomalies where project_id = %s and session_id = %s
+                                       and exploration_id is null and category = %s and signature = %s
+                                       and status = 'open' order by seq limit 1 for update""",
+                                    (p["id"], session_id, category, signature)).fetchone()
             if same:
                 conn.execute("""update anomalies set seen_count = seen_count + 1, last_seen_at = now(),
                                        repeated = case when %s or repeated then true else coalesce(repeated, %s) end
@@ -172,7 +223,7 @@ class AnomaliesMixin(ServiceBase):
                                           agent_run_id, created_by)
                    values (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) returning id""",
                 (p["id"], key, seq, category, redact_anomaly_text(title.strip()), redact_anomaly_text(detail or ""),
-                 redact_anomaly_text(url), signature, area_id, role, environment,
+                 redact_anomaly_url(url), signature, area_id, role, environment,
                  Jsonb(_redact(numbers)), redact_anomaly_text(repro), repeated, exp_id, session_id, src_id, run_ref,
                  self.actor.id)).fetchone()["id"]
             self._link_anomaly_evidence(conn, aid, p["id"], evidence_ids)
@@ -183,7 +234,8 @@ class AnomaliesMixin(ServiceBase):
             return self._anomaly(conn, self._anomaly_row(conn, key))
 
     def list_anomalies(self, project: str, status: str | None = "open", category: str | None = None,
-                       area: str | None = None, exploration_id: str | None = None) -> list[Anomaly]:
+                       area: str | None = None, exploration_id: str | None = None,
+                       session: str | None = None) -> list[Anomaly]:
         """The project's anomalies, most seen first. `status=None` lists every status."""
         if status is not None and status not in ANOMALY_STATUSES:
             raise Invalid(f"an anomaly's status is one of {list(ANOMALY_STATUSES)}")
@@ -206,6 +258,9 @@ class AnomaliesMixin(ServiceBase):
             if exploration_id:
                 where.append("a.exploration_id = %s")
                 args.append(self._uuid(exploration_id, "exploration id"))
+            if session:
+                where.append("a.session_id = %s")
+                args.append(self._session_row(conn, session, project)["id"])
             rows = conn.execute(SELECT + " where " + " and ".join(where) + " order by a.seen_count desc, a.seq",
                                 args).fetchall()
             return [self._anomaly(conn, r) for r in rows]

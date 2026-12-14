@@ -29,17 +29,26 @@ def record(args):
 @command("anomaly", "list", help="List anomalies, most seen first (default: the open ones)",
          args=[PROJECT_ARG, arg("--status", default="open", choices=[*ANOMALY_STATUSES, "all"]),
                arg("--category", choices=list(ANOMALY_CATEGORIES)), arg("--area", help="an area key"),
-               arg("--exploration", help="an exploration id")])
+               arg("--exploration", help="an exploration id"),
+               arg("--session", help="a session key or story key: what was recorded in that session")])
 def list_(args):
     status = None if args.status == "all" else args.status
     return {"anomalies": [a.to_dict() for a in backend().list_anomalies(project_key(args), status, args.category,
-                                                                        args.area, args.exploration)]}
+                                                                        args.area, args.exploration,
+                                                                        args.session)]}
 
 
 @command("anomaly", "show", help="Show an anomaly: what happened, where, its numbers, evidence and status",
          args=[arg("key")])
 def show(args):
-    return {"anomaly": backend().get_anomaly(args.key).to_dict()}
+    svc = backend()
+    anomaly = svc.get_anomaly(args.key)
+    # the files behind its evidence, for a bug draft's attachments (paths inside Assay's evidence store)
+    files = []
+    for eid in anomaly.evidence:
+        path, media = svc.evidence_file(eid)
+        files.append({"id": eid, "label": svc.evidence_label(eid), "path": str(path), "media_type": media})
+    return {"anomaly": anomaly.to_dict(), "evidence_files": files}
 
 
 @command("anomaly", "dismiss", help="Dismiss an anomaly with the user's reason (user decision; main session only)",

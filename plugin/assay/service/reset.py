@@ -53,6 +53,9 @@ class ResetMixin(ServiceBase):
             conn.execute("delete from bug_tests where test_id in (select id from r_tests)")
             conn.execute("delete from trial_round_tests where test_id in (select id from r_tests)")
             conn.execute("delete from test_reviews where test_id in (select id from r_tests)")
+            # an anomaly kept may point at a forgotten run's evidence: it loses that link
+            conn.execute("""delete from anomaly_evidence where evidence_id in
+                            (select id from evidence where run_id in (select id from r_runs))""")
             run("evidence", "delete from evidence where run_id in (select id from r_runs)")
             conn.execute("delete from run_steps where run_id in (select id from r_runs)")
             # a flag state keeps its history; one observed in a run that goes away becomes a declared one

@@ -64,11 +64,12 @@ sharing dialog" --step 3 --kind screenshot`.
 
 ## Console, network and timing after a step (explorer)
 
-For the explorer's "Notice what is odd". A native app has no console and no request list to read here: check only
-what is on screen (an error dialog, a blank or frozen window, an endless progress indicator, figures that disagree)
-and how long it took until the next stable screen (the time between the action and the snapshot that shows its
-result). Say what could not be checked: survey mode finishes with `--unchecked console --unchecked network`; story
-mode names both in the Return.
+For the explorer's "Notice what is odd". A native app has no console and no request list to read here, and no
+clock inside the app: check only what is on screen (an error dialog, a blank or frozen window, a progress indicator
+that does not end, figures that disagree). The time between your own tool calls is never a measurement, so nothing
+is recorded as `slow` here; a window that visibly hangs is an `error` with a screenshot. Say what could not be
+checked: survey mode finishes with `--unchecked console --unchecked network --unchecked timing`; story mode names
+all three in the Return.
 
 ## Close
 

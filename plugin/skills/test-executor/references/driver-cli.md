@@ -131,11 +131,16 @@ For the explorer's "Notice what is odd". Read-only, after a navigation or an act
 - **Console:** `playwright-cli -s=$S console error`. Uncaught exceptions appear there too.
 - **Network:** `playwright-cli -s=$S requests --filename ~/.assay/tmp/explore-<agent run>/requests.txt`, so the list
   goes to a file, never into the conversation. Then look only at the lines whose status is 4xx or 5xx or that failed
-  (for example `grep -E " (4|5)[0-9][0-9]( |$)|failed" <file>`). Never read request or response bodies: they hold
+  with the Grep or Read tool (a shell search inside Assay's folder is refused to subagents). Never read request or response bodies: they hold
   secrets. A list line that shows a token in a URL is itself a `security` anomaly: describe it, do not copy the token.
-- **Timing:** `playwright-cli -s=$S eval "() => Math.round(performance.getEntriesByType('navigation')[0]?.duration || 0)"`
-  for a page load; for an action, `eval "() => Math.round(performance.now())"` before the action and after the
-  snapshot that shows its result, and take the difference.
+- **Timing** is measured inside the page, in one call, after the result is on screen. The time between your own
+  tool calls is never a measurement: it is mostly yours, not the app's.
+  - A page that was loaded as a new document: `playwright-cli -s=$S eval
+    "() => Math.round(performance.getEntriesByType('navigation')[0]?.duration || 0)"`. Use it once per
+    document load; a route change inside a single-page app is an action, not a page load.
+  - An action: after the snapshot that shows its result, `playwright-cli -s=$S eval
+    "() => Math.max(0, ...performance.getEntriesByType('resource').filter(e => e.initiatorType === 'fetch' || e.initiatorType === 'xmlhttprequest').slice(-5).map(e => Math.round(e.duration)))"`:
+    the slowest of the last requests the action made. No request was made → the action is not timed.
 - Evidence for an anomaly: a screenshot (**Screenshot to evidence**), or the matching console or list lines saved to
   a file, stored with `assay evidence add`.
 

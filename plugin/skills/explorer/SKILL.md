@@ -96,6 +96,8 @@ what is odd as an **anomaly**. Noticing uses the steps you take anyway: it spend
 
 - **Not an anomaly:** a failure the app handles as designed. A 4xx behind a validation message for bad input, or an
   empty search result, is behaviour: record it as an observation, as before.
+- **Measuring `slow`:** only as the driver reference says (inside the page); never from the time between your own
+  tool calls, which is mostly yours.
 - **Thresholds for `slow`:** `assay explore status <exploration_id>` → `slow` (`page_ms`, `action_ms`); in story mode
   `assay project show` → `settings.exploration.slow_page_ms` / `slow_action_ms` (3000 and 2000 when not set).
 - **Confirm before recording** a `slow` step or a failed request: repeat the step once, only when the action policy
@@ -107,14 +109,16 @@ what is odd as an **anomaly**. Noticing uses the steps you take anyway: it spend
   confirmed knowledge says must not see it. Never send a payload, change a parameter or a request, or open a URL the
   app did not offer. Describe a leaked secret and never copy its value ("a bearer token appears in the URL"); Assay
   masks what slips through.
-- **Record** each sighting (Assay counts repeats of one cause, so record every one): write a JSON file
+- **Record** each sighting (Assay counts repeats of one cause within the exploration, or within the story's
+  session in story mode, so record every one): write a JSON file
   `{"category", "title", "detail", "url", "message", "area", "role", "environment", "numbers", "repro", "repeated",
   "exploration_id", "source_id"}` and run
   `assay anomaly record --file <file> [--evidence $E …] --agent-run <agent run>`.
   `message` is the exact error text or request line (method, path, status): it decides whether two sightings are one
   cause. `numbers` holds what was measured: for `slow` always `{"duration_ms": N, "threshold_ms": N}`; for a
   request its `status`. `repro` is how to reach it again; `area` an area key; `source_id` the observation of that
-  page; `exploration_id` in survey mode. Evidence as in §3: `E=$(assay evidence add <file> --label "…" --agent-run
+  page; `exploration_id` in survey mode. In story mode pass `--session <story key>`, so repeats are counted and the
+  anomalies are found with the story. Evidence as in §3: `E=$(assay evidence add <file> --label "…" --agent-run
   <agent run> --id-only)` for a screenshot or a console or request-list excerpt saved to a file; never one that
   shows a secret value.
 - An anomaly is not a bug, a question or a verdict: never file a bug for it and never mark a pass or a fail. Where it

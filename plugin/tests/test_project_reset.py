@@ -148,3 +148,14 @@ def test_reset_removes_anomalies(svc, explored, tmp_path):
     assert svc.reset_project_exploration("DEMO", confirm=True)["deleted"] is True
     assert [a.key for a in svc.list_anomalies("DEMO", status=None)] == ["DEMO-N4"]
     assert svc.get_bug(bug.key).status == "draft"  # the bug stays
+
+
+def test_reset_with_an_anomaly_that_links_a_trial_runs_evidence(svc, explored):
+    with svc.db.connect() as conn:
+        run = conn.execute("select r.id from runs r where r.kind = 'trial'").fetchone()["id"]
+        ev = conn.execute("select id from evidence where run_id = %s limit 1", (run,)).fetchone()
+    assert ev, "the explored fixture's trial run has evidence"
+    svc.record_anomaly("DEMO", "other", "Reported by hand", "", "/help", "odd", evidence_ids=[str(ev["id"])])
+    assert svc.reset_project_exploration("DEMO", confirm=False)["deleted"] is False
+    assert svc.reset_project_exploration("DEMO", confirm=True)["deleted"] is True
+    assert svc.get_anomaly("DEMO-N1").to_dict()["evidence"] == []

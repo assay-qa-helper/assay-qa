@@ -1629,8 +1629,10 @@ def _session_output(svc, session) -> dict:
             "tests_created": [dict(t) for t in tests],
             "knowledge": [dict(k) for k in knowledge], "trial_rounds": [dict(r) for r in rounds],
             "runs": [dict(r) for r in runs],
-            "anomalies": _anomaly_rows([a for e in exps
-                                        for a in svc.list_anomalies(session.project_key, None, None, None, e["id"])])}
+            # what was found odd: in its explorations, and in the session itself (story mode has no exploration)
+            "anomalies": _anomaly_rows({a.key: a for a in [
+                *[a for e in exps for a in svc.list_anomalies(session.project_key, None, None, None, e["id"])],
+                *svc.list_anomalies(session.project_key, None, None, None, None, session.key)]}.values())}
 
 
 def artifact_page(svc, key: str, version: int | None = None) -> dict:
