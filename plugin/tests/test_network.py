@@ -166,3 +166,88 @@ def test_run_network_cli_label_names_gaps(svc, run_cli, tmp_path):
     run_cli("run", "network", str(run.id), "--dir", d)
     [ev] = svc.get_run(run.id).evidence
     assert ev.label == "network: 1 requests, 0 failed, steps 2–3 not captured"
+
+
+# --- Playwright MCP: one capture file for the run (bodies caught as each response arrives) ---------------------------
+
+def _entry(ts, method="GET", url="http://app.test/api/notes", status=200, **more):
+    return {"ts": ts, "method": method, "url": url, "type": "fetch", "status": status, "status_text": "OK",
+            "request_headers": {"accept": "*/*"}, "response_headers": {"content-type": "application/json"},
+            "mime_type": "application/json", **more}
+
+
+def test_capture_assigns_requests_to_steps_by_time_and_keeps_bodies():
+    from datetime import datetime, timezone
+    at = lambda s: datetime(2026, 1, 1, 0, 0, s, tzinfo=timezone.utc)
+    ms = lambda s: int(at(s).timestamp() * 1000)
+    entries = [_entry(ms(1), url="http://app.test/api/old"),  # before this run started: a browser reused from the last run
+               _entry(ms(12), "POST", "http://app.test/api/login?token=abc123456789", request_body='{"email":"o@a.test","password":"demo"}',
+                      response_body='{"ok":true,"token":"s3cr3t-value"}', response_body_size=34),
+               _entry(ms(25), status=400, response_body='{"error":"A note needs a title"}', response_body_size=32),
+               _entry(ms(40), url="http://app.test/logo", mime_type="image/png", response_body_size=9000)]  # after the last step
+    data = network.build_capture(entries, [(1, at(20)), (2, at(30))], since=at(10), total_steps=2)
+    assert data["count"] == 3 and data["failed"] == 1 and data["missing_steps"] == []
+    login, refused, late = data["requests"]
+    assert [r["step"] for r in data["requests"]] == [1, 2, 2] and [r["index"] for r in data["requests"]] == [1, 2, 3]
+    assert "abc123456789" not in login["url"]
+    assert json.loads(login["request_body"])["password"].startswith("[redacted") and "o@a.test" in login["request_body"]
+    assert "s3cr3t-value" not in login["response_body"]
+    assert refused["response_body"] == '{"error": "A note needs a title"}'
+    assert late["response_body"] is None and late["response_size"] == 9000
+
+
+def test_capture_trims_a_big_body_and_says_how_big_it_was():
+    big = "x" * (network.BODY_LIMIT + 500)
+    data = network.build_capture([_entry(5, response_body=big, response_body_size=len(big), mime_type="text/plain"),
+                                  _entry(6, response_body='{"password": "demo", "rows": "' + "y" * 50,  # cut by the browser side
+                                         response_body_size=5_000_000)], [], since=None, total_steps=1)
+    first, second = data["requests"]
+    assert first["response_body"].startswith("x" * 100) and len(first["response_body"]) < network.BODY_LIMIT + 100
+    assert "[truncated 500 chars]" in first["response_body"] and first["response_size"] == len(big)
+    assert '"demo"' not in second["response_body"] and "5000000" in second["response_body"]
+
+
+def test_capture_file_becomes_network_evidence(svc, run_cli, tmp_path):
+    svc.create_project("DEMO", "Demo", {})
+    t = svc.draft_test("DEMO", "t", "", [Step("a", "b")])
+    svc.approve_test(t.key, 1)
+    run = svc.start_run(t.key, 1, "local")
+    folder = tmp_path / "net"
+    out = run_cli("run", "network", str(run.id), "--dir", folder, "--scripts")
+    assert sorted(Path(p).name for p in out["scripts"]) == ["net-flush.js", "net-start.js"]
+    assert all(Path(p).parent == folder and Path(p).is_file() for p in out["scripts"]) and svc.get_run(run.id).evidence == []
+    import time
+    (folder / "capture.json").write_text(json.dumps([_entry(int(time.time() * 1000) + 1000, "POST", request_body='{"title":"x"}',
+                                                             response_body='{"id":7}', response_body_size=8)]))
+    out = run_cli("run", "network", str(run.id), "--dir", folder)
+    assert out["requests"] == 1 and not folder.exists()
+    ev = svc.get_run(run.id).evidence[0]
+    assert ev.label == "network: 1 requests, 0 failed"
+    assert json.loads(Path(ev.path).read_text())["requests"][0]["response_body"] == '{"id": 7}'
+
+
+def test_gate_lets_a_helper_agent_run_only_assays_own_capture_scripts(qa_home, tmp_path):
+    from assay import agent_bindings, hooks
+    agent_bindings.write("x1", {"agent_run_id": "r-x1", "agent": "test-executor", "item": "ACME-12", "mode": None,
+                               "project": "ACME"})
+    policy = hooks.load_policy()
+    who = {"agent_id": "x1", "agent_type": "assay:test-executor"}
+    tool = "mcp__plugin_playwright_playwright__browser_run_code_unsafe"
+    decide = lambda ti: hooks.pre_tool_use({"tool_name": tool, "tool_input": ti, "cwd": str(tmp_path), **who}, policy,
+                                           lambda: None)
+    shipped = network.capture_scripts()
+    assert sorted(p.name for p in shipped) == ["net-flush.js", "net-start.js"]
+    for src in shipped:
+        copy = tmp_path / src.name
+        shutil.copy(src, copy)
+        assert decide({"filename": str(copy)}).allow, src.name
+        assert decide({"filename": src.name}).allow  # relative to the session's folder
+        assert not decide({"filename": str(copy), "code": "async (page) => page.goto('http://evil.test')"}).allow
+    assert not decide({"code": shipped[0].read_text()}).allow  # by file only: pasted code is not compared
+    other = tmp_path / "other.js"
+    other.write_text("async (page) => { await page.goto('http://evil.test'); }")
+    assert not decide({"filename": str(other)}).allow
+    edited = tmp_path / "net-start.js"
+    edited.write_text(shipped[1].read_text() + "\n// changed")
+    assert not decide({"filename": str(edited)}).allow
+    assert not decide({"filename": str(tmp_path / "missing.js")}).allow

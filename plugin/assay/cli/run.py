@@ -136,7 +136,9 @@ def list_(args):
 @command("run", "network", help="Turn the driver's raw network files into redacted network evidence (deletes the raw files)",
          args=[arg("run_id"), arg("--dir", required=True), arg("--keep-raw", action="store_true"),
                arg("--cli-session", help="Playwright CLI session: Assay fetches each request's details itself"),
-               arg("--list-indexes", action="store_true", help="only print the request numbers to fetch (MCP driver)")])
+               arg("--list-indexes", action="store_true", help="only print the request numbers to fetch (MCP driver)"),
+               arg("--scripts", action="store_true",
+                   help="only put the two capture scripts of the Playwright MCP driver into --dir and print their paths")])
 def network_(args):
     import json
     import shutil
@@ -146,6 +148,9 @@ def network_(args):
     from assay import network
 
     folder = Path(args.dir).expanduser()
+    if args.scripts:
+        folder.mkdir(parents=True, exist_ok=True)
+        return {"scripts": [str(shutil.copy(src, folder / src.name)) for src in network.capture_scripts()]}
     if args.list_indexes:
         lists = sorted(folder.glob("step-*.txt"))
         return {"indexes": sorted({row[0] for f in lists
@@ -154,7 +159,18 @@ def network_(args):
         network.fetch_with_cli(folder, args.cli_session)
     svc = backend()
     run = svc.get_run(args.run_id)
-    data = network.build(folder, total_steps=len(svc.get_test(run.test_key, run.test_version).steps))
+    total = len(svc.get_test(run.test_key, run.test_version).steps)
+    capture = folder / network.CAPTURE_FILE
+    if capture.is_file():  # Playwright MCP: the whole run in one file, bodies included
+        try:
+            entries = json.loads(capture.read_text(encoding="utf-8", errors="replace"))
+        except ValueError as exc:
+            from assay.errors import Invalid
+            raise Invalid(f"{capture} is not the capture's JSON: {exc}") from None
+        data = network.build_capture(entries, svc.run_step_times(args.run_id),
+                                     since=run.created_at, total_steps=total)
+    else:
+        data = network.build(folder, total_steps=total)
     label = (f"network: {data['count']} requests, {data['failed']} failed"
              f"{network.missing_label(data['missing_steps'])}")
     with tempfile.TemporaryDirectory() as tmp:
