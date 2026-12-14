@@ -7,6 +7,8 @@ from urllib.parse import quote, unquote, urlsplit
 from dataclasses import dataclass
 from typing import Literal, Protocol
 
+from assay.shell_forms import cli_name, command_words, join_continuations
+
 # An Assay key (PROJ-T1, PROJ-W3, ...) is never a tracker key.
 ASSAY_KEY_RE = re.compile(r"\b[A-Z][A-Z0-9]{1,15}-[TASPEBWD]\d+\b")
 
@@ -194,9 +196,20 @@ _GL_ISSUE_PATH_RE = re.compile(rf"/({_GL_PATH})/-/(?:issues|work_items)/([0-9]{{
 _GL_FOREIGN_PATH_RE = re.compile(rf"/{_GL_PATH}/-/(?:merge_requests|epics)/[0-9]+/?")
 _GL_GROUP_ITEM_RE = re.compile(rf"/groups/{_GL_SEG}(?:/{_GL_SEG})*/-/work_items/[0-9]+/?")
 _GL_WRITE_VERBS = frozenset(("note", "comment", "update", "close", "reopen", "open", "delete", "del"))
-# the glab issue flags that take a value (-m is --message on note, --milestone on update: a value either way)
+# the glab issue|incident|work-items flags that take a value (-m is --message on note, --milestone on update; -F is
+# --output on work-items: a value either way)
 _GL_CLI_VALUE_FLAGS = frozenset(("-m", "--message", "-t", "--title", "-d", "--description", "-l", "--label", "-u",
-                                 "--unlabel", "-a", "--assignee", "--milestone", "-w", "--weight", "--due-date"))
+                                 "--unlabel", "-a", "--assignee", "--milestone", "-w", "--weight", "--due-date",
+                                 "--attach", "--description-file", "--estimate", "--spend", "--duedate", "--startdate",
+                                 "--iteration", "--parent", "--status", "--jq", "-F", "--output", "-T", "--type"))
+# the commands whose verbs write to an issue (`glab work-items` is GitLab's experimental command for the same items)
+_GL_ISSUE_COMMANDS = ("issue", "incident", "work-items")
+# glab api: the flags that take a value, and those among them that add a field or a body (a POST unless -X says)
+_GL_API_VALUE_FLAGS = frozenset(("-X", "--method", "-f", "--raw-field", "-F", "--field", "--form", "--input", "-H",
+                                 "--header", "--hostname", "--output", "--placeholder"))
+_GL_API_BODY_FLAGS = frozenset(("-f", "--raw-field", "-F", "--field", "--form", "--input"))
+_GL_API_ISSUE_RE = re.compile(r"projects/([^/]+)/issues(?:/([^/]+))?(?:/.*)?")
+_GL_API_MUTATION_RE = re.compile(r"(?=.*mutation)(?=.*(?:workitem|issue|note))", re.I | re.S)
 _GL_ENV_ASSIGN_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
 # a redirection (`2>&1`, `>/dev/null`, `>>log`, `<in`, `&>out`) and its target, where a word may start
 _GL_REDIRECT_RE = re.compile(r"\d*(?:&>>|&>|>>|>&|<&|>\||<>|>|<)[ \t]*(?:[^\s;&|()<>'\"]+)?")
@@ -242,7 +255,32 @@ def _gl_segments(command: str):
     """The glab invocations of a shell line, each as its words after `glab` (split as the shell would, at `;`, `&`,
     `|` and newlines outside quotes); None when the line cannot be split (an unbalanced quote). A glab run after an
     environment assignment (`GITLAB_REPO=x glab …`) is given as None in the list: its project cannot be read."""
-    lex = shlex.shlex(_gl_strip_redirections(command).replace("\n", ";"), posix=True, punctuation_chars=";&|()<>")
+    segments = _gl_split(command)
+    if segments is None:
+        return None
+    out = []
+    for words in segments:
+        at = next((i for i, w in enumerate(words) if cli_name(w) == "glab"), None)  # GLAB, glab.exe, /x/glab too
+        if at is None:
+            continue
+        # an assignment can point glab elsewhere, and xargs adds words from its input: neither can be read
+        unreadable = any(_GL_ENV_ASSIGN_RE.match(w) or cli_name(w) == "xargs" for w in words[:at])
+        out.append(None if unreadable else words[at + 1:])
+    return out
+
+
+def _gl_glab_runs(command: str) -> int:
+    """How many simple commands of the line the splitter sees running glab: glab is their command word (after
+    assignments and wrappers), not an argument (`echo glab …`)."""
+    return sum(any(cli_name(w) == "glab" for w in command_words(shlex.join(words)))
+               for words in _gl_split(command) or [])
+
+
+def _gl_split(command: str):
+    """The simple commands of a shell line, each as its words (split as the shell would); None when the line cannot
+    be split (an unbalanced quote)."""
+    lex = shlex.shlex(_gl_strip_redirections(join_continuations(command)).replace("\n", ";"), posix=True,
+                      punctuation_chars=";&|()<>")
     lex.whitespace_split = True
     lex.commenters = ""
     try:
@@ -257,14 +295,7 @@ def _gl_segments(command: str):
             current = []
         else:
             current.append(tok)
-    out = []
-    for words in segments:
-        at = next((i for i, w in enumerate(words) if w == "glab" or w.endswith("/glab")), None)
-        if at is None:
-            continue
-        envs = any(_GL_ENV_ASSIGN_RE.match(w) for w in words[:at])
-        out.append(None if envs else words[at + 1:])
-    return out
+    return segments
 
 
 def _gl_mentions_write(words) -> bool:
@@ -272,14 +303,15 @@ def _gl_mentions_write(words) -> bool:
     words cannot be read)."""
     if words is None:
         return True
-    at = next((i for i, w in enumerate(words) if w in ("issue", "incident")), None)
+    at = next((i for i, w in enumerate(words) if w in _GL_ISSUE_COMMANDS), None)
     return at is not None and any(w in _GL_WRITE_VERBS for w in words[at + 1:])
 
 
 def _gl_parse(words):
-    """(verb, repo flag values, issue arguments) of `glab [flags] issue|incident [flags] VERB [args]`, or None when
-    the words are not that command. Flags may come anywhere; the listed value flags take the next word; `--flag=v`
-    is one word; any other flag takes no value; after `--` every word is an argument."""
+    """(verb, repo flag values, issue arguments) of `glab [flags] issue|incident|work-items [flags] VERB [args]`, or
+    None when the words are not that command or name a group's work item (`-g`/`--group`). Flags may come anywhere;
+    the listed value flags take the next word; `--flag=v` is one word; any other flag takes no value; after `--` every
+    word is an argument."""
     if words is None:
         return None
     repo_flags, positional = [], []
@@ -291,6 +323,8 @@ def _gl_parse(words):
             positional.append(tok)
         elif tok == "--":
             plain = True
+        elif tok in ("-g", "--group") or tok.startswith("--group=") or re.match(r"-g[^-]", tok):
+            return None
         elif tok in ("-R", "--repo"):
             repo_flags.append(words[i] if i < len(words) else "")
             i += 1
@@ -301,10 +335,76 @@ def _gl_parse(words):
         elif tok in _GL_CLI_VALUE_FLAGS:
             i += 1
         # any other flag (and --flag=value) takes no further word
-    if len(positional) < 2 or positional[0] not in ("issue", "incident"):
+    if len(positional) < 2 or positional[0] not in _GL_ISSUE_COMMANDS:
         return None
     issues = [t for t in positional[2:] if re.match(r"https?://", t, re.I) or _GL_BARE_RE.fullmatch(t)]
     return positional[1], repo_flags, issues
+
+
+def _gl_api_write(words):
+    """What a `glab api` run does to issues: None when the words are not `glab api`; ("none", None, None) when the call
+    writes to no issue (a read: no -X/--method and no field or body flag, or an explicit GET; a merge request,
+    pipeline or other write); ("issue", project, iid) for a write under `projects/<project>/issues/<iid>` (project
+    decoded, both as written); ("create", project, None) for a POST to `projects/<project>/issues`; ("unreadable",
+    None, None) for a GraphQL mutation that names work items, issues or notes, or an issue endpoint it cannot read."""
+    if words is None:
+        return None
+    method, body, positional, fields = None, False, [], []
+    i, plain = 0, False
+    while i < len(words):
+        tok = words[i]
+        i += 1
+        if plain or not tok.startswith("-") or tok == "-":
+            positional.append(tok)
+            continue
+        if tok == "--":
+            plain = True
+            continue
+        if tok.startswith("--"):
+            name, eq, value = tok.partition("=")
+            flags = [(name, eq, value)]
+        else:  # a short-flag cluster, as pflag reads it: -i, -iX, -XPOST, -X=PUT, -fbody=x, -if body=x
+            flags = []
+            for at in range(1, len(tok)):
+                name = "-" + tok[at]
+                if name in _GL_API_VALUE_FLAGS:  # takes the rest of the cluster, or else the next word
+                    rest = tok[at + 1:]
+                    flags.append((name, "=" if rest else "", rest[1:] if rest.startswith("=") else rest))
+                    break
+                flags.append((name, "", ""))
+        for name, eq, value in flags:
+            if name in _GL_API_VALUE_FLAGS and not eq:
+                value = words[i] if i < len(words) else ""
+                i += 1
+            if name in ("-X", "--method"):
+                method = value.upper()
+            elif name in _GL_API_BODY_FLAGS:
+                body = True
+                fields.append(value)
+    if not positional or positional[0] != "api":
+        return None
+    none = ("none", None, None)
+    endpoint = positional[1] if len(positional) > 1 else ""
+    if method is None:
+        method = "POST" if body else "GET"
+    if method not in ("POST", "PUT", "PATCH", "DELETE"):
+        return none
+    if re.fullmatch(r"/*(?:api/)?graphql/*", endpoint, re.I):
+        return ("unreadable", None, None) if _GL_API_MUTATION_RE.match("\n".join(fields)) else none
+    path = endpoint
+    if re.match(r"https?://", path, re.I):
+        try:
+            path = urlsplit(path).path
+        except ValueError:
+            return ("unreadable", None, None)
+    path = re.sub(r"^/*(?:api/v4/)?", "", path.split("?", 1)[0].split("#", 1)[0])
+    m = _GL_API_ISSUE_RE.fullmatch(path)
+    if not m:
+        return none
+    project = unquote(m.group(1))
+    if m.group(2) is None:
+        return ("create", project, None) if method == "POST" else ("unreadable", None, None)
+    return ("issue", project, m.group(2))
 _GL_IID_FIELDS = ("iid", "issue_iid", "work_item_iid", "noteable_iid")
 _GL_PROJECT_FIELDS = ("project_id", "id", "project", "project_path")
 _NEVER = re.compile(r"(?!)")
@@ -473,18 +573,36 @@ class GitLabKeys:
         return re.compile(full, re.I)
 
     def cli_key(self, command: str, ctx: KeyContext = KeyContext()) -> str | None:
-        """The issue a `glab issue|incident note|update|close|reopen|delete <n>` command line writes to, in the project
-        of `-R`/`--repo` or else tracker.default_repo; an issue URL in place of <n> is read as a URL. The line is split
-        as the shell would (quoted values stay one word); flags may come anywhere after `glab`. None unless exactly
-        one glab issue/incident write command is in the line and it names exactly one issue (a line with no write,
-        a `view`, gives the issue it shows the same way)."""
+        """The issue a `glab issue|incident|work-items note|update|close|reopen|delete <n>` command line writes to, in
+        the project of `-R`/`--repo` or else tracker.default_repo; an issue URL in place of <n> is read as a URL. A
+        `glab api` write to `projects/<group%2Fproject>/issues/<n>[/…]` names that issue (a numeric project ID or a
+        `:fullpath`/`:id` placeholder names none). The line is split as the shell would (quoted values stay one word,
+        continued lines are joined); flags may come anywhere after `glab`, which may be written `GLAB`, `glab.exe` or
+        with a path. None unless exactly one glab issue write is in the line and it names exactly one issue (a line
+        with no write, a `view`, gives the issue it shows the same way)."""
         segments = _gl_segments(command)
         if segments is None:  # an unbalanced quote: never guess
             return None
-        writes = [s for s in segments if _gl_mentions_write(s)]
+        if sum(cli_name(w) == "glab" for w in command_words(command)) > _gl_glab_runs(command):
+            # a glab run the splitter cannot see (`gl$'a'b`, a Windows path): never another one's issue, nor a glab
+            # word in another command's arguments (`echo glab issue view 12; gl$'a'b issue close 13`)
+            return None
+        writes = []  # ("api", what glab api does) or ("cli", the words of an issue command that may write)
+        for s in segments:
+            api = _gl_api_write(s)
+            if api is not None:
+                if api[0] != "none":  # an api read, or an api write to no issue, is not an issue write
+                    writes.append(("api", api))
+            elif _gl_mentions_write(s):
+                writes.append(("cli", s))
         if len(writes) > 1:
             return None
-        parsed = _gl_parse(writes[0]) if writes else None
+        if writes and writes[0][0] == "api":
+            what, project, iid = writes[0][1]
+            if what != "issue" or not re.fullmatch(r"[0-9]{1,9}", iid):
+                return None  # a create, a GraphQL mutation, a placeholder or anything else unreadable
+            return _gl_key(project, iid)  # None for a numeric project ID or a :fullpath/:id placeholder
+        parsed = _gl_parse(writes[0][1]) if writes else None
         if writes and (parsed is None or parsed[0] not in _GL_WRITE_VERBS):
             return None
         if not writes:  # no write anywhere: a single `glab issue view <n>`

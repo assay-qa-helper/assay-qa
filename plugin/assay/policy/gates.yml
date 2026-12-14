@@ -13,7 +13,9 @@
 #
 # Per profile: deny_tools (fnmatch globs; $group expands tool_groups), deny_bash (regexes on the
 # command), require (when `tools` match, the predicate must hold). Tool globs are suffix-based
-# (mcp__*__name) so renaming an MCP server never silently opens a gate.
+# (mcp__*__name) so renaming an MCP server never silently opens a gate. Bash regexes are searched in the command and
+# in a copy with each command word written plainly (`"glab"`, `GLAB`, `glab.exe`, `g\lab`, `env X=1 glab` -> `glab`;
+# assay.shell_forms); a match in either counts, so write patterns for the plain form.
 #
 # A `require` rule may also carry (all optional, purely additive):
 #   bash: [<regex or $pattern>]  — the rule applies to a Bash command matching one of them (as deny_bash is matched),
@@ -97,10 +99,23 @@ bash_patterns:
   # Any Azure CLI command except the reads an analysis needs.
   az_write: '\baz\s+(?!(boards\s+(work-item\s+show|query)|repos\s+pr\s+(show|list)|pipelines\s+runs\s+(show|list)|account\s+show)\b)\S+'
   # Any GitLab CLI command (`glab api` included) except a few plain reads: `glab [R] issue|mr [R] view|show|list|ls`,
-  # `glab [R] mr [R] diff`, `glab [R] ci [R] view|show|list|ls|status|stats`, `glab [R] repo view`, `glab auth status`,
-  # where [R] is at most one `-R|--repo` with a plain value (no quotes, no `=`). No other flag may come before the
-  # read verb. Searched, so every glab in a command line is judged.
-  glab_write: '\bglab\s+(?!(?:(?:-R|--repo)(?:=|\s+)[A-Za-z0-9_./:@~-]+\s+)?(?:(?:issue|mr)\s+(?:(?:-R|--repo)(?:=|\s+)[A-Za-z0-9_./:@~-]+\s+)?(?:view|show|list|ls)|mr\s+(?:(?:-R|--repo)(?:=|\s+)[A-Za-z0-9_./:@~-]+\s+)?diff|ci\s+(?:(?:-R|--repo)(?:=|\s+)[A-Za-z0-9_./:@~-]+\s+)?(?:view|show|list|ls|status|stats)|repo\s+view)(?=\s|$)|auth\s+status(?=\s|$))\S+'
+  # `glab [R] mr [R] diff`, `glab [R] ci [R] view|show|list|ls|status|stats`, `glab [R] work-items [R] list`,
+  # `glab [R] repo view`, `glab auth status`, where [R] is at most one `-R|--repo` with a plain value (no quotes, no
+  # `=`). No other flag may come before the read verb. Searched, so every glab in a command line is judged.
+  glab_write: '\bglab\s+(?!(?:(?:-R|--repo)(?:=|\s+)[A-Za-z0-9_./:@~-]+\s+)?(?:(?:issue|mr)\s+(?:(?:-R|--repo)(?:=|\s+)[A-Za-z0-9_./:@~-]+\s+)?(?:view|show|list|ls)|mr\s+(?:(?:-R|--repo)(?:=|\s+)[A-Za-z0-9_./:@~-]+\s+)?diff|ci\s+(?:(?:-R|--repo)(?:=|\s+)[A-Za-z0-9_./:@~-]+\s+)?(?:view|show|list|ls|status|stats)|work-items\s+(?:(?:-R|--repo)(?:=|\s+)[A-Za-z0-9_./:@~-]+\s+)?list|repo\s+view)(?=\s|$)|auth\s+status(?=\s|$))\S+'
+  # `glab api` writes to issues, for the main session of a GitLab-tracker project. Coarse, like the issue rules: a
+  # write is -X/--method POST|PUT|PATCH|DELETE, or a field or body flag (-f, -F, --raw-field, --field, --input,
+  # --form: glab then sends a POST) without an explicit GET; cli_key reads the issue from the endpoint. A short flag may
+  # sit at the end of a cluster (`-iX DELETE`, `-if body=x`). Linear on long input: the lookaheads run once, from the
+  # first glab (`\A(?:(?!X).)*X`; any later glab sees less of the line). The endpoint test takes the first `projects/`
+  # and then any later `/issues` (one or more path segments, encoded or not, `/-/issues` too; a superset of
+  # `projects/\S+/issues`), again with nothing to retry. The explicit-GET exception holds only for a line with one
+  # glab: with a second glab after the first, the fields alone count (a superset: an over-match is refused).
+  glab_api_issue_write: '(?s)\A(?:(?!\bglab\b).)*\bglab\b(?=.*\bapi\b)(?=(?:(?!projects/).)*projects/.*/issues\b)(?:(?=.*(?<![\w-])(?:-[A-Za-z]*X|--method)[=\s]*[''"]?(?i:POST|PUT|PATCH|DELETE)\b)|(?=.*(?<![\w-])(?:-[A-Za-z]*[fF]|--(?:raw-field|field|input|form)\b))(?:(?!.*(?<![\w-])(?:-[A-Za-z]*X|--method)[=\s]*[''"]?(?i:GET|HEAD)\b)|(?=.*\bglab\b)))'
+  # a POST to projects/<project>/issues: a create
+  glab_api_issue_create: '(?s)\A(?:(?!\bglab\b).)*\bglab\b(?=.*\bapi\b)(?=.*projects/[^\s''"/]+/issues(?:$|[\s''"?]))(?:(?=.*(?<![\w-])(?:-[A-Za-z]*X|--method)[=\s]*[''"]?(?i:POST)\b)|(?=.*(?<![\w-])(?:-[A-Za-z]*[fF]|--(?:raw-field|field|input|form)\b))(?:(?!.*(?<![\w-])(?:-[A-Za-z]*X|--method)[=\s]*[''"]?(?i:GET|HEAD|PUT|PATCH|DELETE)\b)|(?=.*\bglab\b)))'
+  # a GraphQL mutation on work items, issues or notes: the issue cannot be read from it
+  glab_api_graphql_write: '(?s)\A(?:(?!\bglab\b).)*\bglab\b(?=.*\bapi\b)(?=.*\bgraphql\b)(?=.*(?i:mutation))(?=.*(?i:workitem|issue|note))'
 
 # Azure Boards and GitLab MCP servers are not gated by the tool globs above: the hook classifies each call from the
 # catalog's tracker map (integrations.tracker_classify). A key write needs the tracker_write gate of each work item
@@ -123,16 +138,22 @@ profiles:
         trackers: [azure]
         predicate: deny
         message: "Create work items through bug triage: it files the approved draft (assay bug create with API access, the MCP create tool with MCP access)."
-      # Coarse on purpose (no flag grammar): a glab run that mentions issue/incident and then a write verb. The key
-      # format's cli_key reads the line as the shell would; what it cannot read is refused (need_key). `(?s)` and `.*`:
-      # a separator or newline inside a quoted value must not hide the verb.
-      - bash: ['(?s)\bglab\b.*\b(?:issue|incident)\b.*\b(?:note|comment|update|close|reopen|open|delete|del)\b']
+      # Coarse on purpose (no flag grammar): a glab run that mentions issue/incident/work-items and then a write verb,
+      # or a glab api write to an issue. The key format's cli_key reads the line as the shell would; what it cannot
+      # read is refused (need_key). `(?s)` and `.*`: a separator or newline inside a quoted value must not hide the verb.
+      # Linear on long input: `\A(?:(?!X).)*X` takes the first glab, then the first issue word after it (the earliest
+      # leaves the most room, so the match is the same as `\bglab\b.*\bissue\b.*\bverb\b`), with nothing to retry.
+      - bash: ['(?s)\A(?:(?!\bglab\b).)*\bglab\b(?:(?!\b(?:issue|incident)\b).)*\b(?:issue|incident)\b.*\b(?:note|comment|update|close|reopen|open|delete|del)\b',
+               '(?s)\A(?:(?!\bglab\b).)*\bglab\b(?:(?!\bwork-items\b).)*\bwork-items\b.*\b(?:update|delete)\b',
+               $glab_api_issue_write, $glab_api_graphql_write]
         trackers: [gitlab]
         predicate: gate_present
         gate: tracker_write
         need_key: true
         message: "Writing to {key} in the tracker needs the user's approval first: assay gate approve {key} tracker_write"
-      - bash: ['(?s)\bglab\b.*\bissue\b.*\b(?:create|new)\b']
+      - bash: ['(?s)\A(?:(?!\bglab\b).)*\bglab\b(?:(?!\bissue\b).)*\bissue\b.*\b(?:create|new)\b',
+               '(?s)\A(?:(?!\bglab\b).)*\bglab\b(?:(?!\bwork-items\b).)*\bwork-items\b.*\bcreate\b',
+               $glab_api_issue_create]
         trackers: [gitlab]
         predicate: deny
         message: "Create issues through bug triage: it files the approved draft (assay bug create with API access, the MCP create tool with MCP access)."
