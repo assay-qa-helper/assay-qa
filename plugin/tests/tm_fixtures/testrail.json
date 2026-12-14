@@ -1,0 +1,163 @@
+{
+ "tools": [
+  {
+   "name": "query_project",
+   "description": "query_project",
+   "inputSchema": {
+    "type": "object"
+   }
+  },
+  {
+   "name": "query_suite",
+   "description": "query_suite",
+   "inputSchema": {
+    "type": "object"
+   }
+  },
+  {
+   "name": "query_section",
+   "description": "query_section",
+   "inputSchema": {
+    "type": "object"
+   }
+  },
+  {
+   "name": "get_cases",
+   "description": "get_cases",
+   "inputSchema": {
+    "type": "object"
+   }
+  },
+  {
+   "name": "get_case",
+   "description": "get_case",
+   "inputSchema": {
+    "type": "object"
+   }
+  },
+  {
+   "name": "update_case",
+   "description": "update_case",
+   "inputSchema": {
+    "type": "object"
+   }
+  }
+ ],
+ "answers": {
+  "query_project": [
+   {
+    "when": {
+     "payload": {
+      "action": "one",
+      "project_id": 1
+     }
+    },
+    "text": "{\"project\": {\"id\": 1, \"name\": \"Shop\", \"is_completed\": false, \"suite_mode\": 1}}"
+   }
+  ],
+  "query_suite": [
+   {
+    "when": {
+     "payload": {
+      "action": "many",
+      "project_id": 1
+     }
+    },
+    "text": "{\"suites\": [{\"id\": 1, \"name\": \"Master\", \"project_id\": 1, \"url\": \"https://shop.testrail.invalid/index.php?/suites/view/1\", \"is_master\": true, \"is_baseline\": false, \"is_completed\": false}]}"
+   }
+  ],
+  "query_section": [
+   {
+    "when": {
+     "payload": {
+      "action": "many",
+      "project_id": 1
+     }
+    },
+    "text": "{\"sections\": [{\"id\": 12, \"name\": \"Refunds\", \"suite_id\": 1}, {\"id\": 10, \"name\": \"Shop\", \"suite_id\": 1}, {\"id\": 11, \"name\": \"Checkout\", \"suite_id\": 1}, {\"id\": 13, \"name\": \"Returns\", \"suite_id\": 1}]}"
+   },
+   {
+    "when": {
+     "payload": {
+      "action": "one",
+      "section_id": 12,
+      "project_id": 1,
+      "include_child": true
+     }
+    },
+    "text": "{\"section\": {\"id\": 12, \"name\": \"Refunds\", \"suite_id\": 1, \"children\": []}}"
+   },
+   {
+    "when": {
+     "payload": {
+      "action": "one",
+      "section_id": 10,
+      "project_id": 1,
+      "include_child": true
+     }
+    },
+    "text": "{\"section\": {\"id\": 10, \"name\": \"Shop\", \"suite_id\": 1, \"children\": [{\"id\": 11, \"name\": \"Checkout\", \"parent_id\": 10, \"suite_id\": 1, \"children\": [{\"id\": 12, \"name\": \"Refunds\", \"parent_id\": 11, \"suite_id\": 1, \"children\": []}]}]}}"
+   },
+   {
+    "when": {
+     "payload": {
+      "action": "one",
+      "section_id": 13,
+      "project_id": 1,
+      "include_child": true
+     }
+    },
+    "text": "{\"section\": {\"id\": 13, \"name\": \"Returns\", \"suite_id\": 1, \"children\": []}}"
+   },
+   {
+    "when": {
+     "payload": {
+      "action": "one",
+      "section_id": 11,
+      "project_id": 1,
+      "include_child": true
+     }
+    },
+    "text": "{\"section\": {\"id\": 11, \"name\": \"Checkout\", \"suite_id\": 1, \"children\": [{\"id\": 12, \"name\": \"Refunds\", \"parent_id\": 11, \"suite_id\": 1, \"children\": []}]}}"
+   }
+  ],
+  "get_cases": [
+   {
+    "when": {
+     "project_id": 1,
+     "fields": [
+      "section_id",
+      "updated_on",
+      "template_id",
+      "type_id",
+      "refs",
+      "labels",
+      "custom_preconds",
+      "custom_steps_separated",
+      "custom_steps",
+      "custom_expected",
+      "custom_case_is_automated",
+      "custom_testrail_bdd_scenario"
+     ]
+    },
+    "text": "{\"cases\": [{\"id\": 101, \"title\": \"Pay with a saved card\", \"suite_id\": 1, \"section_id\": 11, \"updated_on\": 1765700000, \"template_id\": 2, \"type_id\": 1, \"refs\": \"SHOP-12, SHOP-15\", \"labels\": [{\"id\": 1, \"title\": \"smoke\"}], \"custom_preconds\": \"A user with one saved card.  \\r\\nThe cart has an item.\", \"custom_case_is_automated\": false, \"custom_steps_separated\": [{\"content\": \"Open the cart\", \"expected\": \"The cart shows 1 item\", \"additional_info\": \"\", \"refs\": \"\"}, {\"content\": \"Press **Pay**\", \"expected\": \"The order is <b>confirmed</b>\", \"additional_info\": \"card: 4111 1111 1111 1111\", \"refs\": \"\"}]}, {\"id\": 102, \"title\": \"Refund an order\", \"suite_id\": 1, \"section_id\": 12, \"updated_on\": 1765700100, \"template_id\": 1, \"type_id\": 1, \"refs\": \"\", \"labels\": [], \"custom_preconds\": \"\", \"custom_steps\": \"Open the order and press Refund\", \"custom_expected\": \"The refund is listed\", \"custom_case_is_automated\": true}, {\"id\": 103, \"title\": \"Explore the returns page\", \"suite_id\": 1, \"section_id\": 13, \"updated_on\": 1765700200, \"template_id\": 3, \"type_id\": 2, \"refs\": \"\", \"labels\": [], \"custom_preconds\": \"\"}, {\"id\": 104, \"title\": \"Checkout as a guest (BDD)\", \"suite_id\": 1, \"section_id\": 11, \"updated_on\": 1765700300, \"template_id\": 4, \"type_id\": 1, \"refs\": \"\", \"labels\": [], \"custom_testrail_bdd_scenario\": \"[{\\\"content\\\":\\\"Given a guest\\\"}]\"}, {\"id\": 105, \"title\": \"Search by name\", \"suite_id\": 1, \"section_id\": 10, \"updated_on\": 1765700400, \"template_id\": 2, \"type_id\": 1, \"refs\": \"\", \"labels\": [], \"custom_steps_separated\": [{\"content\": \"Type \\u0007 a name <script>alert(1)</script>\", \"expected\": \"Matches are listed\", \"additional_info\": \"\", \"refs\": \"\"}]}]}"
+   },
+   {
+    "when": {
+     "project_id": 1,
+     "fields": [
+      "section_id",
+      "updated_on"
+     ]
+    },
+    "text": "{\"cases\": [{\"id\": 101, \"title\": \"Pay with a saved card\", \"suite_id\": 1, \"section_id\": 11, \"updated_on\": 1765700000}, {\"id\": 102, \"title\": \"Refund an order\", \"suite_id\": 1, \"section_id\": 12, \"updated_on\": 1765700100}, {\"id\": 103, \"title\": \"Explore the returns page\", \"suite_id\": 1, \"section_id\": 13, \"updated_on\": 1765700200}, {\"id\": 104, \"title\": \"Checkout as a guest (BDD)\", \"suite_id\": 1, \"section_id\": 11, \"updated_on\": 1765700300}, {\"id\": 105, \"title\": \"Search by name\", \"suite_id\": 1, \"section_id\": 10, \"updated_on\": 1765700400}]}"
+   }
+  ],
+  "update_case": [
+   {
+    "when": {},
+    "text": "{\"ok\": true}"
+   }
+  ]
+ }
+}
