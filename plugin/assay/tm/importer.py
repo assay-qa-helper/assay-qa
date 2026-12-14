@@ -22,6 +22,7 @@ from assay.tm.readers import Scope, ToolTest, fingerprint, norm_folder
 
 PLAN_VERSION = 1
 SNAPSHOT_BATCH = 50  # tests per snapshot source (a source's text is indexed whole; it must stay small)
+SNAPSHOT_MARK = {"written_by": "assay tm import"}  # set only here: the CLI cannot write a snapshot or its metadata
 NO_STATUS = "(no status)"                        # the tool has no status for this test
 NO_EXPECTED = "(no expected result in the tool)"  # Assay needs both halves of a step; the tool allows one
 NO_ACTION = "(no action in the tool)"
@@ -60,7 +61,7 @@ def _snapshot(svc, project: str, tm: dict, tests: list[ToolTest]) -> dict[str, s
         content = json.dumps({"tool": tm["tool"], "project": tm.get("project"), "tests": [t.to_dict() for t in chunk]},
                              ensure_ascii=False, indent=1)
         src = svc.add_source(project, "tm_snapshot", f"{tm['tool']} tests as read for an import ({n + 1}/{total})",
-                             content, f"{tm['tool']}:{tm.get('project')}")
+                             content, f"{tm['tool']}:{tm.get('project')}", metadata=dict(SNAPSHOT_MARK))
         where.update({t.key: str(src.id) for t in chunk})
     return where
 
@@ -147,7 +148,8 @@ def _load_snapshots(svc, plan: dict) -> dict[str, tuple[ToolTest, str]]:
             src = svc.get_source(sid)
         except (NotFound, Invalid):
             raise _mismatch(f"snapshot {sid} does not exist") from None
-        if src.kind != "tm_snapshot" or src.project_key != plan.get("project"):
+        if (src.kind != "tm_snapshot" or src.project_key != plan.get("project")
+                or (src.metadata or {}).get("written_by") != SNAPSHOT_MARK["written_by"]):
             raise _mismatch(f"{sid} is not a snapshot of this project")
         for raw in json.loads(src.content).get("tests") or []:
             found[raw["key"]] = (ToolTest.from_dict(raw), str(src.id))

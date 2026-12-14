@@ -110,3 +110,27 @@ def test_sync_cli_show_and_set(run_cli):
     assert sync["statuses"] == {"Ready": "ready", "Deprecated": "obsolete"}
     err = run_cli("tm", "sync-set", "direction", "sideways", "--project", "ACME", ok=False)["error"]
     assert err["code"] == "invalid"
+
+
+def test_snapshots_and_imported_tests_are_written_only_by_the_importer(run_cli, svc, proj, tmp_path):
+    f = tmp_path / "forged.json"
+    f.write_text('{"tests": []}')
+    err = run_cli("source", "add", "--kind", "tm_snapshot", "--title", "x", "--origin", "testrail:1",
+                  "--content-file", f, "--project", "ACME", ok=False)["error"]
+    assert err["code"] == "invalid" and "import" in err["message"]
+    t = tmp_path / "t.json"
+    t.write_text('{"title": "t", "origin": "imported", "steps": [{"action": "a", "expected": "b"}]}')
+    err = run_cli("test", "draft", "--file", t, "--project", "ACME", ok=False)["error"]
+    assert err["code"] == "invalid" and "import" in err["message"]
+    doc = svc.add_source("ACME", "document", "A doc", "C101 is mentioned here", "file.md")
+    with pytest.raises(Invalid, match="snapshot"):  # an imported step cites the tool's snapshot, nothing else
+        svc.draft_test("ACME", "t", "", [Step("a", "b", "imported", f"{doc.id}::C101")], origin="imported")
+
+
+def test_an_edited_imported_step_is_no_longer_the_tools_text(svc, proj):
+    t, src = _imported(svc)
+    same = svc.revise_test(t.key, 1, title="Pay with a saved card, renamed")
+    assert same.steps[0].basis == "imported"  # the step's own text did not change
+    changed = svc.revise_test(t.key, 2, steps=[Step("Open the cart page", "The cart shows 1 item", "imported",
+                                                    same.steps[0].citation)])
+    assert changed.steps[0].basis == "rule" and changed.steps[0].citation == same.steps[0].citation

@@ -251,6 +251,13 @@ class TestsMixin(ServiceBase):
                 cites.append(Citation(sid.strip(), quote))
         if cites:
             self._check_citations(conn, project_id, cites)
+        for s in steps:  # an imported step is the tool's own text: it cites the snapshot of what the tool said
+            if s.basis == "imported":
+                sid = self._uuid(s.citation.split("::", 1)[0].strip(), "source id")
+                kind = conn.execute("select kind from sources where id = %s", (sid,)).fetchone()
+                if not kind or kind["kind"] != "tm_snapshot":
+                    raise Invalid("an imported step cites a snapshot of the test-management tool (written by "
+                                  "assay tm import), not another source")
         run_id, session_id = self._provenance(conn, project_id, agent_run_id)
         # Version 1 always says where the test came from; a later version only when an agent run wrote it.
         provenance = "recorded" if run_id else ("unknown" if version == 1 else None)
@@ -338,6 +345,12 @@ class TestsMixin(ServiceBase):
                 raise Conflict(f"test {key} is at version {current.version}, not {base_version}", current=current.to_dict())
             merged = {f: getattr(current, f) for f in FIELDS}
             merged.update({k: v for k, v in fields.items() if v is not None})
+            # A step imported from the tool whose words were changed here is no longer the tool's text.
+            was = {(s.action, s.expected) for s in current.steps if s.basis == "imported"}
+            merged["steps"] = [
+                Step(s.action, s.expected, "rule", s.citation, getattr(s, "app", None))
+                if s.basis == "imported" and (s.action, s.expected) not in was else s
+                for s in (x if isinstance(x, Step) else step_from(x) for x in merged["steps"])]
             return self._insert_version(conn, t["id"], current.version + 1, merged["title"], merged["preconditions"],
                                         merged["steps"], merged["story_ref"], merged["knowledge_revision_ids"],
                                         agent_run_id=agent_run_id)

@@ -55,9 +55,10 @@ class McpClient:
 
     @classmethod
     def stdio(cls, command: list[str], env: dict | None = None, cwd: str | None = None,
-              timeout: float = 30.0) -> "McpClient":
-        """A local server started as a child process. `env` is added to this process's environment."""
-        return cls(_Stdio(command, env, cwd), timeout)
+              timeout: float = 30.0, inherit_environment: bool = True) -> "McpClient":
+        """A local server started as a child process. `env` is added to this process's environment, or is the whole
+        environment with `inherit_environment=False`."""
+        return cls(_Stdio(command, env, cwd, inherit_environment), timeout)
 
     @classmethod
     def http(cls, url: str, headers: dict | None = None, timeout: float = 30.0) -> "McpClient":
@@ -109,8 +110,8 @@ class McpClient:
 
 
 class _Stdio:
-    def __init__(self, command, env, cwd):
-        self.command, self.env, self.cwd = list(command), env, cwd
+    def __init__(self, command, env, cwd, inherit=True):
+        self.command, self.env, self.cwd, self.inherit = list(command), env, cwd, inherit
         self.proc = None
         self.lines: queue.Queue = queue.Queue()
         self.stderr = bytearray()
@@ -119,7 +120,8 @@ class _Stdio:
         try:
             self.proc = subprocess.Popen(
                 self.command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=self.cwd,
-                env={**os.environ, **(self.env or {})}, start_new_session=os.name != "nt")
+                env={**(os.environ if self.inherit else {}), **(self.env or {})},
+                start_new_session=os.name != "nt")
         except OSError as e:
             raise _unreachable(f"the MCP server could not be started ({self.command[0]}): {e}") from None
         threading.Thread(target=self._read_stdout, daemon=True).start()

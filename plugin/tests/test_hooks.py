@@ -1239,7 +1239,10 @@ def test_sync_configuration_is_main_session_only():
 
 
 def test_tm_import_apply_is_main_session_only():
-    assert not decide(bash("assay tm import --apply /tmp/plan.json", **SUB)).allow
-    assert not decide(bash("assay tm import --project ACME --apply plan.json", **SUB)).allow
+    for cmd in ("assay tm import --apply /tmp/plan.json", "assay tm import --project ACME --apply plan.json",
+                "assay tm import --ap plan.json", "assay tm import --apply=plan.json",
+                'assay tm import "--apply" plan.json', "assay tm import --a plan.json --project ACME",
+                "assay tm import plan.json", 'assay tm import --plan --out "$(cat x)"'):
+        assert not decide(bash(cmd, **SUB)).allow, cmd
     assert decide(bash("assay tm import --apply /tmp/plan.json")).allow
     assert decide(bash("assay tm import --plan --out /tmp/plan.json --all", **SUB)).allow

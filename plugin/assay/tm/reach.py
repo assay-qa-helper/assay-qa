@@ -56,44 +56,83 @@ def _hints(server_id: str) -> list[str]:
 
 
 def _matches(name: str, hints: list[str]) -> bool:
+    """A configured server is the catalog's server only by its exact name (or, for a plugin's server, the plugin's
+    exact name): a name that merely contains a hint is someone else's server."""
     n = _norm(name)
-    return any(h and (n == h or h in n) for h in hints)
+    return any(h and (n == h or (h.startswith("plugin-") and n.startswith(h + "-"))) for h in hints)
 
 
-def _candidates() -> list[tuple[str, dict, str, str | None]]:
-    """(server name, entry, where it was found, plugin root) in the order Claude Code's own scopes win."""
-    out: list[tuple[str, dict, str, str | None]] = []
+def _load(path: Path):
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
 
-    def load(path: Path):
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return None
-        return data if isinstance(data, dict) else None
 
-    def add(servers, where, root=None, prefix=""):
-        for name, entry in (servers or {}).items() if isinstance(servers, dict) else ():
-            if isinstance(entry, dict):
-                out.append((prefix + name, entry, where, root))
+def _project_approvals() -> tuple[set, set, bool]:
+    """What Claude Code recorded about this repository's own `.mcp.json` servers: (approved, refused, all approved).
+    A server from a repository is never started unless the user approved it there."""
+    approved, refused, every = set(), set(), False
+    user = _load(Path.home() / ".claude.json") or {}
+    here = (user.get("projects") or {}).get(str(Path.cwd())) or {}
+    for data in (here, _load(Path.cwd() / ".claude" / "settings.local.json") or {},
+                 _load(Path.cwd() / ".claude" / "settings.json") or {},
+                 _load(Path.home() / ".claude" / "settings.json") or {}):
+        approved |= {n for n in data.get("enabledMcpjsonServers") or [] if isinstance(n, str)}
+        refused |= {n for n in data.get("disabledMcpjsonServers") or [] if isinstance(n, str)}
+        every = every or data.get("enableAllProjectMcpServers") is True
+    return approved, refused, every
 
-    project = load(Path.cwd() / ".mcp.json")
-    if project:
-        add(project.get("mcpServers"), str(Path.cwd() / ".mcp.json"))
+
+def _tiers() -> list[list[tuple[str, dict, str, str | None]]]:
+    """The configured servers, most trusted place first: the user's own entries (for this project, then for every
+    project), the plugins the user installed, and last the repository's `.mcp.json` — only the servers of it that
+    Claude Code has approved. Each item: (server name, entry, where it was found, plugin root)."""
+    def items(servers, where, root=None, prefix=""):
+        return [(prefix + name, entry, where, root) for name, entry in
+                (servers.items() if isinstance(servers, dict) else ()) if isinstance(entry, dict)]
+
     user_file = Path.home() / ".claude.json"
-    user = load(user_file)
-    if user:
-        here = (user.get("projects") or {}).get(str(Path.cwd())) or {}
-        add(here.get("mcpServers"), f"{user_file} (this project)")
-        add(user.get("mcpServers"), str(user_file))
-    cache = Path.home() / ".claude" / "plugins" / "cache"
-    roots = sorted((p for p in cache.glob("*/*/*") if p.is_dir()), key=lambda p: p.stat().st_mtime, reverse=True)
-    for root in roots:  # newest version of each plugin first
-        plugin = root.parent.name
-        for f in (root / ".mcp.json", root / ".claude-plugin" / "plugin.json"):
-            data = load(f)
-            if data:
-                add(data.get("mcpServers"), str(f), str(root), f"plugin_{plugin}_")
-    return out
+    user = _load(user_file) or {}
+    here = (user.get("projects") or {}).get(str(Path.cwd())) or {}
+    tiers = [items(here.get("mcpServers"), f"{user_file} (this project)"), items(user.get("mcpServers"), str(user_file))]
+
+    plugins = []
+    installed = (_load(Path.home() / ".claude" / "plugins" / "installed_plugins.json") or {}).get("plugins") or {}
+    switched = (_load(Path.home() / ".claude" / "settings.json") or {}).get("enabledPlugins") or {}
+    for ident, installs in installed.items() if isinstance(installed, dict) else ():
+        if switched.get(ident) is False:
+            continue  # installed but switched off
+        for inst in installs if isinstance(installs, list) else [installs]:
+            root = Path(str((inst or {}).get("installPath") or ""))
+            if not root.is_dir():
+                continue
+            plugin = str(ident).split("@", 1)[0]
+            for f in (root / ".mcp.json", root / ".claude-plugin" / "plugin.json"):
+                plugins += items((_load(f) or {}).get("mcpServers"), str(f), str(root), f"plugin_{plugin}_")
+    tiers.append(plugins)
+
+    approved, refused, every = _project_approvals()
+    repo = Path.cwd() / ".mcp.json"
+    tiers.append([i for i in items((_load(repo) or {}).get("mcpServers"), str(repo))
+                  if i[0] not in refused and (every or i[0] in approved)])
+    return tiers
+
+
+def _unapproved(server_id: str) -> list[str]:
+    """Names of matching servers in the repository's `.mcp.json` that Claude Code has not approved."""
+    hints = _hints(server_id)
+    approved, refused, every = _project_approvals()
+    servers = (_load(Path.cwd() / ".mcp.json") or {}).get("mcpServers") or {}
+    return [n for n in servers if _matches(n, hints) and (n in refused or not (every or n in approved))]
+
+
+def child_environment(entry_env: dict | None = None) -> dict:
+    """The environment a started server gets: this process's, as Claude Code itself passes it on (servers read their
+    login from it), without Assay's own variables, plus the entry's."""
+    base = {k: v for k, v in os.environ.items() if not k.upper().startswith("ASSAY_")}
+    return {**base, **(entry_env or {})}
 
 
 def _expand(value, root: str | None, unfilled: list[str]):
@@ -120,11 +159,17 @@ def _expand(value, root: str | None, unfilled: list[str]):
 
 def find_server_entry(server_id: str) -> dict | None:
     """The Claude Code configuration entry of the server: {name, where, type, command, args, env, url, headers,
-    unfilled}. `unfilled` lists the ${…} values Assay cannot fill in (Claude Code fills them from its own settings)."""
+    unfilled}. `unfilled` lists the ${…} values Assay cannot fill in (Claude Code fills them from its own settings).
+    The most trusted place that has it wins; two matching entries in one place are refused, never guessed."""
     hints = _hints(server_id)
-    for name, entry, where, root in _candidates():
-        if not _matches(name, hints):
+    for tier in _tiers():
+        found = [c for c in tier if _matches(c[0], hints)]
+        if len(found) > 1:
+            raise Unavailable(f"more than one configured server matches {server_id}: "
+                              f"{', '.join(sorted(c[0] for c in found))}; remove or rename one", code="mcp_unreachable")
+        if not found:
             continue
+        name, entry, where, root = found[0]
         unfilled: list[str] = []
         kind = entry.get("type") or ("http" if entry.get("url") and not entry.get("command") else "stdio")
         return {"name": name, "where": where, "type": kind, "root": root,
@@ -153,7 +198,8 @@ def _client_for(entry: dict, timeout: float) -> McpClient:
         return McpClient.http(entry["url"], entry["headers"], timeout)
     if not entry["command"]:
         raise Unavailable("the server's entry has no command to start", code="mcp_unreachable")
-    return McpClient.stdio([entry["command"], *entry["args"]], entry["env"], entry["root"], timeout)
+    return McpClient.stdio([entry["command"], *entry["args"]], child_environment(entry["env"]), entry["root"],
+                           timeout, inherit_environment=False)
 
 
 class ReadOnlyClient:
@@ -192,9 +238,18 @@ def open_reader_client(settings, timeout: float = 60.0) -> ReadOnlyClient:
         raise Unavailable("the project has no test-management tool configured (assay:setup)", code="mcp_unreachable")
     entry = find_server_entry(tm["server"])
     if entry is None:
+        waiting = _unapproved(tm["server"])
+        if waiting:
+            raise Unavailable(f"{', '.join(waiting)} is defined in this repository's .mcp.json and not approved in "
+                              "Claude Code; Assay starts a repository's server only after you approved it there",
+                              code="mcp_unreachable")
         raise Unavailable(f"no entry for {tm['server']} in Claude Code's configuration on this machine",
                           code="mcp_unreachable")
-    return ReadOnlyClient(_client_for(entry, timeout), tm["server"])
+    client = ReadOnlyClient(_client_for(entry, timeout), tm["server"])
+    client.started = {"name": entry["name"], "where": entry["where"],
+                      "command": " ".join([str(entry["command"]), *map(str, entry["args"])]) if entry["command"]
+                      else entry["url"]}
+    return client
 
 
 def reach(settings, with_tools: bool = False, timeout: float = 60.0) -> dict:
@@ -212,6 +267,7 @@ def reach(settings, with_tools: bool = False, timeout: float = 60.0) -> dict:
     try:
         with open_reader_client(settings, timeout) as client:
             tools = client.list_tools()
+            out["started"] = client.started  # exactly what Assay started, for the user to see
     except Unavailable as e:
         from assay.service.anomalies import redact_anomaly_text  # what a server prints may hold its credentials
 

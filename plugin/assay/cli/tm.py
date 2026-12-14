@@ -166,7 +166,7 @@ def import_(args):
 
     svc = backend()
     if bool(args.plan) == bool(args.apply):
-        raise Invalid("say --plan (with --out FILE) or --apply FILE")
+        raise Invalid("say --plan (with --out FILE) or --apply FILE, not both")
     if args.apply:
         return importer.apply_plan(svc, json.loads(read_text(args.apply)))
     if not args.out or (bool(args.folder) == bool(args.all)):

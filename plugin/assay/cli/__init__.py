@@ -85,7 +85,8 @@ def _parser() -> argparse.ArgumentParser:
         if g not in by_group:
             gp = groups.add_parser(g)
             by_group[g] = gp.add_subparsers(dest="name", required=True)
-        p = by_group[g].add_parser(n, help=cmd.help)
+        # no abbreviated flags: the hook policy reads the command line, and `--ap` must never mean `--apply`
+        p = by_group[g].add_parser(n, help=cmd.help, allow_abbrev=False)
         for flags, kwargs in cmd.args:
             p.add_argument(*flags, **kwargs)
         p.set_defaults(_cmd=cmd)
