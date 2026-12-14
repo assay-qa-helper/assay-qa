@@ -94,6 +94,9 @@ Choose tracker `gitlab` at install. Two ways in:
 Issue keys are written `group/project#12`, or `#12` when `tracker.default_repo` is set. Merge requests are
 `group/project!7`. Repositories on GitLab go in `code.repos` with `host: gitlab` and `remote` set to `group/project`.
 
+If `glab` is installed, issue writes through it need the same approval as any other tracker write: see
+[GitLab: the `glab` command line](docs/integrations.md#gitlab-the-glab-command-line).
+
 Code on GitLab with Jira or YouTrack as the tracker: give each repository `host: gitlab` and `remote: group/project`
 in `code.repos`, and add a `code_hosts.gitlab` block with `base_url` (the instance URL) and `token_alias`; store
 the GitLab token with `assay secret set <alias>`. The tracker keeps its own URL and token.

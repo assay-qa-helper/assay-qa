@@ -134,6 +134,9 @@ settings already saved (see step 0).
      Code host: when the team's repositories are on GitLab, each repo in `code.repos` (step 10) gets
      `host: gitlab` (`code.repos.<name>.host gitlab`) and its `remote` set to `group/sub/project`
      (`code.repos.<name>.remote acme/notes`); the same token reads merge requests.
+     GitLab's command line `glab` is optional: Assay does not need it. If it is installed, issue writes through it
+     (`glab issue note|update|close`, `glab api`) need the same approval as API and MCP writes (see
+     docs/integrations.md, "GitLab: the `glab` command line").
    - **Code on GitLab, tracker not GitLab** (Jira, YouTrack or Azure Boards for the stories): each repo in
      `code.repos` gets `host: gitlab` (`code.repos.<name>.host gitlab`) and `remote` set to `group/project`
      (`code.repos.<name>.remote acme/notes`). Then `code_hosts.gitlab.base_url <url>` (the GitLab instance URL,

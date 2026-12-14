@@ -26,6 +26,29 @@ Tracker details:
 
 The tracker and the code host are chosen separately, so Jira or YouTrack with code on GitLab or Azure Repos works.
 
+### GitLab: the `glab` command line
+
+Assay does not need `glab`, GitLab's command line. If it is installed, Claude may use it, and when GitLab is the
+project's tracker Assay treats an issue write through `glab` like a write through the API or the MCP server:
+
+| Situation | What Assay does |
+|---|---|
+| Plain reads: `glab issue view` or `list`, `glab mr view`, `list` or `diff`, `glab ci view`, `list` or `status`, `glab work-items list` | Allowed for everyone. |
+| Writing to an issue, incident or work item: `note`, `update`, `close`, `reopen` or `delete`, or the same through `glab api` (a POST, PUT, PATCH or DELETE under `projects/<group%2Fproject>/issues/<number>`) | The main session needs the story's approval first: `assay gate approve <key> tracker_write`. Helper agents and the CI run are refused. |
+| Creating an issue or a work item: `glab issue create`, `glab work-items create`, or a POST to `projects/<project>/issues` | Refused. Bugs are filed through bug triage, which shows you the draft first. |
+| A write whose issue Assay cannot read: no issue number, two numbers, a numeric project ID or a `:fullpath` placeholder in `glab api`, a GraphQL mutation, a group's work item | Refused, with the fix: give the issue number and `-R group/project`, then approve that key. |
+| Any other `glab` command: merge request and pipeline writes, `glab api` reads | Not a tracker write, so allowed in the main session. Helper agents and the CI run may use only the plain reads above. |
+
+Limits:
+
+- With no `-R`, Assay takes the issue to be in the project's default repository (`tracker.default_repo`), even when
+  Claude runs `glab` inside another project's checkout.
+- `glab` is recognised however the command is written: `"glab"`, `GLAB`, `glab.exe`, a full path, or after `env`,
+  `sudo` or `xargs`. A command line Assay cannot read safely is refused rather than guessed.
+- These rules apply only when GitLab is the project's tracker. With Jira, YouTrack or Azure Boards as the tracker,
+  `glab issue` commands are not gated in the main session, and helper agents and the CI run are still limited to the
+  plain reads.
+
 Tests, runs and evidence live in Assay's own database; bugs are filed in your tracker on your yes.
 
 ## Test management
