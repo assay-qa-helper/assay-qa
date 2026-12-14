@@ -117,6 +117,27 @@ the rest. Files go to `~/.assay/tmp/<run_id>/`.
 - Attach each file: `assay run evidence <run_id> <file> --label "<what it shows>"`. Keep the video when the
   verdict is not `pass`/`runnable` or `evidence.video` is `always`; otherwise do not attach it.
 
+## Console, network and timing after a step (explorer)
+
+For the explorer's "Notice what is odd". Read-only, after a navigation or an action the exploration takes anyway.
+
+- **Console:** the console messages tool, errors only. Uncaught exceptions appear there too.
+- **Network:** the network requests tool with `all: true`, `static: false` and a `filename` under
+  `~/.assay/tmp/explore-<agent run>/` so the list goes to a file, never into the conversation. Then look only at
+  the lines whose status is 4xx or 5xx or that failed with the Grep or Read tool (a shell search inside Assay's folder is refused to subagents).
+  Never read request or response bodies: they hold secrets. A list line that shows a token in a URL is itself a
+  `security` anomaly: describe it, do not copy the token.
+- **Timing** is measured inside the page, in one call, after the result is on screen. The time between your own
+  tool calls is never a measurement: it is mostly yours, not the app's.
+  - A page that was loaded as a new document: `browser_evaluate` with
+    `function: "() => Math.round(performance.getEntriesByType('navigation')[0]?.duration || 0)"`. Use it once per
+    document load; a route change inside a single-page app is an action, not a page load.
+  - An action: after the snapshot that shows its result, `browser_evaluate` with
+    `function: "() => Math.max(0, ...performance.getEntriesByType('resource').filter(e => e.initiatorType === 'fetch' || e.initiatorType === 'xmlhttprequest').slice(-5).map(e => Math.round(e.duration)))"`:
+    the slowest of the last requests the action made. No request was made → the action is not timed.
+- Evidence for an anomaly: a screenshot (**Screenshot to evidence**), or the matching console or list lines saved to
+  a file, stored with `assay evidence add`.
+
 ## Saved sessions
 
 Verified with `@playwright/mcp` 0.0.86: a session file can only be loaded when the MCP server starts

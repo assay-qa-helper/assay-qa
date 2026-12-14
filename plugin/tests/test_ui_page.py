@@ -2131,3 +2131,34 @@ def test_trial_round_page_shows_each_drafts_review_state(seeded, svc):
         conn.execute("delete from test_reviews")
     (page,) = _render(seeded, [{"hash": f"#/p/ACME/executions/trial/{rnd}"}])["steps"]
     assert page["text"].count("review: unknown") == 2 and "review skipped" not in page["text"]
+
+
+def test_anomaly_routes_exist_and_are_read_only():
+    assert _route_exists("GET", "/api/p/ACME/anomalies") and _route_exists("GET", "/api/anomalies/ACME-N1")
+    assert not any("anomal" in pattern for pattern, _ in api.POST_ROUTES)  # decisions are made in the session
+
+
+def test_area_page_has_an_anomalies_tab_and_the_tree_counts_them(seeded, svc):
+    svc.record_anomaly("ACME", "slow", "Sellers page is slow", "Took 6 s twice.", "/sellers", "page load",
+                       area="ACME-A1", numbers={"duration_ms": 6000, "threshold_ms": 3000}, repeated=True)
+    svc.record_anomaly("ACME", "error", "Console error", "", "/sellers", "TypeError", area="ACME-A1")
+    (page,) = _render(seeded, [{"hash": "#/p/ACME/areas/ACME-A1", "click": ["Anomalies 2"]}])["steps"]
+    assert "Anomalies 2" in page["text"] and "⚠ 2" in page["text"]  # the tab and the tree's mark
+    text = page["clicked"][0]
+    assert "Sellers page is slow" in text and "6000 ms (limit 3000 ms)" in text and "happened again on repeat" in text
+    assert text.index("Console error") < text.index("Sellers page is slow")  # errors first
+
+
+def test_anomaly_page_shows_status_numbers_and_copy_phrases(seeded, svc):
+    key = svc.record_anomaly("ACME", "security", "Token in URL", "A bearer token appears in the URL.", "/cb",
+                             "token in url", role="member", environment="staging",
+                             repro="Log in and look at the address bar")["anomaly"]["key"]
+    (page,) = _render(seeded, [{"hash": f"#/p/ACME/anomalies/{key}"}])["steps"]
+    text = page["text"]
+    for phrase in ("Token in URL", "security", "open", "A bearer token appears in the URL.",
+                   "Log in and look at the address bar", f"file a bug for {key}", f"dismiss {key}"):
+        assert phrase in text, phrase
+    svc.dismiss_anomaly(key, "test tenant only")
+    (page,) = _render(seeded, [{"hash": f"#/p/ACME/anomalies/{key}"}])["steps"]
+    assert "dismissed" in page["text"] and "test tenant only" in page["text"]
+    assert f"dismiss {key}" not in page["text"]

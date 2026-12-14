@@ -32,11 +32,14 @@ def status(args):
     return {"exploration": e.to_dict(), "session": e.session,
             "budget_left": svc.budget_left(args.exploration_id),
             "area_action_policies": svc.effective_action_policies(args.exploration_id),
-            "area_exclusions": svc.effective_exclusions(args.exploration_id)}
+            "area_exclusions": svc.effective_exclusions(args.exploration_id),
+            "slow": svc.slow_thresholds(e.project_key)}
 
 
 @command("explore", "finish", help="Finish an exploration with its counts (JSON object)",
-         args=[arg("exploration_id"), arg("--counts", default="{}")])
+         args=[arg("exploration_id"), arg("--counts", default="{}"),
+               arg("--unchecked", action="append", choices=["console", "network", "timing"],
+                   help="a check the driver could not make (repeatable); recorded so that silence is not read as clean")])
 def finish(args):
-    e = backend().finish_exploration(args.exploration_id, json.loads(args.counts))
+    e = backend().finish_exploration(args.exploration_id, json.loads(args.counts), args.unchecked)
     return {"exploration": e.to_dict(), "session": e.session}

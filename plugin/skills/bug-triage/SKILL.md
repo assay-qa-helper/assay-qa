@@ -14,6 +14,12 @@ You are given an entry point:
 - `execution` — a finished run with verdict `fail`, or a trial run with verdict `mismatch`
   (`assay run show <run id>`: its pinned test version, actual result, observations and evidence),
 - `description` — a bug the user described, with or without a story key, or
+- `anomaly` — something the explorer found odd, by its key (`ACME-N3`, for example from the UI's "file bug
+  ACME-N3"): `assay anomaly show KEY` gives what happened, where, its numbers, the way to reach it and, under
+  `evidence_files`, each piece of evidence with its file `path`. There is no run to validate (skip §2); search duplicates (§3) and classify (§5) as for a
+  description. The draft's description uses the anomaly's `repro` and `detail`, and its evidence goes in
+  `attachments` as those paths. Once the draft is saved: `assay anomaly bug KEY --bug <draft key>` (the anomaly is then settled as
+  a bug), or
 - `draft` — a saved bug draft by its key (`ACME-B3`, for example from the UI's "file bug ACME-B3"):
   `assay bug show KEY` gives its text, fields, runs and tests; check duplicates (§3) and fields (§6)
   if that was not done, then go to the gate (§7) with it.

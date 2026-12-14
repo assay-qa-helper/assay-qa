@@ -144,6 +144,16 @@ around", "no tests") to stop after the exploration.
   nothing runs.
 - "test the sharing feature" — also trial-runs the drafts and shows the results before you approve.
 
+While it explores, Assay also notes what looks odd, even when the feature works: errors in the console, requests that
+fail, pages or actions that are slow (more than 3 s for a page or 2 s for an action by default; set
+`exploration.slow_page_ms` and `exploration.slow_action_ms` to change that), signs of a security problem such as a
+token in a URL, and other oddities such as figures that disagree between two places. Each is an **anomaly**
+(`ACME-N3`) with its evidence, recorded once per cause with a count of how often it was seen. Security is looked at
+passively only: Assay never sends attack input or changes a request. After the exploration you go through them and
+say "dismiss ACME-N3, it is the test tenant", "file a bug for ACME-N3", or leave one open; the area's page lists
+them. When the driver could not read the console or the network (a desktop app, for one), Assay says so instead of
+reporting nothing.
+
 Drafts are reviewed before they are tried: you see the reviewer's findings and say which fixes to apply, and only then
 does the trial run start. "Skip the review" skips it entirely — the reviewer is not started — and the trial round's
 page says which drafts were not reviewed. Assay refuses a trial round for a draft that was neither reviewed nor

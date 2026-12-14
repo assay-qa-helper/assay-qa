@@ -7,6 +7,7 @@ import {
   html, enc, plural, useFetch, useGuard, useAliasRedirect, Loading, notify, confirmDialog, nameDialog, openDialog,
 } from "./components.mjs";
 import { KNOWLEDGE_TYPES } from "./pages-knowledge.mjs";
+import { AnomalyList } from "./pages-anomalies.mjs";
 import { TestList, COLUMNS, AreaChips, bulk, treeOrder, pickArea, areaPath } from "./testlist.mjs";
 
 const POLICIES = [
@@ -119,6 +120,8 @@ function Tree({ project, list, selected, overview, showRetired, onShowRetired, f
         <a href=${`#/p/${enc(project)}/areas/${enc(a.key)}`} title=${a.key}>${a.name}</a>
         <span class="muted small" title=${kids && isFolded ? "tests here and in its sub-areas" : "tests in this area"}>
           ${n}</span>
+        ${a.anomalies_open ? html` <span class="pill warn" title="open anomalies: what the explorer found odd here">⚠ ${
+          a.anomalies_open}</span>` : null}
         ${a.status === "proposed" ? html` <span class="pill warn">proposed</span>` : null}
         ${a.status === "retired" ? html` <span class="pill grey">retired${a.merged_into
           ? ` · into ${a.merged_into}` : ""}</span>` : null}
@@ -295,7 +298,8 @@ function AreaDetail({ project, areaKey, list }) {
   const kids = d.children.map(nameOf);
   const tabs = [["tests", `Tests ${d.tests}`], ["pages", `Pages ${d.pages.length}`],
                 ["knowledge", `Knowledge ${subs ? d.knowledge.length
-                  : d.knowledge.filter((k) => k.area_key === a.key).length}`]];
+                  : d.knowledge.filter((k) => k.area_key === a.key).length}`],
+                ["anomalies", `Anomalies ${(d.anomalies || []).filter((x) => x.status === "open").length}`]];
 
   return html`<div class="detail">
     <div class="headline area-head">
@@ -346,6 +350,10 @@ function AreaDetail({ project, areaKey, list }) {
         checked=${subs} onChange=${(e) => setSubs(e.target.checked)} /> Include sub-areas</label>` : null}
       <${KnowledgeTab} project=${project} areaKey=${a.key} knowledge=${d.knowledge}
         subs=${subs} noArea=${d.no_area_knowledge} nameOf=${nameOf} />` : null}
+    ${tab === "anomalies" ? html`
+      <p class="muted small">What the explorer found odd in this area: errors, slowness, passive security signs and
+        other oddities. An anomaly is not a bug until you say so.</p>
+      <${AnomalyList} project=${project} anomalies=${d.anomalies} />` : null}
   </div>`;
 }
 

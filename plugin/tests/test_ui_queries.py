@@ -1324,6 +1324,49 @@ def test_trial_round_page_carries_review_states(svc, project):
     assert {r["review"] for r in d["runs"]} == {"unknown"}
 
 
+def _anomaly(svc, category, title, url, message, **kw):
+    return svc.record_anomaly("ACME", category, title, "what happened", url, message, **kw)["anomaly"]["key"]
+
+
+def test_area_overview_counts_open_anomalies(svc, project):
+    a = svc.propose_area("ACME", "Orders").key
+    b = svc.propose_area("ACME", "Cart").key
+    _anomaly(svc, "error", "Console error", "/orders", "TypeError", area=a)
+    gone = _anomaly(svc, "other", "Odd total", "/orders", "12 vs 13", area=a)
+    svc.dismiss_anomaly(gone, "rounding")
+    by = {x["key"]: x["anomalies_open"] for x in q.area_overview(svc, "ACME")["areas"]}
+    assert by == {a: 1, b: 0}
+
+
+def test_area_detail_lists_anomalies_open_first_by_category_most_seen_first(svc, project):
+    a = svc.propose_area("ACME", "Orders").key
+    slow = _anomaly(svc, "slow", "Orders is slow", "/orders", "page load", area=a,
+                    numbers={"duration_ms": 6000, "threshold_ms": 3000})
+    err = _anomaly(svc, "error", "Console error", "/orders", "TypeError", area=a)
+    sec = _anomaly(svc, "security", "Token in URL", "/cb", "token in url", area=a)
+    old = _anomaly(svc, "error", "Old one", "/old", "x", area=a)
+    svc.dismiss_anomaly(old, "fixed since")
+    rows = q.area_detail(svc, a)["anomalies"]
+    assert [r["key"] for r in rows] == [err, slow, sec, old]  # open: error, slow, security, other; then the decided
+    assert rows[-1]["status"] == "dismissed" and rows[-1]["decision_note"] == "fixed since"
+
+
+def test_anomaly_page_carries_evidence_and_seen_before(svc, project, tmp_path):
+    from conftest import PNG_1X1
+
+    shot = tmp_path / "shot.png"
+    shot.write_bytes(PNG_1X1)
+    ev = str(svc.add_loose_evidence("ACME", shot, "the console").id)
+    first = _anomaly(svc, "error", "Console error", "/orders/1", "TypeError")
+    svc.dismiss_anomaly(first, "third-party widget")
+    again = _anomaly(svc, "error", "Console error", "/orders/2", "TypeError", evidence_ids=[ev])
+    d = q.anomaly_detail(svc, again)
+    assert d["anomaly"]["seen_before"] == first and d["anomaly"]["seen_before_note"] == "third-party widget"
+    assert [(x["id"], x["label"]) for x in d["evidence"]] == [(ev, "the console")]
+    assert [x["key"] for x in q.anomalies(svc, "ACME")["anomalies"]] == [again]
+    assert [x["key"] for x in q.anomalies(svc, "ACME", status="all")["anomalies"]] == [again, first]  # open first
+
+
 def test_trial_round_page_says_which_drafts_were_approved_since(svc, project):
     """A draft approved after its trial run shows as approved on the round's page: the tried version, or a later one."""
     a = svc.draft_test("ACME", "A", "", [Step("a", "b")]).key

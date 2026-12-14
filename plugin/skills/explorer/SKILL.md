@@ -61,7 +61,7 @@ Then log the phase: `assay session phase KEY exploration --step "exploring <goal
    describes. Each area's exclusions (`assay area show <key>` → `exclusions`) hold here as in survey mode
    (Safety, below). Try the refusal paths, empty and boundary inputs, refresh and back. Note labels,
    messages, values and states **verbatim**, and save the page's control inventory on its `page`
-   knowledge.
+   knowledge. After each navigation or action: Notice what is odd (below).
 
 ## 3. Record
 
@@ -81,10 +81,58 @@ Then log the phase: `assay session phase KEY exploration --step "exploring <goal
 - Something you learned how to do (a flow, a stable locator) → `assay kb propose --type flow|locator …`
   citing the observation with an exact quote. It stays proposed until the user confirms it.
 
+## Notice what is odd
+
+A tester notices more than whether the feature works. After each navigation or action you take anyway, look at what
+the driver shows (the driver reference's section "Console, network and timing after a step (explorer)") and record
+what is odd as an **anomaly**. Noticing uses the steps you take anyway: it spends no budget and adds no travel.
+
+| Category | What counts |
+|---|---|
+| `error` | Console errors and uncaught exceptions; requests that failed or returned 4xx/5xx; an error message, a blank area or an endless spinner on screen |
+| `slow` | A page, or the result of an action, that took longer than the threshold |
+| `security` | Passive signs only (below) |
+| `other` | Anything else odd: the same request sent many times, stale data after a save, a layout that breaks, figures that disagree between two places |
+
+- **Not an anomaly:** a failure the app handles as designed. A 4xx behind a validation message for bad input, or an
+  empty search result, is behaviour: record it as an observation, as before.
+- **Measuring `slow`:** only as the driver reference says (inside the page); never from the time between your own
+  tool calls, which is mostly yours.
+- **Thresholds for `slow`:** `assay explore status <exploration_id>` → `slow` (`page_ms`, `action_ms`); in story mode
+  `assay project show` → `settings.exploration.slow_page_ms` / `slow_action_ms` (3000 and 2000 when not set).
+- **Confirm before recording** a `slow` step or a failed request: repeat the step once, only when the action policy
+  and the area's exclusions allow repeating it. It happened again → `"repeated": true`. It did not →
+  `"repeated": false`, and the title ends "(seen once, not repeated)". Not allowed to repeat → leave `repeated` out.
+- **Security is passive.** Only what the app shows on the path you already take: a secret, token or password in a
+  URL, on the page or in the console; a session cookie without `HttpOnly` or `Secure` (where the driver shows
+  cookies); mixed content; a stack trace or a server version in an error; data or a control shown to a role that
+  confirmed knowledge says must not see it. Never send a payload, change a parameter or a request, or open a URL the
+  app did not offer. Describe a leaked secret and never copy its value ("a bearer token appears in the URL"); Assay
+  masks what slips through.
+- **Record** each sighting (Assay counts repeats of one cause within the exploration, or within the story's
+  session in story mode, so record every one): write a JSON file
+  `{"category", "title", "detail", "url", "message", "area", "role", "environment", "numbers", "repro", "repeated",
+  "exploration_id", "source_id"}` and run
+  `assay anomaly record --file <file> [--evidence $E …] --agent-run <agent run>`.
+  `message` is the exact error text or request line (method, path, status): it decides whether two sightings are one
+  cause. `numbers` holds what was measured: for `slow` always `{"duration_ms": N, "threshold_ms": N}`; for a
+  request its `status`. `repro` is how to reach it again; `area` an area key; `source_id` the observation of that
+  page; `exploration_id` in survey mode. In story mode pass `--session <story key>`, so repeats are counted and the
+  anomalies are found with the story. Evidence as in §3: `E=$(assay evidence add <file> --label "…" --agent-run
+  <agent run> --id-only)` for a screenshot or a console or request-list excerpt saved to a file; never one that
+  shows a secret value.
+- An anomaly is not a bug, a question or a verdict: never file a bug for it and never mark a pass or a fail. Where it
+  also contradicts confirmed knowledge, open the question as well (§3).
+- **What the driver cannot check is said, not skipped.** A driver that cannot read the console, the network or
+  timings checks only what is on screen. Survey mode: name each in `assay explore finish … --unchecked console
+  --unchecked network --unchecked timing` (only the ones that apply; with none, pass none). Story mode: say it in
+  your Return.
+
 ## Return
 
-A list of observations (id, title, one line), the questions you opened, and the knowledge you
-proposed. Do not approve or confirm anything, and do not write to the tracker.
+A list of observations (id, title, one line), the questions you opened, the knowledge you
+proposed, the anomalies you recorded (key, category, title, seen count), and any check the driver could not
+make (console, network, timing). Do not approve or confirm anything, and do not write to the tracker.
 
 
 ---
@@ -130,6 +178,7 @@ look; it does not limit where you are allowed to go, and each page is judged by 
      state (for example a non-empty cart) and record what happens to it;
    - empty and invalid input in each field where the policy allows it, and the messages shown
      (verbatim).
+   After each navigation or action: Notice what is odd (story mode's section of that name).
    Record each state you reach **verbatim** as an observation source (`assay source add --kind observation --title "<page or state>"
    --origin "<url> (<environment>, <role>, <date>)" --content-file <file>`).
 3. Add every link, menu item, tab, dialog and form you find: `assay frontier add <exploration_id>
@@ -180,6 +229,8 @@ look; it does not limit where you are allowed to go, and each page is judged by 
 
 ## Finish
 
-`assay explore finish <exploration_id> --counts '{"explored": N, "observations": N, "proposed": N, "questions": N}'`
-and return per-area counts, the areas you proposed, the area suggestions you made, the questions you
-opened, and any expired roles.
+`assay explore finish <exploration_id> --counts '{"explored": N, "observations": N, "proposed": N, "questions": N, "anomalies": N}'`
+(add `--unchecked console`, `--unchecked network`, `--unchecked timing` for each check the driver could not make;
+pass `--unchecked` at least once when any applies) and return per-area counts, the areas you proposed, the area
+suggestions you made, the questions you opened, the anomalies you recorded (key, category, title, seen count), the
+checks the driver could not make, and any expired roles.

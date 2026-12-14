@@ -69,7 +69,7 @@ def test_driver_references_cover_same_operations():
         text = (refs / name).read_text(encoding="utf-8")
         headings[name] = [h for h in re.findall(r"^## (.+)$", text, re.M)]
     expected = ["Contract", "Open", "Resize", "Snapshot", "Act", "Screenshot to evidence", "Fewer calls per step",
-                "Video and failure evidence",
+                "Video and failure evidence", "Console, network and timing after a step (explorer)",
                 "Saved sessions", "Close"]
     assert headings["driver-mcp.md"] == expected
     assert headings["driver-cli.md"] == expected
@@ -629,3 +629,96 @@ def test_review_of_drafts_covers_new_tests_sessions_and_no_findings():
     tpl = (PLUGIN / "assay/templates/dispatch/test-reviewer.md").read_text(encoding="utf-8")
     assert "if there are findings, ask which fixes to apply" in tpl
     assert "draft nothing and say so" in _orchestrator_row(text, "explore")
+
+
+def _section(text, title):
+    """A skill's section: from its heading line to the next heading of the same or a higher level."""
+    lines = text.splitlines()
+    (start,) = [i for i, line in enumerate(lines) if line.lstrip("#").strip() == title and line.startswith("#")]
+    level = len(lines[start]) - len(lines[start].lstrip("#"))
+    end = next((i for i in range(start + 1, len(lines))
+                if lines[i].startswith("#") and len(lines[i]) - len(lines[i].lstrip("#")) <= level), len(lines))
+    return "\n".join(lines[start:end])
+
+
+def test_explorer_notices_what_is_odd():
+    text = _skill("explorer")
+    block = _section(text, "Notice what is odd")
+    flat = " ".join(block.split())
+    for word in ("`error`", "`slow`", "`security`", "`other`", "assay anomaly record", "--agent-run", '"repeated"',
+                 "seen once, not repeated", "assay explore status", "--unchecked"):
+        assert word in flat, word
+    assert "Never send a payload, change a parameter or a request, or open a URL the app did not offer." in flat
+    assert "never copy its value" in flat and "spends no budget" in flat
+    assert "validation message" in flat  # a failure the app handles as designed is behaviour, not an anomaly
+    assert "never file a bug" in flat
+    assert text.count("Notice what is odd") >= 3  # the section itself, story mode and the survey loop
+    assert "anomalies" in _section(text, "Return") and "anomalies" in _section(text, "Finish")
+    assert "--unchecked" in _section(text, "Finish")
+    tpl = (PLUGIN / "assay/templates/dispatch/explorer.md").read_text(encoding="utf-8")
+    assert "anomal" in tpl
+
+
+@pytest.mark.parametrize("ref", ["driver-mcp.md", "driver-cli.md", "driver-peekaboo.md", "driver-flaui.md"])
+def test_driver_references_say_how_the_explorer_reads_console_network_and_timing(ref):
+    text = (PLUGIN / "skills/test-executor/references" / ref).read_text(encoding="utf-8")
+    block = " ".join(_section(text, "Console, network and timing after a step (explorer)").split())
+    if ref in ("driver-peekaboo.md", "driver-flaui.md"):
+        assert "--unchecked console --unchecked network --unchecked timing" in block
+        assert "nothing is recorded as `slow` here" in block
+    else:
+        assert "console" in block and "4xx" in block and "performance" in block
+        assert "The time between your own tool calls is never a measurement" in block
+        assert "initiatorType" in block and "grep -E" not in block  # timed in the page; no shell search of Assay's folder
+        assert "never read" in block.lower()  # request and response bodies hold secrets
+
+
+def test_orchestrator_shows_anomalies_after_exploring():
+    text = _skill("orchestrator")
+    block = " ".join(_orchestrator_block(text, "Anomalies").split())
+    for phrase in ("assay anomaly list", "assay anomaly dismiss", "--note", "leave it open", "grouped by category",
+                   "dismissed before", "checks the driver could not make", "say so in one line"):
+        assert phrase in block, phrase
+    for route in ("survey", "explore"):
+        row = _orchestrator_row(text, route)
+        assert "Anomalies (below)" in row, route
+        assert row.index("Anomalies (below)") < row.index("unless the user said to explore only")
+    assert "From an anomaly" in _orchestrator_row(text, "bug_triage")
+    flat = " ".join(text.split())
+    assert "Anomalies are decided by the user: never dismiss one or file a bug for one on your own." in flat
+
+
+def test_bug_triage_takes_an_anomaly():
+    text = " ".join(_skill("bug-triage").split())
+    for phrase in ("`anomaly`", "assay anomaly show", "assay anomaly bug", "attachments", "no run to validate"):
+        assert phrase in text, phrase
+
+
+def test_tech_analyst_reports_security_and_performance():
+    text = _skill("tech-analyst")
+    flat = " ".join(text.split())
+    assert text.index("## Regression risk") < text.index("## Security risks") < text.index("## Performance risks")
+    for phrase in ("`S<n>` security risks", "`P<n>` performance risks", "None found in what was read.",
+                   "this is not an audit of the repository", "looked up by id without checking its owner",
+                   "inside a loop", "without an index", "without a limit or paging", "`security`", "`performance`",
+                   "what a tester should try or measure"):
+        assert phrase in flat, phrase
+    assert "A `certain` security finding that no test in the pull request catches" in flat  # weighs on the verdict
+    assert "every performance finding" in flat
+    assert "never says the change is secure or fast" in flat
+    tpl = (PLUGIN / "skills/tech-analyst/templates/pr-check.md").read_text(encoding="utf-8")
+    assert "### Security risks" in tpl and "### Performance risks" in tpl
+    assert "Security risk n" in tpl and "Performance risk n" in tpl
+    agent = (PLUGIN / "agents/tech-analyst.md").read_text(encoding="utf-8")
+    assert "security and performance risks" in agent
+
+
+def test_story_mode_anomalies_are_counted_and_found_by_session():
+    explorer = " ".join(_section(_skill("explorer"), "Notice what is odd").split())
+    assert "--session <story key>" in explorer and "never from the time between your own tool calls" in explorer
+    block = " ".join(_orchestrator_block(_skill("orchestrator"), "Anomalies").split())
+    assert "assay anomaly list --session <story key>" in block
+    triage = " ".join(_skill("bug-triage").split())
+    assert "`evidence_files`" in triage and "as those paths" in triage
+    tpl = (PLUGIN / "assay/templates/dispatch/explorer.md").read_text(encoding="utf-8")
+    assert "anomalies (with the checks it could not make)" in tpl

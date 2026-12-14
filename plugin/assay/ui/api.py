@@ -299,6 +299,9 @@ GET_ROUTES: list[tuple[str, Callable[..., Any]]] = [
     (rf"/api/p/{KEY}/bugs", lambda svc, q, p: {"bugs": [b.to_dict() for b in svc.list_bugs(
         p, _one(q, "status") or None, _one(q, "test") or None, _one(q, "run") or None)]}),
     (rf"/api/bugs/{KEY}", queries.following_alias("bug", queries.bug_detail)),
+    (rf"/api/p/{KEY}/anomalies", lambda svc, q, p: queries.anomalies(
+        svc, p, _one(q, "status") or "open", _one(q, "area") or None, _one(q, "exploration") or None)),
+    (rf"/api/anomalies/{KEY}", queries.following_alias("anomaly", queries.anomaly_detail)),
     (rf"/api/p/{KEY}/sessions", lambda svc, q, p: _sessions(svc, p, q)),
     (rf"/api/sessions/{KEY}", lambda svc, q, k: queries.session_page(svc, k)),
     (rf"/api/artifacts/{KEY}", lambda svc, q, k: queries.artifact_page(svc, k, _opt_int(q, "v"))),

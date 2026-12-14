@@ -51,11 +51,11 @@ def test_tracker_repo_option_applies(svc):
     assert svc.get_project("ACME").settings["tracker"]["default_repo"] == "acme/notes"
 
 
-def test_version_is_bumped_to_0_13_0():
+def test_version_is_bumped_to_0_14_0():
     import assay
 
-    assert assay.__version__ == "0.13.0"
-    assert 'version = "0.13.0"' in (PLUGIN / "pyproject.toml").read_text()
+    assert assay.__version__ == "0.14.0"
+    assert 'version = "0.14.0"' in (PLUGIN / "pyproject.toml").read_text()
 
 
 # --- the action input --------------------------------------------------------------------------------------------------

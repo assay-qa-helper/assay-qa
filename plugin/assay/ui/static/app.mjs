@@ -1,6 +1,6 @@
 // The page's entry: a hash router over the shell. Routes: #/ home, #/p/KEY/tests[/T], #/p/KEY/areas[/A],
 // #/p/KEY/knowledge[/ITEM | /in/AREA | /from-sessions], #/p/KEY/marks/MARK, #/p/KEY/sets[/S], #/p/KEY/plans[/P], #/p/KEY/executions[/E | /trial/R] and
-// #/p/KEY/bugs[/B], #/p/KEY/sessions[/W], #/p/KEY/artifacts/D, #/p/KEY/sources/ID, #/p/KEY/approvals and #/runs/ID[/step/N] (the run page, which opens in a tab of its own).
+// #/p/KEY/bugs[/B], #/p/KEY/anomalies/N, #/p/KEY/sessions[/W], #/p/KEY/artifacts/D, #/p/KEY/sources/ID, #/p/KEY/approvals and #/runs/ID[/step/N] (the run page, which opens in a tab of its own).
 import { render, useEffect, useState } from "./vendor/htm-preact-standalone.mjs";
 import { html, Shell } from "./components.mjs";
 import { HomePage, TestsPage, TestDetailPage } from "./pages-tests.mjs";
@@ -11,6 +11,7 @@ import { ExecutionsPage, ExecutionDetailPage, TrialRoundPage } from "./pages-exe
 import { ApprovalsPage } from "./pages-approvals.mjs";
 import { KnowledgePage, MarkPage } from "./pages-knowledge.mjs";
 import { BugsPage } from "./pages-bugs.mjs";
+import { AnomalyPage } from "./pages-anomalies.mjs";
 import { RunPage } from "./pages-run.mjs";
 import { SessionsPage, SessionPage } from "./pages-sessions.mjs";
 import { ArtifactPage, SourcePage } from "./pages-artifacts.mjs";
@@ -58,6 +59,8 @@ const ROUTES = [
   [new RegExp(`^/p/${KEY}/bugs$`), (p) => html`<${Shell} project=${p} tab="bugs"><${BugsPage} key=${p} project=${p} /><//>`],
   [new RegExp(`^/p/${KEY}/bugs/${KEY}$`),
    (p, b) => html`<${Shell} project=${p} tab="bugs"><${BugsPage} key=${b} project=${p} bugKey=${b} /><//>`],
+  [new RegExp(`^/p/${KEY}/anomalies/${KEY}$`),
+   (p, n) => html`<${Shell} project=${p} tab="areas"><${AnomalyPage} key=${n} project=${p} anomalyKey=${n} /><//>`],
   [new RegExp(`^/p/${KEY}/sessions$`),
    (p) => html`<${Shell} project=${p} tab="sessions"><${SessionsPage} key=${p} project=${p} /><//>`],
   [new RegExp(`^/p/${KEY}/sessions/${KEY}$`),

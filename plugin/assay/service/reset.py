@@ -53,6 +53,9 @@ class ResetMixin(ServiceBase):
             conn.execute("delete from bug_tests where test_id in (select id from r_tests)")
             conn.execute("delete from trial_round_tests where test_id in (select id from r_tests)")
             conn.execute("delete from test_reviews where test_id in (select id from r_tests)")
+            # an anomaly kept may point at a forgotten run's evidence: it loses that link
+            conn.execute("""delete from anomaly_evidence where evidence_id in
+                            (select id from evidence where run_id in (select id from r_runs))""")
             run("evidence", "delete from evidence where run_id in (select id from r_runs)")
             conn.execute("delete from run_steps where run_id in (select id from r_runs)")
             # a flag state keeps its history; one observed in a run that goes away becomes a declared one
@@ -95,6 +98,14 @@ class ResetMixin(ServiceBase):
             run("frontier_entries", """with gone as (delete from frontier_sources where entry_id in
                                          (select id from frontier_entries where project_id = %(p)s) returning 1)
                                        delete from frontier_entries where project_id = %(p)s""")
+            # Anomalies found while exploring, or filed in an area, go with them (a bug drafted from one stays); one
+            # recorded outside any exploration and area stays, without the observation that goes.
+            conn.execute("""create temp table r_anomalies on commit drop as
+                select id from anomalies where project_id = %(p)s
+                  and (exploration_id is not null or area_id is not null)""", p)
+            conn.execute("delete from anomaly_evidence where anomaly_id in (select id from r_anomalies)")
+            run("anomalies", "delete from anomalies where id in (select id from r_anomalies)")
+            conn.execute("update anomalies set source_id = null where source_id in (select id from r_sources)")
             run("sources", "delete from sources where id in (select id from r_sources)")
             run("gate_approvals", """delete from gate_approvals where exploration_id in
                                      (select id from explorations where project_id = %(p)s)""")

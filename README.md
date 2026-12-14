@@ -29,7 +29,7 @@ What makes it different from asking a chatbot to "write some tests":
 |---|---|
 | "analyse ACME-12" | Reads the story from your tracker, checks it against what it knows, lists ambiguities and risks, opens questions |
 | "load docs from ./specs", "interview me about sharing" | Turns documents, Confluence pages and expert answers into sourced product rules you confirm |
-| "explore the app", "learn how sharing works" | Walks the application safely, maps pages, roles and workflows into areas, then drafts and reviews tests for what it found |
+| "explore the app", "learn how sharing works" | Walks the application safely, maps pages, roles and workflows into areas, notes what looks odd on the way (errors, slow pages, signs of a security problem) as anomalies you dismiss or turn into bugs, then drafts and reviews tests for what it found |
 | "create tests for ACME-12" | Designs test cases from the analysis and the knowledge, scoped against the tests you already have; a reviewer checks them before you approve |
 | "run tests ACME-T1 on staging" | Runs approved tests step by step and records the evidence |
 | "triage the failures", "report a bug: …" | Validates the failure, searches the tracker for duplicates, drafts the bug with evidence and files it on your yes |

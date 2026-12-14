@@ -16,6 +16,19 @@ SAFE_ENV_NAME = re.compile(r"^(local|localhost|dev|develop|development|test|test
                            re.IGNORECASE)
 SAFETY_DEFAULTS = {"sso_origins": [], "exclude_paths": [], "action_policy": "look", "budget_minutes": 20,
                    "budget_entries": 40, "stale_days": 30}
+# How long is "slow" for an explorer (project settings exploration.slow_page_ms / slow_action_ms), and the checks a
+# driver may be unable to make (recorded when an exploration finishes, so silence is not read as "clean").
+SLOW_DEFAULTS = {"slow_page_ms": 3000, "slow_action_ms": 2000}
+UNCHECKED = ("console", "network", "timing")
+
+
+def check_slow_setting(path: str, value) -> None:
+    """Refuse a slow threshold that is not a whole number of milliseconds from 100."""
+    name = path.rsplit(".", 1)[-1]
+    values = value if path == "exploration" and isinstance(value, dict) else {name: value}
+    for key, v in values.items():
+        if key in SLOW_DEFAULTS and (isinstance(v, bool) or not isinstance(v, int) or v < 100):
+            raise Invalid(f"exploration.{key} must be a whole number of milliseconds, 100 or more")
 
 EXP_SELECT = """select e.*, p.key as project_key, su.name as started_by_name, au.name as approved_by_name,
                   ss.key as session_key,
@@ -199,7 +212,25 @@ class ExplorationMixin(ServiceBase):
         with self.db.connect() as conn:
             return _exploration(self._exp_row(conn, exploration_id))
 
-    def finish_exploration(self, exploration_id, counts: dict) -> Exploration:
+    def slow_thresholds(self, project: str) -> dict:
+        """{"page_ms", "action_ms"}: how long a page or an action's result may take before the explorer notes it."""
+        with self.db.connect() as conn:
+            settings = (self._project_row(conn, project)["settings"] or {}).get("exploration") or {}
+        out = {}
+        for key, default in SLOW_DEFAULTS.items():
+            value = settings.get(key, default)
+            check_slow_setting(f"exploration.{key}", value)
+            out[key.removeprefix("slow_")] = value
+        return out
+
+    def finish_exploration(self, exploration_id, counts: dict, unchecked=None) -> Exploration:
+        """`unchecked`: the checks the driver could not make (console, network, timing); None leaves it unsaid."""
+        counts = dict(counts or {})
+        if unchecked is not None:
+            unknown = [u for u in unchecked if u not in UNCHECKED]
+            if unknown:
+                raise Invalid(f"unchecked is any of console, network, timing; not {unknown}")
+            counts["unchecked"] = sorted(set(unchecked))
         with self.db.connect() as conn:
             row = self._exp_row(conn, exploration_id, lock=True)
             if row["status"] == "finished":

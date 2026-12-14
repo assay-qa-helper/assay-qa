@@ -445,6 +445,34 @@ class RunsMixin(ServiceBase):
                            agent_run_id=None) -> Evidence:
         """Evidence that belongs to no run (an explorer screenshot); link it with `question open --evidence` or refs."""
         file, kind, media, size = self._evidence_meta(file, kind)
+        masked = None
+        if kind in ("a11y", "network", "console") or media.startswith("text/") or media == "application/json":
+            # Text an explorer saved (console lines, a request list) may show the app's own tokens, which the known
+            # secrets do not cover: mask the secret shapes before the bytes are stored.
+            import tempfile
+
+            from assay.service.anomalies import redact_anomaly_text
+
+            text = redact_anomaly_text(file.read_bytes().decode("utf-8", errors="replace"))
+            with tempfile.NamedTemporaryFile("w", suffix=file.suffix, delete=False, encoding="utf-8") as tmp:
+                tmp.write(text)
+            masked = Path(tmp.name)
+            file, kind, media, size = self._evidence_meta(masked, kind)
+        try:
+            return self._add_loose_evidence(project, file, label, kind, media, size, agent_run_id)
+        finally:
+            if masked:
+                masked.unlink(missing_ok=True)
+
+    def evidence_label(self, evidence_id) -> str:
+        with self.db.connect() as conn:
+            row = conn.execute("select label from evidence where id = %s",
+                               (self._uuid(evidence_id, "evidence id"),)).fetchone()
+        if not row:
+            raise NotFound(f"evidence {evidence_id} does not exist")
+        return row["label"]
+
+    def _add_loose_evidence(self, project, file, label, kind, media, size, agent_run_id) -> Evidence:
         with self.db.connect() as conn:
             pid = self._project_row(conn, project)["id"]
             arid, _ = self._provenance(conn, pid, agent_run_id)

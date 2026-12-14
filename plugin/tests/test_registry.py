@@ -141,6 +141,11 @@ def _populate(conn, pid, u, shared_sha, shared_bytes):
     add("test_reviews", project_id=pid, test_id=test["id"], state="reviewed", agent_run_id=agent["id"],
         session_id=session["id"], created_by=u)
     add("test_reviews", project_id=pid, test_id=test["id"], state="skipped", created_by=u)
+    an = add("anomalies", project_id=pid, key=f"N-{str(pid)[:8]}", seq=1, category="error", title="t", signature="s",
+             created_by=u, area_id=area["id"], exploration_id=expl["id"], session_id=session["id"],
+             source_id=src["id"], agent_run_id=agent["id"], bug_id=bug["id"])
+    loose = add("evidence", project_id=pid, sha256=shared_sha, size_bytes=len(shared_bytes))
+    add("anomaly_evidence", anomaly_id=an["id"], evidence_id=loose["id"])
     add("credentials", project_id=pid, alias="login-" + str(pid)[:8], type="login", fields=["username"], created_by=u)
     imp = add("imports", project_id=pid, applied_by=u)
     add("key_aliases", project_id=pid, kind="test", old_key="OLD-1", new_key="NEW-1", import_id=imp["id"])

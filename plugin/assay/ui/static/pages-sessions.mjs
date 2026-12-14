@@ -1,6 +1,7 @@
 // Sessions: the project's sessions with what is waiting on someone, and one session: its timeline, open questions
 // (answered here), knowledge proposals (confirm, reject, edit), gates (approve), artifacts, close and cancel.
 // Every decision goes through the same service calls as the CLI, as the logged-in user, "via: ui".
+import { AnomalyList } from "./pages-anomalies.mjs";
 import { useEffect, useState } from "./vendor/htm-preact-standalone.mjs";
 import { post, query } from "./api.mjs";
 import {
@@ -319,7 +320,9 @@ export function SessionPage({ project, sessionKey }) {
     </div>
     ${made ? html`${(d.explorations || []).map((x) => html`<${ExplorationHeader} key=${x.id} x=${x} />`)}
       <${TestsCreated} project=${project} sessionKey=${s.key} tests=${d.tests_created} />
-      <${ExplorationKnowledge} project=${project} items=${d.knowledge} />` : null}
+      <${ExplorationKnowledge} project=${project} items=${d.knowledge} />
+      ${(d.anomalies || []).length ? html`<section><h2>Anomalies</h2>
+        <${AnomalyList} project=${project} anomalies=${d.anomalies} /></section>` : null}` : null}
     ${d.code_reports ? html`<${CodeReports} project=${project} reports=${d.code_reports} />` : null}
     <${Timeline} project=${project} items=${d.timeline} />
     <${Questions} project=${project} questions=${d.questions} busy=${busy} guard=${guard} />
