@@ -75,9 +75,37 @@ def saved_options() -> dict:
     return {k: str(v) for k, v in data.items() if isinstance(k, str) and v is not None and str(v).strip()}
 
 
+def option_defaults() -> dict:
+    """{option: its default in the install form}, for the options that have one."""
+    try:
+        fields = json.loads((PLUGIN_ROOT / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))["userConfig"]
+    except (OSError, ValueError, KeyError):
+        return {}
+    return {k: str(v["default"]) for k, v in fields.items() if isinstance(v, dict) and v.get("default") is not None}
+
+
+def merged_options(opts: dict, saved: dict) -> dict:
+    """The install answers to use when Claude Code's form gave `opts` and Assay has `saved` ones from before.
+
+    Claude Code's form can come up empty although Assay still has the answers (a reinstall, another marketplace
+    name). Someone who then fills in one field means to change that field. So a form that leaves out answers Assay
+    has is laid over them: the fields it gives win, the others keep their saved values, and a field that only
+    repeats the form's default is not an answer (Claude Code fills defaults in by itself). A form that answers
+    every saved field replaces them, as it always did; so does any form when nothing is saved."""
+    if not opts or not saved or all(k in opts for k in saved):
+        return dict(opts)
+    defaults = option_defaults()
+    out = dict(saved)
+    out.update({k: v for k, v in opts.items() if not (k in saved and defaults.get(k) == v)})
+    return out
+
+
 def current_options(env) -> dict:
-    """The install answers: from the hook's environment when there, else the ones the session-start hook kept."""
-    return read_options(env) or saved_options()
+    """The install answers: from the hook's environment when there (laid over the kept ones when the form gave only
+    some), else the ones the session-start hook kept."""
+    saved = saved_options()
+    given = read_options(env)
+    return merged_options(given, saved) if given else saved
 
 
 # --- the tracker's MCP server ------------------------------------------------------------------
@@ -261,10 +289,31 @@ def pending_message(svc) -> str | None:
             "your saved settings; run /assay:setup to keep or replace them.")
 
 
+def read_environments(text: str) -> list[tuple]:
+    """The "Test environments" answer, part by part and in order, without refusing the whole answer over one part:
+    ("env", name, url) for a good `name=url`, ("bare", url) for a URL with no name in front, ("bad", message) for
+    anything else. `apply` decides what a bare URL means; a part that cannot be used is left out and named."""
+    parts = []
+    for part in (p.strip() for p in (text or "").split(",")):
+        if not part:
+            continue
+        if re.match(r"^https?://", part) and not re.match(r"^[A-Za-z0-9_-]{1,40}\s*=", part):
+            parts.append(("bare", part))
+            continue
+        try:
+            (name, url), = parse_environments(part).items()
+            parts.append(("env", name, url))
+        except Invalid as exc:
+            parts.append(("bad", f"{exc.message}; it was left out"))
+    return parts
+
+
 def apply(opts: dict, backend_factory, replace: bool = False) -> dict:
     """Copy install-form settings into Assay. Returns {"applied": [...], "missing": [...]} (never values), plus
     "pending" (field names) when answers differ from settings already stored: those wait for `setup reuse`
-    unless replace is true."""
+    unless replace is true, and "problems" (sentences for the user) for parts of the "Test environments" answer that
+    could not be used: they are left out and the other answers still go in, so one of them does not fail the
+    install step on every session."""
     from assay import config, secrets
 
     tracker = (opts.get("tracker") or "youtrack").lower()
@@ -276,8 +325,24 @@ def apply(opts: dict, backend_factory, replace: bool = False) -> dict:
     if access == "api" and tracker not in API_TRACKERS:
         raise Invalid(f"{tracker.capitalize()} works through its MCP server for now; set tracker access to mcp "
                       "and connect the tracker's MCP server in Claude Code")
-    envs = parse_environments(opts["environments"]) if opts.get("environments") else {}
+    env_parts = read_environments(opts.get("environments") or "")
+    envs = {p[1]: p[2] for p in env_parts if p[0] == "env"}
     applied, missing, pending = [], [], []
+
+    def env_problems(known: dict) -> list[str]:
+        """What to tell the user about the parts left out. A bare URL the project already has as an environment is
+        that environment: nothing to say."""
+        have = {(v.get("url") if isinstance(v, dict) else v or "").rstrip("/") for v in (known or {}).values()}
+        out = []
+        for part in env_parts:
+            if part[0] == "bad":
+                out.append(part[1])
+            elif part[0] == "bare" and part[1].rstrip("/") not in have:
+                out.append(f"environments: '{part[1]}' has no name, so it was left out; write it as "
+                           f"name={part[1]} (for example dev1={part[1]})")
+        return out
+
+    problems: list[str] = []
     cfg = config.load()
 
     def conflict(field, saved, new, project=None, secret=False) -> bool:
@@ -296,6 +361,8 @@ def apply(opts: dict, backend_factory, replace: bool = False) -> dict:
         if not replace:
             _write_pending(pending)
         out = {"applied": applied, "missing": missing}
+        if problems:
+            out["problems"] = problems
         if pending:
             out["pending"] = [p["field"] for p in pending]
         return out
@@ -352,6 +419,7 @@ def apply(opts: dict, backend_factory, replace: bool = False) -> dict:
             settings["environments"] = envs
         svc.create_project(key, opts.get("project_name") or key, settings)
         applied.append("project")
+        problems.extend(env_problems({}))
     else:
         settings = dict(project.settings or {})
         saved_tracker = settings.get("tracker") or {}
@@ -377,6 +445,7 @@ def apply(opts: dict, backend_factory, replace: bool = False) -> dict:
                     continue
                 saved_envs[name] = {**old, "url": url} if isinstance(old, dict) else url
             settings["environments"] = saved_envs
+        problems.extend(env_problems(settings.get("environments")))
         svc.update_project_settings(key, project.settings_version, settings)
         applied.append("project")
     stored_settings = svc.get_project(key).settings or {}

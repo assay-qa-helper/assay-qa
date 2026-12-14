@@ -392,3 +392,78 @@ def test_fresh_install_unchanged(qa_home, svc, monkeypatch):
     assert config.secret("youtrack") == "old-token" and config.load()["browser_driver"] == "cli"
     assert not (qa_home / "state" / "pending-changes.json").exists()
     assert svc.get_project("ACME").settings["environments"] == {"staging": "https://s.example.test"}
+
+
+# --- a form saved with only some answers (Claude Code lost the rest; Assay kept its own copy) -----------------------
+
+SAVED = {"tracker": "jira", "tracker_access": "mcp", "tracker_url": "https://acme.atlassian.net",
+         "project_key": "ACME", "browser_driver": "cli", "environments": "https://dev1.acme.test"}
+
+
+def test_a_partly_filled_form_is_laid_over_the_saved_answers():
+    """Claude Code's form can come up empty while Assay still has the answers. Filling in one field then changes
+    that field only: the others keep their saved values, and a field Claude Code filled with its default is not an
+    answer."""
+    form = {"tracker": "youtrack", "tracker_access": "api", "browser_driver": "mcp",  # the form's defaults, untouched
+            "environments": "dev1=https://dev1.acme.test"}
+    assert plugin_config.merged_options(form, SAVED) == {**SAVED, "environments": "dev1=https://dev1.acme.test"}
+
+
+def test_a_full_form_replaces_the_saved_answers_as_before():
+    full = {**SAVED, "tracker": "youtrack", "tracker_access": "api", "browser_driver": "mcp",
+            "tracker_url": "https://yt.acme.test"}  # every saved field answered: back to the defaults on purpose
+    assert plugin_config.merged_options(full, SAVED) == full
+    assert plugin_config.merged_options(full, {}) == full  # nothing saved yet: the form is all there is
+    assert plugin_config.merged_options({}, SAVED) == {}  # no form answers at all: callers fall back themselves
+
+
+def test_session_start_keeps_saved_answers_when_the_form_gave_only_one(qa_home, monkeypatch):
+    from assay import hooks
+    plugin_config.save_options(SAVED)
+    seen = {}
+    monkeypatch.setattr(plugin_config, "bootstrap_needed", lambda: False)
+    monkeypatch.setattr(plugin_config, "options_changed", lambda o: seen.setdefault("opts", o) and False)
+    monkeypatch.setattr(hooks, "import_legacy_marker", lambda f: None)
+    hooks.session_start({"CLAUDE_PLUGIN_OPTION_TRACKER": "youtrack", "CLAUDE_PLUGIN_OPTION_BROWSER_DRIVER": "mcp",
+                         "CLAUDE_PLUGIN_OPTION_ENVIRONMENTS": "dev1=https://dev1.acme.test"})
+    assert plugin_config.saved_options() == {**SAVED, "environments": "dev1=https://dev1.acme.test"}
+    assert seen["opts"]["tracker"] == "jira"
+
+
+# --- a "Test environments" answer Assay cannot read must not fail the install step on every session -----------------
+
+BASE = {"tracker": "youtrack", "tracker_access": "mcp", "project_key": "ACME"}
+
+
+def test_an_environment_given_as_a_bare_url_the_project_already_has_is_fine(qa_home, svc):
+    svc.create_project("ACME", "Acme", {"environments": {"dev1": "https://dev1.acme.test/sales", "dev7": {
+        "url": "https://dev7.acme.test/sales/", "exploration": "allowed"}}})
+    out = plugin_config.apply({**BASE, "environments": "https://dev1.acme.test/sales/, https://dev7.acme.test/sales"},
+                              lambda: svc)
+    assert "problems" not in out and "pending" not in out
+    assert svc.get_project("ACME").settings["environments"]["dev1"] == "https://dev1.acme.test/sales"
+
+
+def test_an_unreadable_environment_is_left_out_named_and_the_rest_is_applied(qa_home, svc):
+    svc.create_project("ACME", "Acme", {"environments": {"dev1": "https://dev1.acme.test"}})
+    out = plugin_config.apply({**BASE, "tracker_url": "https://yt.acme.test",
+                               "environments": "https://new.acme.test, qa1=https://qa1.acme.test, bad name=https://x.test, local=nohttp"},
+                              lambda: svc)
+    settings = svc.get_project("ACME").settings
+    assert settings["environments"] == {"dev1": "https://dev1.acme.test", "qa1": "https://qa1.acme.test"}
+    assert settings["tracker"]["base_url"] == "https://yt.acme.test"  # the other answers went in
+    assert len(out["problems"]) == 3
+    assert "name=https://new.acme.test" in out["problems"][0] and "assay env" not in out["problems"][0]
+    assert "bad name" in out["problems"][1] and "local" in out["problems"][2]
+
+
+def test_session_start_reports_an_unreadable_environment_once(qa_home, svc, monkeypatch):
+    from assay import hooks
+    svc.create_project("ACME", "Acme", {"environments": {"dev1": "https://dev1.acme.test"}})
+    monkeypatch.setattr(plugin_config, "bootstrap_needed", lambda: False)
+    monkeypatch.setattr(hooks, "_default_backend", lambda: svc)
+    env = {"CLAUDE_PLUGIN_OPTION_TRACKER": "youtrack", "CLAUDE_PLUGIN_OPTION_TRACKER_ACCESS": "mcp",
+           "CLAUDE_PLUGIN_OPTION_PROJECT_KEY": "ACME", "CLAUDE_PLUGIN_OPTION_ENVIRONMENTS": "https://new.acme.test"}
+    first = hooks.session_start(env)
+    assert "name=https://new.acme.test" in first and "could not apply" not in first
+    assert "new.acme.test" not in hooks.session_start(env)  # said once; not again on every session

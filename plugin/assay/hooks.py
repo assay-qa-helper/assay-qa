@@ -915,6 +915,11 @@ def session_start(env=None) -> str:
     env = os.environ if env is None else env
     in_ci = os.environ.get("ASSAY_CI") == "1"  # `assay ci prepare` already saved and applied the options
     opts = {} if in_ci else plugin_config.read_options(env)
+    if opts:  # a form that gave only some answers changes those; the rest keep what Assay has
+        try:
+            opts = plugin_config.merged_options(opts, plugin_config.saved_options())
+        except Exception:  # never block the session over it
+            pass
     if opts:  # kept for a later `assay setup finish` outside hooks, where Claude Code does not pass them
         try:
             plugin_config.save_options(opts)
@@ -946,6 +951,7 @@ def session_start(env=None) -> str:
         try:
             out = plugin_config.apply(opts, _default_backend)
             plugin_config.remember_options(opts)
+            notes.extend(out.get("problems") or [])
             if out["missing"]:
                 notes.append("install settings still missing: " + ", ".join(out["missing"])
                              + " (run /assay:setup or /plugin configure assay@assay)")

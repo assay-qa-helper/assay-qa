@@ -28,7 +28,9 @@ database (`pgserver`) under `~/.assay/`. Run `/assay:setup` to finish anything s
 driver install. Your install answers are kept, so it never asks for them again, even after a failed first install.
 
 If Claude Code already reaches your tracker through its MCP server (YouTrack's, the Atlassian plugin for Jira, Microsoft's Azure DevOps server, or GitLab's own),
-Assay uses that and needs no token. Change your answers with `/plugin configure assay@assay`.
+Assay uses that and needs no token. Change your answers with `/plugin configure assay@assay`. That form is Claude Code's: after a reinstall it can come up
+empty although Assay still has your answers. Fill in only what you want to change; the fields you leave blank keep
+their values.
 
 ## Tokens and passwords
 
