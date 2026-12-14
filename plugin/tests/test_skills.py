@@ -668,3 +668,24 @@ def test_driver_references_say_how_the_explorer_reads_console_network_and_timing
     else:
         assert "console" in block and "4xx" in block and "performance" in block
         assert "never read" in block.lower()  # request and response bodies hold secrets
+
+
+def test_orchestrator_shows_anomalies_after_exploring():
+    text = _skill("orchestrator")
+    block = " ".join(_orchestrator_block(text, "Anomalies").split())
+    for phrase in ("assay anomaly list", "assay anomaly dismiss", "--note", "leave it open", "grouped by category",
+                   "dismissed before", "checks the driver could not make", "say so in one line"):
+        assert phrase in block, phrase
+    for route in ("survey", "explore"):
+        row = _orchestrator_row(text, route)
+        assert "Anomalies (below)" in row, route
+        assert row.index("Anomalies (below)") < row.index("unless the user said to explore only")
+    assert "From an anomaly" in _orchestrator_row(text, "bug_triage")
+    flat = " ".join(text.split())
+    assert "Anomalies are decided by the user: never dismiss one or file a bug for one on your own." in flat
+
+
+def test_bug_triage_takes_an_anomaly():
+    text = " ".join(_skill("bug-triage").split())
+    for phrase in ("`anomaly`", "assay anomaly show", "assay anomaly bug", "attachments", "no run to validate"):
+        assert phrase in text, phrase
