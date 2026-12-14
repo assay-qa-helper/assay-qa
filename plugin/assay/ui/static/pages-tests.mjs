@@ -290,7 +290,7 @@ function TmLinkLine({ link: l }) {
   const facts = [l.tool_status ? `status ${l.tool_status}` : null, l.tool_folder ? `folder ${l.tool_folder}` : null,
                  l.published_version ? `published v${l.published_version}` : null,
                  l.synced_at ? `last synced ${when(l.synced_at)}` : "not synced yet"].filter(Boolean);
-  return html`<div class="muted line">${l.origin === "imported" ? "Imported from" : "Published to"} <${TmLink} link=${l} />
+  return html`<div class="muted line">${l.origin === "imported" ? "Imported from the tool:" : "Published to the tool:"} <${TmLink} link=${l} />
     · ${facts.join(" · ")}</div>`;
 }
 

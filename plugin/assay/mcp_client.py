@@ -9,7 +9,6 @@ from __future__ import annotations
 import json
 import os
 import queue
-import signal
 import subprocess
 import threading
 import time
@@ -17,7 +16,7 @@ import urllib.error
 import urllib.request
 from dataclasses import dataclass
 
-from assay import secrets
+from assay import procs, secrets
 from assay.errors import Invalid, Unavailable
 
 PROTOCOL_VERSION = "2025-06-18"
@@ -125,7 +124,7 @@ class _Stdio:
             self.proc = subprocess.Popen(
                 self.command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=self.cwd,
                 env={**(os.environ if self.inherit else {}), **(self.env or {})},
-                start_new_session=os.name != "nt")
+                **procs.detached())  # its own group: the server and what it starts (npx, uvx) are stopped together
         except OSError as e:
             raise _unreachable(f"the MCP server could not be started ({self.command[0]}): {e}") from None
         threading.Thread(target=self._read_stdout, daemon=True).start()
@@ -191,15 +190,10 @@ class _Stdio:
             p.stdin.close()
         except OSError:
             pass
-        for sig in (None, signal.SIGTERM, getattr(signal, "SIGKILL", signal.SIGTERM)):
-            if sig is not None:
-                try:
-                    if os.name != "nt":
-                        os.killpg(p.pid, sig)  # the server and anything it started (npx, uvx wrappers)
-                    else:
-                        p.terminate() if sig == signal.SIGTERM else p.kill()
-                except (OSError, ProcessLookupError):
-                    pass
+        # closing its input asks it to end; then its whole group or tree is stopped, gently and then for good
+        for stop in (None, lambda: procs.stop(p.pid), lambda: procs.stop(p.pid, force=True)):
+            if stop is not None:
+                stop()
             try:
                 p.wait(timeout=2)
                 break
