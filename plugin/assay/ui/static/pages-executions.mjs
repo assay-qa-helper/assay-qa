@@ -119,7 +119,8 @@ function TrialRow({ project, r, showTest, select }) {
         ${showTest ? html`<td><a href=${`#/p/${enc(project)}/tests/${enc(r.test_key)}`}>${r.test_key}</a>${r.review
           && !r.voided ? html`<div class="muted small">${REVIEW_WORDS[r.review]}</div>` : null}</td>
           <td>${r.title}</td>` : null}
-        <td>v${r.test_version}</td><td>${r.voided ? html`<span class="pill grey">void</span> ` : null}<${DiffersMarker} verdict=${verdict} /><${VerdictText} verdict=${verdict} />${r.tries > 1
+        <td>v${r.test_version}${r.approved_version && !r.voided ? html` <span class="pill ok">${r.approved_version
+          === r.test_version ? "approved" : `approved as v${r.approved_version}`}</span>` : null}</td><td>${r.voided ? html`<span class="pill grey">void</span> ` : null}<${DiffersMarker} verdict=${verdict} /><${VerdictText} verdict=${verdict} />${r.tries > 1
           ? html` <span class="muted small">· tried ${r.tries}×</span>` : null}<${BugChips} project=${project}
           bugs=${r.bugs} />${line ? html`<div class="bad small">${line}</div>` : null}</td>
         <td>${r.environment}</td><td>${r.evidence || "—"}</td>
