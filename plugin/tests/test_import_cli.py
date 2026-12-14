@@ -10,7 +10,10 @@ from assay.bundle.backup import backup
 from tests.test_hooks import SUB, bash, decide
 from tests.test_merge_plan import _mk, _pid, make_bundle, svc_b  # noqa: F401
 
-TODAY = datetime.date.today().isoformat()
+def _today() -> str:
+    """Today as the code under test sees it: read when asserted, never at import (a suite that starts before
+    midnight and reaches these tests after it would compare against yesterday)."""
+    return datetime.date.today().isoformat()
 
 
 def _archive(db, key):
@@ -44,7 +47,7 @@ def test_import_from_previous_archives_source(run_cli, db, db_b, svc_b, tmp_path
     _pid(db, "ACME")
     arch = _archive(db_b, "ACME")
     assert arch["archived_at"] is not None
-    assert arch["archive_note"] == f"imported into {dbswitch.redact(db.uri)} ACME on {TODAY}"
+    assert arch["archive_note"] == f"imported into {dbswitch.redact(db.uri)} ACME on {_today()}"
     assert out["source_archive"] == [] and out["projects"][0]["source_archived"] == arch["archive_note"]
     assert _archive(db, "ACME")["archived_at"] is None
     # a dry run archives nothing
@@ -216,7 +219,7 @@ def test_same_db_merge_archives_old_project(run_cli, db, svc, tmp_path):
     out = run_cli("import", str(file), "--map", "OLD=DST")
     assert out["projects"][0]["status"] == "applied"
     arch = _archive(db, "OLD")
-    assert arch["archived_at"] is not None and arch["archive_note"] == f"merged into DST on {TODAY}"
+    assert arch["archived_at"] is not None and arch["archive_note"] == f"merged into DST on {_today()}"
     assert _archive(db, "DST")["archived_at"] is None
     assert out["projects"][0]["source_archive"] == {"archived": "OLD", "note": arch["archive_note"]}
 
