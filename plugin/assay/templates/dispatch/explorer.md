@@ -18,3 +18,5 @@ Context:
 Follow the assay:explorer skill — story mode, or survey mode when `mode: survey` and an `exploration_id`
 are given (then `{key}` is the project being surveyed, `goal`, when given, is what the user wants learned, and
 `areas`, when given, are the known areas that match it, to claim first; an older prompt may give `focus` instead).
+While you explore, record what is odd (errors, slowness, passive security signs, anything else strange) as
+anomalies, as the skill's "Notice what is odd" says: `assay anomaly record --file <file> --agent-run {agent_run_id}`.

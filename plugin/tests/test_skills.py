@@ -69,7 +69,7 @@ def test_driver_references_cover_same_operations():
         text = (refs / name).read_text(encoding="utf-8")
         headings[name] = [h for h in re.findall(r"^## (.+)$", text, re.M)]
     expected = ["Contract", "Open", "Resize", "Snapshot", "Act", "Screenshot to evidence", "Fewer calls per step",
-                "Video and failure evidence",
+                "Video and failure evidence", "Console, network and timing after a step (explorer)",
                 "Saved sessions", "Close"]
     assert headings["driver-mcp.md"] == expected
     assert headings["driver-cli.md"] == expected
@@ -629,3 +629,42 @@ def test_review_of_drafts_covers_new_tests_sessions_and_no_findings():
     tpl = (PLUGIN / "assay/templates/dispatch/test-reviewer.md").read_text(encoding="utf-8")
     assert "if there are findings, ask which fixes to apply" in tpl
     assert "draft nothing and say so" in _orchestrator_row(text, "explore")
+
+
+def _section(text, title):
+    """A skill's section: from its heading line to the next heading of the same or a higher level."""
+    lines = text.splitlines()
+    (start,) = [i for i, line in enumerate(lines) if line.lstrip("#").strip() == title and line.startswith("#")]
+    level = len(lines[start]) - len(lines[start].lstrip("#"))
+    end = next((i for i in range(start + 1, len(lines))
+                if lines[i].startswith("#") and len(lines[i]) - len(lines[i].lstrip("#")) <= level), len(lines))
+    return "\n".join(lines[start:end])
+
+
+def test_explorer_notices_what_is_odd():
+    text = _skill("explorer")
+    block = _section(text, "Notice what is odd")
+    flat = " ".join(block.split())
+    for word in ("`error`", "`slow`", "`security`", "`other`", "assay anomaly record", "--agent-run", '"repeated"',
+                 "seen once, not repeated", "assay explore status", "--unchecked"):
+        assert word in flat, word
+    assert "Never send a payload, change a parameter or a request, or open a URL the app did not offer." in flat
+    assert "never copy its value" in flat and "spends no budget" in flat
+    assert "validation message" in flat  # a failure the app handles as designed is behaviour, not an anomaly
+    assert "never file a bug" in flat
+    assert text.count("Notice what is odd") >= 3  # the section itself, story mode and the survey loop
+    assert "anomalies" in _section(text, "Return") and "anomalies" in _section(text, "Finish")
+    assert "--unchecked" in _section(text, "Finish")
+    tpl = (PLUGIN / "assay/templates/dispatch/explorer.md").read_text(encoding="utf-8")
+    assert "anomal" in tpl
+
+
+@pytest.mark.parametrize("ref", ["driver-mcp.md", "driver-cli.md", "driver-peekaboo.md", "driver-flaui.md"])
+def test_driver_references_say_how_the_explorer_reads_console_network_and_timing(ref):
+    text = (PLUGIN / "skills/test-executor/references" / ref).read_text(encoding="utf-8")
+    block = " ".join(_section(text, "Console, network and timing after a step (explorer)").split())
+    if ref in ("driver-peekaboo.md", "driver-flaui.md"):
+        assert "--unchecked console --unchecked network" in block
+    else:
+        assert "console" in block and "4xx" in block and "performance" in block
+        assert "never read" in block.lower()  # request and response bodies hold secrets

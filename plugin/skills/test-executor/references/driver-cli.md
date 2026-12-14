@@ -124,6 +124,21 @@ Verified with `@playwright/cli` (`video-start`, `video-chapter`, `video-show-act
 - Attach each file: `assay run evidence <run_id> <file> --label "<what it shows>"`. Keep the video when the
   verdict is not `pass`/`runnable` or `evidence.video` is `always`; otherwise do not attach it.
 
+## Console, network and timing after a step (explorer)
+
+For the explorer's "Notice what is odd". Read-only, after a navigation or an action the exploration takes anyway.
+
+- **Console:** `playwright-cli -s=$S console error`. Uncaught exceptions appear there too.
+- **Network:** `playwright-cli -s=$S requests --filename ~/.assay/tmp/explore-<agent run>/requests.txt`, so the list
+  goes to a file, never into the conversation. Then look only at the lines whose status is 4xx or 5xx or that failed
+  (for example `grep -E " (4|5)[0-9][0-9]( |$)|failed" <file>`). Never read request or response bodies: they hold
+  secrets. A list line that shows a token in a URL is itself a `security` anomaly: describe it, do not copy the token.
+- **Timing:** `playwright-cli -s=$S eval "() => Math.round(performance.getEntriesByType('navigation')[0]?.duration || 0)"`
+  for a page load; for an action, `eval "() => Math.round(performance.now())"` before the action and after the
+  snapshot that shows its result, and take the difference.
+- Evidence for an anomaly: a screenshot (**Screenshot to evidence**), or the matching console or list lines saved to
+  a file, stored with `assay evidence add`.
+
 ## Saved sessions
 
 Verified with `@playwright/cli` (`state-save`, `state-load`, named sessions `-s=<name>`).

@@ -61,6 +61,14 @@ Save one per step: `image` with `app_target` and `path` set to an absolute path 
 (e.g. `step-3-sharing.png`), then `assay run evidence <run_id> <path> --label "step 3: sharing sheet" --step 3
 --kind screenshot`.
 
+## Console, network and timing after a step (explorer)
+
+For the explorer's "Notice what is odd". A native app has no console and no request list to read here: check only
+what is on screen (an error dialog, a blank or frozen window, an endless progress indicator, figures that disagree)
+and how long it took until the next stable screen (the time between the action and the snapshot that shows its
+result). Say what could not be checked: survey mode finishes with `--unchecked console --unchecked network`; story
+mode names both in the Return.
+
 ## Close
 
 `assay browser close --session $S-<app>` when the last test is finished: it quits the app only if Assay launched it.
