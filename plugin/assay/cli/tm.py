@@ -107,3 +107,13 @@ def status(args):
     from assay.tm import operation
 
     return _status(operation.current())
+
+
+@command("tm", "reach", help="Can Assay read the project's test-management tool itself? direct: it starts the MCP "
+                             "server and reads it in code; carried: an agent makes the read calls and hands the "
+                             "answers over. No token is asked for either way",
+         args=[PROJECT_ARG, arg("--tools", action="store_true", help="also list the server's tools and their inputs")])
+def reach_(args):
+    from assay.tm import reach
+
+    return reach.reach(backend().get_project(project_key(args)).settings, with_tools=args.tools)
