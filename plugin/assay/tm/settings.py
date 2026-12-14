@@ -21,7 +21,54 @@ EVIDENCE_DEFAULT = {"passed": "final", "failed": "full", "video": "failed"}  # e
 STATUS_KEYS = ("pass", "fail", "blocked", "data_issue", "not_run")
 # a tool outside the catalog needs these; data_issue falls back to blocked, and without not_run not-run tests are not sent
 OTHER_TOOL_STATUSES = ("pass", "fail", "blocked")
-_KEYS = ("tool", "server", "project", "folder_root", "evidence", "statuses")
+_KEYS = ("tool", "server", "project", "folder_root", "evidence", "statuses", "sync")
+# Sync with the tool is configured per project (test_management.sync) and follows that configuration.
+SYNC_DIRECTIONS = ("from_tool", "to_tool", "both")
+SYNC_TRUTH = ("tool", "assay", "ask")
+SYNC_GROUPS = ("ready", "needs_work", "obsolete", "skip")
+SYNC_DEFAULTS = {"enabled": False, "direction": "from_tool", "source_of_truth": "ask", "interval_hours": 4,
+                 "scopes": [], "statuses": {}, "folders": {}, "no_status": None}
+
+
+def _validate_sync(sync) -> None:
+    if not isinstance(sync, dict):
+        raise Invalid(f"test_management.sync must be a mapping: {list(SYNC_DEFAULTS)}")
+    unknown = sorted(set(sync) - set(SYNC_DEFAULTS))
+    if unknown:
+        raise Invalid(f"unknown test_management.sync setting {unknown}; known: {list(SYNC_DEFAULTS)}")
+    for key, choices in (("direction", SYNC_DIRECTIONS), ("source_of_truth", SYNC_TRUTH)):
+        if key in sync and sync[key] not in choices:
+            raise Invalid(f"test_management.sync.{key} must be one of {list(choices)}, not '{sync[key]}'")
+    if "enabled" in sync and not isinstance(sync["enabled"], bool):
+        raise Invalid("test_management.sync.enabled must be true or false")
+    hours = sync.get("interval_hours", 1)
+    if isinstance(hours, bool) or not isinstance(hours, int) or hours < 1:
+        raise Invalid("test_management.sync.interval_hours must be a whole number of hours, 1 or more")
+    if sync.get("no_status") not in (None, "ready", "needs_work"):
+        raise Invalid("test_management.sync.no_status must be ready or needs_work")
+    scopes = sync.get("scopes", [])
+    if not isinstance(scopes, list) or not all(isinstance(s, str) and s.strip() for s in scopes):
+        raise Invalid("test_management.sync.scopes must be a list of folder paths")
+    statuses = sync.get("statuses", {})
+    if not isinstance(statuses, dict):
+        raise Invalid("test_management.sync.statuses must map each tool status to one of " + str(list(SYNC_GROUPS)))
+    for name, group in statuses.items():
+        if group not in SYNC_GROUPS:
+            raise Invalid(f"test_management.sync.statuses.{name} must be one of {list(SYNC_GROUPS)}, not '{group}'")
+    folders = sync.get("folders", {})
+    if not isinstance(folders, dict):
+        raise Invalid("test_management.sync.folders must map a folder path to an area key, or to null for no area")
+    for path, area in folders.items():
+        if area is not None and (not isinstance(area, str) or not area.strip()):
+            raise Invalid(f"test_management.sync.folders.{path} must be an area key or null")
+
+
+def sync_config(settings: dict | None) -> dict:
+    """The project's sync configuration with its defaults, and `configured`: whether the user has set it up."""
+    raw = ((settings or {}).get("test_management") or {}).get("sync")
+    if raw is not None:
+        _validate_sync(raw)
+    return {**SYNC_DEFAULTS, **(raw or {}), "configured": bool(raw)}
 
 
 def _server_ids(tool: str) -> list[str]:
@@ -75,6 +122,8 @@ def validate(setting, complete: bool = False) -> dict:
                 raise Invalid(f"unknown test_management.statuses.{key}; known: {list(STATUS_KEYS)}")
             if not isinstance(value, str) or not value.strip():
                 raise Invalid(f"test_management.statuses.{key} must be a non-empty status name")
+    if out.get("sync") is not None:
+        _validate_sync(out["sync"])
     if complete:
         missing = [k for k in ("tool", "server", "project") if not out.get(k)]
         if missing:
@@ -92,8 +141,13 @@ def coerce_value(path: str, raw: str):
     are JSON, as everywhere else."""
     from assay.cli._common import coerce
 
-    if path in ("test_management", "test_management.evidence", "test_management.statuses"):
+    if path in ("test_management", "test_management.evidence", "test_management.statuses") or (
+            path == "test_management.sync" or path.rsplit(".", 1)[-1] in ("enabled", "interval_hours", "scopes",
+                                                                           "statuses", "folders")
+            and path.startswith("test_management.sync.")):
         return coerce(raw)
+    if path.startswith("test_management.sync.folders."):
+        return None if raw.strip().lower() in ("null", "none") else raw
     return None if raw.strip().lower() == "null" else raw
 
 

@@ -104,7 +104,7 @@ _add("refs", _direct("refs", ("users",)))  # polymorphic from/to, but the row it
 _add("imports", _direct("imports", ("users",)))  # a bundle applied to a project (0035): re-importing it is a no-op
 _add("pair_marks", _direct("pair_marks", ("users", "sessions", "agent_runs", "imports")))  # a_id/b_id: polymorphic
 # an Assay item -> its test-management tool key (0036); item_id is polymorphic by kind, so its targets are parents
-_add("tm_links", _direct("tm_links", ("tests", "test_sets", "test_plans", "executions")))
+_add("tm_links", _direct("tm_links", ("tests", "test_sets", "test_plans", "executions", "sources")))
 # whether a draft was reviewed (by a test-reviewer run) or its review skipped by the user (0040); rows never change
 _add("test_reviews", _direct("test_reviews", ("tests", "agent_runs", "sessions", "users")))
 # what the explorer found odd (0041): one open row per cause within an exploration
@@ -213,7 +213,7 @@ _MERGE: dict[str, tuple[MergePolicy, tuple[str, ...]]] = {
     # an import of a bundle into a project: the bundle's data is in the project, so its re-import is a no-op there
     "imports": (_A, ("carried",)),  # carried: set when a bundled row comes in with an import (history)
     "pair_marks": (_M, ("import_id",)),
-    "tm_links": (_M, ("updated_at",)),
+    "tm_links": (_M, ("updated_at", "synced_at")),
     "tm_link_versions": (_M, ("published_at",)),  # publishing a version again refreshes published_at
     "test_reviews": (_A, ()),
     "anomalies": (_M, ()),

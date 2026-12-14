@@ -107,3 +107,99 @@ def status(args):
     from assay.tm import operation
 
     return _status(operation.current())
+
+
+@command("tm", "reach", help="Can Assay read the project's test-management tool itself? direct: it starts the MCP "
+                             "server and reads it in code; carried: an agent makes the read calls and hands the "
+                             "answers over. No token is asked for either way",
+         args=[PROJECT_ARG, arg("--tools", action="store_true", help="also list the server's tools and their inputs")])
+def reach_(args):
+    from assay.tm import reach
+
+    return reach.reach(backend().get_project(project_key(args)).settings, with_tools=args.tools)
+
+
+@command("tm", "sync-show", help="The project's sync configuration: direction, source of truth, on or off, status "
+                                 "and folder mappings, and whether it was set up yet",
+         args=[PROJECT_ARG])
+def sync_show(args):
+    from assay.tm import settings as tm_settings
+
+    return {"sync": tm_settings.sync_config(backend().get_project(project_key(args)).settings)}
+
+
+@command("tm", "sync-set", help="Change one sync setting (user decision; main session only), e.g. direction from_tool, "
+                                "source_of_truth ask, enabled true, statuses.Deprecated obsolete, folders./Shop ACME-A1",
+         args=[arg("path"), arg("value"), PROJECT_ARG])
+def sync_set(args):
+    import copy
+
+    from assay.cli._common import set_dotted
+    from assay.tm import settings as tm_settings
+
+    svc, key = backend(), project_key(args)
+    project = svc.get_project(key)
+    path = f"test_management.sync.{args.path}"
+    value = tm_settings.coerce_value(path, args.value)
+    tm_settings.check_setting(path, value, project.settings)
+    settings = set_dotted(copy.deepcopy(project.settings), path, value)
+    updated = svc.update_project_settings(key, project.settings_version, settings)
+    return {"sync": tm_settings.sync_config(updated.settings)}
+
+
+@command("tm", "import", help="Import tests from the test-management tool, in two steps. --plan reads the tool and "
+                              "writes a plan file (nothing is created); --apply FILE creates what an approved plan "
+                              "says (user decision; main session only). Without direct access, --from-answers DIR "
+                              "reads answers an agent saved there, and names the calls still to make",
+         args=[PROJECT_ARG, arg("--plan", action="store_true"), arg("--apply", metavar="FILE"),
+               arg("--out", help="where --plan writes the plan file"),
+               arg("--folder", action="append", default=[], help="a folder to import, with its subfolders (repeatable)"),
+               arg("--all", action="store_true", help="the whole tool project"),
+               arg("--from-answers", metavar="DIR", help="the carried way: saved answers of the server's read tools")])
+def import_(args):
+    import json
+    from pathlib import Path
+
+    from assay.cli._common import read_text
+    from assay.errors import Invalid
+    from assay.tm import importer, reach, readers
+
+    svc = backend()
+    if bool(args.plan) == bool(args.apply):
+        raise Invalid("say --plan (with --out FILE) or --apply FILE, not both")
+    if args.apply:
+        return importer.apply_plan(svc, json.loads(read_text(args.apply)))
+    if not args.out or (bool(args.folder) == bool(args.all)):
+        raise Invalid("--plan needs --out FILE and either --folder PATH (repeatable) or --all")
+    key = project_key(args)
+    settings = svc.get_project(key).settings or {}
+    tm = settings.get("test_management") or {}
+    reader = readers.reader_for(tm.get("server") or "")
+    if reader is None:
+        raise Invalid(f"no reader for {tm.get('server') or 'this project'} yet: its tests cannot be imported until "
+                      "its read tools are confirmed (assay tm reach)")
+    if hasattr(reader, "site_url"):
+        reader.site_url = (settings.get("tracker") or {}).get("base_url")
+    scope = readers.Scope(None if args.all else tuple(args.folder))
+    if args.from_answers:
+        folder = Path(args.from_answers).expanduser()
+        folder.mkdir(parents=True, exist_ok=True)
+        allowed = [*reach.read_tools(tm["server"]), *reach.READER_ONLY_TOOLS.get(tm["server"], {})]
+        try:
+            tests = readers.read_all(reader, readers.AnswerFiles(folder, allowed), str(tm.get("project")), scope)
+        except readers.NeedAnswers as need:
+            return {"way": "carried", "answers_dir": str(folder), "need": need.calls,
+                    "next": "make each call through the server's MCP tools, save its answer unchanged to its file "
+                            "in answers_dir, then run this command again"}
+        way = "carried"
+    else:
+        with reach.open_reader_client(settings) as client:
+            tests = readers.read_all(reader, client, str(tm.get("project")), scope)
+        way = "direct"
+    plan = importer.build_plan(svc, key, scope, tests, way)
+    out = Path(args.out).expanduser()
+    out.write_text(json.dumps(plan, ensure_ascii=False, indent=1), encoding="utf-8")
+    return {"plan_file": str(out), "way": way, "counts": plan["counts"],
+            "unmapped_statuses": plan["unmapped_statuses"], "undecided_folders": plan["undecided_folders"],
+            "possible_matches": sum(1 for i in plan["items"] if i["candidates"])}
+

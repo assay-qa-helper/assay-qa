@@ -182,8 +182,11 @@ profiles:
       - '\bassay["'']?\s+execution\s+(start|rerun|finish)\b'
       - '\bassay["'']?\s+trial\s+(start|finish)\b'
       - '\bassay["'']?\s+anomaly\s+(dismiss|reopen|bug)\b'
+      # a subagent may only build an import plan: a literal --plan, and no quoting or substitution that could hide a flag
+      - '\bassay["'']?\s+tm\s+import\b(?![^|;&\n]*\s--plan(?=\s|$))'
+      - '\bassay["'']?\s+tm\s+import\b[^|;&\n]*(["''`#<>]|\$\(|\s--ap)'
       - '\bassay["'']?\s+run\s+start\b(?![^|;&\n]*\s--(execution|trial)\b)'
-      - '\bassay["'']?\s+(project\s+set|config\s+set|integrations\s+save-custom|tm\s+(link|unlink|done))\b'
+      - '\bassay["'']?\s+(project\s+set|config\s+set|integrations\s+save-custom|tm\s+(link|unlink|done|sync-set))\b'
       - '\bassay["'']?\s+flag\s+set\b(?![^|;&\n]*\s--observed-run[\s=]+[0-9a-fA-F-]{4,})'
       - '\bassay["'']?\s+secret\s+(set|forget|env|capture-totp)\b'
       - '\bassay["'']?\s+(db\s+use|backup|restore)\b'

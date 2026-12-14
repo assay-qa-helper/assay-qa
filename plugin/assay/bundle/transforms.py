@@ -29,6 +29,8 @@ NO_TRANSFORM_NEEDED: dict[int, str] = {
     38: "a column comment only (steps may carry app); older steps are read unchanged",
     39: "new nullable columns runs.apps and run_steps.app (absent: the run used the default app)",
     40: "new empty table (test_reviews) and the archive guard's lookup; no existing row changes",
+    42: "wider origin and source-kind checks and new nullable tm_links columns (origin defaults to published); "
+        "no existing row changes",
     41: "new empty tables (anomalies, anomaly_evidence), a wider key_aliases kind check and the archive guard's "
         "lookup; no existing row changes",
 }

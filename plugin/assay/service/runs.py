@@ -127,7 +127,7 @@ class RunsMixin(ServiceBase):
                 vs = vs_all[x["step"] - 1] if x["step"] <= len(vs_all) else {}
                 rule = ({"basis": "rule", "citation": vs.get("citation"),
                          "knowledge_revision_ids": list(kids.get(r["test_version_id"], []))}
-                        if vs.get("basis", "rule") == "rule" else {"basis": "observed"})
+                        if vs.get("basis", "rule") in ("rule", "imported") else {"basis": "observed"})
                 if rule["basis"] == "rule" and planned.get(r["id"]):
                     rule["planned"] = planned[r["id"]]
                 steps.append(RunStep(x["step"], x["status"], x["action"], x["expected"], x["actual"], x["reason"],

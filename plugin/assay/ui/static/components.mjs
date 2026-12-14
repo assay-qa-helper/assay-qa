@@ -639,3 +639,11 @@ export function Marks({ marks }) {
     ? html`<span class="pill warn">needs change</span> <span class="muted note">“${marks.needs_change.note}”</span>`
     : null}`;
 }
+
+// A test-management link: the tool's key, as an anchor when the tool's address for it is known.
+export function TmLink({ link }) {
+  const text = `${link.tool} ${link.tool_key}`;
+  return link.tool_url
+    ? html`<a href=${link.tool_url} target="_blank" rel="noopener noreferrer" title="Open in the tool">${text} ↗</a>`
+    : html`<span>${text}</span>`;
+}

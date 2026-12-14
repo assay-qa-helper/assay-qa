@@ -722,3 +722,33 @@ def test_story_mode_anomalies_are_counted_and_found_by_session():
     assert "`evidence_files`" in triage and "as those paths" in triage
     tpl = (PLUGIN / "assay/templates/dispatch/explorer.md").read_text(encoding="utf-8")
     assert "anomalies (with the checks it could not make)" in tpl
+
+
+def test_test_sync_skill_flow():
+    text = _skill("test-sync")
+    flat = " ".join(text.split())
+    assert text.startswith("---\nname: test-sync\ndescription: Use ")
+    for phrase in ("assay tm sync-show", "assay tm sync-set", "direction from_tool", "source_of_truth", "enabled true",
+                   "assay tm reach", "assay tm import --plan --out", "--from-answers", "assay tm import --apply",
+                   "**unchanged**", "never retype", "More than 500 tests", "mirror the whole tree as areas",
+                   "no areas, just import", "Only on the user's yes", "`(no status)`", "unmapped_statuses",
+                   "plan_does_not_match_snapshot", "never repair a plan by hand",
+                   "Explore these areas so the drafts can be checked against the app?",
+                   "not active yet in this version", "No API token is needed", "a new, empty folder",
+                   "sync_not_configured", "not checked by a second read in this version",
+                   "run the plan command in the background", "`started` names the server it starts"):
+        assert phrase in flat, phrase
+    assert "inline in the main session" in flat and "never a subagent" in flat
+    for ref in ("testrail.md", "xray-cloud-plugin.md", "allure-testops.md"):
+        reading = _section((PLUGIN / "skills/test-publisher/references" / ref).read_text(encoding="utf-8"),
+                           "Reading tests (import and sync)")
+        assert "read" in reading.lower() and "unchanged" in reading
+
+
+def test_orchestrator_routes_imports_and_sync_setup():
+    text = _skill("orchestrator")
+    row = _orchestrator_row(text, "import_tests")
+    assert "assay:test-sync" in row and "inline in this session" in row and "never dispatch it" in row
+    assert "set up sync" in row and "reconfigure sync" in row
+    setup = " ".join(_skill("setup").split())
+    assert "assay tm reach" in setup and "assay:test-sync" in setup

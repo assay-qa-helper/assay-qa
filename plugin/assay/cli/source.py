@@ -6,6 +6,10 @@ from assay.cli._common import PROJECT_ARG, backend, project_key, read_text
          args=[PROJECT_ARG, arg("--kind", required=True), arg("--title", required=True),
                arg("--origin", required=True), arg("--content-file", required=True), arg("--agent-run", help="the agent run this record comes from (subagents only)")])
 def add(args):
+    if args.kind == "tm_snapshot":
+        from assay.errors import Invalid
+
+        raise Invalid("a tm_snapshot is what the test-management tool answered: only assay tm import writes one")
     src = backend().add_source(project_key(args), args.kind, args.title, read_text(args.content_file), args.origin,
                                   agent_run_id=args.agent_run)
     return {"source": src.to_dict()}

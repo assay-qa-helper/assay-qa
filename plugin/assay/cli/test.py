@@ -24,6 +24,8 @@ def _load(path):
                arg("--agent-run", help="the agent run drafting this (its id from the dispatch prompt)")])
 def draft(args):
     d = _load(args.file)
+    if d.get("origin") == "imported":
+        raise Invalid('origin "imported" is set only by assay tm import (a test that came from the tool)')
     areas = d.get("areas") or []
     if not isinstance(areas, list):
         raise Invalid("areas is a list of area keys")

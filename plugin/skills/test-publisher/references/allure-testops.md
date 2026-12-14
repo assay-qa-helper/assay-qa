@@ -23,3 +23,17 @@ directory or attachment by file path is to be confirmed at setup; until it is, p
 ## Quirks
 - One launch per Assay execution; a republish after a rerun updates the same launch through the execution link.
 - Never base64 evidence into a call.
+
+## Reading tests (import and sync)
+
+Assay's own code makes these read calls through lucius-mcp (assay:test-sync), every one with `output_format: "json"`;
+the answers are read unchanged.
+
+- `list_test_cases {page (from 0), size, project_id}` → a page of tests (`id`, `name`, `status`, `url`, `tags`) and
+  `total_pages`.
+- `list_test_suites {project_id}` → the suite tree; `get_test_suite_contents {suite_id, project_id}` → the tests in
+  a suite. A test's folder is the path of the deepest suite it is in; a test in no suite is in `/`.
+- `get_test_case_details {test_case_id, project_id, depth}` → `name`, `status` (the workflow status: Draft, Active,
+  Outdated, …), `precondition`, `tags` and `steps` (`action`, `expected`, nested steps written out in order).
+- Every tool of this server stays closed to agents until it is confirmed in the catalog, so Allure TestOps is read
+  only the direct way: there is no carried way for it yet.

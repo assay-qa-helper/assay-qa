@@ -6,7 +6,7 @@ from assay.errors import Invalid, NotFound
 from assay.models import SearchHit, Source
 from assay.service.base import ServiceBase
 
-SOURCE_KINDS = ("document", "issue_snapshot", "observation", "interview_answer", "code")
+SOURCE_KINDS = ("document", "issue_snapshot", "observation", "interview_answer", "code", "tm_snapshot")
 
 SOURCE_SELECT = """select s.*, p.key as project_key, u.name as author
                    from sources s join projects p on p.id = s.project_id join users u on u.id = s.author_id"""
@@ -60,6 +60,7 @@ class SourcesMixin(ServiceBase):
         select 'source' as kind, s.id, s.title, left(s.content, 200) as snippet, ts_rank(s.tsv, q.q) as rank
           from sources s join projects p on p.id = s.project_id, q
           where p.key = %(p)s and s.tsv @@ q.q
+            and s.kind <> 'tm_snapshot'  -- what a test-management tool answered is not product knowledge
         union all
         select 'knowledge', cur.item_id, cur.title, left(cur.body, 200),
                ts_rank(cur.tsv || to_tsvector('simple', cur.structured::text), q.q)

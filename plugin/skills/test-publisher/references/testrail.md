@@ -41,3 +41,19 @@ catalog are `known`: read their own tool list before the first call, and never g
 - `get_cases` (it can write an `output_file`) and `query_attachment` (it downloads) are gated like writes. Use
   `get_case` and `query_test` to read.
 - Case ids may be written `C123`, and run ids `R12`; numeric fields take the bare number.
+
+## Reading tests (import and sync)
+
+Assay's own code makes these read calls (assay:test-sync); in the carried way you make exactly the calls it names
+and save each answer unchanged.
+
+- `query_project {payload: {action: "one", project_id}}` → the project and its `suite_mode`.
+- `query_suite {payload: {action: "many", project_id}}` → the suites (several only when `suite_mode` is 2 or 3).
+- `query_section {payload: {action: "many", project_id[, suite_id]}}` → the sections, flat and without parents;
+  `{action: "one", section_id, project_id, include_child: true}` → one section with its children (the tree).
+- `get_cases {project_id[, suite_id], fields: [...]}` → every case with the fields asked for: `section_id`,
+  `updated_on`, `refs`, `labels`, `custom_preconds`, `custom_steps_separated` (`content`, `additional_info`,
+  `expected`), `custom_steps`, `custom_expected`. Never pass `output_file` here: that makes the tool write a file,
+  and the call is then a write.
+- A case has no status unless the team added a field for one: an import asks once, all ready or all drafts.
+- A case's folder is its section path, under the suite's name when the project has several suites.

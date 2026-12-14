@@ -184,8 +184,13 @@ def search_tests(svc, project: str, *, q: str = "", group: str = "area", group_k
         sets = _memberships(conn, "test_set_members", "set_id", "test_id", "test_sets", ids)
         plans = _memberships(conn, "test_plan_entries", "plan_id", "ref_id", "test_plans", ids)
         areas = _test_areas(conn, ids)
+        tool_keys: dict = {}
+        for link in conn.execute("""select item_id, tool, tool_key, tool_folder from tm_links
+                                    where kind = 'test' and item_id = any(%s) order by tool, tool_key""", (ids,)):
+            tool_keys.setdefault(link["item_id"], []).append(
+                {"tool": link["tool"], "tool_key": link["tool_key"], "folder": link["tool_folder"]})
     items = [{"key": r["key"], "title": r["title"], "version": r["version"], "status": r["status"],
-              "areas": areas.get(r["test_id"], []),
+              "areas": areas.get(r["test_id"], []), "tool_keys": tool_keys.get(r["test_id"], []),
               "sets": sets.get(r["test_id"], []), "plans": plans.get(r["test_id"], []),
               "marks": _marks(r),
               "last": {"verdict": r["verdict"], "execution": r["execution"]} if r["verdict"] else None}

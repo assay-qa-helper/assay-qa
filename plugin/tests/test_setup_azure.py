@@ -58,8 +58,8 @@ def test_tracker_project_option_applies(svc):
 def test_version_is_bumped_to_0_10_0():
     import assay
 
-    assert assay.__version__ == "0.14.0"
-    assert 'version = "0.14.0"' in (PLUGIN / "pyproject.toml").read_text()
+    assert assay.__version__ == "0.15.0"
+    assert 'version = "0.15.0"' in (PLUGIN / "pyproject.toml").read_text()
 
 
 # --- the setup check -----------------------------------------------------------------------------------------------

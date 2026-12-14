@@ -278,6 +278,9 @@ field to change is enough — the fields left blank keep the values Assay has.
       project or space. Then store, each with `--base-version N` taken from the previous command:
       `assay project set KEY test_management.tool <tool>`, `test_management.server <server id or custom name>`,
       `test_management.project <key>`, and `test_management.folder_root <folder>` if tests go under a folder.
+      Then `assay tm reach`: it says whether Assay can read the tool itself (direct) or an agent carries the
+      answers (carried); neither needs a token. Tell the user which, and that existing tests can be brought in
+      and sync configured with "set up sync" (assay:test-sync).
       Evidence defaults to passed `final` (the final screenshot), failed `full` (step screenshots, page snapshot,
       console errors, failed requests, video) and video `failed`; change one only if asked, with
       `test_management.evidence.passed final|steps|none`, `test_management.evidence.failed full|screenshots|none`,

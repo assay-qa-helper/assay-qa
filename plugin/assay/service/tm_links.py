@@ -62,6 +62,58 @@ class TmLinksMixin(ServiceBase):
                              (row["id"], version))
             return self._tm_link_dicts(conn, self._tm_link_rows(conn, "l.id = %s", (row["id"],)))[0]
 
+    def tm_link_imported(self, project: str, tool: str, assay_key: str, tool_key: str, *, version: int | None,
+                         status: str | None, folder: str | None, url: str | None, fingerprint: str,
+                         snapshot_source_id: str) -> dict:
+        """Record that test `assay_key` is the tool's `tool_key` and what the tool said about it at this sync: its
+        status, folder, address and the fingerprint of its text, which corresponds to Assay version `version`.
+        A link that exists (published earlier, or imported before) keeps its origin and gets the sync facts.
+        One tool key names one test: a key already linked to another test is refused."""
+        tool, assay_key, tool_key = (str(v or "").strip() for v in (tool, assay_key, tool_key))
+        if not (tool and assay_key and tool_key and fingerprint):
+            raise Invalid("an imported link needs a tool, an Assay key, a tool key and a fingerprint")
+        with self.db.connect() as conn:
+            pid = self._project_row(conn, project)["id"]
+            item = self._resolve_in_project(conn, "test", assay_key, pid,
+                                            f"test '{assay_key}' not found in project {project}",
+                                            f"test {assay_key} belongs to another project, not {project}")
+            taken = conn.execute("""select item_id from tm_links where project_id = %s and tool = %s and kind = 'test'
+                                    and tool_key = %s""", (pid, tool, tool_key)).fetchone()
+            if taken and taken["item_id"] != item["id"]:
+                raise Invalid(f"{tool} {tool_key} is already linked to another test in {project}")
+            own = conn.execute("""select tool_key from tm_links where project_id = %s and tool = %s and kind = 'test'
+                                  and item_id = %s""", (pid, tool, item["id"])).fetchone()
+            if own and own["tool_key"] != tool_key:
+                raise Invalid(f"{assay_key} is already linked to {tool} {own['tool_key']}; a test links to one "
+                              "tool key (assay tm unlink removes a wrong link)")
+            if not (isinstance(url, str) and url.lower().startswith(("http://", "https://"))):
+                url = None  # only a web address becomes a link
+            src = conn.execute("select id, project_id from sources where id = %s",
+                               (self._uuid(snapshot_source_id, "source id"),)).fetchone()
+            if not src or src["project_id"] != pid:
+                raise NotFound(f"snapshot source {snapshot_source_id} does not exist in {project}")
+            row = conn.execute(
+                """insert into tm_links (project_id, tool, kind, item_id, tool_key, origin, tool_status, tool_folder,
+                                         tool_url, tool_fingerprint, synced_version, synced_at, snapshot_source_id)
+                   values (%s,%s,'test',%s,%s,'imported',%s,%s,%s,%s,%s,now(),%s)
+                   on conflict (project_id, tool, kind, item_id)
+                   do update set tool_key = excluded.tool_key, tool_status = excluded.tool_status,
+                                 tool_folder = excluded.tool_folder, tool_url = excluded.tool_url,
+                                 tool_fingerprint = excluded.tool_fingerprint,
+                                 synced_version = excluded.synced_version, synced_at = now(),
+                                 snapshot_source_id = excluded.snapshot_source_id, updated_at = now()
+                   returning id""",
+                (pid, tool, item["id"], tool_key, status, folder, url, fingerprint, version, src["id"])).fetchone()
+            return self._tm_link_dicts(conn, self._tm_link_rows(conn, "l.id = %s", (row["id"],)))[0]
+
+    def tm_link_by_tool_key(self, project: str, tool: str, tool_key: str, kind: str = "test") -> dict | None:
+        """The link whose tool key this is, or None."""
+        with self.db.connect() as conn:
+            pid = self._project_row(conn, project)["id"]
+            rows = self._tm_link_rows(conn, "l.project_id = %s and l.tool = %s and l.kind = %s and l.tool_key = %s",
+                                      (pid, tool, kind, tool_key))
+            return self._tm_link_dicts(conn, rows)[0] if rows else None
+
     def tm_unlink(self, project: str, tool: str, kind: str, assay_key: str) -> dict:
         """Delete the link of `assay_key` to `tool` and its published versions (a wrong link, made by mistake or kept
         by a merge). The key is resolved like tm_link's (an unknown key is refused); no such link is NotFound; an
@@ -124,4 +176,10 @@ class TmLinksMixin(ServiceBase):
                     {"version": v["version"], "published_at": v["published_at"].isoformat()})
         return [{"id": str(r["id"]), "tool": r["tool"], "kind": r["kind"], "assay_key": r["assay_key"],
                  "tool_key": r["tool_key"], "created_at": r["created_at"].isoformat(),
-                 "updated_at": r["updated_at"].isoformat(), "versions": versions.get(r["id"], [])} for r in rows]
+                 "updated_at": r["updated_at"].isoformat(), "versions": versions.get(r["id"], []),
+                 "origin": r["origin"], "tool_status": r["tool_status"], "tool_folder": r["tool_folder"],
+                 "tool_url": r["tool_url"], "tool_fingerprint": r["tool_fingerprint"],
+                 "synced_version": r["synced_version"],
+                 "synced_at": r["synced_at"].isoformat() if r["synced_at"] else None,
+                 "snapshot_source_id": str(r["snapshot_source_id"]) if r["snapshot_source_id"] else None}
+                for r in rows]

@@ -1230,3 +1230,19 @@ def test_subagents_cannot_read_the_playwright_mcp_secrets_file():
     for cmd in (f"cat {f}", "cat ~/.assay/playwright-mcp-secrets.env", "Get-Content $HOME/.assay/playwright-mcp-secrets.env",
                 "grep . $PLAYWRIGHT_MCP_SECRETS_FILE", "cat \"$PLAYWRIGHT_MCP_SECRETS_FILE\"", "printenv | cat; cat ${PLAYWRIGHT_MCP_SECRETS_FILE}"):
         assert not decide(bash(cmd, **who)).allow, cmd
+
+
+def test_sync_configuration_is_main_session_only():
+    assert not decide(bash("assay tm sync-set direction both", **SUB)).allow
+    assert decide(bash("assay tm sync-set direction both")).allow
+    assert decide(bash("assay tm sync-show", **SUB)).allow and decide(bash("assay tm reach", **SUB)).allow
+
+
+def test_tm_import_apply_is_main_session_only():
+    for cmd in ("assay tm import --apply /tmp/plan.json", "assay tm import --project ACME --apply plan.json",
+                "assay tm import --ap plan.json", "assay tm import --apply=plan.json",
+                'assay tm import "--apply" plan.json', "assay tm import --a plan.json --project ACME",
+                "assay tm import plan.json", 'assay tm import --plan --out "$(cat x)"'):
+        assert not decide(bash(cmd, **SUB)).allow, cmd
+    assert decide(bash("assay tm import --apply /tmp/plan.json")).allow
+    assert decide(bash("assay tm import --plan --out /tmp/plan.json --all", **SUB)).allow
