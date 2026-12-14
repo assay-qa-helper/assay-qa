@@ -128,6 +128,5 @@ def test_both_ways_in_are_in_the_header_and_documented():
                    "CI_JOB_TOKEN", "ASSAY_VERDICT_STATUS", "Developer", "Pipelines must succeed",
                    "CLAUDE_CONFIG_DIR", "ci-templates/gitlab"):
         assert needle in doc, needle
-    readme = README.read_text()
-    assert "## GitLab CI PR check" in readme
-    assert "docs/pr-check.md#gitlab-ci-pr-check" in readme
+    assert "GitLab CI" in README.read_text()  # the README names it; the setup lives in docs/integrations.md
+    assert "pr-check.md#gitlab-ci-pr-check" in (ROOT / "docs" / "integrations.md").read_text()

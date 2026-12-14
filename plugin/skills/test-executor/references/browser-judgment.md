@@ -14,6 +14,21 @@
    technique as an observation. After two failed alternatives, the step is blocked.
 4. Never move past a step without confirming its state change.
 
+## No error is not a result
+
+Never conclude what happened from what did not happen. "No error appeared, so the notebook was created" is a
+guess: look where the outcome would show — the list, the record's own page, the other app — and record what you
+saw there. What you could not check, say so in `--actual` ("not checked: …"); do not word it as a fact.
+
+## The evidence shows the result
+
+A step's screenshot is taken after its action, of the screen that shows the result you record. Read your
+`--actual` and look at the screenshot: would a person see it there? When the result is something missing or
+blank (a notebook with an empty name, a note with no text) or sits elsewhere (the list, another page, the other
+app), the screen you landed on does not show it. Go where it is visible and attach a second screenshot to the
+same step, with a label that says what to look at ("step 2: notebooks list, the entry with no name"). For a
+failing or mismatching step this is part of the failure evidence.
+
 ## Choosing elements
 
 Prefer accessible name or label, then test id, then role with visible text, then CSS. Use

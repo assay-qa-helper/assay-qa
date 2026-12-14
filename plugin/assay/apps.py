@@ -68,3 +68,25 @@ def effective_driver(cfg: dict, settings: dict | None, app: str) -> str | None:
     if entry["kind"] == "web":
         return cfg.get("browser_driver") or entry["driver"] or (settings or {}).get("browser_driver")
     return entry["driver"]
+
+
+OS_NAMES = {"macos": "macOS", "windows": "Windows", "linux": "Linux"}
+MACHINE_WORDS = {"local": "the tester's computer", "playwright-server": "a Playwright server",
+                 "cdp": "a browser or app over CDP", "docker": "a Docker container"}
+DRIVER_NAMES = {"mcp": "Playwright MCP", "cli": "Playwright CLI", "cdp": "CDP", "peekaboo": "Peekaboo",
+                "flaui": "FlaUI"}
+
+
+def where_lines(run_apps: dict | None) -> list[str]:
+    """One line per app a run used, saying where it was: `web: https://… · macOS · Playwright MCP`. The address is
+    the environment's for that app; the system is named for an app on the tester's own computer, otherwise the kind
+    of machine. Runs from before addresses were recorded say only the machine and the driver."""
+    lines = []
+    for app, a in sorted((run_apps or {}).items()):
+        a = a or {}
+        address = a.get("url") or ", ".join(f"{k} {a[k]}" for k in ("build", "server") if a.get(k))
+        place = OS_NAMES.get(a.get("os")) or MACHINE_WORDS.get(a.get("machine_kind"), a.get("machine_kind"))
+        driver = DRIVER_NAMES.get(a.get("driver"), a.get("driver"))
+        lines.append(f"{app}: " + " · ".join(str(x) for x in (address, place, driver) if x))
+    return lines
+

@@ -1066,6 +1066,15 @@ def trial_rounds(svc, project: str) -> dict:
     return {"rounds": sorted(explicit + grouped, key=lambda r: r["started_at"], reverse=True)}
 
 
+def _approved_versions(conn, project: str, keys) -> dict[str, int]:
+    """{test key: its latest approved version}, for the tests that have one."""
+    return {r["key"]: r["version"] for r in conn.execute("""
+        select t.key, max(v.version) as version from test_versions v join tests t on t.id = v.test_id
+        join projects p on p.id = t.project_id
+        where p.key = %s and t.key = any(%s) and v.status = 'approved' group by t.key""",
+        (project, list(keys))).fetchall()}
+
+
 def _trial_round(svc, project: str, round_id: str) -> dict:
     """One trial round: its summary and each draft with its latest trial run in it (drafts not tried yet too), with
     how many times it was tried. `round_id` is a round's key, or for older runs the first run's id."""
@@ -1101,11 +1110,15 @@ def _trial_round(svc, project: str, round_id: str) -> dict:
                                                   "verdict", "created_at", "finished_at", "author", "evidence")},
                              "tries": 0, "voided": True, "bugs": bugs.get(str(v["id"]), []),
                              "review": reviews[v["test_key"]]}) for v in voided]
+            approved = _approved_versions(conn, project, [r["test_key"] for r in runs])
+            for r in runs:  # approved since the trial: the tried version, or a later one
+                r["approved_version"] = approved.get(r["test_key"])
             return {"round": {**explicit["summary"], "reviews": reviews}, "runs": runs}
         rounds = _rounds(_trial_rows(conn, project))
         goals = _round_goals(conn, project, rounds)
         found = next((r for r in rounds if str(r[0]["id"]) == round_id), None)
         bugs = _bugs_by_run(conn, [r["id"] for r in found]) if found else {}
+        approved = _approved_versions(conn, project, {r["test_key"] for r in found}) if found else {}
     if found is None:
         raise NotFound(f"no trial round {round_id} in {project}")
     tries: dict[str, int] = {}
@@ -1121,9 +1134,11 @@ def _trial_round(svc, project: str, round_id: str) -> dict:
             "author", "evidence")
     return {"round": {**_round_summary(found), "goal": goals.get(round_id)},
             "runs": [_plain({**{k: r[k] for k in keys}, "tries": tries[r["test_key"]],
-                             "bugs": bugs.get(str(r["id"]), [])}) for r in items]
+                             "bugs": bugs.get(str(r["id"]), []),
+                             "approved_version": approved.get(r["test_key"])}) for r in items]
             + [_plain({**{k: r[k] for k in keys}, "tries": 0, "voided": True,
-                       "bugs": bugs.get(str(r["id"]), [])}) for r in voided]}
+                       "bugs": bugs.get(str(r["id"]), []),
+                       "approved_version": approved.get(r["test_key"])}) for r in voided]}
 
 
 def run_outcomes(svc, project: str, source: str) -> dict[str, dict]:

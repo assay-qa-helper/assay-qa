@@ -1322,3 +1322,18 @@ def test_trial_round_page_carries_review_states(svc, project):
     d = q.trial_round(svc, "ACME", rnd["key"])
     assert d["round"]["reviews"] == {a: "unknown", b: "unknown"}
     assert {r["review"] for r in d["runs"]} == {"unknown"}
+
+
+def test_trial_round_page_says_which_drafts_were_approved_since(svc, project):
+    """A draft approved after its trial run shows as approved on the round's page: the tried version, or a later one."""
+    a = svc.draft_test("ACME", "A", "", [Step("a", "b")]).key
+    b = svc.draft_test("ACME", "B", "", [Step("a", "b")]).key
+    c = svc.draft_test("ACME", "C", "", [Step("a", "b")]).key
+    svc.skip_test_reviews([a, b, c])
+    rnd = svc.start_trial_round("ACME", "staging", [a, b, c], goal="approvals")
+    rows = lambda: {r["test_key"]: r["approved_version"] for r in q.trial_round(svc, "ACME", rnd["key"])["runs"]}
+    assert rows() == {a: None, b: None, c: None}
+    svc.approve_test(a, 1)
+    svc.revise_test(b, 1, title="B fixed")
+    svc.approve_test(b, 2)
+    assert rows() == {a: 1, b: 2, c: None}

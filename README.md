@@ -1,28 +1,100 @@
 # Assay
 
-**The QA assistant that learns your app with you — and keeps that knowledge current.**
+**The QA engineer's AI partner that learns your product, proves what it tested, and never decides for you.**
 
-Every story you analyse, every document you load, every page it explores and every pull request it checks teaches
-Assay a little more about how your product is supposed to work. It remembers it with the source it came from, asks
-when something does not add up, and notices when what it knows has gone stale. The longer your team uses it, the
-sharper its test design and its pull-request reviews get.
+[![CI](https://github.com/assay-qa-helper/assay-qa/actions/workflows/ci.yml/badge.svg)](https://github.com/assay-qa-helper/assay-qa/actions/workflows/ci.yml)
+[![License: FSL-1.1-ALv2](https://img.shields.io/badge/license-FSL--1.1--ALv2-blue)](LICENSE)
+![Free](https://img.shields.io/badge/price-free-brightgreen)
 
-- **Grows with you.** Stories, docs, Confluence pages, interviews and its own exploration of the app become product
-  knowledge — every rule quoting where it came from. [How knowledge grows →](docs/how-knowledge-grows.md)
-- **Stays current.** Knowledge planned for a story goes live when the story ships; duplicates, contradictions and
-  rules whose source changed are flagged; stale parts of the app get explored again.
-- **Never guesses.** Gaps become questions for a person. Nothing counts until someone approves it: knowledge, tests,
-  bugs, comments.
+Assay is a free plugin for Claude Code. You talk to it in plain language — "analyse ACME-12", "explore the sharing
+dialog", "check PR 45" — and it does the slow parts of QA: reads the story and the docs, explores the app, designs
+and reviews test cases, runs them in a real browser or desktop app, and reviews pull requests against the story.
 
-## How it works
+What makes it different from asking a chatbot to "write some tests":
 
-1. **Learn** — "analyse ACME-12", "load docs from ./specs", "explore the sharing dialog". Assay reads, explores and
-   proposes knowledge; you confirm it.
-2. **Test** — it designs test cases from what it knows and reviews them, you approve them, it runs them in the
-   browser with a screenshot per step, video, console and network evidence. An exploration ends in drafted, reviewed
-   tests unless you say "explore only"; drafts are not tried before the review is done or you skip it.
-3. **Check pull requests** — "check PR 45", or automatically in CI: is this change safe to merge without manual QA?
-4. **Keep current** — answers, shipped stories and new findings update what Assay knows, with every revision kept.
+- **It remembers.** Everything it learns about your product is kept as knowledge, each rule quoting the document,
+  story, interview answer or screen it came from. The next story starts from what the team already knows.
+- **It proves.** Every run is pinned to the exact test version it executed, with a screenshot per step and, for
+  failures, the page snapshot, console errors, failed requests and a video.
+- **It asks instead of guessing.** When the story, the docs and the app disagree, you get a question — not an
+  invented requirement.
+- **You decide.** Knowledge, tests, bugs, tracker writes and PR comments all wait for your yes. This is enforced by
+  hooks, not by good intentions: a helper agent cannot approve its own work.
+- **Your data stays yours.** Tests, runs, evidence and knowledge live in a database on your machine (or a
+  PostgreSQL you run). No Assay cloud, no account.
+
+## What you can ask it
+
+| You say | Assay does |
+|---|---|
+| "analyse ACME-12" | Reads the story from your tracker, checks it against what it knows, lists ambiguities and risks, opens questions |
+| "load docs from ./specs", "interview me about sharing" | Turns documents, Confluence pages and expert answers into sourced product rules you confirm |
+| "explore the app", "learn how sharing works" | Walks the application safely, maps pages, roles and workflows into areas, then drafts and reviews tests for what it found |
+| "create tests for ACME-12" | Designs test cases from the analysis and the knowledge, scoped against the tests you already have; a reviewer checks them before you approve |
+| "run tests ACME-T1 on staging" | Runs approved tests step by step and records the evidence |
+| "triage the failures", "report a bug: …" | Validates the failure, searches the tracker for duplicates, drafts the bug with evidence and files it on your yes |
+| "check PR 45" | Says whether the change is safe to merge without manual QA: each criterion against the code, missing tests, likely defects, regression risk |
+| "impact analysis ACME-12" | Reads your repositories and says what the change touches, with file and line for every claim |
+| "automate ACME-T1" | Writes a tool-neutral scenario spec an automation engineer (or agent) can implement |
+| "publish ACME-T1 to Xray" | Sends approved tests and results to Xray, TestRail or Allure TestOps |
+
+More: [Using Assay](docs/using-assay.md).
+
+## A look inside
+
+`assay ui` opens a local page in your own browser — served only on `127.0.0.1` — where you browse, review and
+decide. The screenshots below are from a real project: a notes web app and its Windows desktop client, explored and
+tested by Assay in one go.
+
+**Tests, organised by area.** Search titles, steps and expected results; group by area, set or plan; see each test's
+version and last result.
+
+![Tests grouped by area](docs/images/tests.png)
+
+**Everything waiting for you, in one place.** Draft tests, proposed knowledge, open questions, areas and bug drafts —
+each with the evidence you need to decide.
+
+![Approvals: a draft test and open questions with their screenshots](docs/images/approvals.png)
+
+**Runs you can trust.** Each step shows what was expected, what actually happened and the rule it rests on, with the
+screenshot, the page, the console and the requests. One test can cross from a desktop client to the website.
+
+![A run: the failed step with expected, actual, the rule and its evidence](docs/images/run.png)
+
+![A step's screenshot, full size](docs/images/run-step.png)
+
+**Drafts are tried before you approve them.** A trial round runs the drafted tests and tells you which ran as written
+and where the app did something else.
+
+![A trial round: 19 runnable, 5 mismatch](docs/images/trial-rounds.png)
+
+**Questions instead of assumptions.** Where the app contradicts a confirmed rule, Assay asks — and shows the rule,
+the run and the screenshots side by side. Your answer becomes knowledge, with its source.
+
+![Questions with the contradicted rule and the evidence](docs/images/questions.png)
+
+**Bugs that arrive with proof.** Bugs live next to the tests that found them and are filed in your tracker only
+after you approve the draft.
+
+![Bugs with their tracker issues and tests](docs/images/bugs.png)
+
+![A bug: steps to reproduce, actual and expected result, found by](docs/images/bug-detail.png)
+
+**Knowledge you can audit.** Rules, pages and flows, each confirmed by a person, with its sources, its revisions and
+the tests that cite it.
+
+![The knowledge base](docs/images/knowledge.png)
+
+![A knowledge item: a desktop window with its controls](docs/images/knowledge-detail.png)
+
+**Sessions.** Work on a story, a bug or an exploration is one session: what was asked, which agents ran, what they
+found, what you decided.
+
+![A session with its timeline](docs/images/session.png)
+
+**All your projects side by side.**
+
+![Projects with tests, open executions and waiting approvals](docs/images/projects.png)
 
 ## See it on a real pull request
 
@@ -46,6 +118,38 @@ Developers can answer in the thread. Assay reads the replies on the next run —
 teammate does not wave a finding away when the code says otherwise. See the review, the answered question and the
 re-review after a fix on the [demo pull request](https://github.com/assay-qa-helper/acme-notes-demo/pull/7).
 
+Run it by hand ("check PR 45") or on every pull request in CI — GitHub Actions, Azure Pipelines or GitLab CI. The check is
+advisory: it never blocks a merge. [PR check in CI →](docs/pr-check.md)
+
+## Knowledge that does not rot
+
+Most QA tools forget everything between sessions. Assay treats product knowledge like code: sourced, reviewed,
+versioned and checked.
+
+- A story that changes behaviour gets a *planned* revision of the rule; it becomes current when the story ships.
+- Every change is a new revision; nothing is overwritten.
+- `assay kb check` flags duplicates, contradictions, rules whose source has a newer version, and tests that cite
+  retired rules — for a person to resolve.
+- Parts of the app that changed are explored again.
+
+[How knowledge grows →](docs/how-knowledge-grows.md)
+
+## Works with your tools
+
+| | |
+|---|---|
+| **Trackers** | Jira (Cloud, Server, Data Center), YouTrack, Azure Boards, GitLab issues — by API token or through the tracker's MCP server |
+| **Apps under test** | Web apps (Playwright MCP or CLI); Electron and WebView2 apps; native macOS apps (Peekaboo); native Windows apps (FlaUI-MCP) |
+| **Where apps run** | This computer, a VM with a Playwright server, a browser with a debugging port, a Docker container |
+| **Code and pull requests** | GitHub, Azure Repos, GitLab (merge requests) |
+| **CI** | GitHub Actions, Azure Pipelines, GitLab CI — hosted or self-hosted runners |
+| **Test management** | Xray Cloud, TestRail, Allure TestOps, or another tool with an MCP server |
+| **Knowledge sources** | Markdown, text, CSV, HTML and Word files; Confluence pages; YouTrack articles |
+| **Database** | Built-in local PostgreSQL, or any PostgreSQL you run; verified `.assay` backups you can move and merge |
+| **Runs on** | macOS, Linux and Windows |
+
+Details and what is coming: [Integrations](docs/integrations.md).
+
 ## Quick start
 
 In Claude Code:
@@ -56,76 +160,38 @@ In Claude Code:
 ```
 
 Answer the install questions (your tracker, browser driver, test environments), start a new session, then say
-"analyse <a story key>". Details: [Install](docs/install.md).
+"analyse <a story key>" — or, with no story at hand, "explore the app".
 
-Tokens never go into the chat: you store them yourself in a terminal with `assay secret set <alias>`. On macOS and
-Linux, Assay installs that command as `~/.local/bin/assay` (after `/plugin update` it runs the new version at once, no
-restart needed); if
-`~/.local/bin` is not on your `PATH`, `/assay:setup` tells you the line to add. On Windows (Claude Code with Git for Windows) it is
-`%USERPROFILE%\.local\bin\assay.cmd`, for PowerShell and cmd; Assay puts that folder on your user Path itself, so
-it works in any PowerShell or cmd window opened after the first Claude Code start.
+Tokens and passwords never go into the chat: you store them yourself in a terminal with `assay secret set <alias>`,
+and Assay types them into login forms without showing them to the agent. Details: [Install](docs/install.md).
 
-## Azure Boards
+**Just want to try it?** The [Acme Notes example](examples/acme-notes/README.md) is a small runnable app with known
+bugs, a half-done pull request and an answer key for grading what Assay finds.
 
-Choose tracker `azure` at install. Two ways in:
+## Safe by default
 
-- **API:** the tracker URL is the organization URL (`https://dev.azure.com/<org>`; on Azure DevOps Server the
-  collection URL, for example `https://tfs.corp/tfs/DefaultCollection`), the tracker project is the team project
-  (`tracker.project`), and the token is a personal access token (User settings › Personal access tokens) with scopes
-  **Work Items (Read & write)** and **Code (Read & write)**, stored with `assay secret set azure`. On the Basic
-  process `/assay:setup` files bugs as Issues (`assay story process` shows the process).
-- **MCP:** Microsoft's Azure DevOps MCP server, for Azure DevOps Services only:
-  `claude mcp add --transport stdio azure-devops -- npx -y @azure-devops/mcp <org>`. `/assay:setup` checks its tools
-  against the verified map.
-
-Repositories on Azure Repos go in `code.repos` with `host: azure` and `remote` set to `project/repo`.
-
-## GitLab
-
-Choose tracker `gitlab` at install. Two ways in:
-
-- **API:** the tracker URL is the instance URL (`https://gitlab.com`, or your self-managed host), the default project
-  is `tracker.default_repo` (`group/project`), and the token is a personal access token with the `api` scope (or
-  `read_api` for read-only use), stored with `assay secret set gitlab`.
-- **MCP:** GitLab's own MCP server: `claude mcp add -s user --transport http GitLab https://<host>/api/v4/mcp`, then
-  sign in with OAuth through `/mcp`. The server rejects legacy personal access tokens. MCP access must be allowed on
-  the top-level group (GitLab.com) or on the instance (self-managed). `/assay:setup` checks its tools against the
-  verified map.
-
-Issue keys are written `group/project#12`, or `#12` when `tracker.default_repo` is set. Merge requests are
-`group/project!7`. Repositories on GitLab go in `code.repos` with `host: gitlab` and `remote` set to `group/project`.
-
-If `glab` is installed, issue writes through it need the same approval as any other tracker write: see
-[GitLab: the `glab` command line](docs/integrations.md#gitlab-the-glab-command-line).
-
-Code on GitLab with Jira or YouTrack as the tracker: give each repository `host: gitlab` and `remote: group/project`
-in `code.repos`, and add a `code_hosts.gitlab` block with `base_url` (the instance URL) and `token_alias`; store
-the GitLab token with `assay secret set <alias>`. The tracker keeps its own URL and token.
-
-## Azure Pipelines PR check
-
-On Azure Repos, copy [`ci-templates/azure-pipelines/assay-pr-check.yml`](ci-templates/azure-pipelines/assay-pr-check.yml)
-and create a pipeline from it. Setup, variables and permissions: [PR check in CI](docs/pr-check.md#azure-pipelines-pr-check).
-
-## GitLab CI PR check
-
-On GitLab, copy [`ci-templates/gitlab/assay-pr-check.yml`](ci-templates/gitlab/assay-pr-check.yml) into your
-`.gitlab-ci.yml`, or include it from its raw GitHub URL with an `integrity` hash. It runs on merge request pipelines.
-Variables, the token and the verdict status: [PR check in CI](docs/pr-check.md#gitlab-ci-pr-check).
+- Exploration looks but never deletes, pays, sends or invites; it refuses production unless you open it, and stops
+  after 20 minutes or 40 pages.
+- Each role logs in once; Assay reuses the saved session and never sees the password.
+- Environment rules ("reserve dev1 first", "no runs 12:00–13:00") are kept by Assay and checked before every run.
+- The local UI never runs anything; it gives you the command to paste.
 
 ## Read more
 
-- [How knowledge grows](docs/how-knowledge-grows.md) — where Assay's knowledge comes from and how it stays current
-- [Install](docs/install.md) — prerequisites, setup, tokens
 - [Using Assay](docs/using-assay.md) — stories, tests, runs, bugs, exploration, the local UI
-- [PR check in CI](docs/pr-check.md) — the GitHub Action, triggers, replies and verdicts
+- [How knowledge grows](docs/how-knowledge-grows.md) — where Assay's knowledge comes from and how it stays current
+- [PR check in CI](docs/pr-check.md) — the GitHub Action, the Azure Pipelines and GitLab CI templates, triggers, replies and verdicts
 - [Integrations](docs/integrations.md) — what Assay works with today, and what is coming
+- [Install](docs/install.md) — prerequisites, setup, tokens
 - [Your data](docs/your-data.md) — where it lives, shared databases, backups, moving between machines
 - [Develop](docs/develop.md) — run the tests, contribute
-- [Roadmap](ROADMAP.md) · [Acme Notes example](examples/acme-notes/README.md)
+- [Roadmap](ROADMAP.md)
 
-## License
+## Free, and fair source
 
-Fair source under the [Functional Source License 1.1, Apache 2.0 future license](LICENSE) (FSL-1.1-ALv2): use,
-modify and share it, including at work, for any purpose except offering a competing commercial product or service.
-Each release becomes Apache 2.0 two years after it is published.
+Assay is free to use, including at work. It is fair source under the
+[Functional Source License 1.1, Apache 2.0 future license](LICENSE) (FSL-1.1-ALv2): use, modify and share it for any
+purpose except offering a competing commercial product or service. Each release becomes Apache 2.0 two years after
+it is published.
+
+Something missing? [Open an issue](https://github.com/assay-qa-helper/assay-qa/issues).

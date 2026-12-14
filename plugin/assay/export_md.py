@@ -15,7 +15,7 @@ from pathlib import Path
 from urllib.parse import quote
 from uuid import UUID
 
-from assay import __version__, config, network, paths, secrets
+from assay import __version__, apps, config, network, paths, secrets
 from assay.errors import Invalid, NotFound
 from assay.ui import queries
 
@@ -235,6 +235,9 @@ def _run_doc(svc, run_id, now, assets: dict | None) -> tuple[str, str]:
     out += [f"- Test: {test}", f"- Verdict: {'Data issue' if run['verdict'] == 'data_issue' else run['verdict'] or run['status']}",
             f"- Environment: {run['environment']}", f"- Method: {run['method']}" + (f", {run['driver']}" if run["driver"] else ""),
             f"- Started: {run['created_at']}", f"- Finished: {run['finished_at'] or 'not finished'}"]
+    where = apps.where_lines(run.get("apps"))
+    if where:
+        out.insert(-2, "- Where: " + "; ".join(where))
     if run.get("execution_key"):
         out.append(f"- Execution: {refs.ref('execution', run['execution_key'], key=run['execution_key'])}")
     if run.get("voided_at"):
