@@ -1236,3 +1236,10 @@ def test_sync_configuration_is_main_session_only():
     assert not decide(bash("assay tm sync-set direction both", **SUB)).allow
     assert decide(bash("assay tm sync-set direction both")).allow
     assert decide(bash("assay tm sync-show", **SUB)).allow and decide(bash("assay tm reach", **SUB)).allow
+
+
+def test_tm_import_apply_is_main_session_only():
+    assert not decide(bash("assay tm import --apply /tmp/plan.json", **SUB)).allow
+    assert not decide(bash("assay tm import --project ACME --apply plan.json", **SUB)).allow
+    assert decide(bash("assay tm import --apply /tmp/plan.json")).allow
+    assert decide(bash("assay tm import --plan --out /tmp/plan.json --all", **SUB)).allow

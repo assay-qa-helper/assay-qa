@@ -146,3 +146,60 @@ def sync_set(args):
     updated = svc.update_project_settings(key, project.settings_version, settings)
     return {"sync": tm_settings.sync_config(updated.settings)}
 
+
+@command("tm", "import", help="Import tests from the test-management tool, in two steps. --plan reads the tool and "
+                              "writes a plan file (nothing is created); --apply FILE creates what an approved plan "
+                              "says (user decision; main session only). Without direct access, --from-answers DIR "
+                              "reads answers an agent saved there, and names the calls still to make",
+         args=[PROJECT_ARG, arg("--plan", action="store_true"), arg("--apply", metavar="FILE"),
+               arg("--out", help="where --plan writes the plan file"),
+               arg("--folder", action="append", default=[], help="a folder to import, with its subfolders (repeatable)"),
+               arg("--all", action="store_true", help="the whole tool project"),
+               arg("--from-answers", metavar="DIR", help="the carried way: saved answers of the server's read tools")])
+def import_(args):
+    import json
+    from pathlib import Path
+
+    from assay.cli._common import read_text
+    from assay.errors import Invalid
+    from assay.tm import importer, reach, readers
+
+    svc = backend()
+    if bool(args.plan) == bool(args.apply):
+        raise Invalid("say --plan (with --out FILE) or --apply FILE")
+    if args.apply:
+        return importer.apply_plan(svc, json.loads(read_text(args.apply)))
+    if not args.out or (bool(args.folder) == bool(args.all)):
+        raise Invalid("--plan needs --out FILE and either --folder PATH (repeatable) or --all")
+    key = project_key(args)
+    settings = svc.get_project(key).settings or {}
+    tm = settings.get("test_management") or {}
+    reader = readers.reader_for(tm.get("server") or "")
+    if reader is None:
+        raise Invalid(f"no reader for {tm.get('server') or 'this project'} yet: its tests cannot be imported until "
+                      "its read tools are confirmed (assay tm reach)")
+    if hasattr(reader, "site_url"):
+        reader.site_url = (settings.get("tracker") or {}).get("base_url")
+    scope = readers.Scope(None if args.all else tuple(args.folder))
+    if args.from_answers:
+        folder = Path(args.from_answers).expanduser()
+        folder.mkdir(parents=True, exist_ok=True)
+        allowed = [*reach.read_tools(tm["server"]), *reach.READER_ONLY_TOOLS.get(tm["server"], {})]
+        try:
+            tests = readers.read_all(reader, readers.AnswerFiles(folder, allowed), str(tm.get("project")), scope)
+        except readers.NeedAnswers as need:
+            return {"way": "carried", "answers_dir": str(folder), "need": need.calls,
+                    "next": "make each call through the server's MCP tools, save its answer unchanged to its file "
+                            "in answers_dir, then run this command again"}
+        way = "carried"
+    else:
+        with reach.open_reader_client(settings) as client:
+            tests = readers.read_all(reader, client, str(tm.get("project")), scope)
+        way = "direct"
+    plan = importer.build_plan(svc, key, scope, tests, way)
+    out = Path(args.out).expanduser()
+    out.write_text(json.dumps(plan, ensure_ascii=False, indent=1), encoding="utf-8")
+    return {"plan_file": str(out), "way": way, "counts": plan["counts"],
+            "unmapped_statuses": plan["unmapped_statuses"], "undecided_folders": plan["undecided_folders"],
+            "possible_matches": sum(1 for i in plan["items"] if i["candidates"])}
+
