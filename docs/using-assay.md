@@ -122,6 +122,32 @@ MCP server. Which servers are recommended or known: [Integrations](integrations.
 - `assay tm links` lists what was published, with the tool key and the test version. `assay tm unlink --tool T
   --kind K --assay KEY` removes a wrong link and its versions (main session only).
 
+
+## Importing tests from your test-management tool
+
+If your team already keeps tests in Xray or TestRail, bring them into Assay instead of starting empty:
+
+- "set up sync with TestRail" — asks once which way things flow (from the tool, to the tool, or both), who is right
+  when a test changed on both sides (the tool, Assay, or ask you), and whether background sync is on. You can say
+  "reconfigure sync" or "switch sync off" at any time. In this version sync reads from the tool; writing to the tool
+  on its own and syncing in the background come later, and your answers are kept for then.
+- "import the tests from Xray folder /Checkout" or "import all TestRail tests" — Assay reads the tool and shows a
+  plan before anything is created:
+  - **Statuses.** You say what each of the tool's statuses means: ready (the test arrives approved), needs work (a
+    draft), obsolete (kept, never run) or do not import. A tool without statuses for tests asks one question: all
+    ready, or all drafts.
+  - **Folders.** You decide per folder whether it becomes an existing area, a new area, or no area; a decision
+    covers its subfolders. The tool's folder is kept on every test either way.
+  - **Possible matches.** A tool test that looks like a test you already have in Assay is shown next to it; on
+    your yes they are linked instead of imported twice.
+- Tests arrive word for word: Assay does not reword titles, preconditions or steps. Automated tests (Cucumber,
+  Generic) and tests without steps are listed as skipped.
+- Importing again creates nothing twice, and an interrupted import continues where it stopped.
+- No API token is needed: Assay reads through the MCP server you already set up. Where it can start that server
+  itself it reads directly; otherwise Claude makes the read calls and hands the answers over. `assay tm reach` says
+  which.
+- A test's page shows where it was imported from, the tool's status and folder, and when it was last synced.
+
 ## Teaching Assay the product
 
 - "load docs from <file or folder>" — Markdown, text, CSV, HTML or Word exports.

@@ -44,6 +44,13 @@ commands (the `use` switch is yours to run, not a helper agent's):
   helper agent. That path loads one person's whole database into an empty shared one; when two or more people each
   have their own, use the cut-over below.
 
+## What an import from your test-management tool stores
+
+An import keeps what the tool answered when the plan was built, as snapshot sources in the project (about fifty
+tests each), so every imported test can be traced to what the tool said that day. Each link remembers the tool's
+key, status, folder and address for the test, and a fingerprint of its text. Nothing is sent to the tool by an
+import, and Assay keeps no copy of the tool's login.
+
 ## Cut-over: several local databases into one shared database
 
 You and a colleague each used Assay on your own machine and now share one PostgreSQL. Each of you brings your own

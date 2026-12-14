@@ -85,6 +85,14 @@ for how publishing works.
   for the tools above: tests, story links, sets and plans as far as the server's tools allow, results one status per
   test, and evidence by file path when the server's attach tool takes a path (otherwise statuses only).
 
+### Importing existing tests
+
+Assay reads the tool's manual tests through the same MCP server and imports them, linked to their keys in the tool.
+Readers exist for Xray Cloud (the xray-cloud plugin) and TestRail (uarlouski's server); Allure TestOps and other
+tools follow once their read tools are confirmed. `assay tm reach` says whether Assay can start the server itself
+(direct) or Claude carries the answers (carried); neither needs a token. See
+[Using Assay](using-assay.md#importing-tests-from-your-test-management-tool).
+
 ## Azure DevOps
 
 Choose tracker `azure` at install. Two ways in:
