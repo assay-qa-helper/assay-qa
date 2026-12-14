@@ -554,7 +554,39 @@ def area_overview(svc, project: str, include_retired: bool = False) -> dict:
                                     join areas a on a.id = r.area_id join projects p on p.id = a.project_id
                                     where p.key = %s order by r.area_id, r.version desc) x
                                   where status = 'retired'""", project)
+        open_anomalies = {r["key"]: r["n"] for r in conn.execute(
+            """select a.key, count(*) as n from anomalies x join areas a on a.id = x.area_id
+               join projects p on p.id = x.project_id where p.key = %s and x.status = 'open' group by a.key""",
+            (project,))}
+    for a in tree:
+        a["anomalies_open"] = open_anomalies.get(a["key"], 0)
     return {"areas": tree, "no_area": no_area, "retired": retired}
+
+
+# ---- anomalies: what the explorer found odd ----
+
+_ANOMALY_ORDER = {"error": 0, "slow": 1, "security": 2, "other": 3}
+
+
+def _anomaly_rows(found) -> list[dict]:
+    """Open ones first, by category (error, slow, security, other) and most seen first; then the decided ones."""
+    return [a.to_dict() for a in sorted(found, key=lambda a: (a.status != "open", _ANOMALY_ORDER[a.category],
+                                                             -a.seen_count, a.key))]
+
+
+def anomalies(svc, project: str, status: str = "open", area: str | None = None,
+              exploration: str | None = None) -> dict:
+    found = svc.list_anomalies(project, None if status == "all" else status, None, area, exploration)
+    return {"anomalies": _anomaly_rows(found)}
+
+
+def anomaly_detail(svc, key: str) -> dict:
+    """One anomaly with its evidence files (id, label, media type), oldest first."""
+    a = svc.get_anomaly(key)
+    with svc.db.connect() as conn:
+        rows = conn.execute("""select e.id, e.label, e.media_type from evidence e
+                               where e.id = any(%s::uuid[]) order by e.created_at, e.id""", (a.evidence,)).fetchall()
+    return {"anomaly": a.to_dict(), "evidence": [_plain(dict(r)) for r in rows]}
 
 
 def area_detail(svc, key: str) -> dict:
@@ -587,7 +619,8 @@ def area_detail(svc, key: str) -> dict:
         suggestions = _suggestions(conn, area.project_key, "open", area.id)
     return {"area": area.to_dict(), "children": [r["key"] for r in children], "tests": tests,
             "pages": [_plain(dict(r)) for r in pages], "knowledge": [_plain(dict(r)) for r in knowledge],
-            "no_area_knowledge": no_area_knowledge, "suggestions": suggestions}
+            "no_area_knowledge": no_area_knowledge, "suggestions": suggestions,
+            "anomalies": _anomaly_rows(svc.list_anomalies(area.project_key, None, None, area.key))}
 
 
 def _keys_list(value, name) -> list[str]:
@@ -1595,7 +1628,9 @@ def _session_output(svc, session) -> dict:
     return {"explorations": explorations, "exploration": explorations[0] if explorations else None,
             "tests_created": [dict(t) for t in tests],
             "knowledge": [dict(k) for k in knowledge], "trial_rounds": [dict(r) for r in rounds],
-            "runs": [dict(r) for r in runs]}
+            "runs": [dict(r) for r in runs],
+            "anomalies": _anomaly_rows([a for e in exps
+                                        for a in svc.list_anomalies(session.project_key, None, None, None, e["id"])])}
 
 
 def artifact_page(svc, key: str, version: int | None = None) -> dict:
