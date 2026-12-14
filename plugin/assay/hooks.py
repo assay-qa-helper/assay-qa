@@ -249,7 +249,24 @@ def _command_forms(command: str) -> tuple[str, ...]:
     return (command,) if plain == command else (command, plain)
 
 
+# `(?s)` and `\A(?:(?!\bglab\b).)*` (the "first glab" prefix) may come before the word
+_LEADING_CLI_RE = re.compile(r"(?:\(\?[a-zA-Z]+\))?(?:\\A\(\?:\(\?!\\b(?:glab|gh|az)\\b\)\.\)\*)?\\b(glab|gh|az)(?=\\b|\\s)")
+
+
+@functools.lru_cache(maxsize=256)
+def _required_cli(pattern: str) -> str | None:
+    """The vendor CLI word a pattern starts with (`(?s)\\bglab\\b…`, `\\bgh\\s+…`), which every match must contain."""
+    m = _LEADING_CLI_RE.match(pattern)
+    return m.group(1) if m else None
+
+
 def _bash_matches(pattern: str, forms: tuple[str, ...]) -> bool:
+    """True when the pattern is found in the command or its plain copy. A pattern that starts with a CLI word is not
+    run on a command in which that word does not occur at all (in any case): it could not match, and a long command
+    (a heredoc) would otherwise be scanned by every CLI rule."""
+    word = _required_cli(pattern)
+    if word is not None and not any(word in form.lower() for form in forms):
+        return False
     return any(re.search(pattern, form) for form in forms)
 
 

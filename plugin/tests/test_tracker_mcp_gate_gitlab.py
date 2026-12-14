@@ -537,6 +537,17 @@ def test_other_glab_api_calls_pass_in_the_main_session(gitlab):
         assert decide(bash(cmd)).allow, cmd  # no database call: not a tracker write
 
 
+def test_glab_api_combined_short_flags_are_read(gitlab, svc, project):
+    """`-i` (--include) is a boolean: pflag reads `-iX DELETE` and `-if body=x` as -i plus -X / -f."""
+    key = "acme/notes#1"
+    svc.open_session("ACME", key, "A", "analysis")
+    for cmd in ("glab api -iX DELETE projects/acme%2Fnotes/issues/1",
+                "glab api -if body=x projects/acme%2Fnotes/issues/1/notes"):
+        d = decide(bash(cmd), svc)
+        assert not d.allow and "assay gate approve acme/notes#1 tracker_write" in d.message, cmd
+    assert decide(bash("glab api -i projects/acme%2Fnotes/issues/1")).allow  # a read: no database call
+
+
 def test_glab_api_is_denied_to_subagents_and_ci(gitlab, monkeypatch):
     ta = _bind("api1", "tech-analyst")
     for cmd in API_ISSUE_WRITES + API_UNREADABLE + API_CREATES + API_NOT_TRACKER_WRITES:
@@ -596,7 +607,8 @@ REAL_READS = ("glab issue view 1 -R acme/notes", "glab issue -R acme/notes view 
               "glab issue show 1 -R acme/notes", "glab work-items list -R acme/notes",
               "glab issue view https://gitlab.com/acme/notes/-/issues/1", "GLAB issue view 1 -R acme/notes",
               '"glab" issue view 1 -R acme/notes')
-# reads glab accepted that a helper agent is still refused (accepted over-match: not in the plain read forms)
+# Reads glab accepted that a helper agent is still refused: known over-matches (not in the plain read forms, or the raw
+# text `glab \` matches the write pattern), kept refused on purpose for now; they may become allowed later.
 REAL_READS_REFUSED = ("glab issue -Racme/notes view 1", "glab incident list -R acme/notes",
                       "glab \\\n issue view 1 -R acme/notes")
 REAL_WRITES = {

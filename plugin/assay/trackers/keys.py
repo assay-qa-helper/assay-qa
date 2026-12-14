@@ -7,7 +7,7 @@ from urllib.parse import quote, unquote, urlsplit
 from dataclasses import dataclass
 from typing import Literal, Protocol
 
-from assay.shell_forms import cli_name, join_continuations
+from assay.shell_forms import cli_name, command_words, join_continuations
 
 # An Assay key (PROJ-T1, PROJ-W3, ...) is never a tracker key.
 ASSAY_KEY_RE = re.compile(r"\b[A-Z][A-Z0-9]{1,15}-[TASPEBWD]\d+\b")
@@ -346,18 +346,25 @@ def _gl_api_write(words):
             continue
         if tok.startswith("--"):
             name, eq, value = tok.partition("=")
-        elif len(tok) > 2:  # -XPOST, -X=PUT, -fbody=x: pflag's glued shorthand
-            name, eq, value = tok[:2], "=", tok[3:] if tok[2] == "=" else tok[2:]
-        else:
-            name, eq, value = tok, "", ""
-        if name in _GL_API_VALUE_FLAGS and not eq:
-            value = words[i] if i < len(words) else ""
-            i += 1
-        if name in ("-X", "--method"):
-            method = value.upper()
-        elif name in _GL_API_BODY_FLAGS:
-            body = True
-            fields.append(value)
+            flags = [(name, eq, value)]
+        else:  # a short-flag cluster, as pflag reads it: -i, -iX, -XPOST, -X=PUT, -fbody=x, -if body=x
+            flags = []
+            for at in range(1, len(tok)):
+                name = "-" + tok[at]
+                if name in _GL_API_VALUE_FLAGS:  # takes the rest of the cluster, or else the next word
+                    rest = tok[at + 1:]
+                    flags.append((name, "=" if rest else "", rest[1:] if rest.startswith("=") else rest))
+                    break
+                flags.append((name, "", ""))
+        for name, eq, value in flags:
+            if name in _GL_API_VALUE_FLAGS and not eq:
+                value = words[i] if i < len(words) else ""
+                i += 1
+            if name in ("-X", "--method"):
+                method = value.upper()
+            elif name in _GL_API_BODY_FLAGS:
+                body = True
+                fields.append(value)
     if not positional or positional[0] != "api":
         return None
     none = ("none", None, None)
@@ -560,6 +567,8 @@ class GitLabKeys:
         segments = _gl_segments(command)
         if segments is None:  # an unbalanced quote: never guess
             return None
+        if sum(cli_name(w) == "glab" for w in command_words(command)) > len(segments):
+            return None  # a glab run the splitter cannot see (`gl$'a'b`, a Windows path): never another one's issue
         writes = []  # ("api", what glab api does) or ("cli", the words of an issue command that may write)
         for s in segments:
             api = _gl_api_write(s)

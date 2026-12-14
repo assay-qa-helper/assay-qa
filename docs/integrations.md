@@ -36,15 +36,21 @@ project's tracker Assay treats an issue write through `glab` like a write throug
 | Plain reads: `glab issue view` or `list`, `glab mr view`, `list` or `diff`, `glab ci view`, `list` or `status`, `glab work-items list` | Allowed for everyone. |
 | Writing to an issue, incident or work item: `note`, `update`, `close`, `reopen` or `delete`, or the same through `glab api` (a POST, PUT, PATCH or DELETE under `projects/<group%2Fproject>/issues/<number>`) | The main session needs the story's approval first: `assay gate approve <key> tracker_write`. Helper agents and the CI run are refused. |
 | Creating an issue or a work item: `glab issue create`, `glab work-items create`, or a POST to `projects/<project>/issues` | Refused. Bugs are filed through bug triage, which shows you the draft first. |
-| A write whose issue Assay cannot read: no issue number, two numbers, a numeric project ID or a `:fullpath` placeholder in `glab api`, a GraphQL mutation, a group's work item | Refused, with the fix: give the issue number and `-R group/project`, then approve that key. |
+| A write whose issue Assay cannot read: no issue number, two numbers, a numeric project ID or a `:fullpath` placeholder in `glab api`, a `glab api graphql` call whose text in the command is a mutation naming a work item, issue or note, a group's work item | Refused, with the fix: give the issue number and `-R group/project`, then approve that key. |
 | Any other `glab` command: merge request and pipeline writes, `glab api` reads | Not a tracker write, so allowed in the main session. Helper agents and the CI run may use only the plain reads above. |
 
 Limits:
 
 - With no `-R`, Assay takes the issue to be in the project's default repository (`tracker.default_repo`), even when
   Claude runs `glab` inside another project's checkout.
-- `glab` is recognised however the command is written: `"glab"`, `GLAB`, `glab.exe`, a full path, or after `env`,
-  `sudo` or `xargs`. A command line Assay cannot read safely is refused rather than guessed.
+- A GraphQL mutation that `glab api` reads from a file or a variable (`--input`, `-F query=@file`, `$QUERY`) is not
+  seen, so it is not gated in the main session.
+- The `glab` program itself is recognised when it is quoted or escaped (`"glab"`, `$'glab'`, `g\lab`), in capitals,
+  as `glab.exe`, with a path, and after `env`, `command`, `sudo`, `time`, `nohup`, `exec`, `xargs`, `nice`,
+  `timeout`, `stdbuf`, `ionice` or `caffeinate` (also when those are given with a path, such as `/usr/bin/env`). A
+  command line whose issue Assay cannot read safely is refused rather than guessed.
+- Quoting tricks inside the arguments (for example `cl''ose` or `iss''ues`) can still hide a write from the main
+  session's rules. Helper agents and the CI run are not affected: they may use only the plain read forms above.
 - These rules apply only when GitLab is the project's tracker. With Jira, YouTrack or Azure Boards as the tracker,
   `glab issue` commands are not gated in the main session, and helper agents and the CI run are still limited to the
   plain reads.

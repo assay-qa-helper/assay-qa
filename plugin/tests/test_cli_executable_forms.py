@@ -21,7 +21,12 @@ def forms(cli: str) -> dict:
     return {f'"{cli}"': True, f"'{cli}'": True, cli.upper(): True, cli.capitalize(): True, f"{cli}.exe": True,
             f"{cli[0]}\\{cli[1:]}": True, f"{cli[0]}''{cli[1:]}": True, f"/opt/homebrew/bin/{cli}": True,
             f"./{cli}": True, f"{cli} \\\n": True, f"env X=1 {cli}": False, f"command {cli}": True,
-            f"sudo {cli}": True, f"X=1 {cli}": False, f"xargs {cli}": False}
+            f"sudo {cli}": True, f"X=1 {cli}": False, f"xargs {cli}": False,
+            # ANSI-C and locale quoting: recognised, but the issue is not read from such a line (refused)
+            f"{cli[:-2]}$'{cli[-2]}'{cli[-1]}": False, f"$'{cli}'": False, f'$"{cli}"': False,
+            # wrappers named with a path, and wrappers with flags or arguments of their own
+            f"/usr/bin/env {cli}": True, f"/usr/bin/sudo {cli}": True, f"nice -n 5 {cli}": True,
+            f"timeout 30 {cli}": True, f"timeout -s KILL 30s {cli}": True, f"stdbuf -oL {cli}": True}
 
 
 GLAB_WRITES = ("mr note 7 -m hi", "issue close 12 -R acme/notes")
@@ -87,6 +92,13 @@ def test_normalise_writes_each_command_word_plainly_and_leaves_arguments_alone()
         "glab issue view 12 2>&1 | GLAB mr list": "glab issue view 12 2>&1 | glab mr list",
         "Make build": "Make build",  # other programs are unquoted but keep their case
         '"python3" -c 1': "python3 -c 1",
+        "gl$'a'b issue close 12": "glab issue close 12",
+        "$'\\x67lab' issue close 12": "glab issue close 12",
+        '$"GLAB" mr note 7': "glab mr note 7",
+        "$'it\\'s' x; GLAB mr list": "it's x; glab mr list",
+        "/usr/bin/env GLAB issue close 12": "/usr/bin/env glab issue close 12",
+        "timeout -s KILL 30s nice -n 5 stdbuf -oL GH pr create": "timeout -s KILL 30s nice -n 5 stdbuf -oL gh pr create",
+        "ionice -c 3 caffeinate -t 60 AZ repos pr create": "ionice -c 3 caffeinate -t 60 az repos pr create",
     }
     for raw, expected in cases.items():
         assert normalise(raw) == expected, raw
@@ -174,3 +186,35 @@ def test_plain_gh_az_and_glab_commands_keep_their_decisions(gitlab, monkeypatch)
     monkeypatch.setenv("ASSAY_CI", "1")
     for cmd, (_ta, _sub, want_ci, _main) in PLAIN.items():
         assert decide(bash(cmd)).allow is want_ci, ("ci", cmd)
+
+
+# command: (main session in a Jira-tracker project, in an Azure-tracker project), with the database down
+PLAIN_OTHER_TRACKERS = {
+    "glab issue close 12": (True, True),
+    "gh pr create --title x": (True, True),
+    "az boards work-item update --id 5": (True, False),
+    "az boards work-item show --id 5": (True, True),
+    "glab api -X POST projects/x/issues/1/notes": (True, True),
+}
+
+
+def test_plain_commands_keep_their_decisions_in_jira_and_azure_projects(qa_home):
+    config.set_value("active_project", "ACME")
+    for column, ttype in enumerate(("jira", "azure")):
+        active.remember("ACME", ttype)
+        for cmd, wants in PLAIN_OTHER_TRACKERS.items():
+            assert decide(bash(cmd)).allow is wants[column], (ttype, cmd)
+
+
+# --- long commands stay cheap -----------------------------------------------------------------------------------------
+
+def test_long_commands_are_decided_quickly_in_a_gitlab_main_session(gitlab):
+    import time
+
+    for cmd in ("echo " + "x" * 200_000, "glab api " + "projects/" * 20000,
+                "cat <<'EOF' > n.md\n" + "glab issue view 12 -R a/b and glab api x projects/a\n" * 2000 + "EOF"):
+        hooks._command_forms.cache_clear()
+        start = time.perf_counter()
+        decide(bash(cmd))
+        elapsed = time.perf_counter() - start
+        assert elapsed < 0.5, (cmd[:40], elapsed)

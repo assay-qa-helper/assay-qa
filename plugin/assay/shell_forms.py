@@ -24,7 +24,18 @@ _WRAPPERS = {
     "exec": frozenset(("-a",)),
     "xargs": frozenset(("-I", "-L", "-n", "-P", "-s", "-E", "-e", "-d", "-a", "--arg-file", "--delimiter",
                         "--max-args", "--max-procs", "--max-chars", "--max-lines", "--eof", "--replace")),
+    "nice": frozenset(("-n", "--adjustment")),
+    "timeout": frozenset(("-s", "--signal", "-k", "--kill-after")),
+    "stdbuf": frozenset(("-i", "--input", "-o", "--output", "-e", "--error")),
+    "ionice": frozenset(("-c", "--class", "-n", "--classdata", "-p", "--pid", "-P", "--pgid", "-u", "--uid")),
+    "caffeinate": frozenset(("-t", "-w")),
 }
+# Wrappers that take plain arguments before the command: `timeout 30s glab …`.
+_WRAPPER_ARGS = {"timeout": 1}
+# ANSI-C escapes inside $'…'
+_ANSI_C = {"a": "\a", "b": "\b", "e": "\x1b", "E": "\x1b", "f": "\f", "n": "\n", "r": "\r", "t": "\t", "v": "\v",
+           "\\": "\\", "'": "'", '"': '"', "?": "?"}
+_ANSI_NUM_RE = re.compile(r"[0-7]{1,3}|x[0-9A-Fa-f]{1,2}|u[0-9A-Fa-f]{1,4}|U[0-9A-Fa-f]{1,8}|c.")
 # Words that may come before a command word without being one.
 _KEYWORDS = frozenset(("!", "{", "if", "then", "else", "elif", "do", "while", "until"))
 _ASSIGNMENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
@@ -42,6 +53,18 @@ def join_continuations(command: str) -> str:
                 quote = None
             out.append(ch)
             i += 1
+            continue
+        if quote == "$'":  # ANSI-C quoting: a backslash escapes the next character, \' included
+            if ch == "'":
+                quote = None
+            step = 2 if ch == "\\" else 1
+            out.append(command[i:i + step])
+            i += step
+            continue
+        if ch == "$" and quote is None and command.startswith("'", i + 1):
+            quote = "$'"
+            out.append("$'")
+            i += 2
             continue
         if ch == "\\":
             if command.startswith("\n", i + 1):
@@ -63,7 +86,8 @@ def join_continuations(command: str) -> str:
 
 
 def unquote(word: str) -> str:
-    """A word with its shell quoting and backslash escapes removed (an unterminated quote runs to the end)."""
+    """A word with its shell quoting and backslash escapes removed (an unterminated quote runs to the end); `$'…'`
+    (ANSI-C quoting, its escapes decoded) and `$"…"` (locale quoting) included."""
     out, i, quote = [], 0, None
     while i < len(word):
         ch = word[i]
@@ -72,6 +96,27 @@ def unquote(word: str) -> str:
                 quote = None
             else:
                 out.append(ch)
+        elif quote == "$'":
+            if ch == "'":
+                quote = None
+            elif ch == "\\" and i + 1 < len(word):
+                m = _ANSI_NUM_RE.match(word, i + 1)
+                if word[i + 1] in _ANSI_C:
+                    out.append(_ANSI_C[word[i + 1]])
+                    i += 1
+                elif m:
+                    out.append(_ansi_number(m.group()))
+                    i = m.end() - 1
+                else:
+                    out.append(word[i:i + 2])
+                    i += 1
+            else:
+                out.append(ch)
+        elif ch == "$" and quote is None and i + 1 < len(word) and word[i + 1] in "'\"":
+            if word[i + 1] == "'":
+                quote = "$'"
+                i += 1
+            # $"…": the `$` is dropped and the double quote is read next
         elif ch == "\\" and i + 1 < len(word):
             nxt = word[i + 1]
             if quote == '"' and nxt not in '"\\$`':
@@ -86,6 +131,17 @@ def unquote(word: str) -> str:
             out.append(ch)
         i += 1
     return "".join(out)
+
+
+def _ansi_number(esc: str) -> str:
+    """The character of an ANSI-C numeric escape (`101`, `x41`, `u0041`, `U00000041`, `cA`)."""
+    try:
+        if esc[0] == "c":
+            return chr(ord(esc[1]) & 0x1F)
+        code = int(esc, 8) if esc[0] in "01234567" else int(esc[1:], 16)
+        return chr(code) if code < 0x110000 else ""
+    except (ValueError, IndexError):
+        return ""
 
 
 def cli_name(word: str) -> str:
@@ -136,6 +192,17 @@ def _words(text: str):
             if ch == "'":
                 quote = None
             i += 1
+            continue
+        if quote == "$'":  # ANSI-C quoting: \' does not end it
+            if ch == "'":
+                quote = None
+            i += 2 if ch == "\\" else 1
+            continue
+        if ch == "$" and quote is None and text.startswith("'", i + 1):
+            if start is None:
+                start = i
+            quote = "$'"
+            i += 2
             continue
         if ch == "\\":
             if start is None:
@@ -192,28 +259,27 @@ def _words(text: str):
     return words
 
 
-def normalise(command: str) -> str:
-    """The line with continued lines joined and the command word of each simple command written plainly (see
-    `plain_command_word`); every other word as written. Leading assignments (`X=1`), redirections, the keywords
-    `if`/`then`/`do`/… and the wrappers `env`, `command`, `sudo`, `time`, `nohup`, `exec`, `xargs` (with their flags)
-    are skipped to find the command word."""
-    text = join_continuations(command)
-    out, last = [], 0
+def _command_words(text: str):
+    """(start, end, plain) of each command word of a joined line, and of each wrapper before one. Leading assignments
+    (`X=1`), redirections, the keywords `if`/`then`/`do`/… and the wrappers in `_WRAPPERS` (named by base name, so
+    `/usr/bin/env` too, with their flags and `timeout`'s duration) are skipped to find the command word."""
+    found = []
     looking = False  # still looking for the command word of the current simple command
     wrapper = None  # the wrapper whose flags are being skipped
     skip_value = False
+    wrapper_args = 0  # plain arguments of the wrapper still to skip
     outer = []  # the search state of the enclosing command, restored when a `(`, `$(` or backtick closes
     for event in _words(text):
         if event[0] == "open":
-            outer.append((looking, wrapper, skip_value))
+            outer.append((looking, wrapper, skip_value, wrapper_args))
             continue
         if event[0] == "close":
-            looking, wrapper, skip_value = outer.pop() if outer else (False, None, False)
+            looking, wrapper, skip_value, wrapper_args = outer.pop() if outer else (False, None, False, 0)
             continue
         _kind, start, end, starts_command, fragment = event
         raw = text[start:end]
         if starts_command:
-            looking, wrapper, skip_value = True, None, False
+            looking, wrapper, skip_value, wrapper_args = True, None, False, 0
         if not looking or fragment:
             continue
         if skip_value:
@@ -228,14 +294,33 @@ def normalise(command: str) -> str:
         if wrapper is not None and word.startswith("-"):
             skip_value = word in _WRAPPERS[wrapper]
             continue
+        if wrapper_args:
+            wrapper_args -= 1
+            continue
         plain = plain_command_word(raw)
-        if plain != raw:
+        found.append((start, end, plain))
+        name = cli_name(plain)
+        if name in _WRAPPERS:
+            wrapper, wrapper_args = name, _WRAPPER_ARGS.get(name, 0)
+            continue
+        looking = False
+    return found
+
+
+def command_words(command: str) -> list:
+    """The command words of a line (wrappers included), each written plainly."""
+    return [plain for _s, _e, plain in _command_words(join_continuations(command))]
+
+
+def normalise(command: str) -> str:
+    """The line with continued lines joined and the command word of each simple command written plainly (see
+    `plain_command_word` and `_command_words`); every other word as written."""
+    text = join_continuations(command)
+    out, last = [], 0
+    for start, end, plain in _command_words(text):
+        if plain != text[start:end]:
             out.append(text[last:start])
             out.append(plain)
             last = end
-        if plain in _WRAPPERS:
-            wrapper = plain
-            continue
-        looking = False
     out.append(text[last:])
     return "".join(out)

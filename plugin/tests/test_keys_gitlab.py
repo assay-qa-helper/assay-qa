@@ -301,6 +301,18 @@ def test_cli_key_reads_glab_api_issue_writes():
         assert K.cli_key(cmd, CTX) == "acme/web#12", cmd
 
 
+def test_cli_key_reads_combined_short_flags_and_quoted_executables():
+    for cmd in ("glab api -iX DELETE projects/acme%2Fweb/issues/12", "glab api -if body=x projects/acme%2Fweb/issues/12/notes",
+                "glab api -iXPUT projects/acme%2Fweb/issues/12", "/usr/bin/env glab issue close 12 -R acme/web",
+                "timeout -s KILL 30s glab issue close 12 -R acme/web", "stdbuf -oL glab issue close 12 -R acme/web"):
+        assert K.cli_key(cmd, CTX) == "acme/web#12", cmd
+    assert K.cli_key("glab api -i projects/acme%2Fweb/issues/12", CTX) is None
+    # a glab the shell splitter cannot see (ANSI-C quoting) never lets another glab's issue stand for the line
+    for cmd in ("gl$'a'b issue close 12 -R acme/web", "glab issue view 12 && gl$'a'b issue close 13",
+                "$'glab' issue close 12", '$"glab" issue close 12'):
+        assert K.cli_key(cmd, CTX) is None, cmd
+
+
 def test_cli_key_refuses_glab_api_writes_it_cannot_read():
     for cmd in ("glab api -X PUT projects/:fullpath/issues/12", "glab api -X PUT projects/:id/issues/12",
                 "glab api -X PUT projects/90257082/issues/12", "glab api -X PUT projects/acme%2Fweb/issues/:iid",
