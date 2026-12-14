@@ -57,6 +57,7 @@ def test_story_less_path(db, qa_home, tmp_path):
     test = assay("test", "draft", "--file", write("t.json", {
         "title": "Share list shows recipients", "area_ref": area["key"],
         "steps": [{"action": "Open the share dialog", "expected": "Shows 'Shared with 1 person'", "basis": "observed"}]}))["test"]
+    assay("test", "review-skip", test["key"])
     rnd = assay("trial", "start", "--env", "staging", "--test", test["key"], "--goal", "learn sharing")["round"]
     run = assay("run", "start", test["key"], "--version", 1, "--env", "staging", "--trial", "--round", rnd["key"])["run"]
     assay("run", "video", run["id"], "unavailable", "--reason", "staging has no recorder")

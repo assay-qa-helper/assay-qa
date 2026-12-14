@@ -1083,17 +1083,25 @@ def _trial_round(svc, project: str, round_id: str) -> dict:
                                    (explicit["row"]["id"],)).fetchall()
             ids = [i["id"] for i in explicit["items"] if i["id"] is not None] + [v["id"] for v in voided]
             bugs = _bugs_by_run(conn, ids)
+            # whether each draft was reviewed, or its review skipped by the user (unknown: a round from before 0040)
+            drafts = conn.execute("""select t.id, t.key from trial_round_tests rt join tests t on t.id = rt.test_id
+                                     where rt.round_id = %s order by rt.position""",
+                                  (explicit["row"]["id"],)).fetchall()
+            states = svc._test_review_states(conn, [x["id"] for x in drafts])
+            reviews = {x["key"]: states[x["id"]] for x in drafts}
             runs = [_plain({"id": i["id"], "test_key": i["test_key"],
                             "test_version": i["test_version"] or i["latest_version"],
                             "title": i["title"] or i["latest_title"], "environment": i["environment"] or
                             explicit["row"]["environment"], "status": i["status"] or "not_run",
                             "verdict": i["verdict"], "created_at": i["created_at"], "finished_at": i["finished_at"],
                             "author": i["author"], "evidence": i["evidence"] or 0, "tries": i["tries"],
-                            "bugs": bugs.get(str(i["id"]), []) if i["id"] else []}) for i in explicit["items"]]
+                            "bugs": bugs.get(str(i["id"]), []) if i["id"] else [],
+                            "review": reviews[i["test_key"]]}) for i in explicit["items"]]
             runs += [_plain({**{k: v[k] for k in ("id", "test_key", "test_version", "title", "environment", "status",
                                                   "verdict", "created_at", "finished_at", "author", "evidence")},
-                             "tries": 0, "voided": True, "bugs": bugs.get(str(v["id"]), [])}) for v in voided]
-            return {"round": explicit["summary"], "runs": runs}
+                             "tries": 0, "voided": True, "bugs": bugs.get(str(v["id"]), []),
+                             "review": reviews[v["test_key"]]}) for v in voided]
+            return {"round": {**explicit["summary"], "reviews": reviews}, "runs": runs}
         rounds = _rounds(_trial_rows(conn, project))
         goals = _round_goals(conn, project, rounds)
         found = next((r for r in rounds if str(r[0]["id"]) == round_id), None)

@@ -68,6 +68,7 @@ def test_session_page_round_counts_match_round_pages(svc, proj):
     story = svc.open_session("ACME", "ACME-12", flow="story", mode="analysis")
     e = svc.start_exploration("ACME", "staging", ["member"], goal="Try", story="ACME-12")
     a, b = mk(svc, "A").key, mk(svc, "B").key
+    svc.skip_test_reviews([a, b])
     rnd = svc.start_trial_round("ACME", "staging", [a, b], exploration_id=str(e.id))
     r1 = svc.start_run(a, 1, "staging", kind="trial", trial_round=rnd["key"])
     svc.finish_run(r1.id, "no", "mismatch")

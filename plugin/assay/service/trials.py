@@ -1,5 +1,6 @@
 """Trial rounds: a pass that tries draft tests before the user approves them ("explore and test"). A round names its
-drafts, its environment, who started it and its goal; each trial run belongs to one."""
+drafts, its environment, who started it and its goal; each trial run belongs to one. A round starts only for drafts
+that were reviewed or whose review the user skipped (test_reviews.py); it shows each draft's review state."""
 from __future__ import annotations
 
 from assay.errors import Conflict, Invalid, NotFound
@@ -37,6 +38,11 @@ class TrialsMixin(ServiceBase):
                 if status["status"] != "draft":
                     raise Invalid(f"{k} is {status['status']}; a trial round tries drafts only")
                 tests.append(t["id"])
+            states = self._test_review_states(conn, tests)
+            pending = " ".join(k for k, tid in zip(keys, tests) if states[tid] == "unknown")
+            if pending:
+                raise Invalid(f"review pending for {pending}: dispatch the test reviewer first, or, when the user "
+                              f"said to skip the review, assay test review-skip {pending}", code="review_pending")
             conn.execute("select id from projects where id = %s for update", (p["id"],))
             seq = conn.execute("select coalesce(max(seq), 0) + 1 as n from trial_rounds where project_id = %s",
                                (p["id"],)).fetchone()["n"]
@@ -68,9 +74,10 @@ class TrialsMixin(ServiceBase):
         r = conn.execute("""select r.*, p.key as project_key, u.name as started_by_name from trial_rounds r
                             join projects p on p.id = r.project_id join users u on u.id = r.started_by
                             where r.id = %s""", (found["id"],)).fetchone()
-        tests = [x["key"] for x in conn.execute(
-            """select t.key from trial_round_tests rt join tests t on t.id = rt.test_id
-               where rt.round_id = %s order by rt.position""", (r["id"],))]
+        rows = conn.execute("""select t.id, t.key from trial_round_tests rt join tests t on t.id = rt.test_id
+                               where rt.round_id = %s order by rt.position""", (r["id"],)).fetchall()
+        tests = [x["key"] for x in rows]
+        states = self._test_review_states(conn, [x["id"] for x in rows])
         runs = [str(x["id"]) for x in conn.execute(
             "select id from runs where trial_round_id = %s order by created_at", (r["id"],))]
         from assay.models import _plain
@@ -78,7 +85,8 @@ class TrialsMixin(ServiceBase):
         return _plain({"key": r["key"], "project_key": r["project_key"], "environment": r["environment"],
                        "goal": r["goal"], "exploration_id": r["exploration_id"], "status": r["status"],
                        "started_by": r["started_by_name"], "created_at": r["created_at"],
-                       "finished_at": r["finished_at"], "test_keys": tests, "run_ids": runs})
+                       "finished_at": r["finished_at"], "test_keys": tests, "run_ids": runs,
+                       "reviews": {x["key"]: states[x["id"]] for x in rows}})
 
     def _round_for_run(self, conn, key: str, test_key: str, environment: str):
         found = self._resolve_key(conn, "trial_round", key, missing=f"trial round {key} does not exist")

@@ -565,3 +565,67 @@ def test_setup_skill_names_flaui_install_and_mcp_add():
     text = (PLUGIN / "skills" / "setup" / "SKILL.md").read_text(encoding="utf-8")
     for must in ("FlaUI-MCP", "claude mcp add flaui", "WinPilot", "flaui", ".exe"):
         assert must in text, must
+
+
+def test_reviewer_records_the_tests_it_reviewed():
+    skill = _skill("test-reviewer")
+    tpl = (PLUGIN / "assay/templates/dispatch/test-reviewer.md").read_text(encoding="utf-8")
+    pairs = (PLUGIN / "assay/templates/dispatch/test-reviewer.pairs.md").read_text(encoding="utf-8")
+    assert "assay test reviewed" in skill and "--agent-run" in skill
+    assert "Before your report" in skill and "only the tests you checked in full" in skill
+    assert "Never in pairs mode" in skill
+    assert "assay test reviewed" in tpl and "{agent_run_id}" in tpl
+    assert "assay test reviewed" not in pairs
+
+
+def _orchestrator_row(text, route):
+    (row,) = [line for line in text.splitlines() if line.startswith(f"| `{route}` |")]
+    return row
+
+
+def _orchestrator_block(text, title):
+    start = text.index(f"**{title}.**")
+    return text[start:text.index("\n\n", start)]
+
+
+def test_orchestrator_reviews_before_trial_and_only_the_user_skips():
+    text = _skill("orchestrator")
+    block = " ".join(_orchestrator_block(text, "Review of drafts").split())
+    assert "wait for it" in block and "go on without a question" in block
+    assert "do not dispatch the reviewer" in block and "assay test review-skip" in block
+    assert "assay dispatch abort" in block and "do not show a report that arrives later" in block
+    assert "Only the user's words skip a review" in block and "review_pending" in block
+    for route in ("design_tests", "design_from_exploration", "explore_and_test"):
+        assert "Review of drafts" in _orchestrator_row(text, route), route
+    row = _orchestrator_row(text, "explore_and_test")
+    assert row.index("Review of drafts") < row.index("assay trial start")
+    assert "then dispatch the reviewer" not in text.lower()  # every design route goes through the one block
+    flat = " ".join(text.split())
+    assert "A trial round never starts before Review of drafts is done or skipped by the user." in flat
+
+
+def test_exploration_goes_on_to_reviewed_drafts_unless_explore_only():
+    text = _skill("orchestrator")
+    survey, explore = _orchestrator_row(text, "survey"), _orchestrator_row(text, "explore")
+    for row in (survey, explore):
+        assert "explore only" in row
+    assert "continue as `design_from_exploration`" in survey and "draft nothing and say so" in survey
+    assert "trial runs happen when the user asks" in survey
+    assert "continue as `design_tests`" in explore and "tests need the analysis first" in explore
+
+
+def test_reviewer_agent_file_allows_recording_the_review():
+    agent = (PLUGIN / "agents" / "test-reviewer.md").read_text(encoding="utf-8")
+    assert "assay test reviewed" in agent
+    assert "nothing else" not in agent.split("---")[1]  # the description no longer rules the record out
+
+
+def test_review_of_drafts_covers_new_tests_sessions_and_no_findings():
+    text = _skill("orchestrator")
+    block = " ".join(_orchestrator_block(text, "Review of drafts").split())
+    assert "A test added as a fix" in block and "ask once" in block  # a new draft from a finding has no review yet
+    assert "only the new drafts" in block
+    assert "--session KEY" in block  # the skip says in which session it was said
+    tpl = (PLUGIN / "assay/templates/dispatch/test-reviewer.md").read_text(encoding="utf-8")
+    assert "if there are findings, ask which fixes to apply" in tpl
+    assert "draft nothing and say so" in _orchestrator_row(text, "explore")

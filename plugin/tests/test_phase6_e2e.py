@@ -22,7 +22,10 @@ from assay.storage.db import Database
 from assay.ui import api
 from tests.test_hooks import SUB, bash, decide
 
-TODAY = datetime.date.today().isoformat()
+def _today() -> str:
+    """Today as the code under test sees it: read when asserted, never at import (a suite that starts before
+    midnight and reaches these tests after it would compare against yesterday)."""
+    return datetime.date.today().isoformat()
 
 # ---- the fixtures: what each person knows -----------------------------------------------------------------------------
 
@@ -177,7 +180,7 @@ def test_two_people_import_into_a_shared_database(world, tmp_path):
     out = run("import", "--from", "previous", "--map", "SHOP=new")
     assert out["projects"][0]["status"] == "applied" and out["projects"][0]["dst"] == "SHOP"
     assert out["source_archive"] == []
-    note1 = f"imported into {dbswitch.redact(world['a'].uri)} SHOP on {TODAY}"
+    note1 = f"imported into {dbswitch.redact(world['a'].uri)} SHOP on {_today()}"
     assert _archived(one, "SHOP") == note1
     assert [t.key for t in svc.list_tests("SHOP")] == ["SHOP-T1", "SHOP-T2"]  # Alice's own keys, kept (the key was free)
     assert _marks(svc) == []  # nothing in the shared database to repeat yet
@@ -212,7 +215,7 @@ def test_two_people_import_into_a_shared_database(world, tmp_path):
 
     out = run("import", "--from", "previous", "--map", "WEB=SHOP")
     assert out["projects"][0]["status"] == "applied" and out["source_archive"] == []
-    note2 = f"imported into {dbswitch.redact(world['a'].uri)} SHOP on {TODAY}"
+    note2 = f"imported into {dbswitch.redact(world['a'].uri)} SHOP on {_today()}"
     assert _archived(two, "WEB") == note2 and _archived(one, "SHOP") == note1
     assert len(svc.list_tests("SHOP")) == 5 and len(svc.list_knowledge("SHOP")) == 12
     status = dbswitch.status({"database_url": two.uri})
@@ -395,7 +398,7 @@ def test_later_bundle_appends_and_a_conflict_is_decided(world, tmp_path):
     assert len(svc.list_tests("SHOP")) == 6
     # a file import leaves the source as it was: archiving it is the person's own step
     assert _archived(two, "WEB") is None
-    bob.archive_project("WEB", f"imported into {dbswitch.redact(world['a'].uri)} SHOP on {TODAY}")
+    bob.archive_project("WEB", f"imported into {dbswitch.redact(world['a'].uri)} SHOP on {_today()}")
 
 
 def test_same_prefix_import_writes_no_shadowed_alias(world, tmp_path):
@@ -451,8 +454,8 @@ def test_project_merged_inside_the_shared_database(world, tmp_path):
     out = run("import", str(file), "--into-project", "SHOP")
     [p] = out["projects"]
     assert p["status"] == "applied" and p["dst"] == "SHOP"
-    assert p["source_archive"]["note"] == f"merged into SHOP on {TODAY}"
-    assert _archived(svc.db, "LOCAL") == f"merged into SHOP on {TODAY}"  # the old project is archived, never a target
+    assert p["source_archive"]["note"] == f"merged into SHOP on {_today()}"
+    assert _archived(svc.db, "LOCAL") == f"merged into SHOP on {_today()}"  # the old project is archived, never a target
     assert _archived(svc.db, "SHOP") is None
     assert len(svc.list_tests("SHOP")) == 7  # 5 + the two copies, which have fresh ids and the next keys
     assert len(svc.list_knowledge("SHOP")) == 13

@@ -90,6 +90,20 @@ def show(args):
     return {"test": backend().get_test(args.key, args.version).to_dict()}
 
 
+@command("test", "reviewed", help="Record the tests a test-reviewer run reviewed in full (the reviewer, before its report)",
+         args=[arg("keys", nargs="+"), arg("--agent-run", required=True, help="the reviewer's agent run id")])
+def reviewed(args):
+    return {"reviews": backend().record_test_reviews(args.keys, args.agent_run)}
+
+
+@command("test", "review-skip", help="Record that the user said to skip the review of these tests "
+                                     "(user decision; main session only)",
+         args=[arg("keys", nargs="+"), arg("--note", help="the user's words"),
+               arg("--session", help="the session this was said in")])
+def review_skip(args):
+    return {"reviews": backend().skip_test_reviews(args.keys, args.note, args.session)}
+
+
 @command("test", "list", help="List tests (latest version of each)", args=[PROJECT_ARG, arg("--status"), arg("--area"),
                                                               arg("--marks", choices=["obsolete", "needs_change"])])
 def list_(args):

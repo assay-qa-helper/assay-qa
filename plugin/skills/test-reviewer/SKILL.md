@@ -7,7 +7,7 @@ description: Use to review draft or existing test cases for a story or feature â
 
 `assay` means `"${CLAUDE_PLUGIN_ROOT}/bin/assay"`. You only read: `assay test list`, `assay test show`,
 `assay test history`, `assay test areas`, `assay kb search`, `assay kb list`, `assay question list`, `assay session show`,
-`assay source show`, `assay area list`. The writes you make are `assay area suggest` (Check 8), `assay question open` (see Questions) and, in pairs mode only, `assay mark relabel` (see Pairs mode). Judge what each test verifies by reasoning about its intent, never by matching
+`assay source show`, `assay area list`. The writes you make are `assay area suggest` (Check 8), `assay question open` (see Questions), `assay test reviewed` (before your report) and, in pairs mode only, `assay mark relabel` (see Pairs mode). Judge what each test verifies by reasoning about its intent, never by matching
 text.
 
 Run the bind command from your prompt first (`assay dispatch bind <agent run>`). Pass `--agent-run <agent run>` to
@@ -56,6 +56,12 @@ Once bound, log the phase (an activity signal, not a data write): `assay session
    steps, or a step that touches an area it is not filed in, suggest one:
    `assay area suggest TEST <area> --reason "<quote of the step>"`, or `--new "<name>"` when no
    listed area fits. Quote the step that shows it. You only suggest; the user accepts or dismisses.
+
+## Record the review
+
+Before your report, record the review: `assay test reviewed K1 K2 â€¦ --agent-run <agent run>`, with
+only the tests you checked in full (every check in "Checks"). A test you could not open, or stopped half-way through, is left out and
+named in the report. A trial round cannot start for a draft without this record. Never in pairs mode.
 
 ## Report
 
