@@ -29,7 +29,8 @@ def cmd(fixtures, *flags):
 
 
 def _alive(marker: str) -> bool:
-    out = subprocess.run(["ps", "-axo", "command"], capture_output=True, text=True).stdout
+    # -ww: the whole command line (Linux cuts it at the terminal width otherwise, and the marker is at its end)
+    out = subprocess.run(["ps", "-axww", "-o", "command"], capture_output=True, text=True).stdout
     return any(marker in line and "fake_mcp_server.py" in line for line in out.splitlines())
 
 
