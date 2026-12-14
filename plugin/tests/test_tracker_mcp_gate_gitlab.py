@@ -471,3 +471,169 @@ def test_main_glab_rules_do_not_apply_to_jira_or_azure(qa_home, monkeypatch):
             assert not decide(bash(cmd, **ta)).allow, (ttype, cmd)
     monkeypatch.setenv("ASSAY_CI", "1")
     assert not decide(bash("glab mr note 7 -m hi")).allow
+
+
+# --- glab api and glab work-items (task 13) ---------------------------------------------------------------------------
+
+BUG_TRIAGE = "Create issues through bug triage"
+API_ISSUE_WRITES = (
+    "glab api -X POST projects/acme%2Fnotes/issues/12/notes -f body=x",
+    "glab api --method PUT projects/acme%2Fnotes/issues/12 -f state_event=close",
+    "glab api projects/acme%2Fnotes/issues/12/notes -f body=x",
+    "glab api projects/acme%2Fnotes/issues/12/notes --raw-field body=x",
+    "glab api projects/acme%2Fnotes/issues/12/notes --field body=x",
+    "glab api projects/acme%2Fnotes/issues/12/notes -F body=x",
+    "glab api projects/acme%2Fnotes/issues/12/notes --input body.json",
+    "glab api projects/acme%2Fnotes/issues/12/notes --form body=x",
+    "glab api -XDELETE projects/acme%2Fnotes/issues/12",
+    "glab api --method=patch projects/acme%2fnotes/issues/12",
+    'glab api -X "PUT" "projects/Acme%2FNotes/issues/12"',
+    'glab api -X PUT projects/acme%2Fnotes/issues/12 -H "X-A: a;b" -f "title=issue: close"',
+)
+API_UNREADABLE = (
+    "glab api -X PUT projects/:fullpath/issues/12", "glab api -X PUT projects/:id/issues/12 -f title=x",
+    "glab api -X PUT projects/90257082/issues/12", "glab api -X PUT projects/acme%2Fnotes/issues/:iid",
+    "glab api graphql -f query='mutation { updateIssue(input: {iid: \"12\"}) { errors } }'",
+    "glab api graphql -f query='mutation { workItemUpdate(input: {}) { errors } }'",
+    "glab api graphql -F query=@x.graphql -f q='MUTATION createNote'",
+)
+API_CREATES = ("glab api -X POST projects/acme%2Fnotes/issues -f title=Bug", "glab api projects/:fullpath/issues -f title=x",
+               "glab api --method post 'projects/acme%2Fnotes/issues?confidential=true'")
+API_NOT_TRACKER_WRITES = (
+    "glab api projects/acme%2Fnotes/issues/12", "glab api projects/acme%2Fnotes/issues --paginate",
+    "glab api -X GET projects/acme%2Fnotes/issues -f state=opened",
+    "glab api --method get projects/acme%2Fnotes/issues/12/notes -F per_page=5",
+    "glab api -X POST projects/acme%2Fnotes/merge_requests/7/notes -f body=x",
+    "glab api -X POST projects/acme%2Fnotes/pipeline -f ref=main",
+    "glab api graphql -f query='query { project(fullPath: \"acme/notes\") { issues { nodes { iid } } } }'",
+    "glab api graphql -f query='mutation { mergeRequestSetLabels(input: {}) { errors } }'",
+)
+
+
+def test_glab_api_issue_writes_need_the_issue_gate(gitlab, svc, project):
+    svc.open_session("ACME", KEY12, "A", "analysis")
+    for cmd in API_ISSUE_WRITES:
+        d = decide(bash(cmd), svc)
+        assert not d.allow and APPROVE12 in d.message, cmd
+    svc.approve_gate(KEY12, "tracker_write")
+    for cmd in API_ISSUE_WRITES:
+        assert decide(bash(cmd), svc).allow, cmd
+
+
+def test_glab_api_writes_whose_issue_cannot_be_read_are_refused(gitlab, svc, project):
+    for cmd in API_UNREADABLE:
+        d = decide(bash(cmd), svc)
+        assert not d.allow and NEED_KEY in d.message, cmd
+
+
+def test_glab_api_issue_create_goes_through_bug_triage(gitlab):
+    for cmd in API_CREATES:
+        d = decide(bash(cmd))  # refused before any database call
+        assert not d.allow and BUG_TRIAGE in d.message, cmd
+
+
+def test_other_glab_api_calls_pass_in_the_main_session(gitlab):
+    for cmd in API_NOT_TRACKER_WRITES:
+        assert decide(bash(cmd)).allow, cmd  # no database call: not a tracker write
+
+
+def test_glab_api_is_denied_to_subagents_and_ci(gitlab, monkeypatch):
+    ta = _bind("api1", "tech-analyst")
+    for cmd in API_ISSUE_WRITES + API_UNREADABLE + API_CREATES + API_NOT_TRACKER_WRITES:
+        assert not decide(bash(cmd, **ta), unavailable=True).allow, cmd
+        assert not decide(bash(cmd, **SUB), unavailable=True).allow, cmd
+    monkeypatch.setenv("ASSAY_CI", "1")
+    for cmd in API_ISSUE_WRITES + API_NOT_TRACKER_WRITES:
+        assert not decide(bash(cmd), unavailable=True).allow, cmd
+
+
+def test_glab_api_rules_do_not_apply_to_jira_or_azure(qa_home):
+    config.set_value("active_project", "ACME")
+    for ttype in ("jira", "azure", "youtrack"):
+        active.remember("ACME", ttype)
+        for cmd in API_ISSUE_WRITES + API_UNREADABLE + API_CREATES:
+            assert decide(bash(cmd)).allow, (ttype, cmd)
+
+
+def test_glab_work_items_writes_are_gated_like_issue_writes(gitlab, svc, project):
+    key = "acme/notes#42"
+    svc.open_session("ACME", key, "A", "analysis")
+    cmds = ("glab work-items update 42 --title x", "glab work-items delete 42 -R acme/notes",
+            "glab work-items -R acme/notes update 42 -d y", "glab work-items update --iteration 9 42 --repo=acme/notes")
+    for cmd in cmds:
+        d = decide(bash(cmd), svc)
+        assert not d.allow and "assay gate approve acme/notes#42 tracker_write" in d.message, cmd
+        assert not decide(bash(cmd, **SUB)).allow, cmd
+    svc.approve_gate(key, "tracker_write")
+    for cmd in cmds:
+        assert decide(bash(cmd), svc).allow, cmd
+    for cmd in ("glab work-items update 42 --group acme", "glab work-items delete 42 43"):
+        d = decide(bash(cmd), svc)
+        assert not d.allow and NEED_KEY in d.message, cmd
+    for cmd in ("glab work-items create --type issue --title Bug", "glab work-items create -t x -R acme/notes"):
+        d = decide(bash(cmd))
+        assert not d.allow and BUG_TRIAGE in d.message, cmd
+        assert not decide(bash(cmd, **SUB)).allow, cmd
+
+
+def test_glab_work_items_list_is_a_read(gitlab, monkeypatch):
+    ta = _bind("wi1", "tech-analyst")
+    for cmd in ("glab work-items list", "glab work-items list -R acme/notes", "glab work-items -R acme/notes list",
+                "glab work-items list --type issue -g acme"):
+        assert decide(bash(cmd)).allow, cmd
+        assert decide(bash(cmd, **ta)).allow, cmd
+        assert decide(bash(cmd, **SUB)).allow, cmd
+    for cmd in ("glab work-items update 42 --title x", "glab work-items create --title x", "glab work-items delete 42"):
+        assert not decide(bash(cmd, **ta), unavailable=True).allow, cmd
+    monkeypatch.setenv("ASSAY_CI", "1")
+    assert decide(bash("glab work-items list -R acme/notes")).allow
+    assert not decide(bash("glab work-items update 42 --title x"), unavailable=True).allow
+
+
+# The command lines glab 1.138.0 ran against a real project (exit code 0), with acme/notes in place of the project.
+REAL_READS = ("glab issue view 1 -R acme/notes", "glab issue -R acme/notes view 1", "glab -R acme/notes issue view 1",
+              "glab issue --repo=acme/notes view 1", "glab issue -R=acme/notes view 1",
+              "glab issue show 1 -R acme/notes", "glab work-items list -R acme/notes",
+              "glab issue view https://gitlab.com/acme/notes/-/issues/1", "GLAB issue view 1 -R acme/notes",
+              '"glab" issue view 1 -R acme/notes')
+# reads glab accepted that a helper agent is still refused (accepted over-match: not in the plain read forms)
+REAL_READS_REFUSED = ("glab issue -Racme/notes view 1", "glab incident list -R acme/notes",
+                      "glab \\\n issue view 1 -R acme/notes")
+REAL_WRITES = {
+    "glab issue note -m 'glab live check: flag before the number' 1 -R acme/notes": "acme/notes#1",
+    "glab issue comment 1 -m 'glab live check: comment alias' -R acme/notes": "acme/notes#1",
+    "glab issue -R acme/notes note 1 -m 'glab live check: -R before the verb'": "acme/notes#1",
+    "glab issue close 2 -R acme/notes": "acme/notes#2",
+    "glab issue open 2 -R acme/notes": "acme/notes#2",
+    "glab issue update 2 -l assay-check -R acme/notes": "acme/notes#2",
+    "glab issue update -l 'a label with spaces' 2 -R acme/notes": "acme/notes#2",
+}
+
+
+def test_real_glab_command_lines(gitlab, svc, project, monkeypatch):
+    from assay.trackers.keys import GitLabKeys, KeyContext
+
+    keys, ctx = GitLabKeys(), KeyContext(default_repo="acme/notes")
+    for key in set(REAL_WRITES.values()):
+        svc.open_session("ACME", key, "A", "analysis")
+    agents = [SUB, _bind("rl1", "tech-analyst"), _bind("rl2", "explorer")]
+    for cmd, key in REAL_WRITES.items():
+        assert keys.cli_key(cmd, ctx) == key, cmd
+        d = decide(bash(cmd), svc)
+        assert not d.allow and f"assay gate approve {key} tracker_write" in d.message, cmd
+        for who in agents:
+            assert not decide(bash(cmd, **who), unavailable=True).allow, (who["agent_id"], cmd)
+    # `close 2 1 … --help` names two issues: refused in the main session
+    d = decide(bash("glab issue close 2 1 -R acme/notes --help"), svc)
+    assert not d.allow and NEED_KEY in d.message
+    for cmd in REAL_READS:
+        assert decide(bash(cmd, **agents[1])).allow, cmd
+        assert decide(bash(cmd), svc).allow, cmd
+    for cmd in REAL_READS_REFUSED:
+        assert not decide(bash(cmd, **agents[1])).allow, cmd
+    # `glab issues` is not a glab command: refused to helper agents, not gated in the main session
+    assert not decide(bash("glab issues view 1 -R acme/notes", **agents[1])).allow
+    assert decide(bash("glab issues view 1 -R acme/notes")).allow
+    monkeypatch.setenv("ASSAY_CI", "1")
+    for cmd in REAL_WRITES:
+        assert not decide(bash(cmd), unavailable=True).allow, cmd

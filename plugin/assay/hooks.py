@@ -7,6 +7,7 @@ are blocked (fail closed) and everything else is allowed. PreToolUse deny = exit
 from __future__ import annotations
 
 import fnmatch
+import functools
 import json
 import os
 import re
@@ -17,6 +18,7 @@ from typing import Any, Callable
 
 from assay import agent_bindings, dispatch
 from assay._yaml import yaml
+from assay.shell_forms import normalise
 
 REGISTERED_AGENTS = {"test-reviewer": "test-reviewer", "explorer": "explorer", "tech-analyst": "tech-analyst"}
 MARKER_AGENTS = {"test-reviewer", "explorer", "test-executor", "tech-analyst"}  # names of dispatch templates
@@ -235,12 +237,28 @@ def _rule_tracker_type(backend_factory: Callable[[], Any], svc_box: list,
     return (kind if isinstance(kind, str) and kind else None), None
 
 
+@functools.lru_cache(maxsize=16)
+def _command_forms(command: str) -> tuple[str, ...]:
+    """The command as written, and the copy with each command word written plainly (`"glab"`, `GLAB`, `glab.exe`,
+    `g\\lab`, a continued line, `env X=1 glab` -> `glab`) when it differs. A deny_bash pattern or a require rule's bash
+    pattern matches when it matches either: a pattern can only match more than it did on the command alone."""
+    try:
+        plain = normalise(command)
+    except Exception:  # noqa: BLE001  (never fail the hook on a line the normaliser cannot read)
+        return (command,)
+    return (command,) if plain == command else (command, plain)
+
+
+def _bash_matches(pattern: str, forms: tuple[str, ...]) -> bool:
+    return any(re.search(pattern, form) for form in forms)
+
+
 def _rule_applies(rule: dict, names: list[str], tool: str, command: str, ttype: Callable[[], str | None]) -> str | None:
     """How a require rule applies to this call: "tools", "bash", or None. A rule with `trackers` applies only when the
     active project's tracker type is listed."""
     if _matches(names, rule.get("tools") or []):
         via = "tools"
-    elif tool in SHELL_TOOLS and any(re.search(p, command) for p in rule.get("bash") or []):
+    elif tool in SHELL_TOOLS and any(_bash_matches(p, _command_forms(command)) for p in rule.get("bash") or []):
         via = "bash"
     else:
         return None
@@ -704,8 +722,9 @@ def pre_tool_use(payload: dict, policy: dict, backend_factory: Callable[[], Any]
         if run_id and PHASE_CMD.search(command) and "--agent-run" not in command:
             # without it the phase would be logged as the user's own person, not this agent run
             return deny(f"log your phase with --agent-run {run_id} (assay session phase KEY PHASE --agent-run {run_id}).")
+        forms = _command_forms(command)
         for pat in rules["deny_bash"]:
-            if re.search(pat, command):
+            if _bash_matches(pat, forms):
                 return deny(f"this command is reserved for the main session (pattern {pat}).")
 
     command = str(_tool_input(payload).get("command") or "") if tool in SHELL_TOOLS else ""

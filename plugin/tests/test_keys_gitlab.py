@@ -236,3 +236,86 @@ def test_key_context_url_agrees_with_the_client():
 
     for url in (None, "", "https://gitlab.com/", "https://gl.corp/gitlab/", " https://x.test "):
         assert _gitlab_root(url) == instance_url(url)
+
+
+def test_cli_key_finds_glab_however_the_executable_is_written():
+    for exe in ('"glab"', "'glab'", "GLAB", "Glab", "glab.exe", "g\\lab", "gl''ab", "/opt/homebrew/bin/glab", "./glab",
+                "glab \\\n", "command glab", "sudo glab", "sudo -u root glab"):
+        assert K.cli_key(f"{exe} issue close 12 -R acme/web", CTX) == "acme/web#12", exe
+    # an assignment can redirect glab, and xargs adds issues from its input: never read
+    for exe in ("env X=1 glab", "X=1 glab", "xargs glab", "echo 13 | xargs glab"):
+        assert K.cli_key(f"{exe} issue close 12 -R acme/web", CTX) is None, exe
+
+
+def test_cli_key_joins_continued_lines():
+    """A backslash-newline joins the lines: the -R on the next line is this command's project."""
+    assert K.cli_key("glab issue close 12 \\\n  -R acme/web", CTX) == "acme/web#12"
+    assert K.cli_key("glab issue note 12 -m 'a \\\n b'", CTX) == "acme/notes#12"
+
+
+def test_cli_key_reads_work_items():
+    for cmd in ("glab work-items update 42 -R acme/web --title x", "glab work-items delete 42 -R acme/web",
+                "glab work-items update --iteration 123 42 -R acme/web", "glab work-items update 42 --parent 40 -R acme/web",
+                "glab work-items update -F json --status done 42 --repo=acme/web",
+                "glab work-items update --description-file d.md --duedate 2026-12-01 --startdate 2026-11-01 42 "
+                "-R acme/web", "glab work-items update 42 --attach 7 -R acme/web"):
+        assert K.cli_key(cmd, CTX) == "acme/web#42", cmd
+    assert K.cli_key("glab work-items update 42", CTX) == "acme/notes#42"
+    # a group's work item is not a project issue; a create or a list names no issue
+    for cmd in ("glab work-items update 42 --group acme", "glab work-items delete 42 -g acme",
+                "glab work-items update 42 --group=acme", "glab work-items create --title x",
+                "glab work-items list -R acme/web"):
+        assert K.cli_key(cmd, CTX) is None, cmd
+
+
+def test_cli_key_reads_issue_flags_that_take_values():
+    for cmd in ("glab issue update --estimate 3 12", "glab issue update --spend 2 12", "glab issue note --attach 4 12",
+                "glab issue update --description-file 5 12"):
+        assert K.cli_key(cmd, CTX) == "acme/notes#12", cmd
+
+
+API_WRITES = (
+    "glab api -X POST projects/acme%2Fweb/issues/12/notes -f body=x",
+    "glab api --method PUT projects/acme%2Fweb/issues/12 -f state_event=close",
+    "glab api projects/acme%2Fweb/issues/12/notes -f body=x",
+    "glab api projects/acme%2Fweb/issues/12/notes -F body=x",
+    "glab api projects/acme%2Fweb/issues/12/notes --raw-field body=x",
+    "glab api projects/acme%2Fweb/issues/12/notes --field=body=x",
+    "glab api projects/acme%2Fweb/issues/12/notes -fbody=x",
+    "glab api projects/acme%2Fweb/issues/12/notes --input body.json",
+    "glab api projects/acme%2Fweb/issues/12/notes --form body=x",
+    "glab api -XDELETE projects/acme%2Fweb/issues/12",
+    "glab api --method=patch projects/acme%2fweb/issues/12",
+    "glab api -X=PUT projects/acme%2Fweb/issues/12 -H 'X-A: b'",
+    'glab api -X PUT "projects/Acme%2FWeb/issues/12"',
+    "glab api -X PUT /projects/acme%2Fweb/issues/12?x=1",
+    "glab api -X PUT api/v4/projects/acme%2Fweb/issues/12",
+    "glab api -X POST projects/acme%2Fweb/issues/12/links -f target_project_id=1 -f target_issue_iid=3",
+    "GLAB api -X PUT projects/acme%2Fweb/issues/12",
+    'glab api -X PUT projects/acme%2Fweb/issues/12 -f "title=issue: close"',
+)
+
+
+def test_cli_key_reads_glab_api_issue_writes():
+    for cmd in API_WRITES:
+        assert K.cli_key(cmd, CTX) == "acme/web#12", cmd
+
+
+def test_cli_key_refuses_glab_api_writes_it_cannot_read():
+    for cmd in ("glab api -X PUT projects/:fullpath/issues/12", "glab api -X PUT projects/:id/issues/12",
+                "glab api -X PUT projects/90257082/issues/12", "glab api -X PUT projects/acme%2Fweb/issues/:iid",
+                "glab api -X PUT projects/acme/web/issues/12", "glab api -X POST projects/acme%2Fweb/issues -f title=x",
+                "glab api graphql -f query='mutation { updateIssue(input: {iid: \"12\"}) { errors } }'",
+                "glab api -X PUT projects/acme%2Fweb/issues/12 && glab issue close 13",
+                "X=1 glab api -X PUT projects/acme%2Fweb/issues/12"):
+        assert K.cli_key(cmd, CTX) is None, cmd
+
+
+def test_cli_key_ignores_glab_api_reads_and_other_writes():
+    """An api read or a merge request write is not an issue write: the line's issue command decides."""
+    for api in ("glab api projects/acme%2Fweb/issues/12", "glab api -X GET projects/acme%2Fweb/issues -f state=opened",
+                "glab api --method get projects/acme%2Fweb/issues/12/notes -F per_page=5",
+                "glab api -X POST projects/acme%2Fweb/merge_requests/7/notes -f body=x",
+                "glab api graphql -f query='query { project(fullPath: \"a/b\") { issues { nodes { iid } } } }'"):
+        assert K.cli_key(api, CTX) is None, api
+        assert K.cli_key(api + " && glab issue close 13", CTX) == "acme/notes#13", api
