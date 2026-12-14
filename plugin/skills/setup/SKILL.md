@@ -15,7 +15,9 @@ they still apply when the first install failed and is finished later. This skill
 left: start with `assay setup check` and skip every step it already shows as done; never ask again for
 something the install form covered. Install answers can be changed with
 `/plugin configure assay@assay`; Assay applies them on the next start, except answers that differ from
-settings already saved (see step 0).
+settings already saved (see step 0). That form is Claude Code's and can come up empty although Assay still has
+the answers (after a reinstall, for example): tell the user so before sending them there. Filling in only the
+field to change is enough — the fields left blank keep the values Assay has.
 
 0. **Existing data.** Uninstalling the plugin never touches `~/.assay`: the database, config, secrets and
    saved answers stay, and a reinstall finds them. When `assay setup check` shows `existing_install`
