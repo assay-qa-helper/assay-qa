@@ -85,6 +85,51 @@ for how publishing works.
   for the tools above: tests, story links, sets and plans as far as the server's tools allow, results one status per
   test, and evidence by file path when the server's attach tool takes a path (otherwise statuses only).
 
+## Azure DevOps
+
+Choose tracker `azure` at install. Two ways in:
+
+- **API:** the tracker URL is the organization URL (`https://dev.azure.com/<org>`; on Azure DevOps Server the
+  collection URL, for example `https://tfs.corp/tfs/DefaultCollection`), the tracker project is the team project
+  (`tracker.project`), and the token is a personal access token (User settings › Personal access tokens) with scopes
+  **Work Items (Read & write)** and **Code (Read & write)**, stored with `assay secret set azure`. On the Basic
+  process `/assay:setup` files bugs as Issues (`assay story process` shows the process).
+- **MCP:** Microsoft's Azure DevOps MCP server, for Azure DevOps Services only:
+  `claude mcp add --transport stdio azure-devops -- npx -y @azure-devops/mcp <org>`. `/assay:setup` checks its tools
+  against the verified map.
+
+Repositories on Azure Repos go in `code.repos` with `host: azure` and `remote` set to `project/repo`.
+
+For the pull-request check on Azure Repos, copy
+[`ci-templates/azure-pipelines/assay-pr-check.yml`](../ci-templates/azure-pipelines/assay-pr-check.yml) and create a
+pipeline from it. Setup, variables and permissions: [PR check in CI](pr-check.md#azure-pipelines-pr-check).
+
+## GitLab setup
+
+Choose tracker `gitlab` at install. Two ways in:
+
+- **API:** the tracker URL is the instance URL (`https://gitlab.com`, or your self-managed host), the default project
+  is `tracker.default_repo` (`group/project`), and the token is a personal access token with the `api` scope (or
+  `read_api` for read-only use), stored with `assay secret set gitlab`.
+- **MCP:** GitLab's own MCP server: `claude mcp add -s user --transport http GitLab https://<host>/api/v4/mcp`, then
+  sign in with OAuth through `/mcp`. The server rejects legacy personal access tokens. MCP access must be allowed on
+  the top-level group (GitLab.com) or on the instance (self-managed). `/assay:setup` checks its tools against the
+  verified map.
+
+Issue keys are written `group/project#12`, or `#12` when `tracker.default_repo` is set. Merge requests are
+`group/project!7`. Repositories on GitLab go in `code.repos` with `host: gitlab` and `remote` set to `group/project`.
+
+If `glab` is installed, issue writes through it need the same approval as any other tracker write: see
+[GitLab: the `glab` command line](#gitlab-the-glab-command-line).
+
+Code on GitLab with Jira or YouTrack as the tracker: give each repository `host: gitlab` and `remote: group/project`
+in `code.repos`, and add a `code_hosts.gitlab` block with `base_url` (the instance URL) and `token_alias`; store
+the GitLab token with `assay secret set <alias>`. The tracker keeps its own URL and token.
+
+For the merge-request check on GitLab, copy [`ci-templates/gitlab/assay-pr-check.yml`](../ci-templates/gitlab/assay-pr-check.yml) into your
+`.gitlab-ci.yml`, or include it from its raw GitHub URL with an `integrity` hash. It runs on merge request pipelines.
+Variables, the token and the verdict status: [PR check in CI](pr-check.md#gitlab-ci-pr-check).
+
 ## Coming next
 
 - More trackers and code hosts: Bitbucket, then GitHub Issues as a tracker

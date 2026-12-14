@@ -266,6 +266,8 @@ def test_skills_do_not_name_jira_and_youtrack_as_the_only_trackers():
     assert "Azure Boards" in _skill("knowledge")
 
 
-def test_readme_documents_azure_boards():
-    text = (PLUGIN.parent / "README.md").read_text(encoding="utf-8")
+def test_docs_document_azure_boards():
+    """The README names Azure Boards; the setup lives in docs/integrations.md (moved out of the README)."""
+    assert "Azure Boards" in (PLUGIN.parent / "README.md").read_text(encoding="utf-8")
+    text = (PLUGIN.parent / "docs" / "integrations.md").read_text(encoding="utf-8")
     assert "Azure Boards" in text and "assay secret set azure" in text and "tracker.project" in text

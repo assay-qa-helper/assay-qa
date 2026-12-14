@@ -172,8 +172,8 @@ def test_setup_tells_users_to_use_their_terminal():
     setup = (root / "plugin/skills/setup/SKILL.md").read_text()
     assert '! "${CLAUDE_PLUGIN_ROOT}/bin/assay" secret set' not in setup
     assert "in their own terminal" in setup and "assay secret set <alias>" in setup
-    readme = (root / "README.md").read_text()
-    assert "~/.local/bin/assay" in readme
+    install = (root / "docs" / "install.md").read_text()  # the launcher's path is documented in the install page
+    assert "~/.local/bin/assay" in install
 
 
 # --- Windows: %USERPROFILE%\.local\bin\assay.cmd runs the plugin's bin\assay.cmd ------------------------------------
