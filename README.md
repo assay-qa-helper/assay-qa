@@ -1,5 +1,7 @@
 # Assay
 
+**Assay is now Evisay. Your data stays where it is. To move: /plugin marketplace add evisay/evisay, then /plugin install evisay@evisay, then /plugin uninstall assay@assay. Details: https://github.com/evisay/evisay/blob/main/docs/migrating-to-evisay.md**
+
 **The QA engineer's AI partner that learns your product, proves what it tested, and never decides for you.**
 
 [![CI](https://github.com/assay-qa-helper/assay-qa/actions/workflows/ci.yml/badge.svg)](https://github.com/assay-qa-helper/assay-qa/actions/workflows/ci.yml)

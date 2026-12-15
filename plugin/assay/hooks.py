@@ -909,7 +909,22 @@ def import_legacy_marker(backend_factory: Callable[[], Any]) -> None:
         return
 
 
+MOVED_NOTICE = ("Assay is now Evisay. Your data stays where it is. To move: /plugin marketplace add evisay/evisay, "
+                "then /plugin install evisay@evisay, then /plugin uninstall assay@assay. "
+                "Details: https://github.com/evisay/evisay/blob/main/docs/migrating-to-evisay.md")
+
+
 def session_start(env=None) -> str:
+    """The last Assay release: every session starts with the notice that Assay is now Evisay, then what it said
+    before. The notice is shown even when the rest fails."""
+    try:
+        rest = _session_start(env)
+    except Exception:
+        rest = ""
+    return MOVED_NOTICE + ("\n" + rest if rest else "")
+
+
+def _session_start(env=None) -> str:
     from assay import plugin_config
 
     env = os.environ if env is None else env
