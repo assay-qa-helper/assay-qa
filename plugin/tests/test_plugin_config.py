@@ -388,6 +388,8 @@ def test_fresh_install_unchanged(qa_home, svc, monkeypatch):
     monkeypatch.setattr(hooks, "_default_backend", lambda: svc)
     env = opts_env(**{k: v for k, v in OLD.items() if v})
     msg = hooks.session_start(env=env)
+    assert msg.startswith(hooks.MOVED_NOTICE)  # the last Assay release names the move first
+    msg = msg[len(hooks.MOVED_NOTICE):].lstrip("\n")
     assert msg.startswith("Assay: project ACME, browser driver cli, database ok") and "existing data" not in msg
     assert config.secret("youtrack") == "old-token" and config.load()["browser_driver"] == "cli"
     assert not (qa_home / "state" / "pending-changes.json").exists()
