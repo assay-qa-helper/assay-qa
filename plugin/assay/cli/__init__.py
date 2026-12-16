@@ -97,6 +97,11 @@ def main(argv: list[str] | None = None) -> int:
     _utf8_stdio()
     _load_groups()
     argv = list(sys.argv[1:] if argv is None else argv)
+    if argv[:1] != ["hook"] and sys.stderr.isatty():  # a person at a terminal: say where Assay went
+        from assay.hooks import MOVED_NOTICE
+
+        sys.stderr.write(MOVED_NOTICE + "\n")
+        sys.stderr.flush()
     parser = _parser()
     if argv[:1] == ["--help-json"]:
         _emit({"ok": True, "commands": {f"{g} {n}".strip(): c.help for (g, n), c in sorted(_REGISTRY.items())}})

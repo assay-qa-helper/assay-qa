@@ -32,3 +32,37 @@ def test_the_hook_prints_the_notice_even_when_the_start_fails(monkeypatch):
 def test_readme_opens_with_the_notice():
     paragraphs = README.read_text(encoding="utf-8").split("\n\n")
     assert NOTICE in paragraphs[1]
+
+
+class _Tty:
+    def __init__(self, tty):
+        self.tty, self.text = tty, ""
+
+    def isatty(self):
+        return self.tty
+
+    def write(self, s):
+        self.text += s
+
+    def flush(self):
+        pass
+
+
+def test_the_command_in_a_terminal_names_the_move(monkeypatch, capsys):
+    from assay import cli
+
+    err = _Tty(True)
+    monkeypatch.setattr(cli.sys, "stderr", err)
+    cli.main(["--help-json"])
+    assert NOTICE in err.text
+    assert '"ok": true' in capsys.readouterr().out  # the command's own output is unchanged
+
+
+def test_hooks_and_scripts_get_no_notice_from_the_command(monkeypatch):
+    from assay import cli
+
+    for tty, argv in ((False, ["--help-json"]), (True, ["hook", "nothing"])):
+        err = _Tty(tty)
+        monkeypatch.setattr(cli.sys, "stderr", err)
+        cli.main(argv)
+        assert NOTICE not in err.text, argv

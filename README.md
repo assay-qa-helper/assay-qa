@@ -2,6 +2,37 @@
 
 **Assay is now Evisay. Your data stays where it is. To move: /plugin marketplace add evisay/evisay, then /plugin install evisay@evisay, then /plugin uninstall assay@assay. Details: https://github.com/evisay/evisay/blob/main/docs/migrating-to-evisay.md**
 
+## Assay is now Evisay
+
+This repository is frozen at Assay 0.15.2. Assay continues as **Evisay**:
+**[github.com/evisay/evisay](https://github.com/evisay/evisay)**. Only the names change (plugin, command, skills);
+your projects, tests, knowledge, runs and evidence stay in `~/.assay` and Evisay uses them as they are.
+
+Move over in Claude Code (a few minutes):
+
+1. Turn Assay off: `/plugin` → `assay@assay` → disable.
+2. Install Evisay:
+
+   ```
+   /plugin marketplace add evisay/evisay
+   /plugin install evisay@evisay
+   ```
+
+   The install form may be left empty: your settings are kept.
+3. Start a new session. It opens with "Evisay: project …". The `evisay` terminal command appears from this session
+   on (open a new terminal window).
+4. When all is well, remove Assay:
+
+   ```
+   /plugin uninstall assay@assay
+   /plugin marketplace remove assay
+   ```
+
+To go back before step 4, disable `evisay@evisay` and re-enable `assay@assay`. The full guide:
+[Moving from Assay to Evisay](https://github.com/evisay/evisay/blob/main/docs/migrating-to-evisay.md).
+
+The rest of this page describes Assay as it was.
+
 **The QA engineer's AI partner that learns your product, proves what it tested, and never decides for you.**
 
 [![CI](https://github.com/assay-qa-helper/assay-qa/actions/workflows/ci.yml/badge.svg)](https://github.com/assay-qa-helper/assay-qa/actions/workflows/ci.yml)
